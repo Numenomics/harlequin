@@ -1,2 +1,8 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:53:07+00:00	fcfbf42	baseline	1.622014	0.858708	True	0.76	wave12 baseline | hi_ess1k=1.743 hi_swd=0.2413 ho_ess1k=1.081 ho_swd=0.4444
+2026-12-04T22:10:05+00:00	faafd2c	baseline	1.622014	0.858708	True	1.30	repro check | hi_ess1k=1.743 hi_swd=0.2413 ho_ess1k=1.081 ho_swd=0.4444
+2026-12-04T22:27:26+00:00	faafd2c	keep	334.448553	661.018856	True	9.02	eikonal ray tomography + refraction HMC, heavy-tail fallback | hi_ess1k=334.512 hi_swd=0.1264 ho_ess1k=661.102 ho_swd=0.1671
+2026-12-04T22:30:12+00:00	faafd2c	keep	376.541327	745.209015	True	3.71	n=3000 ray branch, wall check | hi_ess1k=376.608 hi_swd=0.1338 ho_ess1k=745.295 ho_swd=0.1726
+2026-12-04T22:33:41+00:00	faafd2c	keep	394.680834	745.209015	True	3.35	8-chain heavy-tail fallback on curved ridge | hi_ess1k=394.745 hi_swd=0.1276 ho_ess1k=745.295 ho_swd=0.1726
+2026-12-04T22:34:05+00:00	faafd2c	keep	394.680834	745.209015	True	4.09	repro run 1 | hi_ess1k=394.745 hi_swd=0.1276 ho_ess1k=745.295 ho_swd=0.1726
+2026-12-04T22:34:12+00:00	faafd2c	keep	394.680834	745.209015	True	4.59	repro run 2 | hi_ess1k=394.745 hi_swd=0.1276 ho_ess1k=745.295 ho_swd=0.1726
