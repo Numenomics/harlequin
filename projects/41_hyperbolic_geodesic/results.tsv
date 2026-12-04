@@ -11,3 +11,5 @@ timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	note
 2026-12-04T09:42:33+00:00	a7f1956	discard	25.864421	-1.104806	True	15.04	iter5 try4: L_s=7 safety 0.90 + softcap 6 | hi_ess/1k=27.152 hi_swd=0.6437 ho_ess/1k=0.917 ho_swd=1.0108
 2026-12-04T09:43:03+00:00	a7f1956	discard	31.840767	0.103451	True	14.69	iter5 try5: L_s=7 safety 0.90 + softcap 10 | hi_ess/1k=33.081 hi_swd=0.6203 ho_ess/1k=2.198 ho_swd=1.0472
 2026-12-04T09:44:22+00:00	a7f1956	keep	37.827251	0.193922	True	15.07	iter5: L_s=7 (file), safety 0.90, no softcap; hi 35.589 -> 37.827 | hi_ess/1k=39.036 hi_swd=0.6045 ho_ess/1k=2.217 ho_swd=1.0116
+2026-12-04T09:55:34+00:00	f3ddf22	discard	42.754296	-1.352123	True	15.28	iter6 try: pooled slope across strong same-sign dims | hi_ess/1k=43.939 hi_swd=0.5924 ho_ess/1k=0.554 ho_swd=0.9531
+2026-12-04T09:57:24+00:00	f3ddf22	discard	39.777234	-1.706253	True	15.57	iter6 try2: two-window pooled u-metric | hi_ess/1k=40.966 hi_swd=0.5946 ho_ess/1k=0.447 ho_swd=1.0767

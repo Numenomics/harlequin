@@ -55,9 +55,6 @@ _DA_T0 = 10.0
 _DA_KAPPA = 0.75
 _LOG_EPS_LO, _LOG_EPS_HI = -12.0, 6.0
 
-import os as _os
-_DBG = _os.environ.get("HMC_DEBUG", "") == "1"
-
 # Compiled-chain cache: key -> (strong ref to target so id() is never reused, fn)
 _CACHE: dict[int, tuple[object, Callable[[jax.Array], jax.Array]]] = {}
 
@@ -271,10 +268,6 @@ def _build_chain(
                                var_u * (u_buf.shape[0] - 1)))
         m_inv = jnp.maximum(m_inv, 1e-8)
 
-        if _DBG:
-            jax.debug.print("[chain] w0={w0} m_inv={mi} ustd={us}",
-                            w0=w[1, 0], mi=m_inv[0], us=jnp.std(u_buf, axis=0)[1])
-
         def stage2_body(carry, key):
             q, lp, g, da, mass = carry
             eps = jnp.exp(da[4])
@@ -298,21 +291,9 @@ def _build_chain(
         (q2, lp2, g2, da3, _), _ = jax.lax.scan(stage2_body, c2, keys[n_stage1:n_warmup])
         eps_final = jnp.exp(da3[2])
 
-        if _DBG:
-            jax.debug.print("[chain] eps_reset={er} eps_final={ef} lp_start={lp}",
-                            er=eps_reset, ef=eps_final, lp=lp_start)
-
         # Sampling in u-space, then exact map back to x-space
         c3 = (q2, lp2, g2, eps_final, m_inv)
         _, u_draws = jax.lax.scan(sample_body, c3, keys[n_warmup:])
-
-        if _DBG:
-            jax.debug.print(
-                "[samp] u2_0={u20} ustd0={us0} ustd1={us1} xstd0={xs0} xstd1={xs1} lp2={lp}",
-                u20=q2[0], us0=jnp.std(u_draws, axis=0)[0], us1=jnp.std(u_draws, axis=0)[1],
-                xs0=jnp.std(warp_draws(u_draws, w), axis=0)[0],
-                xs1=jnp.std(warp_draws(u_draws, w), axis=0)[1], lp=lp2,
-            )
         return warp_draws(u_draws, w)
 
     return chain
