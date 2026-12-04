@@ -1,2 +1,10 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T17:37:43+00:00	7dc3cf6	baseline	-5.299187	-5.782372	True	13.78	wave6 baseline | hi_T=242.3 hi_swd=0.0986 ho_T=281.5 ho_swd=0.0832
+2026-12-04T17:48:53+00:00	827764e	keep	-1.300774	-1.290833	True	6.12	it1: preconditioned Gaussian-reference CFTP, IS-calibrated moments, h=2 | hi_T=2.0 hi_swd=0.1011 ho_T=2.0 ho_swd=0.0961
+2026-12-04T17:49:11+00:00	ea36f74	keep	-0.890679	-0.894432	True	6.01	it2: h=4 one-step contraction, T=1 | hi_T=1.0 hi_swd=0.0988 ho_T=1.0 ho_swd=0.1006
+2026-12-04T17:50:08+00:00	196d159	keep	-0.888811	-0.894432	True	4.49	it3: two-round IS moment refinement | hi_T=1.0 hi_swd=0.0978 ho_T=1.0 ho_swd=0.1006
+2026-12-04T17:50:32+00:00	693b1a9	keep	-0.886774	-0.891619	True	6.42	it4: 4096-sample IS pilot | hi_T=1.0 hi_swd=0.0968 ho_T=1.0 ho_swd=0.0992
+2026-12-04T17:50:56+00:00	6096f95	discard	-0.886830	-0.889772	True	6.12	it5: antithetic IS pilot (reverted: no held_in gain) | hi_T=1.0 hi_swd=0.0968 ho_T=1.0 ho_swd=0.0983
+2026-12-04T17:51:24+00:00	6096f95	discard	-0.886774	-0.891619	True	7.44	it6: three IS rounds | hi_T=1.0 hi_swd=0.0968 ho_T=1.0 ho_swd=0.0992
+2026-12-04T17:51:53+00:00	6096f95	keep	-0.886774	-0.891619	True	7.62	final verification of it4 config | hi_T=1.0 hi_swd=0.0968 ho_T=1.0 ho_swd=0.0992
+2026-12-04T17:52:18+00:00	ecd616e	keep	-0.886774	-0.891619	True	7.42	final cleaned implementation | hi_T=1.0 hi_swd=0.0968 ho_T=1.0 ho_swd=0.0992
