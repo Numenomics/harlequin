@@ -1,2 +1,3 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:58:01+00:00	82067ae	baseline	-0.122427	-0.492278	True	0.01	wave13 baseline | hi_err=0.1224 ho_err=0.4923
+2026-12-04T22:57:03+00:00	4cbf2f6	ok	-0.099342	-0.143556	True	0.90	multi-start Laplace + full-cov GH mixture (partition-of-unity), fine 1D q95 marginal | hi_err=0.0993 ho_err=0.1436
