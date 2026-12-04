@@ -1,2 +1,7 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:19:43+00:00	f3c6076	baseline	-0.914351	-1.181873	True	2.33	wave7 baseline | hi_msr=0.000 hi_tvd=0.350 hi_swd=1.0718 ho_msr=0.000 ho_tvd=0.510 ho_swd=0.8094
+2026-12-04T19:25:06+00:00	da736ad	ok	0.084633	0.059221	True	2.60	iter1: learned-mode bisector reflection teleport + HMC mixture | hi_msr=0.246 hi_tvd=0.051 hi_swd=0.2986 ho_msr=0.233 ho_tvd=0.066 ho_swd=0.2066
+2026-12-04T19:25:33+00:00	b07cee8	ok	0.288062	0.161650	True	3.34	iter2: teleport_prob .55, 450 steps, burnin 80 | hi_msr=0.380 hi_tvd=0.029 hi_swd=0.1696 ho_msr=0.298 ho_tvd=0.054 ho_swd=0.1461
+2026-12-04T19:25:52+00:00	b07cee8	ok	0.356617	0.243373	True	4.65	iter3: teleport .65, 12 chains, burnin 60 | hi_msr=0.416 hi_tvd=0.015 hi_swd=0.1517 ho_msr=0.363 ho_tvd=0.047 ho_swd=0.1307
+2026-12-04T19:26:14+00:00	b07cee8	ok	0.430918	0.338171	True	3.36	iter4: 16 chains x 600 steps, teleport .70, rw .10, trimmed discovery | hi_msr=0.458 hi_tvd=0.006 hi_swd=0.0806 ho_msr=0.393 ho_tvd=0.020 ho_swd=0.0711
+2026-12-04T19:26:30+00:00	b07cee8	ok	0.471464	0.387481	True	3.21	iter5: teleport .75, rw .05, L=7 | hi_msr=0.498 hi_tvd=0.005 hi_swd=0.0796 ho_msr=0.437 ho_tvd=0.019 ho_swd=0.0528
