@@ -39,7 +39,7 @@ N_INIT_BUFFER = 75       # step-size-only warmup iterations before draw collecti
 N_MID_UPDATE = 150       # mid-stage-1 metric update iteration (better stage-1 mixing)
 N_TERM_BUFFER = 100      # post-warp iterations (step size calibrated at L_SAMPLE)
 L_WARMUP = 16            # leapfrog steps during stage-1 (warp learning) phase
-L_SAMPLE = 6             # leapfrog steps during term phase and sampling
+L_SAMPLE = 7             # leapfrog steps during term phase and sampling
 TARGET_ACCEPT = 0.85     # dual-averaging accept-stat target
 EPS_INIT = 0.10
 
