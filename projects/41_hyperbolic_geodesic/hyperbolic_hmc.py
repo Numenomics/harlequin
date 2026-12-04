@@ -47,7 +47,7 @@ EPS_INIT = 0.10
 WARP_R2_LO = 0.05        # shrinkage gate: no warp below this R^2
 WARP_R2_HI = 0.30        # full warp at or above this R^2
 WARP_BETA_CLIP = 2.0     # bound on regression coefficients (exponent safety)
-WARP_SAFETY = 0.85       # scale-down factor: undershoot beats overshoot
+WARP_SAFETY = 0.90       # scale-down factor: undershoot beats overshoot
 W_W_MAX = 0.45           # cap below the critical 0.5 overshoot of scale couplings
 
 _DA_GAMMA = 0.05
