@@ -1,2 +1,5 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:19:02+00:00	f3c6076	baseline	9.760921	4.818872	True	4.19	wave7 baseline | hi_ess_s=9.76 ho_ess_s=4.82
+2026-12-04T19:22:19+00:00	da736ad	ok	12.217347	5.974312	True	3.33	identity recheck | hi_ess_s=12.22 ho_ess_s=5.97
+2026-12-04T19:39:29+00:00	da736ad	ok	12.788535	6.874934	True	5.71	soft-clip whitening c=2 k=6 | hi_ess_s=12.79 ho_ess_s=6.87
+2026-12-04T19:43:42+00:00	da736ad	ok	18.913818	9.354531	True	4.03	soft-clip global whitening c=2 tail=6 (exact logdet) | hi_ess_s=18.91 ho_ess_s=9.35
