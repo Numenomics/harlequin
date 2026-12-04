@@ -5,8 +5,8 @@ Autonomous Bayesian inference research monorepo using JAX, BlackJAX, and `uv`.
 ## Live Status
 
 - **Total scaffolded**: `108 / 108`
-- **PoC-upgraded (`PoC ✅`)**: `38` (projects with a gate-passing run beating baseline)
-- **Baseline-only (`Baseline`)**: `70`
+- **PoC-upgraded (`PoC ✅`)**: `42` (projects with a gate-passing run beating baseline)
+- **Baseline-only (`Baseline`)**: `66`
 
 ## Architecture
 
@@ -54,7 +54,7 @@ uv run python scripts/build_cache.py
 uv run python scripts/update_readme.py
 ```
 
-## 108-Project Live Scoreboard (38 PoC ✅ / 70 Baseline)
+## 108-Project Live Scoreboard (42 PoC ✅ / 66 Baseline)
 
 | # | Project | Harness / Tier | Baseline (hi / ho) | Best (hi / ho) | Wall (s) | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -70,12 +70,12 @@ uv run python scripts/update_readme.py
 | #10 | [10_coalescence_mcmc](projects/10_coalescence_mcmc/) | `weighted_particles` / `T0` | -22.456 / -20.448 | -4.375 / -2.025 | 10.44 | PoC ✅ |
 | #11 | [11_od_rmhmc_metric](projects/11_od_rmhmc_metric/) | `mcmc_stream` / `T2` | 44.618 / -8.250 | 197.711 / -7.043 | 3.97 | PoC ✅ |
 | #12 | [12_discrete_multiflip](projects/12_discrete_multiflip/) | `mcmc_stream` / `T2` | -0.269 / -0.323 | -0.209 / -0.275 | 2.53 | PoC ✅ |
-| #13 | [13_triangular_transport](projects/13_triangular_transport/) | `tractable_density` / `T2` | -0.113 / -0.358 | -0.113 / -0.358 | 1.97 | Baseline |
+| #13 | [13_triangular_transport](projects/13_triangular_transport/) | `tractable_density` / `T2` | -0.113 / -0.358 | -0.012 / -0.051 | 4.13 | PoC ✅ |
 | #14 | [14_subposterior_fusion](projects/14_subposterior_fusion/) | `mcmc_stream` / `T4` | -0.153 / -0.087 | -0.097 / -0.063 | 1.65 | PoC ✅ |
-| #15 | [15_parareal_mcmc](projects/15_parareal_mcmc/) | `mcmc_stream` / `T2` | 1.155 / 1.141 | 1.155 / 1.141 | 1.88 | Baseline |
+| #15 | [15_parareal_mcmc](projects/15_parareal_mcmc/) | `mcmc_stream` / `T2` | 1.155 / 1.141 | 4.230 / 3.804 | 1.14 | PoC ✅ |
 | #16 | [16_branchless_nested](projects/16_branchless_nested/) | `weighted_particles` / `T2` | -0.477 / -0.204 | -0.214 / -0.244 | 14.75 | PoC ✅ |
-| #17 | [17_cross_dim_rjmcmc](projects/17_cross_dim_rjmcmc/) | `mcmc_stream` / `T2` | 0.126 / 0.044 | 0.126 / 0.044 | 1.75 | Baseline |
-| #18 | [18_fixed_point_vi](projects/18_fixed_point_vi/) | `tractable_density` / `T4` | -1.951 / -3.881 | -1.951 / -3.881 | 2.28 | Baseline |
+| #17 | [17_cross_dim_rjmcmc](projects/17_cross_dim_rjmcmc/) | `mcmc_stream` / `T2` | 0.126 / 0.044 | 0.533 / 0.651 | 4.16 | PoC ✅ |
+| #18 | [18_fixed_point_vi](projects/18_fixed_point_vi/) | `tractable_density` / `T4` | -1.951 / -3.881 | -1.767 / -3.846 | 1.82 | PoC ✅ |
 | #19 | [19_posterior_distillation](projects/19_posterior_distillation/) | `weighted_particles` / `T3` | -1.528 / -1.503 | -0.556 / -0.445 | 14.87 | PoC ✅ |
 | #20 | [20_mixed_precision_mcmc](projects/20_mixed_precision_mcmc/) | `mcmc_stream` / `T2` | 0.502 / 3.499 | 59.011 / 65.972 | 34.20 | PoC ✅ |
 | #21 | [21_manifold_billiards](projects/21_manifold_billiards/) | `mcmc_stream` / `T2` | 11.898 / 8.240 | 11.898 / 8.240 | 1.73 | Baseline |
