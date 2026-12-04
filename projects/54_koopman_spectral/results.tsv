@@ -1,2 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T10:26:13+00:00	04f1fdf	baseline	-0.190163	-0.122344	True	12.53	wave3 baseline | hi_ess/M=0.0304 hi_swd=0.5637 hi_k=1.078 ho_ess/M=0.0720 ho_swd=0.4757 ho_k=0.992 fit_evals=905
+2026-12-04T10:32:33+00:00	2e5505a	keep	-0.159523	-0.200210	True	11.97	iter2 EDMD Koopman left-eig stationary weights + spectral clusters + global/tail mixture | hi_ess/M=0.0596 hi_swd=0.5457 hi_k=1.100 ho_ess/M=0.0250 ho_swd=0.6518 ho_k=0.948 fit_evals=905
+2026-12-04T10:34:57+00:00	bc2b55b	keep	-0.146148	-0.195601	True	13.54	iter5 farthest-point RBF centers for EDMD dictionary | hi_ess/M=0.0479 hi_swd=0.4638 hi_k=1.013 ho_ess/M=0.0269 ho_swd=0.6033 ho_k=1.018 fit_evals=905
