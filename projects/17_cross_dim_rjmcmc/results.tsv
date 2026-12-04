@@ -1,2 +1,7 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:26:17+00:00	da736ad	baseline	0.125967	0.043788	True	1.75	wave8 baseline | hi_sw=0.1535 hi_tvd=0.0092 ho_sw=0.0914 ho_tvd=0.0159
+2026-12-04T20:19:14+00:00	e38bf10	ok	0.498552	0.446724	True	3.03	iter1 laplace-matched birth/death + precond RWM + adaptive q | hi_sw=0.5027 hi_tvd=0.0014 ho_sw=0.4487 ho_tvd=0.0007
+2026-12-04T20:20:58+00:00	e38bf10	ok	0.527803	0.646424	True	3.77	iter2 laplace full-refresh coupling + flux-tuned q | hi_sw=0.5336 hi_tvd=0.0019 ho_sw=0.6484 ho_tvd=0.0007
+2026-12-04T20:22:14+00:00	e38bf10	ok	0.529384	0.643690	True	4.02	iter3 long adaptation window + relaxed q cap | hi_sw=0.5363 hi_tvd=0.0023 ho_sw=0.6519 ho_tvd=0.0027
+2026-12-04T20:23:58+00:00	e38bf10	ok	0.533040	0.650775	True	4.16	iter4 two-window max q estimator + cap 0.999 | hi_sw=0.5421 hi_tvd=0.0030 ho_sw=0.6557 ho_tvd=0.0016
+2026-12-04T20:24:34+00:00	e38bf10	ok	0.533040	0.650775	True	3.87	iter5 final: laplace full-refresh coupling, flux-tuned q (two-window max) | hi_sw=0.5421 hi_tvd=0.0030 ho_sw=0.6557 ho_tvd=0.0016
