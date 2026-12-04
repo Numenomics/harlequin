@@ -1,3 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T17:37:43+00:00	7dc3cf6	baseline	-5.299187	-5.782372	True	13.78	wave6 baseline | hi_T=242.3 hi_swd=0.0986 ho_T=281.5 ho_swd=0.0832
 2026-12-04T17:48:53+00:00	827764e	keep	-1.300774	-1.290833	True	6.12	it1: preconditioned Gaussian-reference CFTP, IS-calibrated moments, h=2 | hi_T=2.0 hi_swd=0.1011 ho_T=2.0 ho_swd=0.0961
+2026-12-04T17:49:11+00:00	ea36f74	keep	-0.890679	-0.894432	True	6.01	it2: h=4 one-step contraction, T=1 | hi_T=1.0 hi_swd=0.0988 ho_T=1.0 ho_swd=0.1006

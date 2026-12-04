@@ -39,7 +39,7 @@ import numpy as np
 from shared.gates import CountedTarget
 
 # --- Algorithm constants (generic, target-agnostic) ------------------------
-_H_COUPLING = 2.0          # natural time units per backward coupling step
+_H_COUPLING = 4.0          # natural time units per backward coupling step
 _EPS_COAL = 0.5            # moderate coalescence radius (not tiny)
 _INIT_RADIUS_PER_SQRT_DIM = 6.0
 _PILOT_SAMPLES = 1024
