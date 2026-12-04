@@ -1,2 +1,5 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:28:56+00:00	da736ad	baseline	15.805227	24.056175	True	3.04	wave8 baseline | hi_ess1k=15.806 hi_swd=0.0022 ho_ess1k=24.057 ho_swd=0.0015
+2026-12-04T20:38:52+00:00	18e9820	ali_pcn	890.935143	953.526936	True	3.34	adaptive beta+independence pCN v1 | hi_ess1k=890.936 hi_swd=0.0020 ho_ess1k=953.528 ho_swd=0.0020
+2026-12-04T20:45:09+00:00	18e9820	ada_pcn	893.605609	965.280354	True	3.52	free probe reuse + lean kernel | hi_ess1k=893.607 hi_swd=0.0020 ho_ess1k=965.281 ho_swd=0.0019
+2026-12-04T20:47:02+00:00	18e9820	ada_pcn	904.219859	968.605976	True	6.37	longer chains (3600) to cut min-ESS estimator bias | hi_ess1k=904.221 hi_swd=0.0020 ho_ess1k=968.607 ho_swd=0.0019
