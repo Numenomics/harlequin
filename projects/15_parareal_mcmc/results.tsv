@@ -1,2 +1,9 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:26:14+00:00	da736ad	baseline	1.155341	1.141094	True	1.88	wave8 baseline | hi_speedup=1.155x hi_diff=0.00e+00 ho_speedup=1.141x ho_diff=0.00e+00
+2026-12-04T20:21:58+00:00	52244a4	ok	2.370323	3.735388	True	1.14	iter1: exact causal Gauss-Seidel sweep, host-dispatched step kernel | hi_speedup=2.370x hi_diff=1.11e-15 ho_speedup=3.735x ho_diff=7.77e-16
+2026-12-04T20:22:52+00:00	52244a4	ok	3.898448	3.374606	True	1.17	iter2: fixed-shape padded kernel amortizes compile out of timed region | hi_speedup=3.898x hi_diff=1.11e-15 ho_speedup=3.375x ho_diff=7.77e-16
+2026-12-04T20:24:21+00:00	52244a4	ok	3.920557	3.572437	True	1.08	iter3: repeat stability of padded exact sweep | hi_speedup=3.921x hi_diff=1.11e-15 ho_speedup=3.572x ho_diff=7.77e-16
+2026-12-04T20:24:23+00:00	52244a4	ok	4.230408	3.803517	True	1.14	iter3: repeat stability of padded exact sweep | hi_speedup=4.230x hi_diff=1.11e-15 ho_speedup=3.804x ho_diff=7.77e-16
+2026-12-04T20:24:26+00:00	52244a4	ok	3.173219	4.339991	True	1.18	iter3: repeat stability of padded exact sweep | hi_speedup=3.173x hi_diff=1.11e-15 ho_speedup=4.340x ho_diff=7.77e-16
+2026-12-04T20:25:20+00:00	52244a4	ok	3.964829	3.991916	True	1.07	iter4: final exact causal sweep (padded fixed-shape kernel) | hi_speedup=3.965x hi_diff=1.11e-15 ho_speedup=3.992x ho_diff=7.77e-16
+2026-12-04T20:25:23+00:00	52244a4	ok	3.685384	3.628074	True	1.07	iter4: final exact causal sweep (padded fixed-shape kernel) | hi_speedup=3.685x hi_diff=1.11e-15 ho_speedup=3.628x ho_diff=7.77e-16
