@@ -1,3 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T10:24:12+00:00	04f1fdf	baseline	19.565114	43.718152	True	17.04	wave3 baseline | hi_ess/1k=19.82 hi_swd=0.1350 ho_ess/1k=44.08 ho_swd=0.2215 evals=18775
 2026-12-04T10:44:27+00:00	d80ef7b	keep	99.149656	51.071380	True	9.77	iter1: asinh blow-up + online eig-degeneracy whitening HMC, exact MH, step-size cap | hi_ess/1k=99.54 hi_swd=0.2881 ho_ess/1k=51.61 ho_swd=0.3099 evals=8588
+2026-12-04T10:49:44+00:00	3a8bb19	keep	107.180928	49.518373	True	8.31	iter2: shorter warmup (32/32/16) lowers eval cost | hi_ess/1k=107.46 hi_swd=0.1723 ho_ess/1k=49.85 ho_swd=0.2000 evals=7692

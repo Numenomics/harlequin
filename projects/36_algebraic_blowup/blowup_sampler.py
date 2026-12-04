@@ -27,9 +27,9 @@ from shared.gates import CountedTarget
 
 
 # Generic algorithmic constants (not target-specific).
-_N_EXPLORE = 48
-_N_REFINE = 56
-_N_FINAL_ADAPT = 32
+_N_EXPLORE = 32
+_N_REFINE = 32
+_N_FINAL_ADAPT = 16
 _N_LEAPFROG = 4
 _TARGET_ACCEPT = 0.80
 _MIN_REL_EIG = 1e-3
