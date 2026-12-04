@@ -7,3 +7,4 @@ timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	note
 2026-12-04T09:21:31+00:00	27edf2c	discard	-0.123048	-0.079010	True	2.07	per-shard Mahalanobis trimming (5%) + gate | hi_swd=0.0205 hi_tail=0.2051 ho_swd=0.0089 ho_tail=0.1403
 2026-12-04T09:21:36+00:00	27edf2c	discard	-0.182323	-0.127503	True	3.23	SAS quantile-fit IS reweighting of consensus draws | hi_swd=0.0306 hi_tail=0.3035 ho_swd=0.0118 ho_tail=0.2313
 2026-12-04T09:29:39+00:00	27edf2c	keep	-0.101682	-0.068895	True	1.77	iter4: hybrid 75/25 iid-Sobol + consensus conditional-mean draws | hi_swd=0.0184 hi_tail=0.1667 ho_swd=0.0078 ho_tail=0.1222
+2026-12-04T09:31:24+00:00	87901b6	keep	-0.096832	-0.063329	True	1.65	iter5: decoupled location-weight exponent a=2.0 + relative ridge | hi_swd=0.0186 hi_tail=0.1565 ho_swd=0.0069 ho_tail=0.1128
