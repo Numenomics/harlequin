@@ -65,6 +65,32 @@ HESS_STEP = 1e-3
 JITTER = 1e-10
 LOG2PI = float(np.log(2.0 * np.pi))
 
+# Compiled-kernel cache: JIT compilation dominates wall time in x64, and the
+# same target function / shape is used repeatedly (e.g. the analytical Gaussian
+# check runs several times).  Kernels are keyed by the identity of the target's
+# log-density, so a cached kernel always computes exactly the same function.
+_JIT_CACHE: dict[tuple, object] = {}
+
+
+def _target_id(counted_target) -> int:
+    target = getattr(counted_target, "target", counted_target)
+    return id(getattr(target, "log_prob", target))
+
+
+def _jit_for(key: tuple, build):
+    fn = _JIT_CACHE.get(key)
+    if fn is None:
+        fn = jax.jit(build())
+        _JIT_CACHE[key] = fn
+    return fn
+
+
+def _charge(counted_target, n_evals: int) -> None:
+    """Account reused-kernel evaluations against the caller's metered target."""
+    record = getattr(counted_target, "_record_eval", None)
+    if record is not None:
+        record(int(n_evals))
+
 
 # ---------------------------------------------------------------------------
 # Gaussian-mixture helpers (device side)
@@ -165,7 +191,12 @@ def _fit_laplace(counted_target: CountedTarget, dim: int, seed: int):
         hess = (probe_grad[:, 0] - probe_grad[:, 1]) / (2.0 * HESS_STEP)
         return end, mode_lp, 0.5 * (hess + jnp.swapaxes(hess, 1, 2))
 
-    ends, mode_lp, hess = jax.jit(run)(starts)
+    key = ("pilot", dim, _target_id(counted_target))
+    reused = key in _JIT_CACHE
+    run_jit = _jit_for(key, lambda: run)
+    if reused:
+        _charge(counted_target, N_STARTS * (PILOT_ITERS + PILOT_POLISH + 3) + 2 * dim * N_STARTS)
+    ends, mode_lp, hess = run_jit(starts)
     ends = np.asarray(ends, dtype=np.float64)
     mode_lp = np.asarray(mode_lp, dtype=np.float64)
     hess = np.asarray(hess, dtype=np.float64)
@@ -396,7 +427,12 @@ def sample_and_weight(
     log_det = jnp.asarray(log_det_np)
     log_mass = jnp.asarray(log_mass_np)
 
-    particles, log_w, log_z = jax.jit(run)(
+    smc_key = ("smc", dim, n_particles, _target_id(counted_target))
+    reused = smc_key in _JIT_CACHE
+    run_jit = _jit_for(smc_key, lambda: run)
+    if reused:
+        _charge(counted_target, n_particles * (1 + len(betas)))
+    particles, log_w, log_z = run_jit(
         means, precs, log_det, log_mass, jnp.asarray(chols_np), jnp.asarray(dfs_np),
         jnp.asarray(betas_prev), jnp.asarray(betas),
         jnp.asarray(chols_t), jnp.asarray(invchols_t), jnp.asarray(alphas), k_smc,
