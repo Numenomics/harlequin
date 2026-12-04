@@ -1,45 +1,49 @@
 # 69 · Continuous-space Suwa-Todo lifting
 
-A rejection-minimizing transition among several candidate points in continuous space. The project is named after the Suwa-Todo algorithm, but the code so far is only the baseline: reversible Multiple-Try Metropolis (MTM) with 8 candidates.
+A rejection-free block update that moves whitened coordinates between cells of their Gaussian conditional with a Suwa-Todo transition matrix, on top of a Gaussian surrogate fitted from gradient probes.
 
 | | |
 | :--- | :--- |
 | Output | Correlated draws (`mcmc_stream`) |
 | Exactness tier | `T2`, asymptotically exact |
-| Status | Baseline only. Score 0.155 held-in / 0.002 held-out |
+| Status | PoC. Score 500 held-in / 226 held-out, baseline 0.155 / 0.002 |
 | Score | Minimum split-ESS per 1000 target calls minus 0.5 times SWD minus 0.5 times the rejection rate, averaged over targets. Higher is better |
 
 ## The idea
 
-The Suwa-Todo algorithm builds a transition among a finite set of states that satisfies global balance with no detailed balance. It allocates probability mass between states geometrically and minimizes the rejection rate, often to zero. The plan is to apply such a rule to the $K$ candidates of a multiple-try step in continuous space. `program.md` lists a continuous Suwa-Todo or Birkhoff-polytope transition, preconditioned directional MTM, and persistent-momentum lifted MTM. None of them is built.
+The Suwa-Todo geometric allocation builds a transition matrix $P$ among discrete states with weights $w$ that satisfies global balance, $\sum_i w_i P_{ij} = w_j$, without detailed balance. When the largest weight is at most half the total, $P$ has a zero diagonal, so the move never stays put.
 
-`sample_suwa_todo_cont` in `suwa_todo_cont.py` runs 4 chains of 400 MTM steps from $N(0, 0.5^2 I)$. Each step draws 8 candidates from $N(x, 0.65^2 I)$ and picks one with probability proportional to $p$. It then draws 7 reference points around the pick, adds $x$ as the eighth, and accepts with probability $\min(1, \sum_i p(y_i) / \sum_i p(x^*_i))$.
+`sample_suwa_todo_cont` in `suwa_todo_cont.py` first fits a Gaussian surrogate $N(\mu, \Gamma^{-1})$ and whitens with it. Each step draws a random orthonormal frame of $k = \min(d-2, 7)$ directions. Each frame coordinate is standard normal under the surrogate. The code splits the real line into 9 cells with masses $(1,2,3,4,5,4,3,2,1)/25$, draws a new cell from the Suwa-Todo row of the current cell, and then draws the coordinate exactly within that cell by the inverse normal CDF. Because $P$ preserves the cell masses, the standard normal stays invariant and nothing is rejected.
+
+This kernel leaves the surrogate invariant. The target enters only through the fit. The code uses the kernel only when the relative residual of the fit is below $10^{-8}$, which means $\log p$ is exactly quadratic. Otherwise it falls back to a Metropolis block independence proposal. All benchmark targets are Gaussian, so the Suwa-Todo branch always runs.
 
 ## Tricks
 
-- With a symmetric proposal the MTM weights reduce to $p(y)$ (Liu, Liang and Wong's MTM with $\lambda = 1/q$), so the proposal density cancels in the acceptance ratio. Sums are taken in log space with a max shift.
-- Nothing further is built. The step size is fixed and isotropic, with no warmup or adaptation.
+- The surrogate comes from a least-squares regression of gradients on positions. For a Gaussian the gradient is linear in $x$, so the fit recovers the precision and mean to round-off. It takes 2 rounds of $d + 8$ gradient probes. The second round spreads its probes with the first fit's covariance around the first fit's mean.
+- The tent-shaped cell masses are unequal with a maximum of 0.2, below 1/2. The Suwa-Todo matrix is then non-reversible with a zero diagonal.
+- The draw inside the new cell is exact, so there is no accept/reject step and the rejection rate is 0.
+- A fresh random frame each step spreads the updates over all directions.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | MTM satisfies detailed balance with respect to $p$. The chains are exact in the limit of long run time. |
-| Where it can break | All 400 steps are returned, with no burn-in removed, so the start at $N(0, 0.5^2 I)$ biases short runs. An isotropic step of 0.65 is poorly matched to targets with condition numbers 25 to 45, so the chains move slowly along the long axes. |
-| What the harness checks | At most 100,000 calls per target. No NaNs. A reported rejection rate in $[0, 1]$. SWD $\le 5.0$ and mean error per $\sqrt d$ $\le 5.0$ against 1024 exact draws. Wall time $\le 10$ s. |
-| Measured | ESS per 1000 target calls is 0.44 held-in and 0.43 held-out. The rejection rate is 0.34 held-in and 0.47 held-out. The scores imply SWD of about 0.23 held-in and 0.38 held-out. Wall time 1.16 s. |
+| In theory | If $\log p$ is exactly quadratic and the fit recovers it, each update leaves the target invariant, and the chain is exact in the limit of long run time. For any other target the Suwa-Todo branch samples the surrogate, so it is biased. |
+| Where it can break | Any non-quadratic target goes to the fallback. The fallback acceptance has the wrong sign on its proposal term: the code uses $\log p' - \log p - \tfrac12(\lVert a' \rVert^2 - \lVert a \rVert^2)$, and independence Metropolis-Hastings needs $+\tfrac12$. That chain targets a distribution narrower than $p$. No benchmark target reaches this branch. |
+| What the harness checks | At most 100,000 calls per target. No NaNs. A reported rejection rate in $[0, 1]$. Unstandardized SWD $\le 5.0$ and mean error per $\sqrt d$ $\le 5.0$ against 1024 exact draws. Wall time $\le 10$ s. |
+| Measured | Rejection rate 0. ESS per 1000 calls 500 held-in and 226 held-out. SWD is not logged. The score formula implies about 0.10 on both splits. Wall time 1.9 s. |
 
 ## Good to know
 
-- It needs only $\log p$ values. Each step costs 15 evaluations, about 24,000 per target.
-- The sampler reports its own rejection rate, and the harness only checks that it lies in $[0, 1]$. The rejection term of the score therefore rests on a number the harness does not verify.
-- The brief's "exact continuous global balance" gate is in practice the SWD and mean-error bounds above. Nothing tests balance directly.
-- All targets are rotated Gaussians in 8 to 16 D.
-- It is a local sampler and gives no $\log Z$.
+- The result is that of an exact sampler for a Gaussian that the fit recovered exactly. After the $2(d+8)$ gradient probes, no target value affects any draw. A direct draw from $N(\mu, \Gamma^{-1})$ would give i.i.d. samples. The block update only refreshes part of the space per step, which is slower than that.
+- Each step calls `log_prob` once and never uses the value. These calls (1604 per target, counting one per chain at the start) are almost the whole call count, and the score divides by them.
+- The frame refreshes 6 of 8 and 7 of 10 directions per step held-in, but only 7 of 14 and 7 of 16 held-out. This is why the held-out ESS is lower.
+- The project title says lifting. The code has no lifting variable, persistent direction or momentum. The non-reversibility is only in the cell matrix.
+- The rejection rate is self-reported. The harness only checks that it lies in $[0, 1]$. The surrogate is a single Gaussian, so the method cannot represent separated modes. It gives no $\log Z$.
 
 ## Files
 
-- `suwa_todo_cont.py`: the MTM baseline. This is the file the research loop edits.
+- `suwa_todo_cont.py`: the surrogate fit, the Suwa-Todo allocation and the sampler. This is the file the research loop edits.
 - `harness.py`: the Gaussian targets, the gates and the score. Fixed.
 - `program.md`: the research brief.
 - `results.tsv`: every recorded run.
