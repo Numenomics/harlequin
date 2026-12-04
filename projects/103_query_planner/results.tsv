@@ -1,2 +1,3 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T17:38:09+00:00	7dc3cf6	baseline	2.953185	3.714091	True	15.99	wave6 baseline | hi_score=2.9532 ho_score=3.7141
+2026-12-04T17:58:46+00:00	827764e	gate_fail	5.870917	2.796588	False	22.31	iter1: Laplace q + self-normalized IS + Stein CV L_p(Sigma grad g), c=1, scale=1.05, n<=800, affine fast-path | hi_score=5.8709 ho_score=2.7966
