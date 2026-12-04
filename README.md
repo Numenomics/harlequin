@@ -5,8 +5,8 @@ Autonomous Bayesian inference research monorepo using JAX, BlackJAX, and `uv`.
 ## Live Status
 
 - **Total scaffolded**: `108 / 108`
-- **PoC-upgraded (`PoC ✅`)**: `55` (projects with a gate-passing run beating baseline)
-- **Baseline-only (`Baseline`)**: `53`
+- **PoC-upgraded (`PoC ✅`)**: `58` (projects with a gate-passing run beating baseline)
+- **Baseline-only (`Baseline`)**: `50`
 
 ## Architecture
 
@@ -54,7 +54,7 @@ uv run python scripts/build_cache.py
 uv run python scripts/update_readme.py
 ```
 
-## 108-Project Live Scoreboard (55 PoC ✅ / 53 Baseline)
+## 108-Project Live Scoreboard (58 PoC ✅ / 50 Baseline)
 
 | # | Project | Harness / Tier | Baseline (hi / ho) | Best (hi / ho) | Wall (s) | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -94,10 +94,10 @@ uv run python scripts/update_readme.py
 | #34 | [34_gibbs_posteriors](projects/34_gibbs_posteriors/) | `mcmc_stream` / `T5` | -2.031 / -1.815 | -2.015 / -1.796 | 1.01 | PoC ✅ |
 | #35 | [35_rg_posterior_flows](projects/35_rg_posterior_flows/) | `tractable_density` / `T2` | -0.342 / -0.313 | 0.380 / -0.302 | 16.92 | PoC ✅ |
 | #36 | [36_algebraic_blowup](projects/36_algebraic_blowup/) | `mcmc_stream` / `T2` | 19.565 / 43.718 | 110.048 / 47.772 | 7.91 | PoC ✅ |
-| #37 | [37_topological_wormholes](projects/37_topological_wormholes/) | `mcmc_stream` / `T2` | -1.120 / -0.681 | -1.120 / -0.681 | 3.76 | Baseline |
+| #37 | [37_topological_wormholes](projects/37_topological_wormholes/) | `mcmc_stream` / `T2` | -1.120 / -0.681 | 0.764 / 0.775 | 5.24 | PoC ✅ |
 | #38 | [38_implicit_wgf](projects/38_implicit_wgf/) | `implicit_generator` / `T4` | -0.510 / -0.621 | -0.086 / -0.103 | 0.43 | PoC ✅ |
-| #39 | [39_stein_game](projects/39_stein_game/) | `implicit_generator` / `T4` | -0.468 / -0.657 | -0.468 / -0.657 | 0.50 | Baseline |
-| #40 | [40_ring_polymer](projects/40_ring_polymer/) | `mcmc_stream` / `T2` | -0.082 / -0.387 | -0.082 / -0.387 | 4.14 | Baseline |
+| #39 | [39_stein_game](projects/39_stein_game/) | `implicit_generator` / `T4` | -0.468 / -0.657 | -0.217 / -0.348 | 1.85 | PoC ✅ |
+| #40 | [40_ring_polymer](projects/40_ring_polymer/) | `mcmc_stream` / `T2` | -0.082 / -0.387 | 0.990 / 0.988 | 4.18 | PoC ✅ |
 | #41 | [41_hyperbolic_geodesic](projects/41_hyperbolic_geodesic/) | `mcmc_stream` / `T2` | -1.345 / -3.281 | 37.827 / 0.194 | 15.07 | PoC ✅ |
 | #42 | [42_fractional_levy](projects/42_fractional_levy/) | `mcmc_stream` / `T2` | 5.837 / 1.181 | 5.837 / 1.181 | 1.39 | Baseline |
 | #43 | [43_dag_interventional](projects/43_dag_interventional/) | `mcmc_stream` / `T2` | 138.834 / 75.001 | 138.834 / 75.001 | 1.28 | Baseline |
