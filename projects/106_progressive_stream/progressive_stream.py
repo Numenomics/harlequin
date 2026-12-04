@@ -311,9 +311,11 @@ def run_progressive_stream(
         )
         uptr += block
         fresh = proposal.sample(u)
-        fresh_logp = np.array(
-            [float(counted_target.log_prob(jnp.asarray(p))) for p in fresh],
-            dtype=np.float64,
+        # Batch the same jitted target call, accounting for every evaluation
+        # explicitly so the metered budget remains exact.
+        counted_target._record_eval(len(fresh))
+        fresh_logp = np.asarray(
+            jax.vmap(counted_target._log_prob_fn)(jnp.asarray(fresh)), dtype=np.float64
         )
         particle_blocks.append(fresh)
         logp_blocks.append(fresh_logp)
