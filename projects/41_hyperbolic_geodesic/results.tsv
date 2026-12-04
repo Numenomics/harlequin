@@ -1,2 +1,15 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T08:42:49+00:00	3579c1d	baseline	-1.345380	-3.281305	True	24.93	wave2 baseline | hi_ess/1k=0.580 hi_swd=0.9629 ho_ess/1k=0.135 ho_swd=1.7081
+2026-12-04T08:54:34+00:00	7ecfecf	discard	-1.020764	-2.047143	True	17.29	iter1 adaptive HMC: DA step size + windowed diag mass, L_w=10 L_s=16 delta=0.80 | hi_ess/1k=0.728 hi_swd=0.8743 ho_ess/1k=0.151 ho_swd=1.0993
+2026-12-04T09:30:54+00:00	999f07f	keep	5.318338	-1.084101	True	18.96	iter2 hyperbolic-scale warp: single-anchor log-scale coupling learned from warmup, exact tri Jacobian, u-space DA+diag mass | hi_ess/1k=6.495 hi_swd=0.5885 ho_ess/1k=0.727 ho_swd=0.9055
+2026-12-04T09:34:19+00:00	9eb1e88	keep	30.063855	0.163429	True	14.20	iter3 tune: L_s=6 delta=0.85 short trajectories in near-flat u-space, hi 5.318 -> ~30 | hi_ess/1k=31.283 hi_swd=0.6095 ho_ess/1k=2.264 ho_swd=1.0505
+2026-12-04T09:38:06+00:00	d2d49cf	discard	44.854524	-2.005818	True	13.30	iter4 try: safety 0.96 cap 0.48 (w closer to ideal 0.5) | hi_ess/1k=45.948 hi_swd=0.5468 ho_ess/1k=0.144 ho_swd=1.0750
+2026-12-04T09:38:52+00:00	d2d49cf	discard	35.588675	0.435152	True	14.60	iter4 try2: safety 0.90 cap 0.45 middle ground | hi_ess/1k=36.849 hi_swd=0.6301 ho_ess/1k=2.508 ho_swd=1.0364
+2026-12-04T09:40:19+00:00	a7f1956	discard	42.740931	-1.522091	True	15.21	iter5 try: L_s=7 safety 0.93 | hi_ess/1k=43.928 hi_swd=0.5936 ho_ess/1k=0.628 ho_swd=1.0752
+2026-12-04T09:40:53+00:00	a7f1956	discard	35.588675	0.435152	True	13.03	iter5 try2: L_s=7 safety 0.90 | hi_ess/1k=36.849 hi_swd=0.6301 ho_ess/1k=2.508 ho_swd=1.0364
+2026-12-04T09:41:18+00:00	a7f1956	discard	37.827251	0.193922	True	13.03	iter5 try3: L_s=7 safety 0.90 (file) | hi_ess/1k=39.036 hi_swd=0.6045 ho_ess/1k=2.217 ho_swd=1.0116
+2026-12-04T09:42:33+00:00	a7f1956	discard	25.864421	-1.104806	True	15.04	iter5 try4: L_s=7 safety 0.90 + softcap 6 | hi_ess/1k=27.152 hi_swd=0.6437 ho_ess/1k=0.917 ho_swd=1.0108
+2026-12-04T09:43:03+00:00	a7f1956	discard	31.840767	0.103451	True	14.69	iter5 try5: L_s=7 safety 0.90 + softcap 10 | hi_ess/1k=33.081 hi_swd=0.6203 ho_ess/1k=2.198 ho_swd=1.0472
+2026-12-04T09:44:22+00:00	a7f1956	keep	37.827251	0.193922	True	15.07	iter5: L_s=7 (file), safety 0.90, no softcap; hi 35.589 -> 37.827 | hi_ess/1k=39.036 hi_swd=0.6045 ho_ess/1k=2.217 ho_swd=1.0116
+2026-12-04T09:55:34+00:00	f3ddf22	discard	42.754296	-1.352123	True	15.28	iter6 try: pooled slope across strong same-sign dims | hi_ess/1k=43.939 hi_swd=0.5924 ho_ess/1k=0.554 ho_swd=0.9531
+2026-12-04T09:57:24+00:00	f3ddf22	discard	39.777234	-1.706253	True	15.57	iter6 try2: two-window pooled u-metric | hi_ess/1k=40.966 hi_swd=0.5946 ho_ess/1k=0.447 ho_swd=1.0767
