@@ -1,3 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T17:37:53+00:00	7dc3cf6	baseline	-2.366216	-2.456371	True	14.53	wave6 baseline | hi_min_ess1k=0.851 hi_swd=6.4354 ho_min_ess1k=2.742 ho_swd=10.3965
 2026-12-04T18:12:25+00:00	827764e	keep	-1.666501	-1.363218	True	12.15	v2 mid-kick Verlet nk=6 merged-drifts alpha=0 dim-aware eps0 | hi_min_ess1k=1.574 hi_swd=6.4817 ho_min_ess1k=3.889 ho_swd=10.5044
+2026-12-04T18:17:26+00:00	5f92642	keep	1.955951	8.880487	True	16.22	v3 single-step adjusted Langevin L=1 e0=0.12/sqrtd | hi_min_ess1k=5.510 hi_swd=7.1091 ho_min_ess1k=14.212 ho_swd=10.6623
