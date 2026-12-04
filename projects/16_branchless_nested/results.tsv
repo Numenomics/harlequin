@@ -1,2 +1,10 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T08:41:50+00:00	3579c1d	baseline	-0.477302	-0.203692	True	17.14	wave2 baseline | hi_z_err=0.2638 hi_swd=0.2135 ho_z_err=0.1286 ho_swd=0.0751
+2026-12-04T08:46:50+00:00	7ecfecf	gate_fail	nan	nan	False	24.50	held_out mean |log_Z_hat - log_Z_true| = 1.8175 > 1.50
+2026-12-04T08:50:07+00:00	7ecfecf	keep	-0.214325	-0.243627	True	14.75	conditional stretch + chol-RW, corrected proposal direction | hi_z_err=0.1371 hi_swd=0.0772 ho_z_err=0.1601 ho_swd=0.0835
+2026-12-04T08:52:05+00:00	8e0b193	discard	-0.352530	-0.166345	True	14.70	stretch fraction 0.75 | hi_z_err=0.2492 hi_swd=0.1033 ho_z_err=0.1007 ho_swd=0.0657
+2026-12-04T08:53:05+00:00	8e0b193	test	-0.377083	-0.170419	True	16.66	sequential stretch generation + RW sweep | hi_z_err=0.3046 hi_swd=0.0725 ho_z_err=0.1116 ho_swd=0.0588
+2026-12-04T08:55:04+00:00	8e0b193	test	-0.246069	-0.237743	True	15.87	stretch a=1.5 narrower range | hi_z_err=0.1466 hi_swd=0.0994 ho_z_err=0.1889 ho_swd=0.0488
+2026-12-04T08:55:52+00:00	8e0b193	test	-0.708358	-0.964537	True	22.78	local-kNN covariance preconditioned RW + stretch mixture | hi_z_err=0.4386 hi_swd=0.2698 ho_z_err=0.7832 ho_swd=0.1813
+2026-12-04T08:56:23+00:00	8e0b193	test	-0.141013	-0.312715	True	16.42	two stretch generations per step (v1 mixture) | hi_z_err=0.0504 hi_swd=0.0906 ho_z_err=0.2528 ho_swd=0.0599
+2026-12-04T08:58:31+00:00	8e0b193	keep	-0.214325	-0.243627	True	16.44	FINAL: conditional stretch + global-chol RW mixture 0.5 | hi_z_err=0.1371 hi_swd=0.0772 ho_z_err=0.1601 ho_swd=0.0835
