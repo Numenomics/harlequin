@@ -53,10 +53,12 @@ PILOT_POLISH = 8
 DEDUP_TOL = 0.35
 MAX_MODES = 16
 MIN_MODE_MASS = 1e-3
-PRIOR_MIX = 0.25  # defensive prior component of the proposal mixture
+PRIOR_MIX = 0.2 
+T_DF = 3.0  # degrees of freedom of the heavy-tailed defensive components # defensive prior component of the proposal mixture
 N_TEMPS = 8
 FINAL_STEPS = 4  # extra beta=1 sweeps for final mixing
 SMC_ESS_THRESHOLD = 0.5
+BETA_POWER = 2.0  # denser temperature spacing near beta=1
 STEP_SIZE = 1.0
 MAX_DRIFT = 1.5  # trust-region cap on the whitened Langevin drift
 HESS_STEP = 1e-3
@@ -67,31 +69,39 @@ LOG2PI = float(np.log(2.0 * np.pi))
 # ---------------------------------------------------------------------------
 # Gaussian-mixture helpers (device side)
 # ---------------------------------------------------------------------------
-def _mixture_logpdf_grad(x, means, precs, log_det, log_mass, dim):
+def _mixture_terms(diff, quad, log_det, log_mass, dfs, dim):
+    """Per-component log densities; ``dfs <= 0`` marks a Gaussian component."""
+    gauss = log_mass[None, :] - 0.5 * (quad + log_det[None, :] + dim * LOG2PI)
+    nu = jnp.where(dfs > 0.0, dfs, 1.0)[None, :]
+    t_const = (
+        jax.scipy.special.gammaln(0.5 * (nu + dim))
+        - jax.scipy.special.gammaln(0.5 * nu)
+        - 0.5 * dim * jnp.log(nu * jnp.pi)
+        - 0.5 * log_det[None, :]
+    )
+    tdist = log_mass[None, :] + t_const - 0.5 * (nu + dim) * jnp.log1p(quad / nu)
+    return jnp.where(dfs[None, :] > 0.0, tdist, gauss), nu
+
+
+def _mixture_logpdf_grad(x, means, precs, log_det, log_mass, dfs, dim):
     """Return ``(log q(x), grad log q(x))`` for an (n, dim) batch."""
-    diff = x[:, None, :] - means[None, :, :]  # (n, K, dim)
+    diff = x[:, None, :] - means[None, :, :]
     quad = jnp.einsum("nki,kij,nkj->nk", diff, precs, diff)
-    log_comp = log_mass[None, :] - 0.5 * (quad + log_det[None, :] + dim * LOG2PI)
-    lse = jax.scipy.special.logsumexp(log_comp, axis=1)
-    resp = jnp.exp(log_comp - lse[:, None])
-    grad = -jnp.einsum("nk,nki,kij->nj", resp, diff, precs)
+    terms, nu = _mixture_terms(diff, quad, log_det, log_mass, dfs, dim)
+    lse = jax.scipy.special.logsumexp(terms, axis=1)
+    resp = jnp.exp(terms - lse[:, None])
+    # Gaussian: coefficient 1.  Student-t: (nu+d)/nu / (1 + q/nu).
+    coef = jnp.where(dfs[None, :] > 0.0, ((nu + dim) / nu) / (1.0 + quad / nu), 1.0)
+    grad = -jnp.einsum("nk,nki,kij->nj", resp * coef, diff, precs)
     return lse, grad
 
 
-def _mixture_logpdf(x, means, precs, log_det, log_mass, dim):
+def _mixture_logpdf(x, means, precs, log_det, log_mass, dfs, dim):
     """Return ``log q(x)`` for an (n, dim) batch."""
     diff = x[:, None, :] - means[None, :, :]
     quad = jnp.einsum("nki,kij,nkj->nk", diff, precs, diff)
-    log_comp = log_mass[None, :] - 0.5 * (quad + log_det[None, :] + dim * LOG2PI)
-    return jax.scipy.special.logsumexp(log_comp, axis=1)
-
-
-def _mixture_logpdf_np(x, means, precs, log_det, log_mass, dim):
-    """Host-side (numpy) mixture log-density, used for the proposal calibration."""
-    diff = x[:, None, :] - means[None, :, :]
-    quad = np.einsum("nki,kij,nkj->nk", diff, precs, diff)
-    log_comp = log_mass[None, :] - 0.5 * (quad + log_det[None, :] + dim * LOG2PI)
-    return logsumexp(log_comp, axis=1)
+    terms, _ = _mixture_terms(diff, quad, log_det, log_mass, dfs, dim)
+    return jax.scipy.special.logsumexp(terms, axis=1)
 
 
 def _systematic_resample(log_w, key):
@@ -203,23 +213,29 @@ def _scale_precisions(covs, scales):
 
 
 def _build_proposal(means, covs, log_mass, dim):
-    """Defensive mixture: Laplace components plus a broad prior component.
+    """Defensive mixture: Laplace components + heavy-tailed scale ladder.
 
-    A fixed prior share guarantees full support, so the proposal cannot miss a
-    tail region or a mode that the pilot failed to localise; the Laplace share
-    keeps it near-exact when the pilot is good.
+    The flat prior share guarantees full support, so the proposal cannot miss a
+    tail or a mode the pilot failed to localise.  The defensive part uses
+    Student-t components (a scale ladder around the ensemble spread), which
+    keeps the weights bounded for heavy-tailed targets far better than a
+    Gaussian component can.
     """
-    ladder = np.array([0.4, 0.8, 2.5]) * PRIOR_STD  # inverse-gamma-like scale ladder
-    share = np.array([0.4, 0.35, 0.25])
+    w = np.exp(log_mass)
+    centre = w @ means
+    dev = means - centre
+    spread = np.einsum("k,kij->ij", w, covs) + np.einsum("k,ki,kj->ij", w, dev, dev)
+    spread = 0.5 * (spread + spread.T)
     eye = np.eye(dim)
-    m = np.concatenate([means] + [np.zeros((1, dim))] * len(ladder), axis=0)
-    c = np.concatenate(
-        [covs] + [(s2**2) * eye[None, :, :] for s2 in ladder], axis=0
-    )
-    lm = np.concatenate(
-        [np.log1p(-PRIOR_MIX) + log_mass, np.log(PRIOR_MIX * share)]
-    )
-    return m, c, lm - logsumexp(lm)
+
+    ladder = (PRIOR_STD**2) * np.array([0.167, 0.467, 2.0, 8.0])
+    share = PRIOR_MIX * np.array([0.30, 0.30, 0.25, 0.15])
+    k = len(ladder)
+    m = np.concatenate([means] + [np.zeros((1, dim))] * k, axis=0)
+    c = np.concatenate([covs] + [s2 * eye[None, :, :] for s2 in ladder], axis=0)
+    lm = np.concatenate([np.log1p(-PRIOR_MIX) + log_mass, np.log(share)])
+    dfs = np.concatenate([np.zeros(len(means)), np.full(k, T_DF)])
+    return m, c, lm - logsumexp(lm), dfs
 
 
 # ---------------------------------------------------------------------------
@@ -263,7 +279,7 @@ def sample_and_weight(
 
     # 1. Localised proposal: Laplace mixture fitted to the pilot ensemble.
     means_np, covs_np, log_mass_np = _fit_laplace(counted_target, dim, seed)
-    means_np, covs_np, log_mass_np = _build_proposal(
+    means_np, covs_np, log_mass_np, dfs_np = _build_proposal(
         means_np, covs_np, log_mass_np, dim
     )
 
@@ -272,14 +288,15 @@ def sample_and_weight(
     chols_np = np.linalg.cholesky(covs_np)
 
     # 2. Temperature grid (+ extra beta=1 sweeps) and matrix preconditioners.
-    betas = np.concatenate([np.linspace(0.0, 1.0, N_TEMPS + 1)[1:], np.ones(FINAL_STEPS)])
+    ramp = np.linspace(0.0, 1.0, N_TEMPS + 1)[1:]
+    betas = np.concatenate([1.0 - (1.0 - ramp) ** BETA_POWER, np.ones(FINAL_STEPS)])
     betas_prev = np.concatenate([[0.0], betas[:-1]])
     chols_t, invchols_t = _covariance_schedule(betas, means_np, covs_np, log_mass_np)
     alphas = np.array([1.0 if i % 2 == 0 else 0.0 for i in range(len(betas))])
 
-    def run(means_a, precs_a, log_det_a, log_mass_a, chol_cov_a, bp, b, chols_a,
+    def run(means_a, precs_a, log_det_a, log_mass_a, chol_cov_a, dfs_a, bp, b, chols_a,
             invchols_a, alphas_a, key):
-        args = (means_a, precs_a, log_det_a, log_mass_a, dim)
+        args = (means_a, precs_a, log_det_a, log_mass_a, dfs_a, dim)
 
         def prop_mean(x, g, cov, invchol, alpha):
             # alpha=1 -> MALA drift (trust-region capped), alpha=0 -> random walk
@@ -325,9 +342,18 @@ def sample_and_weight(
 
         k_init, k_smc = jax.random.split(key)
         k_comp, k_noise = jax.random.split(k_init)
+        k_chi, k_z = jax.random.split(k_noise)
         comp = jax.random.categorical(k_comp, log_mass_a, shape=(n_particles,))
-        noise = jax.random.normal(k_noise, (n_particles, dim), dtype=jnp.float64)
-        x = means_a[comp] + jnp.einsum("ni,nij->nj", noise, chol_cov_a[comp])
+        nu = dfs_a[comp]
+        chi2 = jnp.sum(
+            jax.random.normal(k_chi, (n_particles, int(T_DF)), dtype=jnp.float64) ** 2,
+            axis=1,
+        )
+        scale = jnp.where(
+            nu > 0.0, jnp.sqrt(jnp.maximum(nu, 1e-6) / jnp.maximum(chi2, 1e-12)), 1.0
+        )
+        noise = jax.random.normal(k_z, (n_particles, dim), dtype=jnp.float64)
+        x = means_a[comp] + jnp.einsum("ni,nij->nj", noise, chol_cov_a[comp]) * scale[:, None]
         lp_t, g_t = jax.vmap(counted_target.value_and_grad)(x)
         lp_q, g_q = _mixture_logpdf_grad(x, *args)
 
@@ -371,7 +397,7 @@ def sample_and_weight(
     log_mass = jnp.asarray(log_mass_np)
 
     particles, log_w, log_z = jax.jit(run)(
-        means, precs, log_det, log_mass, jnp.asarray(chols_np),
+        means, precs, log_det, log_mass, jnp.asarray(chols_np), jnp.asarray(dfs_np),
         jnp.asarray(betas_prev), jnp.asarray(betas),
         jnp.asarray(chols_t), jnp.asarray(invchols_t), jnp.asarray(alphas), k_smc,
     )
