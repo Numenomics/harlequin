@@ -5,3 +5,4 @@ timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	note
 2026-12-04T18:35:03+00:00	c8567ab	gate_fail	5.831559	7.673425	False	20.55	iter4: stable n=500 scale=1.05 c* Stein + tilted tail + unbiased; revert ineffective tail-CV & c*-shrink & scale tweaks | hi_score=5.8316 ho_score=7.6734
 2026-12-04T18:35:36+00:00	c8567ab	keep	5.831559	7.673425	True	18.17	iter4: stable n=500 scale=1.05 c* Stein + tilted tail + unbiased; revert ineffective variants | hi_score=5.8316 ho_score=7.6734
 2026-12-04T18:37:13+00:00	dba4a32	keep	5.843232	7.596891	True	18.43	iter5: n_opt=12 better theta_hat/Sigma_hat; tail probes 96; n=500 | hi_score=5.8432 ho_score=7.5969
+2026-12-04T18:39:05+00:00	683b132	keep	5.864537	7.652394	True	17.76	iter6: n=550 precision; hi=5.8645 ho=7.6524 | hi_score=5.8645 ho_score=7.6524

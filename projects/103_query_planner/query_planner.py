@@ -197,7 +197,7 @@ def estimate_query(
     n_samples = int(max(64, remaining))
     # Keep headroom; we use exactly one value_and_grad per sample.
     # Cap samples: variance is slashed by Stein CV, fewer samples suffice.
-    n_samples = int(max(64, min(remaining - 1, 500)))
+    n_samples = int(max(64, min(remaining - 1, 550)))
 
     z_samples = rng.standard_normal((n_samples, dim))
     thetas = proposal_center[None, :] + z_samples @ cov_chol.T
