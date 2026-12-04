@@ -1,0 +1,2 @@
+timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
+2026-12-04T11:51:24+00:00	5968565	baseline	1.097563	1.109995	True	56.919	bayes-afl baseline | hi_e=0.080 ho_e=0.204 hi_br=3 ho_br=3
