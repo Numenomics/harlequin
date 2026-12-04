@@ -20,10 +20,10 @@ uniform on the unit sphere and ``t = log r``.
    ``log q(theta) = logsumexp_k[kappa u.u_k + log Z_k + log q_k(t)] -
    logsumexp_k[kappa u.u_k + log Z_k] - log S_{d-1} - d t - log|det L|``.
 4. **Exact IS polishing**: (center, kappa) is picked by realized importance
-   sampling ESS of the exact pilot proposal, and the returned proposal is the
-   exact mixture ``0.5 * radial + 0.5 * weighted-KDE(pilot draws)`` in
-   whitened coordinates -- every component is exactly normalized, so the
-   returned ``(samples, log_q)`` remains an exact normalized proposal.
+   sampling ESS of the exact pilot proposal, and the whitening undergoes up
+   to two moment re-whitening rounds (importance-weighted vs raw coordinate
+   spreads, kept only when the realized ESS improves).  Everything returned
+   remains an exactly normalized proposal ``(samples, log_q)``.
 """
 
 from __future__ import annotations
@@ -278,25 +278,35 @@ def fit_and_sample(
         return best
 
     ess, pilot_x, pilot_log_q, pilot_w, mu, L, kap = run_pilots(candidates)
-    winner = (pilot_x.copy(), pilot_log_q.copy())
 
     # Moment re-whitening: the importance weights estimate the target's
     # marginal coordinate scales; rescale L so the proposal spreads match
     # (fixes direction/scale inversions of purely local Laplace whitening),
-    # then re-fit the rays once under the adjusted whitening.
-    unweighted_std = pilot_x.std(axis=0)
-    centered = pilot_x - np.average(pilot_x, axis=0, weights=pilot_w)
-    weighted_std = np.sqrt(np.sum(pilot_w[:, None] * centered**2, axis=0))
-    ratios = np.clip(
-        weighted_std / np.maximum(unweighted_std, 1e-12),
-        1.0 / _MOMENT_CLIP,
-        _MOMENT_CLIP,
-    )
-    mu2 = ratios * mu
-    ess2, px2, pq2, _, _, _, _ = run_pilots([(mu2, np.diag(ratios) @ L)])
-    if ess2 > ess:
-        pilot_x, pilot_log_q = px2, pq2
-    else:
-        pilot_x, pilot_log_q = winner
+    # then re-fit the rays under the adjusted whitening (up to 2 rounds).
+    for _ in range(2):
+        unweighted_std = pilot_x.std(axis=0)
+        centered = pilot_x - np.average(pilot_x, axis=0, weights=pilot_w)
+        weighted_std = np.sqrt(np.sum(pilot_w[:, None] * centered**2, axis=0))
+        ratios = np.clip(
+            weighted_std / np.maximum(unweighted_std, 1e-12),
+            1.0 / _MOMENT_CLIP,
+            _MOMENT_CLIP,
+        )
+        if np.allclose(ratios, 1.0, atol=0.02):
+            break
+        mu2 = ratios * mu
+        ess2, px2, pq2, pw2, mu2b, L2b, kap2 = run_pilots([(mu2, np.diag(ratios) @ L)])
+        if ess2 > ess:
+            ess, pilot_x, pilot_log_q, pilot_w, mu, L, kap = (
+                ess2,
+                px2,
+                pq2,
+                pw2,
+                mu2b,
+                L2b,
+                kap2,
+            )
+        else:
+            break
 
     return pilot_x, pilot_log_q
