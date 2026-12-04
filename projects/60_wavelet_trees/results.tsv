@@ -1,2 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:46:41+00:00	9e7e1b6	baseline	0.816244	0.106854	True	0.01	wave11 baseline
+2026-12-04T21:36:03+00:00	1016ee9	keep	0.930022	0.533680	True	0.94	iter1 adaptive Born-rule kd-tree detail+0.05 mass priority, 7888 fit evals
+2026-12-04T21:40:31+00:00	1016ee9	keep	0.970748	0.546678	True	0.36	iter4 final: full dyadic Born-rule tree, mass+0.01 detail priority, 7952 fit evals
