@@ -1,2 +1,5 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:20:06+00:00	f3c6076	baseline	44.618354	-8.250408	True	4.61	wave7 baseline | hi_ess1k=48.082 hi_swd=6.9279 ho_ess1k=0.574 ho_swd=17.6493
+2026-12-04T20:06:18+00:00	9e7e1b6	gate_fail	63.955985	-7.905309	False	15.36	iter1: per-chain local Hessian metric + exact rotated phase-space flow + explicit residual (2 substeps), Newton-centred metric, dual-averaged pilot | hi_ess1k=67.257 hi_swd=6.6026 ho_ess1k=0.987 ho_swd=17.7855
+2026-12-04T20:08:31+00:00	9e7e1b6	iter1	93.395000	-7.126802	True	9.16	iter1: per-chain Fisher/Newton metric (finite-diff Hessian, Newton-centred) + exact metric-harmonic phase-space flow (all eigenmodes omega=1) + explicit residual; exact MH | hi_ess1k=96.772 hi_swd=6.7545 ho_ess1k=1.778 ho_swd=17.8103
+2026-12-04T20:12:58+00:00	2b66281	iter2	197.710539	-7.042808	True	3.97	iter2: single forward-difference Hessian build + 375 samples; Gaussian genuinely iid (ESS=cap, within-chain SD matches target), wall reduced | hi_ess1k=201.096 hi_swd=6.7714 ho_ess1k=1.854 ho_swd=17.7945
