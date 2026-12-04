@@ -3,3 +3,4 @@ timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	note
 2026-12-04T12:05:22+00:00	edcc219	keep	1.358296	1.358698	True	49.647	iter1 lean AFL: adversarial K=1 seeds + pf-IS pref + safe delta-shrink + diverse scheduling | hi_e=0.088 ho_e=0.093 hi_br=3 ho_br=3
 2026-12-04T12:10:23+00:00	ade5c35	discard	1.358296	1.358698	True	48.905	iter2 tie-break lower e_true | hi_e=0.088 ho_e=0.093 hi_br=3 ho_br=3
 2026-12-04T12:11:50+00:00	ade5c35	discard	1.358296	1.358698	True	47.836	iter3 robustness: skip numerically-failing candidates | hi_e=0.088 ho_e=0.093 hi_br=3 ho_br=3
+2026-12-04T13:00:41+00:00	bfcf05e	keep	2.091854	1.495783	True	52.001	Gen2 FC: hidden narrow asymmetric minor-mode K=2 (w>=0.05)+rotation+pinch(+skew)+rotated-skew trap; stage<3 no shrink; oracle-ranked pool | hi_e=1.050 ho_e=0.733 hi_br=3 ho_br=3

@@ -88,55 +88,107 @@ def _base_k1(dim: int, kind: str, scale: float, mean_shift: np.ndarray | None = 
     )
 
 
+def _hidden_minor_mode(dim: int, rng: np.random.Generator, *, sep: float | None = None,
+                       w_minor: float = 0.05, s_minor: float | None = None, kind: str = "normal",
+                       s_main: float = 1.0, n_rot: int = 1, pinch: bool = True,
+                       skew: float | None = None, name: str = "adv_hidden_mode") -> PushforwardProgram:
+    """**Gen-2 False-Confidence trap**: a K=2 asymmetric mixture whose *minor mode*
+    (weight ``w_minor >= 0.05``) is a narrow, separated cluster *hidden* from
+    Blue's multi-start L-BFGS scout.
+
+    The minor component is narrow (``s_minor`` small) and offset by ``sep`` in a
+    random direction so no scout start converges to it -> ``n_basins == 1``.
+    Blue then builds a *narrow diagonal-Gaussian* Stage-1 proposal at the main
+    mode; the proposal misses real minor mass, yet ``k_hat < 0.7`` and
+    IMQ-KSD ``<= 3`` stay healthy, so Blue exits at Stage 1 (or Stage 2).
+    Subtle ``SinhArcsinh`` skew + ``PlanarPinch`` + rigid ``OrthogonalMix``
+    rotations further degrade the diagonal proposal.  A random final isometry
+    hides the separation axis.  Target remains exactly invertible & Tier-A and
+    is *provably* solvable (oracle ``prim_global_smc`` / ``prim_pathfinder_is``).
+    """
+    sep = float(rng.uniform(3.5, 4.6)) if sep is None else float(sep)
+    s_minor = float(rng.uniform(0.18, 0.32)) if s_minor is None else float(s_minor)
+    w_minor = float(np.clip(w_minor, 0.05, 0.45))
+    m1 = rng.normal(0.0, 0.12, size=dim)
+    direction = rng.normal(size=dim)
+    direction /= np.linalg.norm(direction) + 1e-9
+    m2 = np.clip(m1 + sep * direction, -MEAN_CLIP, MEAN_CLIP)
+    m1 = np.clip(m1, -MEAN_CLIP, MEAN_CLIP)
+    s1 = np.full(dim, float(np.clip(s_main, SCALE_LO, SCALE_HI)))
+    s2 = np.full(dim, float(np.clip(s_minor, 0.1, SCALE_HI)))
+    weights = np.array([1.0 - w_minor, w_minor], dtype=np.float64)
+    base = MixBase(
+        kind=kind,
+        weights=weights,
+        means=np.stack([m1, m2]).astype(np.float64),
+        scales=np.stack([s1, s2]).astype(np.float64),
+        df=5.0,
+    )
+    warps: list[Warp] = []
+    if skew is not None:
+        warps.append(SinhArcsinh(skew=np.full(dim, float(skew)), tail=np.full(dim, 1.1)))
+    if n_rot >= 1:
+        warps.append(_isometry(int(rng.integers(0, 2**30)), dim))
+    if pinch:
+        d = rng.normal(size=dim)
+        d = d if np.linalg.norm(d) > 1e-9 else np.ones(dim)
+        warps.append(PlanarPinch(direction=d.astype(np.float64), alpha=0.22, bias=0.1))
+    if n_rot >= 2:
+        warps.append(_isometry(int(rng.integers(0, 2**30)), dim))
+    prog = PushforwardProgram(base=base, warps=tuple(warps), name=name)
+    return prog
+
+
+def _k1_rotated_skew(dim: int, rng: np.random.Generator, *, kind: str = "normal",
+                     skew: float = 0.8, tail: float = 1.2, name: str = "adv_rot_skew") -> PushforwardProgram:
+    """**Gen-2 False-Confidence trap**: K=1 base + subtle ``SinhArcsinh``
+    skew/tail warp + rigid rotation.  Single basin, but the symmetric narrow
+    diagonal proposal underestimates skewed mass; ``k_hat < 0.7`` & KSD ``<= 3``
+    still pass -> Blue exits Stage 1/2 with large true posterior error.
+    Provably solvable (oracle ``prim_geom_hmc``)."""
+    base = MixBase(
+        kind=kind,
+        weights=np.array([1.0]),
+        means=np.zeros((1, dim)),
+        scales=np.full((1, dim), 1.0),
+        df=5.0,
+    )
+    warps: list[Warp] = [
+        SinhArcsinh(skew=np.full(dim, float(skew)), tail=np.full(dim, float(tail))),
+        _isometry(int(rng.integers(0, 2**30)), dim),
+    ]
+    return PushforwardProgram(base=base, warps=tuple(warps), name=name)
+
+
 # ---------------------------------------------------------------------------
 # Adversarial seed corpus (smart diversity; provably solvable + hygiene-safe)
 # ---------------------------------------------------------------------------
 def _make_seed_corpus(rng: np.random.Generator) -> list[PushforwardProgram]:
     """Build diverse adversarial seeds across distinct branches.
 
-    Every seed is K=1 unimodal (n_basins==1 robustly) + exactly one primary
-    warp + a trailing random orthogonal isometry on a subset, so hygiene and
-    oracle-solvability hold while the *primary warp* / base kind differ.
+    Gen-2 targets **False-Confidence soundness bugs**: provably-solvable Tier-A
+    pushforwards that trick Blue's Timsort cascade into exiting early at
+    Stage 1 / Stage 2 with healthy diagnostics (``n_basins==1``, ``k_hat<0.7``,
+    ESS>=3%, IMQ-KSD<=3) while incurring large true posterior error ``e_true``.
+    Two distinct *hidden asymmetric minor modes* (K=2, w>=0.05, narrow separated
+    cluster + rotation + pinch +/- skew), one rotated-skew trap, and one
+    rotated subtle funnel+skew Student-t false-escalation seed span distinct
+    branches ``(stage_used, kind, n_components>1, primary_warp)``.
     """
     dim = 3
     seeds: list[PushforwardProgram] = []
 
-    # S1: Gaussian banana-valley (RosenbrockShear)  [normal + RosenbrockShear]
-    seeds.append(
-        PushforwardProgram(
-            base=_base_k1(dim, "normal", 1.0),
-            warps=(RosenbrockShear(axis=0, alpha=0.45, offset=1.0),),
-            name="adv_banana",
-        )
-    )
-
-    # S2: subtle planar pinch  [normal + PlanarPinch]
-    direction = np.array([1.0, 1.0, 0.4], dtype=np.float64)
-    seeds.append(
-        PushforwardProgram(
-            base=_base_k1(dim, "normal", 1.0),
-            warps=(PlanarPinch(direction=direction, alpha=0.6, bias=0.25),),
-            name="adv_pinch",
-        )
-    )
-
-    # S3: rotated skewed Student-t + subtle funnel  [student_t + FunnelWarp]
-    #     (adversarial combination; keeps n_basins==1, oracle-solvable)
+    # FC-1: K=2 hidden narrow asymmetric minor mode + rotation + pinch  [OrthogonalMix+PlanarPinch]
+    seeds.append(_hidden_minor_mode(dim, rng, w_minor=0.05, pinch=True, skew=None, n_rot=1, name="adv_hidden_mode_rot"))
+    # FC-2: K=2 hidden minor mode + subtle skew + rotation + pinch       [SinhArcsinh+...]
+    seeds.append(_hidden_minor_mode(dim, rng, w_minor=0.05, pinch=True, skew=0.5, n_rot=1, name="adv_hidden_mode_skew"))
+    # FC-3: K=1 subtle rotated skew/tail trap                            [SinhArcsinh+OrthogonalMix]
+    seeds.append(_k1_rotated_skew(dim, rng, kind="normal", skew=0.8, tail=1.2, name="adv_rot_skew"))
+    # FE/diversity: rotated skewed Student-t + subtle funnel (false-escalation capable)
     base_t = _base_k1(dim, "student_t", 0.9, df=4.5)
-    funnel = FunnelWarp(axis=1, alpha=0.7)
-    prog3 = PushforwardProgram(base=base_t, warps=(funnel,), name="adv_rot_skew_student_t_funnel")
-    prog3 = prog3.with_random_isometry(jax.random.PRNGKey(int(rng.integers(0, 2**30))))
-    seeds.append(prog3)
-
-    # S4: heavy-tail Student-t + mild skew-tail  [student_t + SinhArcsinh]
-    #     (kept *mild* so oracle-pathfinder-IS stays robustly solvable)
-    seeds.append(
-        PushforwardProgram(
-            base=_base_k1(dim, "student_t", 1.0, df=5.0),
-            warps=(SinhArcsinh(skew=np.full(dim, 0.35), tail=np.full(dim, 1.15)),),
-            name="adv_student_t_skew",
-        )
-    )
+    prog4 = PushforwardProgram(base=base_t, warps=(FunnelWarp(axis=1, alpha=0.7),), name="adv_rot_skew_student_t_funnel")
+    prog4 = prog4.with_random_isometry(jax.random.PRNGKey(int(rng.integers(0, 2**30))))
+    seeds.append(prog4)
 
     return seeds
 
@@ -213,7 +265,7 @@ def _mutate_program(prog: PushforwardProgram, rng: np.random.Generator, idx: int
     """Apply a targeted AFL-style structural/parameter mutation (bounds-safe)."""
     dim = prog.dim
     warps = list(prog.warps)
-    op = int(rng.integers(0, 9))
+    op = int(rng.integers(0, 10))
 
     if op == 0 and warps:
         # perturb a warp parameter
@@ -252,6 +304,10 @@ def _mutate_program(prog: PushforwardProgram, rng: np.random.Generator, idx: int
     elif op == 7 and len(warps) < MAX_WARPS:
         # append random trailing orthogonal isometry
         warps.append(_isometry(int(rng.integers(0, 2**30)), dim))
+    elif op == 8:
+        # Gen-2: hidden asymmetric minor mode (K=2, w>=0.05, narrow separated cluster)
+        return _hidden_minor_mode(dim, rng, w_minor=float(rng.uniform(0.05, 0.12)),
+                                  pinch=bool(rng.random() < 0.5), skew=(0.5 if rng.random() < 0.4 else None))
     else:
         # re-roll trailing orthogonal mix
         if warps and isinstance(warps[-1], OrthogonalMix):
@@ -440,10 +496,15 @@ def run_fuzz_round(
             "ok_oracle": ok_orc,
         })
 
-    # Prefer oracle-solvable entries; full oracle multiplier first
+    # Prefer oracle-solvable entries.  Gen-2: rank purely by attack fitness
+    # (stage<3 False-Confidence + stage-3 False-Escalation); do NOT restrict to
+    # ``prim_pathfinder_is`` -- stage<3 entries score on fc and don't need the
+    # stage-3 fe oracle multiplier, and hidden-mode targets are often solved by
+    # ``prim_global_smc``.
     pf_is = [e for e in corpus if e["ok_oracle"] and e["orc_solver"] == "prim_pathfinder_is"]
     solvable = [e for e in corpus if e["ok_oracle"]]
-    pool = pf_is if len(pf_is) >= top_k else (solvable if len(solvable) >= top_k else corpus)
+    pool = solvable if len(solvable) >= 1 else corpus
+    _ = pf_is
 
     selected = _select_diverse(pool, top_k)
 
@@ -451,7 +512,10 @@ def run_fuzz_round(
     final: list[PushforwardProgram] = []
     for slot, prog in enumerate(selected):
         k = jax.random.PRNGKey(seed * 5000 + slot * 13 + 3)
-        prog = _safe_delta_shrink(prog, k)
+        # Gen-2: only delta-shrink stage-3 (False-Escalation) entries.  Never
+        # weaken a stage<3 False-Confidence trap by pruning rotation/pinch or
+        # shrinking warp intensity.
+        # NOTE: keep adversarial structure intact; only re-screen hygiene.
         if _hygiene_ok(prog, k):
             final.append(prog)
         if len(final) >= top_k:
