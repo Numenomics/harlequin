@@ -9,3 +9,4 @@ timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	note
 2026-12-04T13:39:36+00:00	0096766	keep	0.805437	0.590277	True	16.88	iter5: compiled-kernel cache keyed by target identity (wall margin) | hi_ess=1.000 hi_swd=0.8556 hi_tvd=0.047 ho_ess=1.000 ho_swd=1.8789 ho_tvd=0.068 z_stat=0.54
 2026-12-04T13:41:06+00:00	2777752	keep	0.806688	0.594332	True	14.02	iter6: deeper temperature ladder (10) with cached kernels | hi_ess=1.000 hi_swd=0.8445 hi_tvd=0.049 ho_ess=1.000 ho_swd=1.8596 ho_tvd=0.068 z_stat=0.79
 2026-12-04T13:43:05+00:00	9302fa3	keep	0.806688	0.594332	True	19.22	final: cosmetic cleanup + verification | hi_ess=1.000 hi_swd=0.8445 hi_tvd=0.049 ho_ess=1.000 ho_swd=1.8596 ho_tvd=0.068 z_stat=0.79
+2026-12-04T13:43:38+00:00	986bd95	keep	0.806688	0.594332	True	18.41	final: drop dead helper, verification | hi_ess=1.000 hi_swd=0.8445 hi_tvd=0.049 ho_ess=1.000 ho_swd=1.8596 ho_tvd=0.068 z_stat=0.79

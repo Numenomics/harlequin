@@ -235,14 +235,6 @@ def _fit_laplace(counted_target: CountedTarget, dim: int, seed: int):
     return modes[order], covs[order], log_mass
 
 
-def _scale_precisions(covs, scales):
-    """Per-scale precision matrices and log-determinants."""
-    scaled = covs * scales[:, None, None]
-    precs = np.linalg.inv(scaled)
-    sign, log_det = np.linalg.slogdet(scaled)
-    return precs, log_det
-
-
 def _build_proposal(means, covs, log_mass, dim):
     """Defensive mixture: Laplace components + heavy-tailed scale ladder.
 
