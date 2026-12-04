@@ -2,3 +2,4 @@ timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	note
 2026-12-04T08:42:49+00:00	3579c1d	baseline	-1.345380	-3.281305	True	24.93	wave2 baseline | hi_ess/1k=0.580 hi_swd=0.9629 ho_ess/1k=0.135 ho_swd=1.7081
 2026-12-04T08:54:34+00:00	7ecfecf	discard	-1.020764	-2.047143	True	17.29	iter1 adaptive HMC: DA step size + windowed diag mass, L_w=10 L_s=16 delta=0.80 | hi_ess/1k=0.728 hi_swd=0.8743 ho_ess/1k=0.151 ho_swd=1.0993
 2026-12-04T09:30:54+00:00	999f07f	keep	5.318338	-1.084101	True	18.96	iter2 hyperbolic-scale warp: single-anchor log-scale coupling learned from warmup, exact tri Jacobian, u-space DA+diag mass | hi_ess/1k=6.495 hi_swd=0.5885 ho_ess/1k=0.727 ho_swd=0.9055
+2026-12-04T09:34:19+00:00	9eb1e88	keep	30.063855	0.163429	True	14.20	iter3 tune: L_s=6 delta=0.85 short trajectories in near-flat u-space, hi 5.318 -> ~30 | hi_ess/1k=31.283 hi_swd=0.6095 ho_ess/1k=2.264 ho_swd=1.0505
