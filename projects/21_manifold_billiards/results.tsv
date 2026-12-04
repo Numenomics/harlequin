@@ -2,3 +2,4 @@ timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	note
 2026-12-04T19:26:16+00:00	da736ad	baseline	11.898307	8.240142	True	1.73	wave8 baseline | hi_ess1k=11.941 hi_swd=0.0856 ho_ess1k=8.255 ho_swd=0.0295
 2026-12-04T20:42:47+00:00	0e5a9e1	ok	79.513818	65.901376	True	8.07	iter: canonical reversible RATTLE + corner-safe billiards; h=0.22 L=5; tight Newton; cached grads | hi_ess1k=79.530 hi_swd=0.0327 ho_ess1k=65.911 ho_swd=0.0199
 2026-12-04T20:45:53+00:00	d7b524e	ok	84.451096	69.329319	True	10.45	iter2 burn_in=20 | hi_ess1k=84.467 hi_swd=0.0327 ho_ess1k=69.339 ho_swd=0.0197
+2026-12-04T20:49:52+00:00	cebd9ae	ok	85.852532	71.249380	True	9.57	iter3 randomized trajectory length | hi_ess1k=85.876 hi_swd=0.0470 ho_ess1k=71.264 ho_swd=0.0300
