@@ -1,2 +1,3 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:57:32+00:00	82067ae	baseline	-1.939660	-0.659994	True	0.01	wave13 baseline | hi_logz_err=0.3919 hi_tot=1.9397 ho_logz_err=0.1829 ho_tot=0.6600
+2026-12-04T22:26:02+00:00	187dc7d	ok	-0.066785	-0.076626	True	0.80	conformal-mapped rational Pade [3/2] for du, [2/2] for mean/var; 15-point Chebyshev grid on [0,0.35], 20k samples x3 reps; split logZ integral + extrapolated tail | hi_logz_err=0.0318 hi_tot=0.0668 ho_logz_err=0.0239 ho_tot=0.0766
