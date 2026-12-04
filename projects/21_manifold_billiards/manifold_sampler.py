@@ -407,7 +407,11 @@ def run_manifold_hmc(
             g_lp_kick = g_lp
             valid = True
 
-            for _ in range(n_leapfrog):
+            # randomized trajectory length (i.i.d. per iteration): destroys
+            # periodic U-turns while each realized move stays reversible;
+            # preserves stationarity (standard randomized HMC).
+            n_leg = int(rng.integers(max(1, n_leapfrog - 2), n_leapfrog + 3))
+            for _ in range(n_leg):
                 th_next, p_next, g_lp_next, ok = _rattle_step(th_cur, p_cur, g_lp_kick, target, step_size)
                 if not ok:
                     valid = False
