@@ -40,6 +40,11 @@ _EPS_MIN = 1e-4
 # destroys mixing, so the step size is capped just above that value.
 _EPS_MAX = 0.4
 _Z_CLIP = 30.0
+# An ensemble of exact HMC kernels at slightly different step sizes improves
+# robustness: a chain whose trajectory is near a resonance still has partners
+# that mix well.  Every step size defines a reversible Metropolis kernel for
+# the same target, so pooling the chains remains exact.
+_EPS_MULT = (1.0, 1.0, 1.5, 1.5)
 
 
 def _regularized_chol(samples: np.ndarray, dim: int) -> tuple[np.ndarray, np.ndarray]:
@@ -184,6 +189,8 @@ def sample_singular_posterior(
 
         # ---- Final adaptation in the frozen chart. ----
         w, Lw, gw, eps = adapt_stage(w, Lw, gw, eps, _N_FINAL_ADAPT, None)
+
+        eps = float(np.clip(eps * _EPS_MULT[c % len(_EPS_MULT)], _EPS_MIN, _EPS_MAX))
 
         # ---- Sampling with exact MH, frozen chart and step size. ----
         for it in range(n_samples):
