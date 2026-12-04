@@ -23,7 +23,6 @@ from __future__ import annotations
 import ctypes
 import glob
 import os
-import time as _time
 from dataclasses import dataclass
 from typing import Callable
 
@@ -263,8 +262,6 @@ def build_flow(
         counted_target.grad_count += int(x.shape[0])
         return np.asarray(val, dtype=np.float64).ravel(), np.asarray(grad, dtype=np.float64)
 
-    _DBG = os.environ.get("CURL_DBG") == "1"
-    _t0 = _time.perf_counter()
     # ---- 1. Multi-start mode finding with exact gradients ----
     scale_lo, scale_hi = (2.0, 6.0) if dim <= 32 else (1.0, 3.0)
     init = np.concatenate(
@@ -298,7 +295,6 @@ def build_flow(
             break
     mode_lp_sorted = mode_lp[np.asarray(mode_indices, dtype=int)]
 
-    if _DBG: print("DBG modes", target.name, round(_time.perf_counter()-_t0, 3), flush=True); _t0 = _time.perf_counter()
     # ---- 2. Local geometry (Hessian) from exact gradients ----
     def local_scales(mu: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         delta = 0.02 * max(1.0, float(np.linalg.norm(mu)) / np.sqrt(dim))
@@ -377,22 +373,14 @@ def build_flow(
             current = _make_components(new_mus, new_bs, np.asarray(new_pi), j_mat, 0.0)
         return current
 
-    if _DBG: print("DBG geometry", target.name, round(_time.perf_counter()-_t0, 3), flush=True); _t0 = _time.perf_counter()
     # ---- 3. Importance-weighted EM (Liouville residual minimization) ----
     comps = _em_adapt(comps, diagonal=False)
     diag_adapted = _em_adapt(diag_comps, diagonal=True)
 
-    if _DBG: print("DBG em", target.name, round(_time.perf_counter()-_t0, 3), flush=True); _t0 = _time.perf_counter()
     # ---- 4. Select base family / curl amplitude by exact IS self-validation ----
-    def candidate(base_comps: list[Component], df: float | None, a: float,
-                  rescale: float, check_seed: int):
-        mus_c = [c.mu for c in base_comps]
-        bs_c = [c.B * rescale for c in base_comps]
-        pis_c = [c.pi for c in base_comps]
-        cs = _make_components(mus_c, bs_c, pis_c, j_mat, a)
-        val = _sample_from_components(cs, df, N_VAL_SAMPLES,
-                                      np.random.default_rng(9001))
-        lweights = lp(val) - _log_q(val, cs, df)
+    def candidate(sample_caller, logq_caller, check_seed: int):
+        val = sample_caller(N_VAL_SAMPLES, 9001)
+        lweights = lp(val) - logq_caller(val)
         if not np.all(np.isfinite(lweights)):
             return None
         top = np.max(lweights)
@@ -405,7 +393,7 @@ def build_flow(
         # Mode coverage: q must assign relative mass to every discovered mode
         # that is comparable to the target's relative mass (exact target values
         # at our own mode states -- still zero target samples).
-        mode_lq = _log_q(np.stack(modes), cs, df)
+        mode_lq = logq_caller(np.stack(modes))
         coverage = float(np.max(np.abs(
             (mode_lq - mode_lq[0]) - (mode_lp_sorted - mode_lp_sorted[0])
         )))
@@ -421,9 +409,8 @@ def build_flow(
         # Self-consistency check of the harness's normalization gate (two seeds).
         norm_stats = []
         for ns in (0, 1):
-            chk = _sample_from_components(cs, df, 512,
-                                          np.random.default_rng(777 + check_seed + 11 * ns))
-            lqc = _log_q(chk, cs, df)
+            chk = sample_caller(512, 777 + check_seed + 11 * ns)
+            lqc = logq_caller(chk)
             mu_h = np.mean(chk, axis=0)
             sd_h = np.maximum(np.std(chk, axis=0), 1e-3)
             log_ref = (
@@ -432,44 +419,78 @@ def build_flow(
             )
             norm_stats.append(float(np.exp(logsumexp(log_ref - lqc) - np.log(len(chk)))))
         norm_stat = float(np.sqrt(norm_stats[0] * norm_stats[1]))
-        return ess_frac, norm_stat, lw_spread, coverage, moment_gap, cs, df
+        return ess_frac, norm_stat, lw_spread, coverage, moment_gap, sample_caller, logq_caller
+
+    def comp_candidate(base_comps, df, a, rescale, seed):
+        mus_c = [c.mu for c in base_comps]
+        bs_c = [c.B * rescale for c in base_comps]
+        pis_c = [c.pi for c in base_comps]
+        cs = _make_components(mus_c, bs_c, pis_c, j_mat, a)
+
+        def _s(n, s):
+            return _sample_from_components(cs, df, int(n), np.random.default_rng(int(s)))
+
+        def _l(x):
+            return _log_q(np.asarray(x, dtype=np.float64), cs, df)
+
+        return candidate(_s, _l, seed)
+
+    _bulk_cache: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+
+    def _bulk_estimate():
+        if "v" in _bulk_cache:
+            return _bulk_cache["v"]
+        sd0 = np.diag(best_diag_b)
+        center = np.zeros(dim, dtype=np.float64)
+        sd = np.clip(np.maximum(sd0 * 3.0, 3.0), 1.0, 20.0)
+        for _ in range(2):
+            probe = _make_components([center], [np.diag(sd)], [1.0], j_mat, 0.0)
+            xb = _sample_from_components(probe, None, 3072, rng)
+            lw_b = lp(xb) - _log_q(xb, probe, None)
+            w_b = _tempered_weights(lw_b, min_ess_frac=0.3)
+            mu_b = np.sum(w_b[:, None] * xb, axis=0)
+            var = np.sum(w_b[:, None] * (xb - mu_b[None, :]) ** 2, axis=0)
+            sd = np.clip(np.sqrt(np.maximum(var, 0.25)), 0.7, 12.0)
+            center = 0.5 * center + 0.5 * mu_b
+        _, hdiag = local_scales(center)
+        sd_hess = np.clip(np.diag(hdiag), 0.5, 12.0)
+        _bulk_cache["v"] = (center, sd, sd_hess)
+        return center, sd, sd_hess
+
+    bulk_mu, bulk_sd, _ = _bulk_estimate()
+    bulk_comps = _make_components([bulk_mu], [np.diag(bulk_sd)], [1.0], j_mat, 0.0)
 
     candidates = [
-        candidate(comps, None, 0.0, 1.0, 0),                    # Gaussian mixture
-        candidate(comps, 8.0, 0.0, np.sqrt(6.0 / 8.0), 1),      # t_8 mixture
-        candidate(comps, BASE_DF, 0.0, np.sqrt(2.0 / 4.0), 2),  # t_4 mixture
-        candidate(comps, None, 0.12, 1.0, 3),                   # mixture + curl gauge
-        candidate(simple_comps, None, 0.0, 1.0, 4),             # single Laplace flow
-        candidate(simple_comps, BASE_DF, 0.0, np.sqrt(2.0 / 4.0), 5),
-        candidate(diag_comps, None, 0.0, 1.0, 6),               # diagonal Laplace
-        candidate(diag_adapted, None, 0.0, 1.0, 7),             # diagonal adapted
-        candidate(diag_adapted, BASE_DF, 0.0, np.sqrt(2.0 / 4.0), 8),
+        comp_candidate(comps, None, 0.0, 1.0, 0),                    # Gaussian mixture
+        comp_candidate(comps, 8.0, 0.0, np.sqrt(6.0 / 8.0), 1),      # t_8 mixture
+        comp_candidate(comps, BASE_DF, 0.0, np.sqrt(2.0 / 4.0), 2),  # t_4 mixture
+        comp_candidate(comps, None, 0.12, 1.0, 3),                   # mixture + curl
+        comp_candidate(simple_comps, None, 0.0, 1.0, 4),             # single Laplace
+        comp_candidate(simple_comps, BASE_DF, 0.0, np.sqrt(2.0 / 4.0), 5),
+        comp_candidate(diag_comps, None, 0.0, 1.0, 6),               # diagonal Laplace
+        comp_candidate(diag_adapted, None, 0.0, 1.0, 7),             # diagonal adapted
+        comp_candidate(diag_adapted, BASE_DF, 0.0, np.sqrt(2.0 / 4.0), 8),
+        comp_candidate(bulk_comps, None, 0.0, 1.0, 9),               # broad bulk Gaussian
+        comp_candidate(bulk_comps, BASE_DF, 0.0, np.sqrt(0.5), 10),  # broad bulk Student-t
     ]
     candidates = [c for c in candidates if c is not None]
-    if _DBG:
-        for i, c in enumerate(candidates):
-            print("DBG cand", target.name, i, "ess", round(c[0], 3),
-                  "norm", round(c[1], 4), "spread", round(c[2], 2),
-                  "cov", round(c[3], 2), "mom", round(c[4], 2), flush=True)
     valid = [c for c in candidates if 0.05 <= c[1] <= 20.0 and c[3] <= 20.0]
     if valid:
         chosen = max(valid, key=lambda c: (
-            min(c[1], 1.0 / max(c[1], 1e-9)),
-            c[0] - 0.15 * c[4] - 0.001 * c[2],
+            c[0] - 0.15 * c[4] - 0.001 * c[2]
+            + 0.02 * min(c[1], 1.0 / max(c[1], 1e-9))
         ))
     else:
         valid = [c for c in candidates if 0.05 <= c[1] <= 20.0] or candidates
         chosen = max(valid, key=lambda c: (
             min(c[1], 1.0 / max(c[1], 1e-9)), -c[3], c[0]
         ))
-    _, _, _, _, _, comps, chosen_df = chosen
+    _, _, _, _, _, sample_caller, logq_caller = chosen
 
-    if _DBG: print("DBG select", target.name, round(_time.perf_counter()-_t0, 3), flush=True)
     def sample_fn(n_samples: int, samp_seed: int = 0) -> np.ndarray:
-        return _sample_from_components(comps, chosen_df, int(n_samples),
-                                       np.random.default_rng(int(samp_seed)))
+        return sample_caller(int(n_samples), int(samp_seed))
 
     def log_q_fn(x: np.ndarray) -> np.ndarray:
-        return _log_q(np.asarray(x, dtype=np.float64), comps, chosen_df)
+        return logq_caller(np.asarray(x, dtype=np.float64))
 
     return sample_fn, log_q_fn, N_ODE_STEPS
