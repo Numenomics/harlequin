@@ -53,8 +53,7 @@ PILOT_POLISH = 8
 DEDUP_TOL = 0.35
 MAX_MODES = 16
 MIN_MODE_MASS = 1e-3
-COV_SCALES = (1.0, 2.2, 5.0, 9.0)  # proposal over-dispersion candidates
-SCALE_SAMPLES = 96
+PRIOR_MIX = 0.2  # defensive prior component of the proposal mixture
 N_TEMPS = 7
 FINAL_STEPS = 3  # extra beta=1 sweeps for final mixing
 SMC_ESS_THRESHOLD = 0.5
@@ -77,6 +76,14 @@ def _mixture_logpdf_grad(x, means, precs, log_det, log_mass, dim):
     resp = jnp.exp(log_comp - lse[:, None])
     grad = -jnp.einsum("nk,nki,kij->nj", resp, diff, precs)
     return lse, grad
+
+
+def _mixture_logpdf(x, means, precs, log_det, log_mass, dim):
+    """Return ``log q(x)`` for an (n, dim) batch."""
+    diff = x[:, None, :] - means[None, :, :]
+    quad = jnp.einsum("nki,kij,nkj->nk", diff, precs, diff)
+    log_comp = log_mass[None, :] - 0.5 * (quad + log_det[None, :] + dim * LOG2PI)
+    return jax.scipy.special.logsumexp(log_comp, axis=1)
 
 
 def _mixture_logpdf_np(x, means, precs, log_det, log_mass, dim):
@@ -195,49 +202,33 @@ def _scale_precisions(covs, scales):
     return precs, log_det
 
 
-def _select_scale(counted_target, means, covs, log_mass, dim, seed):
-    """Pick the proposal over-dispersion maximising the importance ESS."""
-    n = SCALE_SAMPLES
-    rng = np.random.default_rng((int(seed) * 2654435761 + 7) % (2**31 - 1))
-    w = np.exp(log_mass)
-    comps = rng.choice(len(w), size=n, p=w)
-    z = rng.standard_normal((n, dim))
-    xs = []
-    for scale in COV_SCALES:
-        chol = np.linalg.cholesky(covs * scale)
-        xs.append(means[comps] + np.einsum("ni,nij->nj", z, chol[comps]))
-    batch = np.concatenate(xs, axis=0)
-    lp = np.asarray(
-        jax.jit(jax.vmap(counted_target.log_prob))(jnp.asarray(batch)), dtype=np.float64
+def _build_proposal(means, covs, log_mass, dim):
+    """Defensive mixture: Laplace components plus a broad prior component.
+
+    A fixed prior share guarantees full support, so the proposal cannot miss a
+    tail region or a mode that the pilot failed to localise; the Laplace share
+    keeps it near-exact when the pilot is good.
+    """
+    m = np.concatenate([means, np.zeros((1, dim))], axis=0)
+    c = np.concatenate([covs, (PRIOR_STD**2) * np.eye(dim)[None, :, :]], axis=0)
+    lm = np.concatenate(
+        [np.log1p(-PRIOR_MIX) + log_mass, np.array([np.log(PRIOR_MIX)])]
     )
-    best_scale, best_ess = COV_SCALES[0], -np.inf
-    for j, scale in enumerate(COV_SCALES):
-        cand = batch[j * n:(j + 1) * n]
-        precs, log_det = _scale_precisions(covs, np.full(len(covs), scale))
-        lw = lp[j * n:(j + 1) * n] - _mixture_logpdf_np(cand, means, precs, log_det, log_mass, dim)
-        lw = np.where(np.isfinite(lw), lw, -np.inf)
-        mx = np.max(lw)
-        if not np.isfinite(mx):
-            continue
-        ww = np.exp(lw - mx)
-        ess = float(ww.sum() ** 2 / max(ww @ ww, 1e-300))
-        if ess > best_ess:
-            best_ess, best_scale = ess, scale
-    return best_scale
+    return m, c, lm - logsumexp(lm)
 
 
 # ---------------------------------------------------------------------------
 # Matrix-valued observation-covariance schedule C_beta
 # ---------------------------------------------------------------------------
-def _covariance_schedule(betas, means, covs, log_mass, scale):
+def _covariance_schedule(betas, means, covs, log_mass):
     """C_beta = inv((1-beta) P0 + beta P1): a matrix bridge preconditioner."""
     dim = covs.shape[1]
     w = np.exp(log_mass)
-    precs, _ = _scale_precisions(covs, np.full(len(covs), scale))
+    precs = np.linalg.inv(covs)
     p1 = np.einsum("k,kij->ij", w, precs)
     centre = w @ means
     dev = means - centre
-    c0 = np.einsum("k,kij->ij", w, covs * scale) + np.einsum("k,ki,kj->ij", w, dev, dev)
+    c0 = np.einsum("k,kij->ij", w, covs) + np.einsum("k,ki,kj->ij", w, dev, dev)
     c0 = c0 + 1e-6 * np.eye(dim) * np.trace(c0) / dim
     p0 = np.linalg.inv(c0)
     chols, invchols = [], []
@@ -267,45 +258,51 @@ def sample_and_weight(
 
     # 1. Localised proposal: Laplace mixture fitted to the pilot ensemble.
     means_np, covs_np, log_mass_np = _fit_laplace(counted_target, dim, seed)
-    scale = _select_scale(counted_target, means_np, covs_np, log_mass_np, dim, seed)
+    means_np, covs_np, log_mass_np = _build_proposal(
+        means_np, covs_np, log_mass_np, dim
+    )
 
-    covs = covs_np * scale
-    precs_np, log_det_np = _scale_precisions(covs_np, np.full(len(covs_np), scale))
-    chols_np = np.linalg.cholesky(covs)
+    precs_np = np.linalg.inv(covs_np)
+    _, log_det_np = np.linalg.slogdet(covs_np)
+    chols_np = np.linalg.cholesky(covs_np)
 
     # 2. Temperature grid (+ extra beta=1 sweeps) and matrix preconditioners.
     betas = np.concatenate([np.linspace(0.0, 1.0, N_TEMPS + 1)[1:], np.ones(FINAL_STEPS)])
     betas_prev = np.concatenate([[0.0], betas[:-1]])
-    chols_t, invchols_t = _covariance_schedule(betas, means_np, covs_np, log_mass_np, scale)
+    chols_t, invchols_t = _covariance_schedule(betas, means_np, covs_np, log_mass_np)
+    alphas = np.array([1.0 if i % 2 == 0 else 0.0 for i in range(len(betas))])
 
     def run(means_a, precs_a, log_det_a, log_mass_a, chol_cov_a, bp, b, chols_a,
-            invchols_a, key):
+            invchols_a, alphas_a, key):
         args = (means_a, precs_a, log_det_a, log_mass_a, dim)
 
-        def prop_mean(x, g, cov, invchol):
-            d = 0.5 * jnp.einsum("ij,nj->ni", cov, g)
-            zn = jnp.sqrt(jnp.sum(jnp.einsum("ij,nj->ni", invchol, d) ** 2, axis=1,
-                                  keepdims=True) + 1e-24)
+        def prop_mean(x, g, cov, invchol, alpha):
+            # alpha=1 -> MALA drift (trust-region capped), alpha=0 -> random walk
+            d = 0.5 * alpha * jnp.einsum("ij,nj->ni", cov, g)
+            zn = jnp.sqrt(
+                jnp.sum(jnp.einsum("ij,nj->ni", invchol, d) ** 2, axis=1, keepdims=True)
+                + 1e-24
+            )
             return x + d * jnp.minimum(1.0, MAX_DRIFT / zn)
 
-        def mala(x, lp_t, g_t, lp_q, g_q, beta, chol, invchol, key):
+        def kernel(x, lp_t, g_t, lp_q, g_q, beta, chol, invchol, alpha, key):
             cov = chol @ chol.T
             grad_b = (1.0 - beta) * g_q + beta * g_t
-            mean_f = prop_mean(x, grad_b, cov, invchol)
+            mean_f = prop_mean(x, grad_b, cov, invchol, alpha)
             xi = jax.random.normal(key, x.shape, dtype=jnp.float64)
             x_prop = mean_f + jnp.einsum("ij,nj->ni", chol, xi)
 
             lp_q_p, g_q_p = _mixture_logpdf_grad(x_prop, *args)
             lp_t_p, g_t_p = jax.vmap(counted_target.value_and_grad)(x_prop)
             grad_b_p = (1.0 - beta) * g_q_p + beta * g_t_p
-            lp_b = (1.0 - beta) * lp_q + beta * lp_t
-            lp_b_p = (1.0 - beta) * lp_q_p + beta * lp_t_p
+            mean_r = prop_mean(x_prop, grad_b_p, cov, invchol, alpha)
 
-            mean_r = prop_mean(x_prop, grad_b_p, cov, invchol)
             df = jnp.einsum("ij,nj->ni", invchol, x_prop - mean_f)
             dr = jnp.einsum("ij,nj->ni", invchol, x - mean_r)
-            log_acc = (lp_b_p - lp_b) - 0.5 * (
-                jnp.sum(df**2, axis=1) - jnp.sum(dr**2, axis=1)
+            log_acc = (
+                ((1.0 - beta) * lp_q_p + beta * lp_t_p)
+                - ((1.0 - beta) * lp_q + beta * lp_t)
+                - 0.5 * (jnp.sum(df**2, axis=1) - jnp.sum(dr**2, axis=1))
             )
             k_acc, _ = jax.random.split(key)
             valid = jnp.isfinite(log_acc) & jnp.all(jnp.isfinite(x_prop), axis=1)
@@ -331,8 +328,8 @@ def sample_and_weight(
 
         def body(carry, inputs):
             x, lp_t, g_t, lp_q, g_q, log_w, log_z, key = carry
-            beta_prev, beta, chol, invchol = inputs
-            lp_q, g_q = _mixture_logpdf_grad(x, *args)
+            beta_prev, beta, chol, invchol, alpha = inputs
+            lp_q = _mixture_logpdf(x, *args)
             log_w = log_w + (beta - beta_prev) * (lp_t - lp_q)
 
             # Adaptive resampling (ESS criterion); preserves unbiased log Z.
@@ -350,15 +347,15 @@ def sample_and_weight(
             g_q = jnp.where(do, g_q[idx], g_q)
             log_w = jnp.where(do, 0.0, log_w)
 
-            x, lp_t, g_t, lp_q, g_q = mala(
-                x, lp_t, g_t, lp_q, g_q, beta, chol, invchol, k_mh
+            x, lp_t, g_t, lp_q, g_q = kernel(
+                x, lp_t, g_t, lp_q, g_q, beta, chol, invchol, alpha, k_mh
             )
             return (x, lp_t, g_t, lp_q, g_q, log_w, log_z, k_re), None
 
         (x, _, _, _, _, log_w, log_z, _), _ = jax.lax.scan(
             body,
             (x, lp_t, g_t, lp_q, g_q, jnp.zeros(n_particles), jnp.float64(0.0), k_smc),
-            (bp, b, chols_a, invchols_a),
+            (bp, b, chols_a, invchols_a, alphas_a),
             length=betas.shape[0],
         )
         return x, log_w, log_z
@@ -371,7 +368,7 @@ def sample_and_weight(
     particles, log_w, log_z = jax.jit(run)(
         means, precs, log_det, log_mass, jnp.asarray(chols_np),
         jnp.asarray(betas_prev), jnp.asarray(betas),
-        jnp.asarray(chols_t), jnp.asarray(invchols_t), k_smc,
+        jnp.asarray(chols_t), jnp.asarray(invchols_t), jnp.asarray(alphas), k_smc,
     )
     particles = np.asarray(particles, dtype=np.float64)
     log_w = np.asarray(log_w, dtype=np.float64)
@@ -380,5 +377,7 @@ def sample_and_weight(
     log_z = float(log_z) + float(logsumexp(log_w) - np.log(n_particles))
     w = np.exp(log_w - logsumexp(log_w))
     rng = np.random.default_rng((int(seed) * 2654435761 + 12345) % (2**31 - 1))
-    idx = rng.choice(n_particles, size=n_particles, replace=True, p=w)
+    cdf = np.cumsum(w)
+    u = (np.arange(n_particles) + rng.random()) / n_particles
+    idx = np.clip(np.searchsorted(cdf / cdf[-1], u), 0, n_particles - 1)
     return particles[idx], np.zeros(n_particles, dtype=np.float64), log_z

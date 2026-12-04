@@ -1,3 +1,5 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T12:30:51+00:00	bfcf05e	baseline	-0.841942	-0.951762	True	11.58	wave5 baseline | hi_ess=0.004 hi_swd=2.3605 hi_tvd=0.748 ho_ess=0.048 ho_swd=3.0110 ho_tvd=0.795 z_stat=1.63
 2026-12-04T13:07:09+00:00	1da8026	keep	0.750971	0.506600	True	16.67	iter1: laplace-mixture q0 + matrix-tempered SMC, systematic resampling, exact RN weights, trust-region MALA | hi_ess=1.000 hi_swd=1.1172 hi_tvd=0.051 ho_ess=1.000 ho_swd=2.0732 ho_tvd=0.158 z_stat=2.54
+2026-12-04T13:16:51+00:00	a062744	keep	0.673558	0.545959	True	17.62	iter2: RWMH matrix-preconditioned kernel (replaces MALA) + proposal-candidate selection incl. broad prior + systematic final resample | hi_ess=1.000 hi_swd=1.5580 hi_tvd=0.030 ho_ess=1.000 ho_swd=1.9831 ho_tvd=0.115 z_stat=1.29
+2026-12-04T13:21:33+00:00	a062744	keep	0.761121	0.585409	True	19.13	iter2: defensive Laplace+prior mixture proposal, alternating MALA/RWMH matrix-preconditioned kernels | hi_ess=1.000 hi_swd=1.0333 hi_tvd=0.064 ho_ess=1.000 ho_swd=1.9140 ho_tvd=0.064 z_stat=1.70
