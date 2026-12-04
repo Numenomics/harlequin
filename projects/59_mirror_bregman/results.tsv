@@ -1,2 +1,7 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:46:40+00:00	9e7e1b6	baseline	999.971251	621.714603	True	2.35	wave11 baseline
+2026-12-04T21:43:33+00:00	1016ee9	discard	999.973080	997.839882	True	4.88	iter1 clean exact entropic mirror-HMC + jittered-L
+2026-12-04T21:44:19+00:00	1016ee9	discard	999.974027	950.030050	True	3.58	iter2 eps=0.22
+2026-12-04T21:44:31+00:00	1016ee9	discard	834.889389	815.217912	True	3.28	iter3 eps=0.20 L=6 J=2
+2026-12-04T21:44:46+00:00	1016ee9	discard	999.974367	999.969314	True	5.40	iter4 L=8 J=3 eps=0.20 N=500
+2026-12-04T21:45:28+00:00	1016ee9	keep	999.974367	999.969314	True	6.92	iter5 FINAL adaptive exact entropic Mirror-HMC + jittered-L, L8 J3 eps0.20 N=500 C4
