@@ -1,2 +1,3 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:41:59+00:00	d7192e5	baseline	-0.510033	-0.117824	True	0.37	wave10 baseline | hi_swd=0.306 hi_verr=0.408 ho_swd=0.088 ho_verr=0.060
+2026-12-04T21:26:36+00:00	b45b7a4	ok	-0.157026	-0.118078	True	0.44	full-rank Cholesky Gaussian VI (reverse-KL, score-based), diagonal warm-start + Adam | hi_swd=0.116 hi_verr=0.082 ho_swd=0.091 ho_verr=0.055
