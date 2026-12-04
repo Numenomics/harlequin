@@ -1,2 +1,3 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T08:43:36+00:00	3579c1d	baseline	0.419546	2.632229	True	24.21	wave2 baseline | hi_ess=10.3 hi_evals=52655 hi_swd=0.9146 ho_ess=57.0 ho_evals=27260 ho_swd=1.6025
+2026-12-04T09:34:01+00:00	7ecfecf	keep	1.901835	2.575374	True	19.67	quintic-Hermite bound: exact r/r'/r'' at both ends, kappa-capped windows, 1% peak guard | hi_ess=11.1 hi_evals=14522 hi_swd=0.3064 ho_ess=16.8 ho_evals=10488 ho_swd=1.6044
