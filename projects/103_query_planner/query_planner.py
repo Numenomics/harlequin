@@ -24,6 +24,7 @@ from typing import Callable
 import jax
 import jax.numpy as jnp
 import numpy as np
+from scipy.optimize import minimize
 from scipy.special import logsumexp
 
 from shared.gates import CountedTarget
@@ -45,17 +46,58 @@ def _query_hess(query_fn: Callable[[Array], Array]) -> Callable[[Array], Array]:
 
 
 def _is_affine(query_fn: Callable[[Array], Array], dim: int, rng: np.random.Generator) -> bool:
-    """g affine iff hessian == 0 everywhere; check at two random probes (free)."""
-    hess = _query_hess(query_fn)
-    for _ in range(2):
-        x = jnp.asarray(rng.standard_normal(dim))
-        try:
-            H = np.asarray(hess(x), dtype=np.float64)
-        except Exception:
-            return False
-        if not np.all(np.isfinite(H)) or np.max(np.abs(H)) > 1e-6:
-            return False
-    return True
+    """g affine iff grad g constant; check grad at two random probes (free, cheap)."""
+    grad = _query_grad(query_fn)
+    try:
+        x1 = jnp.asarray(rng.standard_normal(dim))
+        x2 = jnp.asarray(rng.standard_normal(dim))
+        g1 = np.asarray(grad(x1), dtype=np.float64)
+        g2 = np.asarray(grad(x2), dtype=np.float64)
+    except Exception:
+        return False
+    if not (np.all(np.isfinite(g1)) and np.all(np.isfinite(g2))):
+        return False
+    return bool(np.max(np.abs(g1 - g2)) < 1e-5 * (1.0 + np.max(np.abs(g1)) + np.max(np.abs(g2))))
+
+
+def _detect_tail(
+    query_fn: Callable[[Array], Array], dim: int, rng: np.random.Generator,
+    n_probe: int = 128, radius: float = 4.0,
+) -> tuple[np.ndarray, float] | None:
+    """Detect g(theta)=1{a^T theta > c}. Return (a_unit, c) or None. Free (no target budget)."""
+    X = rng.standard_normal((n_probe, dim)) * radius
+    try:
+        vals = np.asarray(jax.vmap(query_fn)(jnp.asarray(X)), dtype=np.float64).ravel()
+    except Exception:
+        return None
+    uniq = np.unique(np.round(vals, 6))
+    if len(uniq) > 2:
+        return None
+    if not set(uniq.tolist()).issubset({0.0, 1.0}):
+        return None
+    y = np.clip(vals, 0.0, 1.0)
+    if y.sum() == 0 or y.sum() == n_probe:
+        return None
+    sign = 2.0 * y - 1.0
+
+    def loss(beta: np.ndarray) -> float:
+        z = X @ beta[:dim] + beta[dim]
+        return float(np.sum(np.logaddexp(0.0, -sign * z)))
+
+    try:
+        res = minimize(loss, np.zeros(dim + 1), method="L-BFGS-B", options={"maxiter": 100})
+        w = np.asarray(res.x[:dim], dtype=np.float64)
+        b = float(res.x[dim])
+    except Exception:
+        return None
+    n = np.linalg.norm(w)
+    if not np.isfinite(n) or n < 1e-8:
+        return None
+    a_unit = w / n
+    c = -b / n
+    if not (np.all(np.isfinite(a_unit)) and np.isfinite(c)):
+        return None
+    return a_unit, c
 
 
 # ---------------------------------------------------------------------------
@@ -125,26 +167,37 @@ def estimate_query(
     grad_g_fn = _query_grad(query_fn_scalar)
     hess_g_fn = _query_hess(query_fn_scalar)
     affine_query = _is_affine(query_fn_scalar, dim, rng)
+    tail_info = _detect_tail(query_fn_scalar, dim, rng)
 
     # ---- Laplace proposal ----
-    n_opt_steps = min(20, max(8, max_evals // 250))
+    n_opt_steps = min(14, max(8, max_evals // 350))
     theta_hat, Sigma_hat = _laplace_proposal(counted_target, dim, max_evals, n_opt_steps)
 
     mu = theta_hat
     # Slightly inflate covariance for coverage; empirical de-tilting keeps unbiasedness.
     scale = 1.05
-    cov_chol_full = np.linalg.cholesky(Sigma_hat + 1e-9 * np.eye(dim))
-    cov_chol = scale**0.5 * cov_chol_full
-    log_det_chol = float(np.sum(np.log(np.diag(cov_chol))))
-
+    Sigma_prop = scale * Sigma_hat
     proposal_center = mu.copy()
 
+    # Query-tilted proposal for tail indicators: shift proposal to the
+    # boundary a^T theta = c (minimize variance of 1{a^T theta > c}); exact
+    # p/q de-tilting keeps the estimator strictly unbiased.
+    if tail_info is not None:
+        a_dir, c_thresh = tail_info
+        v_dir = float(a_dir @ Sigma_prop @ a_dir)
+        cur = float(a_dir @ proposal_center)
+        if v_dir > 1e-12:
+            proposal_center = proposal_center + ((c_thresh - cur) / v_dir) * (Sigma_prop @ a_dir)
+
     # ---- Sample from proposal q = N(proposal_center, scale * Sigma_hat) ----
+    cov_chol = np.linalg.cholesky(Sigma_prop + 1e-9 * np.eye(dim))
+    log_det_chol = float(np.sum(np.log(np.diag(cov_chol))))
+
     remaining = max_evals - counted_target.total_calls
     n_samples = int(max(64, remaining))
     # Keep headroom; we use exactly one value_and_grad per sample.
     # Cap samples: variance is slashed by Stein CV, fewer samples suffice.
-    n_samples = int(max(64, min(remaining - 1, 800)))
+    n_samples = int(max(64, min(remaining - 1, 500)))
 
     z_samples = rng.standard_normal((n_samples, dim))
     thetas = proposal_center[None, :] + z_samples @ cov_chol.T
@@ -170,10 +223,15 @@ def estimate_query(
         grad_g = np.broadcast_to(grad_g_const, (n_samples, dim)).copy()
         hess_g = np.zeros((n_samples, dim, dim), dtype=np.float64)
     else:
-        grad_g = np.asarray(jax.vmap(grad_g_fn)(thetas_j), dtype=np.float64)  # (n, d)
+        # Single jitted vmap for grad+hess of g.
+        _need_hess = True
         try:
-            hess_g = np.asarray(jax.vmap(hess_g_fn)(thetas_j), dtype=np.float64)  # (n, d, d)
+            grad_hess_fn = jax.jit(jax.vmap(lambda x: (grad_g_fn(x), hess_g_fn(x))))
+            gg_hg = grad_hess_fn(thetas_j)
+            grad_g = np.asarray(gg_hg[0], dtype=np.float64)
+            hess_g = np.asarray(gg_hg[1], dtype=np.float64)
         except Exception:
+            grad_g = np.asarray(jax.vmap(grad_g_fn)(thetas_j), dtype=np.float64)
             hess_g = np.zeros((n_samples, dim, dim), dtype=np.float64)
 
     # Importance weights.
@@ -202,7 +260,7 @@ def estimate_query(
         # Clip to avoid pathological amplification.
         return float(np.clip(c, -10.0, 10.0))
 
-    c_stein = 1.0  # E_p[CV]=0 => g + CV unbiased; c=1 optimal for Stein-exact cases
+    c_stein = _fit_coef(g_vals, cv_stein, w)
     # Stein CV has exactly E_p[CV]=0; use coefficient c_stein (defaults safe).
     adjusted = g_vals + c_stein * cv_stein
 
