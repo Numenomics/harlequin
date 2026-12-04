@@ -1,3 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T01:21:01+00:00	9253814	baseline	0.656829	0.658328	True	5.24	Passive RBF KSD + score norm baseline | hi_auc=0.5900 hi_ap=0.6723 hi_brier=0.2763 ho_auc=0.5875 ho_ap=0.6446 ho_brier=0.2708 mean_evals=64.0
 2026-12-04T08:36:29+00:00	a8f9fd0	baseline	0.641971	0.659561	True	5.18	hardened p50 cache (no duplicate leakage) | hi_auc=0.5622 hi_ap=0.6448 hi_brier=0.2783 ho_auc=0.5925 ho_ap=0.6583 ho_brier=0.2734 mean_evals=64.0
+2026-12-04T08:48:42+00:00	3579c1d	keep	0.972373	0.941110	True	15.45	Round2 it1: self-standardised Stein portfolio (radial/coordinate/shell/matrix identities, multi-scale KSD) + k-means adversarial gradient-ascent mode scouts | hi_auc=0.9933 hi_ap=0.9938 hi_brier=0.0486 ho_auc=0.9625 ho_ap=0.9752 ho_brier=0.0803 mean_evals=436.0
