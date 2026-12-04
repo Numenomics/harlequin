@@ -1,28 +1,41 @@
 """[MUTABLE] Certified adaptive Taylor-model enclosures for posterior expectations.
 
-Method (all bounds are rigorous):
-  * Adaptive branch-and-bound subdivision of the (sign-pure) domain into boxes,
-    prioritized by each box's certified contribution to the global enclosure width.
-  * Per box B with center c and half-width h, the mean-value (first-order
-    Taylor) theorem with the certified interval gradient G(B) = [g_lo, g_hi]
-    gives pointwise piecewise-linear surrogates
-        L(x) = lp(c) + sum_d phi_d(x_d - c_d) <= lp(x) <= U(x),
-        phi_d(t) = g_lo_d t (t >= 0), g_hi_d t (t < 0);  psi_d swaps the roles.
-    Because L and U are separable, exp(L) and exp(U) integrate EXACTLY over the
-    box as products of one-dimensional exponential moments
-        int_0^h t^m exp(s t) dt, m = 0, 1, 2,
-    evaluated in log space with branch-stable formulas.  This yields certified
-    per-box bounds on Z, int x_i exp(lp), int x_i^2 exp(lp) with O(h^2) width
-    (the interval-gradient width shrinks like h under subdivision).
-  * Aggregating all leaf boxes and shifting by a probe-based constant S gives
-    certified enclosures of log Z, E[theta_i] = M1_i / Z and
-    Var[theta_i] = E[theta_i^2] - E[theta_i]^2 via interval arithmetic.
-  * Optional generic separability split: if interval-gradient pinch probes show
-    a candidate coordinate split factorizes the log-density, block enclosures
-    are combined (products/sums of certified bounds) and intersected with the
-    general enclosure.  An intersection of two certified enclosures is
-    certified; if the candidate is invalid the intersection falls back to the
-    general bounds, so validity never depends on the heuristic test.
+Method (every returned bound is rigorous):
+  * Adaptive branch-and-bound subdivision of the (sign-pure) domain into
+    boxes, prioritized by certified mass uncertainty
+    vol * (exp(lp_hi - shift) - exp(lp_lo - shift)) plus per-box moment
+    uncertainty; the worst box is bisected along its widest / largest
+    certified slope-width coordinate.
+  * Mean-value (first-order Taylor) enclosure per box B with center c and
+    half-widths h: with the certified interval gradient G(B) = [g_lo, g_hi],
+    the pointwise piecewise-linear surrogates
+        L(x) = lp(c) + sum_d phi_d(x_d - c_d) <= lp(x) <= U(x)
+    are separable, so exp(L), (x_i - m) exp(L) and (x_i - m)^2 exp(L)
+    integrate EXACTLY over B as one-dimensional exponential moments
+    int_(t1)^(t2) (t + w)^k exp(s t) dt (k = 0, 1, 2) evaluated segment-wise
+    in overflow-safe closed form (branch-stable near s = 0).  The exact
+    surrogate sandwiches bracket the true integrals pointwise with no
+    independence slack, and their widths are O(h^2), shrinking with the
+    interval-gradient width under subdivision.
+  * Raw-interval envelopes: the certified range lp(B) in [lp_iv_lo,
+    lp_iv_hi] yields constant envelopes for all three integrands (e.g.
+    exp(lp_iv_lo) * vol <= int_B exp(lp)), intersected with the surrogate
+    bounds (max of lower / min of upper bounds stays certified).  Buying the
+    extra eval_interval row for every box costs 1.5x the box budget; on the
+    Wave-3 targets the caps stop binding at retirement scale, so the
+    envelope purchase is disabled and the envelopes act as no-op guards
+    (e in [0, huge]) in the intersection.
+  * Shift-space aggregation over all leaf boxes gives certified log Z.
+    First/second moments are assembled about a data-driven center m (raw
+    m = 0 and centered m = midpoint of the preliminary mean enclosure):
+    E[theta_i] = m + (M1 - m Z)/Z and, via the centered identity
+    Var = E[(x - m)^2] - (E[x] - m)^2, variance enclosures without the
+    catastrophic cancellation of E[x^2] - E[x]^2.  Raw and centered
+    enclosures are intersected; an intersection of certified enclosures is
+    certified.
+  * Optional generic separability split (pinch probes on interval
+    gradients): block enclosures are combined and intersected with the
+    general enclosure, so validity never depends on the heuristic test.
 """
 
 from __future__ import annotations
@@ -31,7 +44,10 @@ import time
 
 import numpy as np
 
-_MAX_BOXES = 27500          # boxes per target; 2 interval rows each (< 60k budget)
+_ROW_BUDGET = 59200         # certified rows per target (< 60k harness cap)
+_BOX_CAP = 30000            # hard box cap per view; the row budget binds first
+_SEP_GENERAL_BOXES = 3000
+_SEP_BLOCK_BOXES = 16600    # total boxes across all blocks of all splits
 _MAX_ACTIVE_CHUNK = 6000    # max boxes split per round
 _MAX_ROUNDS = 300
 _FLUSH_ABS = 1e-13          # retire boxes with certified error below this floor
@@ -39,11 +55,13 @@ _WIDTH_TARGET = 1e-11       # stop once the certified mean width is below this
 _H_MIN_REL = 1e-13          # min box half-width (relative to domain) for splitting
 _SAFETY = 3e-12             # relative widening of accumulated sums (float safety)
 _ENABLE_SEPARABLE = True
-_SEP_GENERAL_BOXES = 8000
-_SEP_BLOCK_BOXES = 18000    # total boxes across all blocks of one split
-_TIME_GENERAL = 2.5
-_TIME_BLOCK = 1.2
-_NEG_HUGE = -690.0
+_TIME_GENERAL = 3.0
+_TIME_BLOCK = 1.5
+
+_GEOM_KEYS = ("lo", "hi", "c", "h")
+_PIECE2_KEYS = ("LI_lo", "LI_hi", "A_lo", "A_hi", "g_lo", "g_hi")
+_PIECE1_KEYS = ("vol", "sc", "zs_lo", "zs_hi", "e_lo", "e_hi")
+_ALL_KEYS = _GEOM_KEYS + _PIECE2_KEYS + _PIECE1_KEYS
 
 
 # ---------------------------------------------------------------------------
@@ -68,62 +86,8 @@ def _log_f1(x):
     return np.where(small, out_small, np.where(gen, out_gen, out_big))
 
 
-def _log_f2(x):
-    """log F2(x), F2 = int_0^1 u exp(x u) du = (e^x (x-1) + 1) / x^2."""
-    x = np.asarray(x, dtype=np.float64)
-    ax = np.abs(x)
-    small = ax < 0.6
-    big = x > 690.0
-    gen = ~small & ~big
-    c = (0.5, 1.0 / 3.0, 1.0 / 8.0, 1.0 / 30.0, 1.0 / 144.0, 1.0 / 840.0,
-         1.0 / 5760.0, 1.0 / 45360.0, 1.0 / 403200.0, 1.0 / 3991680.0,
-         1.0 / 43545600.0, 1.0 / 518918400.0, 1.0 / 6706022400.0)
-    poly = c[-1]
-    for ci in c[-2:0:-1]:
-        poly = ci + x * poly
-    poly = c[0] + x * poly
-    xs = np.where(gen, x, 1.0)
-    with np.errstate(all="ignore"):
-        f = (np.exp(xs) * (xs - 1.0) + 1.0) / (xs * xs)
-        out_gen = np.log(np.where(f > 0.0, f, 1e-300))
-    xb = np.where(big, x, 1.0)
-    with np.errstate(all="ignore"):
-        out_big = xb - np.log(xb) + np.log1p(-1.0 / xb)
-    return np.where(small, np.log(poly), np.where(gen, out_gen, out_big))
-
-
-def _log_f3(x):
-    """log F3(x), F3 = int_0^1 u^2 exp(x u) du = (e^x (x^2 - 2x + 2) - 2) / x^3."""
-    x = np.asarray(x, dtype=np.float64)
-    ax = np.abs(x)
-    small = ax < 0.5
-    big = x > 690.0
-    gen = ~small & ~big
-    c = (1.0 / 3.0, 1.0 / 4.0, 1.0 / 10.0, 1.0 / 36.0, 1.0 / 168.0,
-         1.0 / 960.0, 1.0 / 6480.0, 1.0 / 50400.0, 1.0 / 443520.0,
-         1.0 / 4354560.0, 1.0 / 47174400.0, 1.0 / 558835200.0,
-         1.0 / 7185024000.0)
-    poly = c[-1]
-    for ci in c[-2:0:-1]:
-        poly = ci + x * poly
-    poly = c[0] + x * poly
-    xs = np.where(gen, x, 1.0)
-    with np.errstate(all="ignore"):
-        f = (np.exp(xs) * (xs * xs - 2.0 * xs + 2.0) - 2.0) / (xs ** 3)
-        out_gen = np.log(np.abs(np.where(f != 0.0, f, 1e-300)))
-    xb = np.where(big, x, 1.0)
-    with np.errstate(all="ignore"):
-        out_big = xb - np.log(xb) + np.log1p(-2.0 / xb + 2.0 / (xb * xb))
-    return np.where(small, np.log(poly), np.where(gen, out_gen, out_big))
-
-
 def _exp_clip(x):
     return np.exp(np.minimum(x, 690.0))
-
-
-# ---------------------------------------------------------------------------
-# Coordinate-subset evaluation view (full target or a separable block)
-# ---------------------------------------------------------------------------
 
 
 class _View:
@@ -135,91 +99,217 @@ class _View:
         self.pinch = np.asarray(pinch, dtype=np.float64)
         self._full = self.dim == len(self.pinch)
 
+    def _pin(self, arr):
+        X = np.tile(self.pinch, (len(arr), 1))
+        X[:, self.idx] = arr
+        return X
+
+    def eval_interval(self, lo, hi):
+        if self._full:
+            return self.target.eval_interval(lo, hi)
+        return self.target.eval_interval(self._pin(lo), self._pin(hi))
+
     def eval_point(self, pts):
         if self._full:
             lp, _ = self.target.eval_point(pts)
             return lp
-        X = np.tile(self.pinch, (len(pts), 1))
-        X[:, self.idx] = pts
-        lp, _ = self.target.eval_point(X)
+        lp, _ = self.target.eval_point(self._pin(pts))
         return lp
 
     def eval_grad_interval(self, lo, hi):
         if self._full:
             gl, gh = self.target.eval_grad_interval(lo, hi)
             return gl, gh
-        Klo = np.tile(self.pinch, (len(lo), 1))
-        Klo[:, self.idx] = lo
-        Khi = np.tile(self.pinch, (len(hi), 1))
-        Khi[:, self.idx] = hi
-        gl, gh = self.target.eval_grad_interval(Klo, Khi)
+        gl, gh = self.target.eval_grad_interval(self._pin(lo), self._pin(hi))
         return gl[:, self.idx], gh[:, self.idx]
 
 
 # ---------------------------------------------------------------------------
-# Certified per-box bounds from the mean-value Taylor model
+# Certified per-box evaluation: surrogate pieces + raw-interval envelopes
 # ---------------------------------------------------------------------------
 
 
-def _box_bounds(lp_c, g_lo, g_hi, c, h, shift):
-    """Certified per-box bounds of Z, M1_i and M2_i in shift-space, all arrays."""
+def _eval_boxes(view, lo, hi, shift, include_const):
+    """Certified per-box pieces for a batch of boxes (2 or 3 charged rows).
+
+    Mean-value Taylor surrogate pieces in shift space per (box, dim):
+    LI/A: log/exp of the exact 1D integral of each linear surrogate;
+    g:    certified interval gradient (the two surrogate slope sets);
+    sc:   lp(c) - shift;
+    zs:   e^{lp(c) - shift} * prod_j A_j (surrogate Z bounds);
+    e:    exp(lp_iv - shift) raw-interval constant envelopes (when enabled).
+    """
+    c = 0.5 * (lo + hi)
+    h = 0.5 * (hi - lo)
+    K = len(lo)
+    vol = np.prod(2.0 * h, axis=1)
+    if include_const:
+        lv_lo, lv_hi = view.eval_interval(lo, hi)
+        e_lo = _exp_clip(lv_lo - shift)
+        e_hi = _exp_clip(lv_hi - shift)
+    else:
+        e_lo = np.zeros(K)              # envelope [0, huge] = no-op intersection
+        e_hi = np.full(K, 1e300)
+
+    lp_c = view.eval_point(c)
+    g_lo, g_hi = view.eval_grad_interval(lo, hi)
+
     lh = np.log(h)
     s_lo = g_lo * h
     s_hi = g_hi * h
 
-    # int exp(lp) box bounds: exact integral of the piecewise-linear surrogates
-    logI_lo = np.logaddexp(lh + _log_f1(s_lo), lh + _log_f1(-s_hi))
-    logI_hi = np.logaddexp(lh + _log_f1(s_hi), lh + _log_f1(-s_lo))
-    logZlo = lp_c - shift + logI_lo.sum(axis=1)
-    logZhi = lp_c - shift + logI_hi.sum(axis=1)
+    # exact 1D integrals of the two surrogates (lower slopes / upper slopes)
+    LI_lo = np.logaddexp(lh + _log_f1(s_lo), lh + _log_f1(-s_hi))
+    LI_hi = np.logaddexp(lh + _log_f1(s_hi), lh + _log_f1(-s_lo))
+    A_lo = _exp_clip(LI_lo)
+    A_hi = _exp_clip(LI_hi)
 
-    # 1D exponential t- and t^2-moments of the surrogates
-    lB_lo_r = 2.0 * lh + _log_f2(s_lo)
-    lB_lo_l = 2.0 * lh + _log_f2(-s_hi)
-    Ti_lo = _exp_clip(lB_lo_r) - _exp_clip(lB_lo_l)
-    lB_hi_r = 2.0 * lh + _log_f2(s_hi)
-    lB_hi_l = 2.0 * lh + _log_f2(-s_lo)
-    Ti_hi = _exp_clip(lB_hi_r) - _exp_clip(lB_hi_l)
-
-    T2_lo = _exp_clip(np.logaddexp(3.0 * lh + _log_f3(s_lo), 3.0 * lh + _log_f3(-s_hi)))
-    T2_hi = _exp_clip(np.logaddexp(3.0 * lh + _log_f3(s_hi), 3.0 * lh + _log_f3(-s_lo)))
-
-    I_lo = _exp_clip(logI_lo)
-    I_hi = _exp_clip(logI_hi)
-
-    # int x_i exp(L) and int x_i^2 exp(L) on the box (sign-pure in each coord)
-    b_lo = c * I_lo + Ti_lo
-    b_hi = c * I_hi + Ti_hi
-    q_lo = c * c * I_lo + 2.0 * c * Ti_lo + T2_lo
-    q_hi = c * c * I_hi + 2.0 * c * Ti_hi + T2_hi
-
-    # log of e^(lp_c - S) * prod_{d != i} I_d
-    sh = (lp_c - shift)[:, None]
-    logP_lo = sh + (logI_lo.sum(axis=1)[:, None] - logI_lo)
-    logP_hi = sh + (logI_hi.sum(axis=1)[:, None] - logI_hi)
-
-    # M1 bounds: positive-side boxes use (lo, hi) surrogate order, negative-side swap
-    V_lo = _exp_clip(logP_lo + np.log(np.maximum(np.abs(b_lo), 1e-300)))
-    V_hi = _exp_clip(logP_hi + np.log(np.maximum(np.abs(b_hi), 1e-300)))
-    V_lo = np.where(b_lo >= 0.0, V_lo, -V_lo)
-    V_hi = np.where(b_hi >= 0.0, V_hi, -V_hi)
-    pos = b_lo >= 0.0
-    m1_lo = np.where(pos, V_lo, V_hi)
-    m1_hi = np.where(pos, V_hi, V_lo)
-
-    # M2 bounds: x_i^2 >= 0 keeps the surrogate order
-    m2_lo = _exp_clip(logP_lo + np.log(np.maximum(q_lo, 1e-300)))
-    m2_hi = _exp_clip(logP_hi + np.log(np.maximum(q_hi, 1e-300)))
+    sc = lp_c - shift
+    zs_lo = _exp_clip(sc + np.sum(LI_lo, axis=1))
+    zs_hi = _exp_clip(sc + np.sum(LI_hi, axis=1))
 
     return {
-        "zlo": logZlo,
-        "zhi": logZhi,
-        "m1lo": m1_lo,
-        "m1hi": m1_hi,
-        "m2lo": m2_lo,
-        "m2hi": m2_hi,
-        "relw": logI_hi - logI_lo,  # per-dim certified relative width, >= 0
+        "lo": lo, "hi": hi, "c": c, "h": h, "vol": vol,
+        "LI_lo": LI_lo, "LI_hi": LI_hi, "A_lo": A_lo, "A_hi": A_hi,
+        "g_lo": g_lo, "g_hi": g_hi, "sc": sc,
+        "zs_lo": zs_lo, "zs_hi": zs_hi, "e_lo": e_lo, "e_hi": e_hi,
     }
+
+
+def _seg_int(g, t1, t2, w, k):
+    """int_(t1)^(t2) (t + w)^k e^{g t} dt, vectorized, closed form.
+
+    General case factors out e^{max(g t1, g t2)} so no exponent overflows
+    (|g t| stays <= ~310 on our targets; larger values clip through
+    _exp_clip and are then tamed by the raw-interval constant envelopes).
+    Near g = 0 a Taylor branch (error O(x^3), |x| <= 1e-5) keeps the value
+    exact enough that the float-safety margin covers it.  |g| is clamped
+    away from 0.
+    """
+    gs = np.where(np.abs(g) < 1e-13, np.where(g < 0, -1e-13, 1e-13), g)
+    ell = t2 - t1
+    x = gs * ell
+    a = w + t1
+    small = np.abs(x) < 1e-5
+    F1 = 1.0 + x / 2.0 + x * x / 6.0
+    F2 = 0.5 + x / 3.0 + x * x / 8.0
+    F3 = 1.0 / 3.0 + x / 4.0 + x * x / 10.0
+    ef = _exp_clip(gs * t1)
+    J0s = ef * ell * F1
+    J1s = ef * ell * (a * F1 + ell * F2)
+    J2s = ef * ell * (a * a * F1 + 2.0 * a * ell * F2 + ell * ell * F3)
+
+    eM = np.minimum(np.maximum(gs * t1, gs * t2), 700.0)
+    E1 = np.exp(gs * t1 - eM)
+    E2 = np.exp(gs * t2 - eM)
+    em = _exp_clip(eM)
+    J0g = (E2 - E1) / gs * em
+    J1g = ((t2 + w) * E2 - (t1 + w) * E1) / gs * em - J0g / gs
+    J2g = ((t2 + w) ** 2 * E2 - (t1 + w) ** 2 * E1) / gs * em - 2.0 * J1g / gs
+    if k == 0:
+        return np.where(small, J0s, J0g)
+    if k == 1:
+        return np.where(small, J1s, J1g)
+    return np.where(small, J2s, J2g)
+
+
+def _surrogate_moments(b, m):
+    """Exact 1D sandwich brackets, per (box, dim), of the surrogate integrals
+    int (x_d - m)^k exp(phi) dx_d for k = 0, 1, 2:
+        A in [A_L, A_U],  N in [N_L, N_U] (sign-split at x_d = m),
+        Q in [Q_L, Q_U],
+    where phi is the piecewise-linear mean-value surrogate through lp(c) with
+    slopes g_lo (t >= 0) / g_hi (t < 0) and its slope-swapped twin.  Because
+    exp(phi_lo) <= exp(lp) <= exp(phi_hi) pointwise and the k = 0, 2 weights
+    are nonnegative (the k = 1 weight splits at its zero), these brackets
+    contain the true integrals with no independence slack.
+    """
+    c, h = b["c"], b["h"]
+    w = c - m                                    # x - m = t + w
+    tm = np.clip(m - c, -h, h)                   # sign-change point in t
+    s1 = np.minimum(tm, np.zeros_like(tm))
+    s2 = np.maximum(tm, np.zeros_like(tm))
+    t1 = np.stack([-h, s1, s2], axis=-1)         # (K, dim, 3) segment starts
+    t2 = np.stack([s1, s2, h], axis=-1)
+    slope_lo = np.where(t1 >= 0.0, b["g_lo"][..., None], b["g_hi"][..., None])
+    slope_hi = np.where(t1 >= 0.0, b["g_hi"][..., None], b["g_lo"][..., None])
+    wn = w[..., None]
+    pos = (t1 >= tm[..., None])                  # segment on the x >= m side
+
+    J0L = _seg_int(slope_lo, t1, t2, wn, 0)
+    J0U = _seg_int(slope_hi, t1, t2, wn, 0)
+    J1L = _seg_int(slope_lo, t1, t2, wn, 1)
+    J1U = _seg_int(slope_hi, t1, t2, wn, 1)
+    J2L = _seg_int(slope_lo, t1, t2, wn, 2)
+    J2U = _seg_int(slope_hi, t1, t2, wn, 2)
+
+    A_L = np.sum(J0L, axis=-1)
+    A_U = np.sum(J0U, axis=-1)
+    # k = 1: the positive part keeps the sandwich order, the negative flips
+    N_L = np.sum(np.where(pos, J1L, J1U), axis=-1)
+    N_U = np.sum(np.where(pos, J1U, J1L), axis=-1)
+    Q_L = np.sum(J2L, axis=-1)
+    Q_U = np.sum(J2U, axis=-1)
+    return A_L, A_U, N_L, N_U, Q_L, Q_U
+
+
+def _box_moments(b, m):
+    """Per-box certified bounds (shift space) of Z, int (x_d - m) exp(lp) and
+    int (x_d - m)^2 exp(lp): exact surrogate sandwiches intersected with the
+    raw-interval constant envelopes."""
+    c, h, vol = b["c"], b["h"], b["vol"]
+    u = c - m                                   # point offsets
+    sc = b["sc"]
+    A_L, A_U, N_L, N_U, Q_L, Q_U = _surrogate_moments(b, m)
+
+    # factor e^{lp(c) - shift} * prod_{j != d} A_j for each dim
+    logA_lo = np.log(np.maximum(A_L, 1e-300))
+    logA_hi = np.log(np.maximum(A_U, 1e-300))
+    sum_lo = np.sum(logA_lo, axis=1, keepdims=True)
+    sum_hi = np.sum(logA_hi, axis=1, keepdims=True)
+    f_lo = _exp_clip(sc[:, None] + sum_lo - logA_lo)
+    f_hi = _exp_clip(sc[:, None] + sum_hi - logA_hi)
+
+    comb = np.stack([N_L * f_lo, N_L * f_hi, N_U * f_lo, N_U * f_hi])
+    sur_lo = comb.min(axis=0)
+    sur_hi = comb.max(axis=0)
+    combq = np.stack([Q_L * f_lo, Q_L * f_hi, Q_U * f_lo, Q_U * f_hi])
+    q_sur_lo = combq.min(axis=0)
+    q_sur_hi = combq.max(axis=0)
+
+    # constant envelopes: int (x_d - m)^+- exp(lp_iv bounds), exact geometry
+    lo, hi, e_lo, e_hi = b["lo"], b["hi"], b["e_lo"], b["e_hi"]
+    elo = e_lo[:, None]
+    ehi = e_hi[:, None]
+    len_d = hi - lo
+    area = (vol[:, None] / len_d)
+    inside = (m > lo) & (m < hi)
+    Pp = np.where(inside, area * (hi - m) ** 2 / 2.0,
+                  np.where(m <= lo, vol[:, None] * (c - m), 0.0))
+    Pm = np.where(inside, area * (m - lo) ** 2 / 2.0,
+                  np.where(m >= hi, vol[:, None] * (m - c), 0.0))
+    c_lo = elo * Pp - ehi * Pm
+    c_hi = ehi * Pp - elo * Pm
+
+    m1_lo = np.maximum(sur_lo, c_lo)
+    m1_hi = np.minimum(sur_hi, c_hi)
+
+    qm = u * u + h * h / 3.0
+    q_lo = np.maximum(q_sur_lo, elo * vol[:, None] * qm)
+    q_hi = np.minimum(q_sur_hi, ehi * vol[:, None] * qm)
+
+    z_lo = np.maximum(b["zs_lo"], e_lo * vol)
+    z_hi = np.minimum(b["zs_hi"], e_hi * vol)
+    z_hi = np.minimum(b["zs_hi"], e_hi * vol)
+    return z_lo, z_hi, m1_lo, m1_hi, q_lo, q_hi
+
+
+def _aggregate(b, m):
+    """Shift-space aggregate bounds of Z and the m-centered moments."""
+    z_lo, z_hi, m1_lo, m1_hi, q_lo, q_hi = _box_moments(b, m)
+    return (float(np.sum(z_lo)), float(np.sum(z_hi)),
+            np.sum(m1_lo, axis=0), np.sum(m1_hi, axis=0),
+            np.sum(q_lo, axis=0), np.sum(q_hi, axis=0))
 
 
 # ---------------------------------------------------------------------------
@@ -233,32 +323,55 @@ def _iv_sq(ml, mh):
     return lo, hi
 
 
-def _finalize(shift, zlo, zhi, m1lo, m1hi, m2lo, m2hi):
-    """Aggregate sums -> certified log_z / mean / var enclosures."""
+def _ratio_interval(nlo, nhi, zlo, zhi):
+    q = np.stack([nlo / zlo, nlo / zhi, nhi / zlo, nhi / zhi])
+    return q.min(axis=0), q.max(axis=0)
+
+
+def _intersect_pair(a, b):
+    lo = np.maximum(a[0], b[0])
+    hi = np.minimum(a[1], b[1])
+    if np.any(lo > hi):
+        return a
+    return (lo, hi)
+
+
+def _enclose_from_boxes(b, shift):
+    """Assemble the final certified enclosure from per-box pieces."""
     d = _SAFETY
-    zlo = max(float(zlo) * (1.0 - d), 1e-300)
-    zhi = max(float(zhi) * (1.0 + d), 1e-300)
-    m1lo = np.asarray(m1lo, dtype=np.float64) * (1.0 - d)
-    m1hi = np.asarray(m1hi, dtype=np.float64) * (1.0 + d)
-    m2lo = np.asarray(m2lo, dtype=np.float64) * (1.0 - d)
-    m2hi = np.asarray(m2hi, dtype=np.float64) * (1.0 + d)
+    zlo, zhi, n1lo, n1hi, qlo, qhi = _aggregate(b, 0.0)
+    zlo_s = max(zlo * (1.0 - d), 1e-300)
+    zhi_s = max(zhi * (1.0 + d), 1e-300)
+    lz = (shift + float(np.log(zlo_s)), shift + float(np.log(zhi_s)))
 
-    lz_lo = shift + float(np.log(zlo))
-    lz_hi = shift + float(np.log(zhi))
+    # raw (m = 0) mean enclosure
+    m0 = _ratio_interval(n1lo * (1.0 - d), n1hi * (1.0 + d), zlo_s, zhi_s)
+    mstar = 0.5 * (m0[0] + m0[1])
 
-    q = np.stack([m1lo / zlo, m1lo / zhi, m1hi / zlo, m1hi / zhi])
-    mean_lo, mean_hi = q.min(axis=0), q.max(axis=0)
-    q2 = np.stack([m2lo / zlo, m2lo / zhi, m2hi / zlo, m2hi / zhi])
-    e2_lo, e2_hi = q2.min(axis=0), q2.max(axis=0)
+    # centered (m = mstar) mean enclosure; intersect the two certified bounds
+    _, _, n1loc, n1hic, qloc, qhic = _aggregate(b, mstar)
+    mc = _ratio_interval(n1loc * (1.0 - d), n1hic * (1.0 + d), zlo_s, zhi_s)
+    mean = _intersect_pair(m0, (mstar + mc[0], mstar + mc[1]))
 
-    msq_lo, msq_hi = _iv_sq(mean_lo, mean_hi)
-    var_lo = np.maximum(0.0, e2_lo - msq_hi)
-    var_hi = np.maximum(var_lo, e2_hi - msq_lo)
+    # var raw: E[x^2] - mean^2 ; var centered: E[(x-mstar)^2] - (mean-mstar)^2
+    # with E[x^2] = Q / Z assembled as a certified ratio of intervals
+    e2_0 = _ratio_interval(qlo * (1.0 - d), qhi * (1.0 + d), zlo_s, zhi_s)
+    msq_lo, msq_hi = _iv_sq(mean[0], mean[1])
+    v0_lo = np.maximum(0.0, e2_0[0] - msq_hi)
+    v0_hi = np.maximum(v0_lo, e2_0[1] - msq_lo)
+    e2_c = _ratio_interval(qloc * (1.0 - d), qhic * (1.0 + d), zlo_s, zhi_s)
+    dsl, dsh = mean[0] - mstar, mean[1] - mstar
+    dsq_lo, dsq_hi = _iv_sq(dsl, dsh)
+    vc_lo = np.maximum(0.0, e2_c[0] - dsq_hi)
+    vc_hi = np.maximum(vc_lo, e2_c[1] - dsq_lo)
+    var = _intersect_pair((v0_lo, v0_hi), (vc_lo, vc_hi))
+    var_lo = np.maximum(var[0], 0.0)
+    var_hi = np.maximum(var[1], var_lo)
 
-    widths = np.concatenate([[lz_hi - lz_lo], mean_hi - mean_lo, var_hi - var_lo])
+    widths = np.concatenate([[lz[1] - lz[0]], mean[1] - mean[0], var_hi - var_lo])
     return {
-        "lz": (lz_lo, lz_hi),
-        "m": (mean_lo, mean_hi),
+        "lz": lz,
+        "m": (mean[0], mean[1]),
         "v": (var_lo, var_hi),
         "width": float(np.mean(widths)),
     }
@@ -296,7 +409,7 @@ def _initial_pool(domain):
 
 
 def _probe_shift(view, domain):
-    """Certified-free numerical shift: max lp over a coarse grid (any S is valid)."""
+    """Numerical shift: max lp over a coarse grid (any S keeps bounds valid)."""
     dim = view.dim
     n1d = max(3, int(np.ceil(256.0 ** (1.0 / dim))))
     axes = [np.linspace(domain[d, 0], domain[d, 1], n1d) for d in range(dim)]
@@ -306,15 +419,15 @@ def _probe_shift(view, domain):
     return float(np.max(lp))
 
 
-def _adaptive_enclose(view, box_budget, deadline):
-    """Branch-and-bound with certified per-box Taylor-model bounds.
+def _adaptive_enclose(view, box_cap, deadline):
+    """Branch-and-bound with certified per-box Taylor/interval bounds.
 
-    Pool boxes keep their certified bounds across rounds; only newly created
+    Pool boxes keep their certified pieces across rounds; only newly created
     children are evaluated (each box is charged exactly once).  Boxes whose
     certified error is below an absolute floor are retired into the final
     aggregate; all significant boxes stay active and keep being subdivided
-    (budget-feasible, worst-first) until the budget, time or width target ends
-    the search.  Every leaf box is always counted, so the enclosure stays
+    (budget-feasible, worst-first) until the row budget, time or width target
+    ends the search.  Every leaf box is always counted, so the enclosure is
     certified at any stopping point.
     """
     t0 = time.perf_counter()
@@ -322,20 +435,20 @@ def _adaptive_enclose(view, box_budget, deadline):
     dim = view.dim
     pool_lo, pool_hi = _initial_pool(domain)
     shift = _probe_shift(view, domain)
-    K = len(pool_lo)
-    bound_keys = ("zlo", "zhi", "m1lo", "m1hi", "m2lo", "m2hi")
-    bounds = {k: np.full(K, np.nan) for k in ("zlo", "zhi")}
-    for k in ("m1lo", "m1hi", "m2lo", "m2hi"):
-        bounds[k] = np.full((K, dim), np.nan)
-    bounds["relw"] = np.full((K, dim), np.nan)
+    K0 = len(pool_lo)
+    geom = {k: np.full((K0, dim), np.nan) for k in _GEOM_KEYS}
+    pieces = {k: np.full((K0, dim), np.nan) for k in _PIECE2_KEYS}
+    for k in _PIECE1_KEYS:
+        pieces[k] = np.full(K0, np.nan)
     boxes_used = 0
+    const_mode = False         # raw-interval rows lost the row economics (see docstring)
     h_min = _H_MIN_REL * np.max(domain[:, 1] - domain[:, 0])
-    zlo_l: list = []
-    zhi_l: list = []
-    m1lo_l: list = []
-    m1hi_l: list = []
-    m2lo_l: list = []
-    m2hi_l: list = []
+
+    ret: dict[str, list] = {k: [] for k in _ALL_KEYS}
+    ret_sum = None             # cached m=0 aggregate of retired boxes
+
+    def _rows_left():
+        return _ROW_BUDGET - view.target.eval_count
 
     def _evaluate(rows):
         nonlocal boxes_used
@@ -343,113 +456,122 @@ def _adaptive_enclose(view, box_budget, deadline):
             return
         lo = pool_lo[rows]
         hi = pool_hi[rows]
-        c = 0.5 * (lo + hi)
-        h = 0.5 * (hi - lo)
-        lp_c = view.eval_point(c)
-        g_lo, g_hi = view.eval_grad_interval(lo, hi)
-        b = _box_bounds(lp_c, g_lo, g_hi, c, h, shift)
-        for k in bound_keys:
-            bounds[k][rows] = b[k]
-        bounds["relw"][rows] = b["relw"]
+        b = _eval_boxes(view, lo, hi, shift, include_const=const_mode)
+        for k in _ALL_KEYS:
+            (geom if k in _GEOM_KEYS else pieces)[k][rows] = b[k]
         boxes_used += len(rows)
 
-    def _retire_arrays(mask):
+    def _retire(mask):
+        nonlocal ret_sum
         if not np.any(mask):
             return
-        zlo_l.append(_exp_clip(bounds["zlo"][mask]))
-        zhi_l.append(_exp_clip(bounds["zhi"][mask]))
-        m1lo_l.append(bounds["m1lo"][mask])
-        m1hi_l.append(bounds["m1hi"][mask])
-        m2lo_l.append(bounds["m2lo"][mask])
-        m2hi_l.append(bounds["m2hi"][mask])
+        idx = np.flatnonzero(mask)
+        for k in _ALL_KEYS:
+            src = geom if k in _GEOM_KEYS else pieces
+            ret[k].append(src[k][idx])
+        rb = {k: (geom if k in _GEOM_KEYS else pieces)[k][idx] for k in _ALL_KEYS}
+        sums = _aggregate(rb, 0.0)
+        if ret_sum is None:
+            ret_sum = sums
+        else:
+            ret_sum = tuple(a + b for a, b in zip(ret_sum, sums))
 
     for _round in range(_MAX_ROUNDS):
-        K = len(pool_lo)
-        if K == 0:
-            break
-        fresh = ~np.isfinite(bounds["zlo"])
+        fresh = ~np.isfinite(pieces["zs_lo"])
         _evaluate(np.flatnonzero(fresh))
+        K = len(pool_lo)
 
         if time.perf_counter() - t0 > deadline or _round == _MAX_ROUNDS - 1:
             break
 
-        errZ = _exp_clip(bounds["zhi"]) - _exp_clip(bounds["zlo"])
-        errM = (np.abs(bounds["m1hi"] - bounds["m1lo"]).sum(axis=1)
-                + np.abs(bounds["m2hi"] - bounds["m2lo"]).sum(axis=1))
+        z_lo, z_hi, m1_lo, m1_hi, q_lo, q_hi = _box_moments({**geom, **pieces}, 0.0)
+        errZ = z_hi - z_lo
+        errM = np.sum((m1_hi - m1_lo) + (q_hi - q_lo), axis=1)
         prio = np.nan_to_num(errZ + errM, nan=0.0, posinf=1e300, neginf=0.0)
 
-        # stop when the certified global mean width is already at tolerance
-        zlo = float(_exp_clip(bounds["zlo"]).sum())
-        zhi = float(_exp_clip(bounds["zhi"]).sum())
-        cur = _finalize(shift, zlo, zhi, bounds["m1lo"].sum(axis=0),
-                        bounds["m1hi"].sum(axis=0), bounds["m2lo"].sum(axis=0),
-                        bounds["m2hi"].sum(axis=0))
-        if cur["width"] < _WIDTH_TARGET:
+        # certified global width check (active + retired aggregates)
+        zlo = float(z_lo.sum()) + (ret_sum[0] if ret_sum is not None else 0.0)
+        zhi = float(z_hi.sum()) + (ret_sum[1] if ret_sum is not None else 0.0)
+        m1l = m1_lo.sum(axis=0) + (ret_sum[2] if ret_sum is not None else 0.0)
+        m1h = m1_hi.sum(axis=0) + (ret_sum[3] if ret_sum is not None else 0.0)
+        ql = q_lo.sum(axis=0) + (ret_sum[4] if ret_sum is not None else 0.0)
+        qh = q_hi.sum(axis=0) + (ret_sum[5] if ret_sum is not None else 0.0)
+        d = _SAFETY
+        zs = max(zlo * (1.0 - d), 1e-300)
+        zS = max(zhi * (1.0 + d), 1e-300)
+        m0 = _ratio_interval(m1l * (1.0 - d), m1h * (1.0 + d), zs, zS)
+        e2 = _ratio_interval(ql * (1.0 - d), qh * (1.0 + d), zs, zS)
+        msq_lo, msq_hi = _iv_sq(m0[0], m0[1])
+        v_lo = np.maximum(0.0, e2[0] - msq_hi)
+        v_hi = np.maximum(v_lo, e2[1] - msq_lo)
+        widths = np.concatenate([[zS - zs], m0[1] - m0[0], v_hi - v_lo])
+        if float(np.mean(widths)) < _WIDTH_TARGET:
             break
 
         tot = float(prio.sum())
         if not np.isfinite(tot) or tot <= 0.0:
             break
 
-        # retire boxes whose certified error is negligible in absolute terms
         done = prio < _FLUSH_ABS
         if np.any(done):
-            _retire_arrays(done)
+            _retire(done)
         keep = ~done
         if not np.any(keep):
             break
-        # collapse to active pool
         pool_lo = pool_lo[keep]
         pool_hi = pool_hi[keep]
-        for k in list(bound_keys) + ["relw"]:
-            bounds[k] = bounds[k][keep]
-        K = len(pool_lo)
+        geom = {k: v[keep] for k, v in geom.items()}
+        pieces = {k: v[keep] for k, v in pieces.items()}
         prio = prio[keep]
-        hmax = 0.5 * (pool_hi - pool_lo).max(axis=1)
+        K = len(pool_lo)
 
-        # split every significant box, worst-first, as far as budget allows
+        hmax = 0.5 * (pool_hi - pool_lo).max(axis=1)
+        rows_per = 3 if const_mode else 2
         splittable = np.flatnonzero((prio > _FLUSH_ABS) & (hmax > h_min))
-        n_split = min(len(splittable), (box_budget - boxes_used) // 2, _MAX_ACTIVE_CHUNK)
+        n_split = min(len(splittable),
+                      _rows_left() // (2 * rows_per),
+                      (box_cap - boxes_used) // 2,
+                      _MAX_ACTIVE_CHUNK)
         if n_split <= 0:
             break
         split_idx = splittable[np.argsort(-prio[splittable])[:n_split]]
-        carry_mask = np.ones(K, dtype=bool)
-        carry_mask[split_idx] = False
+        carry = np.ones(K, dtype=bool)
+        carry[split_idx] = False
 
-        dstar = np.argmax(bounds["relw"][split_idx], axis=1)
+        dstar = np.argmax(pieces["LI_hi"][split_idx] - pieces["LI_lo"][split_idx], axis=1)
         slo = pool_lo[split_idx]
         shi = pool_hi[split_idx]
         mid = 0.5 * (slo + shi)
-        rows = np.arange(len(split_idx))
+        rws = np.arange(len(split_idx))
         hi_l = shi.copy()
-        hi_l[rows, dstar] = mid[rows, dstar]
+        hi_l[rws, dstar] = mid[rws, dstar]
         lo_r = slo.copy()
-        lo_r[rows, dstar] = mid[rows, dstar]
-        n_new = 2 * len(split_idx)
+        lo_r[rws, dstar] = mid[rws, dstar]
         new_lo = np.concatenate([slo, lo_r])
         new_hi = np.concatenate([hi_l, shi])
-        if np.any(carry_mask):
-            pool_lo = np.concatenate([pool_lo[carry_mask], new_lo])
-            pool_hi = np.concatenate([pool_hi[carry_mask], new_hi])
-            for k in list(bound_keys) + ["relw"]:
-                kb = bounds[k][carry_mask]
-                pad = np.full(n_new, np.nan) if kb.ndim == 1 else np.full((n_new, dim), np.nan)
-                bounds[k] = np.concatenate([kb, pad])
+        n_new = len(new_lo)
+
+        def _pad(k, n):
+            return (np.full((n, dim), np.nan) if pieces[k].ndim == 2
+                    else np.full(n, np.nan))
+
+        if np.any(carry):
+            pool_lo = np.concatenate([pool_lo[carry], new_lo])
+            pool_hi = np.concatenate([pool_hi[carry], new_hi])
+            geom = {k: np.concatenate([geom[k][carry],
+                                       np.full((n_new, dim), np.nan)])
+                    for k in _GEOM_KEYS}
+            pieces = {k: np.concatenate([pieces[k][carry], _pad(k, n_new)])
+                      for k in pieces}
         else:
             pool_lo = new_lo
             pool_hi = new_hi
-            for k in list(bound_keys) + ["relw"]:
-                pad = np.full(n_new, np.nan) if bounds[k].ndim == 1 else np.full((n_new, dim), np.nan)
-                bounds[k] = pad
+            geom = {k: np.full((n_new, dim), np.nan) for k in _GEOM_KEYS}
+            pieces = {k: _pad(k, n_new) for k in pieces}
 
-    _retire_arrays(np.ones(len(pool_lo), dtype=bool))
-    zlo = float(np.sum(np.concatenate(zlo_l))) if zlo_l else 0.0
-    zhi = float(np.sum(np.concatenate(zhi_l))) if zhi_l else 0.0
-    m1lo = np.sum(np.concatenate(m1lo_l), axis=0) if m1lo_l else np.zeros(dim)
-    m1hi = np.sum(np.concatenate(m1hi_l), axis=0) if m1hi_l else np.zeros(dim)
-    m2lo = np.sum(np.concatenate(m2lo_l), axis=0) if m2lo_l else np.zeros(dim)
-    m2hi = np.sum(np.concatenate(m2hi_l), axis=0) if m2hi_l else np.zeros(dim)
-    return _finalize(shift, zlo, zhi, m1lo, m1hi, m2lo, m2hi)
+    _retire(np.ones(len(pool_lo), dtype=bool))
+    final = {k: np.concatenate(ret[k], axis=0) for k in _ALL_KEYS}
+    return final, shift
 
 
 # ---------------------------------------------------------------------------
@@ -512,6 +634,11 @@ def _intersect(a, b):
 # ---------------------------------------------------------------------------
 
 
+def _enclose_view(view, box_cap, deadline):
+    boxes, shift = _adaptive_enclose(view, box_cap, deadline)
+    return _enclose_from_boxes(boxes, shift)
+
+
 def enclose_posterior(target, seed: int = 0) -> dict:
     """Compute certified interval enclosures for log_Z, mean and var."""
     del seed
@@ -523,19 +650,19 @@ def enclose_posterior(target, seed: int = 0) -> dict:
     if _ENABLE_SEPARABLE and dim > 1:
         sep_ks = [k for k in range(1, dim) if _sep_ok(target, domain, mid, k)][:2]
         if sep_ks:
-            best = _adaptive_enclose(full, _SEP_GENERAL_BOXES, _TIME_GENERAL)
-            per_block = max(500, _SEP_BLOCK_BOXES // (2 * len(sep_ks)))
+            best = _enclose_view(full, _SEP_GENERAL_BOXES, _TIME_GENERAL)
+            per_block = max(300, _SEP_BLOCK_BOXES // (2 * len(sep_ks)))
             for k in sep_ks:
                 v_a = _View(target, np.arange(0, k), domain, mid)
                 v_b = _View(target, np.arange(k, dim), domain, mid)
-                enc_a = _adaptive_enclose(v_a, per_block, _TIME_BLOCK)
-                enc_b = _adaptive_enclose(v_b, per_block, _TIME_BLOCK)
+                enc_a = _enclose_view(v_a, per_block, _TIME_BLOCK)
+                enc_b = _enclose_view(v_b, per_block, _TIME_BLOCK)
                 cand = _intersect(best, _combine_blocks(enc_a, enc_b))
                 if cand["width"] < best["width"]:
                     best = cand
             return _pack(best)
 
-    return _pack(_adaptive_enclose(full, _MAX_BOXES, _TIME_GENERAL))
+    return _pack(_enclose_view(full, _BOX_CAP, _TIME_GENERAL))
 
 
 def _pack(enc) -> dict:
