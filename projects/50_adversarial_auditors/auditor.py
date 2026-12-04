@@ -6,7 +6,7 @@ target ``p``, it is approximately standard normal (or O(1) after a log transform
 *regardless of the target's dimension, scale or conditioning*.  That property is
 what lets a single fixed calibration transfer across unseen targets.
 
-Passive layer (each draw costs one ``value_and_grad`` call):
+Passive layer (256 draws, each costing one ``value_and_grad`` call):
 
 * ``z_stlog``   -- Stein identity with the bounded radial test function
                   ``phi(x) = x log(1 + (r/r_med)^2)`` (mass/tail balance).
@@ -16,20 +16,19 @@ Passive layer (each draw costs one ``value_and_grad`` call):
                   identity; a scan over shells localises support truncation.
 * ``z_bnd``     -- two-sided bounded coordinate Stein identity (shifts/scale).
 * ``z_scale``   -- divergence identity ``E[(x-mu).grad log p] = -dim``.
-* ``z_mat``     -- the *matrix* Stein identity ``E[(x-mu) grad log p^T] = -I``
-                  studentised entrywise and aggregated; catches anisotropic
-                  shifts and covariance errors that scalar identities miss.
-* ``z_meanchi`` -- Hotelling-style aggregate of coordinate mean-score tests.
-* ``logp_skew``, ``diag_err`` -- log-density skew and scale-identity magnitude.
-* ``bias_q``    -- interior-quantile radial mass consistency: the score field
+* ``z_meanchi`` -- aggregate of coordinate mean-score tests.
+* ``logp_skew`` -- skewness of the target log-density at the draws.
+* ``diag_err``  -- diagonal residual of the matrix identity
+                  ``E[(x-mu) grad log p^T] = -I``.
+* ``bias60``    -- interior-quantile radial mass consistency: the score field
                   predicts the local radial decay, so the observed density at an
                   interior quantile should match; truncation inflates the ratio.
 
-Active layer: an adversarial mode hunt.  ``k``-means centres of the draws are
-reflected about their own mean and extrapolated outward; short normalised
-gradient-ascent probes are launched from those starts.  A probe that terminates
-at high target log-density *far from every observed draw* is evidence of a
-missing mode / unvisited high-density region.  The final statistic is
+Active layer (remaining budget): an adversarial mode hunt.  ``k``-means centres
+of the draws are reflected about their own mean and extrapolated outward; short
+normalised gradient-ascent probes are launched from those starts.  A probe that
+terminates at high target log-density *far from every observed draw* is evidence
+of a missing mode / unvisited high-density region.  The statistic is
 self-calibrated by the within-sample nearest-neighbour distance scale.
 
 A fixed logistic map (fitted on the held-in split only) turns the dimensionless
@@ -47,21 +46,18 @@ from shared.gates import CountedTarget
 # Order: intercept, then _FEATURE_NAMES in order.
 _WEIGHTS = np.array(
     [
-        -3.27039,
-        0.54331,
-        0.68962,
-        1.40009,
-        0.26747,
-        0.18254,
-        0.49080,
-        0.75088,
-        -0.02042,
-        0.23161,
-        0.18400,
-        0.58089,
-        -0.06659,
-        0.39198,
-        -0.35278,
+        -5.38053,
+        1.21095,
+        1.84409,
+        4.51665,
+        -0.51040,
+        -0.01630,
+        0.94102,
+        0.13573,
+        0.30503,
+        0.65005,
+        0.76926,
+        -0.67585,
     ],
     dtype=np.float64,
 )
@@ -72,18 +68,17 @@ _FEATURE_NAMES = [
     "shell",
     "bnd",
     "scale",
-    "mat",
     "meanchi",
     "logp_skew",
     "diag_err",
     "bias60",
-    "bias80",
-    "scout_l",
     "scout_novel",
     "gap",
 ]
 
 _MAX_POINTS_PER_CHAIN = 64
+_KSD_MAX = 256
+_USE_SCOUTS = True
 _N_SCOUT_K = (2, 3, 4, 5)
 _SCOUT_STEPS = 9
 
@@ -98,6 +93,11 @@ def _ksd_max(x: np.ndarray, scores: np.ndarray) -> float:
     m, dim = x.shape
     if m < 4:
         return 0.0
+    if m > _KSD_MAX:
+        pick = np.linspace(0, m - 1, _KSD_MAX, dtype=int)
+        x = x[pick]
+        scores = scores[pick]
+        m = _KSD_MAX
     diff = x[:, None, :] - x[None, :, :]
     sq = np.sum(diff * diff, axis=-1)
     triu = np.triu_indices(m, k=1)
@@ -143,8 +143,8 @@ def _scout_features(
     z: np.ndarray,
     dnn_ref: float,
     budget_left: int,
-) -> tuple[float, float]:
-    """Active adversarial mode hunt; returns (max standardised logp, novelty)."""
+) -> float:
+    """Active adversarial mode hunt; returns the novelty statistic."""
     m, dim = x.shape
     lpm = float(np.median(logp))
     lpsd = max(float(np.std(logp)), 1e-9)
@@ -190,11 +190,11 @@ def _scout_features(
         likelihood = (lp - lpm) / lpsd
         results.append((likelihood, g))
     if not results:
-        return 0.0, 0.0
+        return 0.0
     lk = np.array([r[0] for r in results])
     gg = np.array([r[1] for r in results])
     nov = float(np.max(lk[gg > 2.5])) if np.any(gg > 2.5) else 0.0
-    return float(np.max(lk)), nov
+    return nov
 
 
 def _radial_bias(r: np.ndarray, g_rad: np.ndarray, q: float) -> float:
@@ -216,20 +216,15 @@ def _radial_bias(r: np.ndarray, g_rad: np.ndarray, q: float) -> float:
     return float(np.log10(max(ratio, 1e-9)))
 
 
-def _matrix_identity(x: np.ndarray, scores: np.ndarray, med: np.ndarray, scale: np.ndarray) -> tuple[float, float]:
-    """Studentised aggregate of the matrix Stein identity E[(x-mu) s^T] = -I."""
+def _matrix_identity(x: np.ndarray, scores: np.ndarray, med: np.ndarray, scale: np.ndarray) -> float:
+    """Diagonal residual of the matrix Stein identity E[(x-mu) s^T] = -I."""
     m, dim = x.shape
     xs = (x - med) / scale
     ss = scores * scale
     prod = xs[:, :, None] * ss[:, None, :]  # (m, D, D), entry x_i s_j
     mean = prod.mean(axis=0)
-    var = prod.var(axis=0, ddof=1)
-    tstat = m * mean * mean / np.maximum(var, 1e-24)
-    # Aggregate with empirical standardisation across the D^2 entries.
-    flat = tstat.ravel()
-    z = (flat.mean() - 1.0) / max(flat.std(ddof=1) / np.sqrt(max(flat.size, 1)), 1e-12)
     diag_err = float(np.sqrt(np.mean((np.diag(mean) + 1.0) ** 2)))
-    return float(z), diag_err
+    return diag_err
 
 
 def _compute_features(
@@ -279,8 +274,8 @@ def _compute_features(
     mu = x.mean(axis=0)
     z_scale = _zscore(np.sum((x - mu) * scores, axis=1) + dim)
 
-    # 6. matrix Stein identity
-    z_mat, diag_err = _matrix_identity(x, scores, med, scale)
+    # 6. matrix Stein identity (diagonal residual)
+    diag_err = _matrix_identity(x, scores, med, scale)
 
     # 7. mean-score chi-square aggregate
     se_s = scores.std(axis=0, ddof=1) / np.sqrt(m)
@@ -293,15 +288,16 @@ def _compute_features(
 
     # 9. interior radial mass consistency
     bias60 = _radial_bias(r, g_rad, 0.6)
-    bias80 = _radial_bias(r, g_rad, 0.8)
 
     # 10. active adversarial probes
-    d2 = np.sum((z[:, None, :] - z[None, :, :]) ** 2, axis=-1)
-    np.fill_diagonal(d2, np.inf)
-    dnn_ref = max(float(np.median(np.sqrt(np.maximum(d2.min(axis=1), 0.0)))), 1e-9)
-    scout_l, scout_novel = _scout_features(
-        x, logp, target, med, scale, z, dnn_ref, budget_left
-    )
+    scout_novel = 0.0
+    if _USE_SCOUTS and budget_left >= _SCOUT_STEPS:
+        d2 = np.sum((z[:, None, :] - z[None, :, :]) ** 2, axis=-1)
+        np.fill_diagonal(d2, np.inf)
+        dnn_ref = max(float(np.median(np.sqrt(np.maximum(d2.min(axis=1), 0.0)))), 1e-9)
+        scout_novel = _scout_features(
+            x, logp, target, med, scale, z, dnn_ref, budget_left
+        )
 
     # 11. log-density gap (a truncated/compressed chain has a smaller spread)
     lpmax = float(np.max(logp))
@@ -315,13 +311,10 @@ def _compute_features(
             np.log1p(shell_max),
             np.log1p(z_bnd),
             np.log1p(abs(z_scale)),
-            np.log1p(abs(z_mat)),
             np.log1p(abs(z_meanchi)),
             logp_skew,
             np.log1p(diag_err),
             bias60,
-            bias80,
-            scout_l,
             scout_novel,
             gap,
         ],
