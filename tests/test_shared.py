@@ -180,3 +180,11 @@ def test_cache_artifacts_present_and_valid():
     assert len(p50_manifest) == 100
     labels = [e["label"] for e in p50_manifest]
     assert sum(labels) == 50
+
+    dup_rates = {0: [], 1: []}
+    for entry in p50_manifest:
+        samples = np.load(cdir / "p50_auditor" / entry["file"])["samples"]
+        flat = samples.reshape(-1, samples.shape[-1])
+        dup_frac = 1.0 - len(np.unique(flat, axis=0)) / len(flat)
+        dup_rates[entry["label"]].append(dup_frac)
+    assert abs(np.mean(dup_rates[0]) - np.mean(dup_rates[1])) < 0.01

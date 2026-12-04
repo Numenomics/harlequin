@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import time
 from pathlib import Path
@@ -433,42 +434,54 @@ def build_p50_auditor_cache(cache_dir: Path, refs: dict[str, np.ndarray]) -> Non
             cid += 1
 
     manifest = []
+    dup_rates: dict[int, list[float]] = {0: [], 1: []}
     for cid, tname, label, ftype in specs:
         target = TARGETS[tname]
         rng = np.random.default_rng(9000 + cid)
         pool = refs[tname]
         n_chains, n_per_chain = 4, 1000
+        n_total = n_chains * n_per_chain
 
-        idx = rng.choice(len(pool), size=n_chains * n_per_chain, replace=True)
-        draws = pool[idx].copy()
+        if label == 1 and ftype == "missing_mode" and target.mode_centers is not None:
+            # Filter full reference pool to drop mode 0, then sample without replacement
+            centers = target.mode_centers
+            dists = np.linalg.norm(pool[:, None, :] - centers[None, :, :], axis=-1)
+            nearest = np.argmin(dists, axis=1)
+            keep = pool[nearest != 0]
+            if len(keep) < n_total:
+                raise ValueError(
+                    f"Pool after missing_mode filter for {tname} has {len(keep)} < {n_total} rows"
+                )
+            idx = rng.choice(len(keep), size=n_total, replace=False)
+            draws = keep[idx].copy()
+        elif label == 1 and ftype == "truncated_tails":
+            # Filter full reference pool to drop outer 15% tails, then sample without replacement
+            center = np.median(pool, axis=0, keepdims=True)
+            norms = np.linalg.norm(pool - center, axis=1)
+            thresh = np.quantile(norms, 0.85)
+            keep = pool[norms <= thresh]
+            if len(keep) < n_total:
+                raise ValueError(
+                    f"Pool after truncated_tails filter for {tname} has {len(keep)} < {n_total} rows"
+                )
+            idx = rng.choice(len(keep), size=n_total, replace=False)
+            draws = keep[idx].copy()
+        else:
+            idx = rng.choice(len(pool), size=n_total, replace=False)
+            draws = pool[idx].copy()
+            if label == 1:
+                if ftype == "variance_collapse":
+                    mean = np.mean(draws, axis=0, keepdims=True)
+                    scale = rng.uniform(0.65, 0.80)
+                    draws = mean + scale * (draws - mean)
+                elif ftype == "mean_shift":
+                    std = np.std(draws, axis=0, keepdims=True)
+                    direction = rng.standard_normal((1, target.dim))
+                    direction /= np.linalg.norm(direction) + 1e-12
+                    draws = draws + 0.45 * std * direction
 
-        if label == 1:
-            if ftype == "missing_mode" and target.mode_centers is not None:
-                # Drop samples closest to mode 0 and resample from remaining
-                centers = target.mode_centers
-                dists = np.linalg.norm(draws[:, None, :] - centers[None, :, :], axis=-1)
-                nearest = np.argmin(dists, axis=1)
-                keep = draws[nearest != 0]
-                if len(keep) > 0:
-                    rep_idx = rng.choice(len(keep), size=len(draws), replace=True)
-                    draws = keep[rep_idx]
-            elif ftype == "variance_collapse":
-                mean = np.mean(draws, axis=0, keepdims=True)
-                scale = rng.uniform(0.65, 0.80)
-                draws = mean + scale * (draws - mean)
-            elif ftype == "mean_shift":
-                std = np.std(draws, axis=0, keepdims=True)
-                direction = rng.standard_normal((1, target.dim))
-                direction /= np.linalg.norm(direction) + 1e-12
-                draws = draws + 0.45 * std * direction
-            elif ftype == "truncated_tails":
-                center = np.median(draws, axis=0, keepdims=True)
-                norms = np.linalg.norm(draws - center, axis=1)
-                thresh = np.quantile(norms, 0.85)
-                keep = draws[norms <= thresh]
-                if len(keep) > 0:
-                    rep_idx = rng.choice(len(keep), size=len(draws), replace=True)
-                    draws = keep[rep_idx]
+        n_unique = len(np.unique(draws, axis=0))
+        dup_rates[label].append(1.0 - n_unique / len(draws))
 
         chains = draws.reshape(n_chains, n_per_chain, target.dim)
         fname = f"chain_{cid:03d}_{tname}.npz"
@@ -491,20 +504,44 @@ def build_p50_auditor_cache(cache_dir: Path, refs: dict[str, np.ndarray]) -> Non
             }
         )
 
+    healthy_dup = float(np.mean(dup_rates[0]))
+    broken_dup = float(np.mean(dup_rates[1]))
+    assert abs(healthy_dup - broken_dup) < 0.01, (
+        f"Duplicate-row leakage detected: healthy={healthy_dup:.4f}, broken={broken_dup:.4f}"
+    )
+
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-    print(f"p50_auditor cache complete (100 chains) in {time.perf_counter() - t0:.2f}s")
+    print(
+        f"p50_auditor cache complete (100 chains, dup_rate healthy={healthy_dup:.4f} "
+        f"broken={broken_dup:.4f}) in {time.perf_counter() - t0:.2f}s"
+    )
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Build shared reference and project caches.")
+    parser.add_argument(
+        "--only-p50",
+        action="store_true",
+        help="Only rebuild p50_auditor cache from existing target references.",
+    )
+    args = parser.parse_args()
+
     t_total = time.perf_counter()
     cache_dir = get_cache_dir(create=True)
     print(f"Building cache in: {cache_dir}")
 
-    refs = build_target_references(cache_dir)
-    build_p14_fusion_cache(cache_dir)
-    build_p19_distill_cache(cache_dir, refs)
-    build_p23_repair_cache(cache_dir)
-    build_p50_auditor_cache(cache_dir, refs)
+    if args.only_p50:
+        refs = {
+            name: np.load(cache_dir / "targets" / f"{name}.npz")["samples"]
+            for name in TARGETS
+        }
+        build_p50_auditor_cache(cache_dir, refs)
+    else:
+        refs = build_target_references(cache_dir)
+        build_p14_fusion_cache(cache_dir)
+        build_p19_distill_cache(cache_dir, refs)
+        build_p23_repair_cache(cache_dir)
+        build_p50_auditor_cache(cache_dir, refs)
 
     print(f"\nAll caches built successfully in {time.perf_counter() - t_total:.2f}s")
 

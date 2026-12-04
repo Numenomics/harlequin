@@ -12,3 +12,4 @@ timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	note
 2026-12-04T01:48:36+00:00	6ffb78a	keep	-0.561609	-0.451146	True	10.63	polish: 8-block banks + tighter budget | hi_swd=0.4823 hi_tail=0.0072 hi_mv=0.0721 ho_swd=0.3579 ho_tail=0.0066 ho_mv=0.0866 max_chain=0.507s
 2026-12-04T01:49:27+00:00	a343e84	keep	-1.034216	-0.740615	True	10.90	per-chain temper-exponent selection over grid via internal score | hi_swd=0.8407 hi_tail=0.1075 hi_mv=0.0860 ho_swd=0.5871 ho_tail=0.0757 ho_mv=0.0778 max_chain=0.635s
 2026-12-04T01:49:58+00:00	a343e84	keep	-0.573196	-0.463589	True	10.67	temper-exponent grid selection, in-place mutation fixed | hi_swd=0.4971 hi_tail=0.0058 hi_mv=0.0703 ho_swd=0.3706 ho_tail=0.0061 ho_mv=0.0869 max_chain=0.562s
+2026-12-04T08:35:20+00:00	a8f9fd0	ok	-0.560777	-0.455825	True	10.82	hi_swd=0.4816 hi_tail=0.0072 hi_mv=0.0721 ho_swd=0.3599 ho_tail=0.0076 ho_mv=0.0883 max_chain=0.615s
