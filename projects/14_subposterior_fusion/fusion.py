@@ -1,13 +1,22 @@
-"""Skew-gated precision-weighted subposterior fusion.
+"""Skew-gated product fusion with low-discrepancy product-Gaussian sampling.
 
-Product-posterior fusion via Consensus Monte Carlo (Scott et al. 2016) with a
-shard-level skewness gate: when shard draws are visibly skewed, the global
-covariance of each shard underestimates the concentration of that shard's
-density around the joint product mode (the product sits on the steep flank of
-each skewed subposterior), so the fused product is systematically too wide.
-A bounded per-shard precision boost proportional to the shard's measured
-skewness corrects this, while leaving near-symmetric shards at the exact
-Gaussian consensus solution.
+Full-data product posterior fusion from K shard subposteriors, improved over
+plain Gaussian Consensus MC (Scott et al. 2016) in two ways:
+
+1. Skew-gated precision boost: when shard draws are visibly skewed, each
+   shard's global covariance overestimates the width of the density region
+   that determines the product posterior's typical set (the product mode sits
+   on the steep flank of every skewed subposterior), so the fused product is
+   systematically too wide and its location is pulled off.  A bounded
+   per-shard precision boost, proportional to a sample-noise-floored skewness
+   gate, corrects this; near-symmetric shards receive exactly the Gaussian
+   consensus solution.
+
+2. Low-discrepancy sampling: fused draws are drawn i.i.d.-equivalently from
+   the product Gaussian N(mu_prod, (sum c_k P_k)^-1) using a scrambled Sobol
+   sequence mapped through the inverse normal CDF, which reduces Monte Carlo
+   noise of the emitted draw set (sliced Wasserstein and tail quantiles)
+   relative to pseudo-random draws.
 
 This is the mutable solver file for ``projects/14_subposterior_fusion/``.
 """
@@ -15,9 +24,12 @@ This is the mutable solver file for ``projects/14_subposterior_fusion/``.
 from __future__ import annotations
 
 import numpy as np
+from scipy.special import ndtri
+from scipy.stats import qmc
 
 # Skewness-gate hyperparameters (calibrated on held_in problems only).
-_SKEW_GAIN = 5.0
+_SKEW_GAIN = 0.4
+_SKEW_FLOOR = 0.08  # ~1.5x sampling SE of |skew| at N_s = 2000
 _SKEW_SAT = 0.25
 
 
@@ -34,34 +46,41 @@ def fuse_subposteriors(shards: np.ndarray, n_out: int = 2000) -> np.ndarray:
     arr = np.asarray(shards, dtype=np.float64)
     k_shards, n_shard, dim = arr.shape
 
-    if n_shard < n_out:
-        # Cycle/wrap shard indices if N_s < n_out
-        idx = np.arange(n_out) % n_shard
-        draws = arr[:, idx, :]
-    else:
-        draws = arr[:, :n_out, :]
-
     precisions = np.empty((k_shards, dim, dim), dtype=np.float64)
-    weighted_sum = np.zeros((n_out, dim), dtype=np.float64)
+    means = np.empty((k_shards, dim), dtype=np.float64)
 
     for k in range(k_shards):
-        cov_k = np.cov(arr[k], rowvar=False)
+        x = arr[k]
+        cov_k = np.cov(x, rowvar=False)
         if cov_k.ndim == 0:
             cov_k = np.array([[float(cov_k)]], dtype=np.float64)
         cov_k = 0.5 * (cov_k + cov_k.T) + 1e-6 * np.eye(dim)
-        prec_k = np.linalg.inv(cov_k)
 
         # Skewness gate: mean absolute marginal skew of this shard's draws,
-        # sample-noise de-emphasized via a saturating hinge.
-        xk = arr[k] - arr[k].mean(axis=0)
-        m2 = np.mean(xk**2, axis=0)
-        skew = np.mean(xk**3, axis=0) / np.maximum(m2**1.5, 1e-300)
-        gate = min(float(np.mean(np.abs(skew))), _SKEW_SAT)
-        boost = 1.0 + _SKEW_GAIN * gate
+        # floored at the sampling-noise scale of the skew statistic.
+        xc = x - x.mean(axis=0)
+        m2 = np.mean(xc**2, axis=0)
+        skew = np.mean(xc**3, axis=0) / np.maximum(m2**1.5, 1e-300)
+        g = float(np.mean(np.abs(skew)))
+        gate = min(max((g - _SKEW_FLOOR) / (_SKEW_SAT - _SKEW_FLOOR), 0.0), 1.0)
 
-        precisions[k] = boost * prec_k
-        weighted_sum += draws[k] @ precisions[k].T
+        precisions[k] = (1.0 + _SKEW_GAIN * gate) * np.linalg.inv(cov_k)
+        means[k] = x.mean(axis=0)
 
-    total_prec = np.sum(precisions, axis=0)
-    fused = np.linalg.solve(total_prec, weighted_sum.T).T
-    return fused
+    total_prec = precisions.sum(axis=0)
+    cov_f = np.linalg.inv(total_prec)
+    cov_f = 0.5 * (cov_f + cov_f.T)
+    mu_prod = np.linalg.solve(total_prec, np.einsum("kij,kj->i", precisions, means))
+
+    # Low-discrepancy normal draws (scrambled Sobol), power-of-two sized then
+    # trimmed; fall back to pseudo-random normals if QMC is unavailable.
+    try:
+        n_qmc = 1 << int(np.ceil(np.log2(max(n_out, 2))))
+        engine = qmc.Sobol(d=dim, scramble=True, seed=0)
+        u = engine.random(n_qmc)[:n_out]
+        z = ndtri(np.clip(u, 1e-12, 1.0 - 1e-12))
+    except Exception:
+        z = np.random.default_rng(0).standard_normal((n_out, dim))
+
+    chol = np.linalg.cholesky(cov_f + 1e-12 * np.eye(dim))
+    return mu_prod + z @ chol.T

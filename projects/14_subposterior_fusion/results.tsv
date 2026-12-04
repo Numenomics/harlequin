@@ -1,3 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T01:21:06+00:00	9253814	baseline	-0.152752	-0.086593	True	1.61	Gaussian Consensus MC baseline | hi_swd=0.0249 hi_tail=0.2558 ho_swd=0.0097 ho_tail=0.1539
 2026-12-04T08:59:23+00:00	3579c1d	keep	-0.131370	-0.081938	True	1.66	iter1: skew-gated precision boost (gamma=5, sat=0.25) on Gaussian consensus | hi_swd=0.0211 hi_tail=0.2204 ho_swd=0.0085 ho_tail=0.1469
+2026-12-04T09:11:24+00:00	fa9b637	keep	-0.106187	-0.074684	True	1.70	iter2: floor-gated skew boost + iid product-Gaussian Sobol sampling | hi_swd=0.0192 hi_tail=0.1739 ho_swd=0.0079 ho_tail=0.1336
