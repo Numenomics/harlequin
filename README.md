@@ -5,8 +5,8 @@ Autonomous Bayesian inference research monorepo using JAX, BlackJAX, and `uv`.
 ## Live Status
 
 - **Total scaffolded**: `108 / 108`
-- **PoC-upgraded (`PoC ✅`)**: `51` (projects with a gate-passing run beating baseline)
-- **Baseline-only (`Baseline`)**: `57`
+- **PoC-upgraded (`PoC ✅`)**: `55` (projects with a gate-passing run beating baseline)
+- **Baseline-only (`Baseline`)**: `53`
 
 ## Architecture
 
@@ -54,7 +54,7 @@ uv run python scripts/build_cache.py
 uv run python scripts/update_readme.py
 ```
 
-## 108-Project Live Scoreboard (51 PoC ✅ / 57 Baseline)
+## 108-Project Live Scoreboard (55 PoC ✅ / 53 Baseline)
 
 | # | Project | Harness / Tier | Baseline (hi / ho) | Best (hi / ho) | Wall (s) | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -86,16 +86,16 @@ uv run python scripts/update_readme.py
 | #26 | [26_function_space](projects/26_function_space/) | `mcmc_stream` / `T2` | 15.805 / 24.056 | 904.220 / 968.606 | 6.37 | PoC ✅ |
 | #27 | [27_gauge_quotient](projects/27_gauge_quotient/) | `mcmc_stream` / `T2` | 39.271 / 81.424 | 266.952 / 111.252 | 0.87 | PoC ✅ |
 | #28 | [28_controlled_diffusions](projects/28_controlled_diffusions/) | `weighted_particles` / `T2` | -0.121 / -0.487 | -0.104 / -0.206 | 0.92 | PoC ✅ |
-| #29 | [29_multifidelity_mcmc](projects/29_multifidelity_mcmc/) | `weighted_particles` / `T0` | 0.329 / -0.154 | 0.329 / -0.154 | 0.68 | Baseline |
+| #29 | [29_multifidelity_mcmc](projects/29_multifidelity_mcmc/) | `weighted_particles` / `T0` | 0.329 / -0.154 | 4261.748 / 3265.383 | 0.77 | PoC ✅ |
 | #30 | [30_generative_twisting](projects/30_generative_twisting/) | `weighted_particles` / `T2` | 0.390 / 0.048 | 0.762 / 0.663 | 0.66 | PoC ✅ |
 | #31 | [31_martingale_posteriors](projects/31_martingale_posteriors/) | `implicit_generator` / `T5` | -0.027 / -0.023 | -0.017 / -0.017 | 0.59 | PoC ✅ |
-| #32 | [32_speculative_mcmc](projects/32_speculative_mcmc/) | `mcmc_stream` / `T2` | 3.739 / 3.580 | 3.739 / 3.580 | 0.36 | Baseline |
+| #32 | [32_speculative_mcmc](projects/32_speculative_mcmc/) | `mcmc_stream` / `T2` | 3.739 / 3.580 | 1341.791 / 1127.513 | 2.07 | PoC ✅ |
 | #33 | [33_thermo_hardware](projects/33_thermo_hardware/) | `mcmc_stream` / `T3` | -0.912 / -0.674 | -0.307 / -0.220 | 0.45 | PoC ✅ |
-| #34 | [34_gibbs_posteriors](projects/34_gibbs_posteriors/) | `mcmc_stream` / `T5` | -2.031 / -1.815 | -2.031 / -1.815 | 0.42 | Baseline |
+| #34 | [34_gibbs_posteriors](projects/34_gibbs_posteriors/) | `mcmc_stream` / `T5` | -2.031 / -1.815 | -2.015 / -1.796 | 1.01 | PoC ✅ |
 | #35 | [35_rg_posterior_flows](projects/35_rg_posterior_flows/) | `tractable_density` / `T2` | -0.342 / -0.313 | 0.380 / -0.302 | 16.92 | PoC ✅ |
 | #36 | [36_algebraic_blowup](projects/36_algebraic_blowup/) | `mcmc_stream` / `T2` | 19.565 / 43.718 | 110.048 / 47.772 | 7.91 | PoC ✅ |
 | #37 | [37_topological_wormholes](projects/37_topological_wormholes/) | `mcmc_stream` / `T2` | -1.120 / -0.681 | -1.120 / -0.681 | 3.76 | Baseline |
-| #38 | [38_implicit_wgf](projects/38_implicit_wgf/) | `implicit_generator` / `T4` | -0.510 / -0.621 | -0.510 / -0.621 | 0.39 | Baseline |
+| #38 | [38_implicit_wgf](projects/38_implicit_wgf/) | `implicit_generator` / `T4` | -0.510 / -0.621 | -0.086 / -0.103 | 0.43 | PoC ✅ |
 | #39 | [39_stein_game](projects/39_stein_game/) | `implicit_generator` / `T4` | -0.468 / -0.657 | -0.468 / -0.657 | 0.50 | Baseline |
 | #40 | [40_ring_polymer](projects/40_ring_polymer/) | `mcmc_stream` / `T2` | -0.082 / -0.387 | -0.082 / -0.387 | 4.14 | Baseline |
 | #41 | [41_hyperbolic_geodesic](projects/41_hyperbolic_geodesic/) | `mcmc_stream` / `T2` | -1.345 / -3.281 | 37.827 / 0.194 | 15.07 | PoC ✅ |
