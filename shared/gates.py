@@ -174,6 +174,87 @@ def check_unbiased_z(
     return bool(z_score <= tol_sigma), float(z_score)
 
 
+def gate_finite_unbiased(
+    estimates: np.ndarray | list[float],
+    true_val: float,
+    tol_sigma: float = 3.0,
+) -> bool:
+    """T0 Gate: check that replicate estimates are unbiased around ``true_val`` within ``tol_sigma`` SE."""
+    est = np.asarray(estimates, dtype=np.float64)
+    if est.size < 2 or not np.all(np.isfinite(est)) or not np.isfinite(true_val):
+        return False
+    mean_est = float(np.mean(est))
+    se = float(np.std(est, ddof=1) / np.sqrt(est.size))
+    if se < 1e-15:
+        return bool(np.isclose(mean_est, float(true_val), atol=1e-6))
+    z_score = abs(mean_est - float(true_val)) / se
+    return bool(z_score <= tol_sigma)
+
+
+def gate_certified_containment(
+    bounds_list: list[tuple[float, float]] | np.ndarray,
+    true_vals: list[float] | np.ndarray,
+) -> bool:
+    """T1 Gate: check that every certified interval ``(lo, hi)`` contains its ``true_val``."""
+    bounds = np.asarray(bounds_list, dtype=np.float64)
+    truth = np.asarray(true_vals, dtype=np.float64)
+    if bounds.ndim != 2 or bounds.shape[1] != 2 or bounds.shape[0] == 0:
+        return False
+    if truth.shape != (bounds.shape[0],):
+        return False
+    if not (np.all(np.isfinite(bounds)) and np.all(np.isfinite(truth))):
+        return False
+    lo = bounds[:, 0]
+    hi = bounds[:, 1]
+    return bool(np.all(lo <= hi) and np.all((lo <= truth) & (truth <= hi)))
+
+
+def gate_asymptotic_exact(
+    swd: float,
+    moment_err: float,
+    max_swd: float = 2.0,
+    max_moment_err: float = 2.0,
+) -> bool:
+    """T2 Gate: check that SWD and moment error are finite and within asymptotic tolerances."""
+    if not (np.isfinite(swd) and np.isfinite(moment_err)):
+        return False
+    return bool(0.0 <= float(swd) <= max_swd and 0.0 <= float(moment_err) <= max_moment_err)
+
+
+def gate_tunable_stability(
+    draws: np.ndarray | jax.Array,
+    max_abs: float = 1e6,
+) -> bool:
+    """T3 Gate: check that draws are non-empty, finite, and bounded by ``max_abs``."""
+    arr = np.asarray(draws, dtype=np.float64)
+    if arr.size == 0 or not np.all(np.isfinite(arr)):
+        return False
+    return bool(np.all(np.abs(arr) <= max_abs))
+
+
+def gate_projection_generalization(
+    held_in_score: float,
+    held_out_score: float,
+    min_held_out: float = -1e6,
+) -> bool:
+    """T4 Gate: check that held-in and held-out scores are finite and held-out >= ``min_held_out``."""
+    if not (np.isfinite(held_in_score) and np.isfinite(held_out_score)):
+        return False
+    return bool(float(held_out_score) >= min_held_out)
+
+
+def gate_frequentist_coverage(
+    coverages: list[float] | np.ndarray,
+    lo: float = 0.85,
+    hi: float = 0.98,
+) -> bool:
+    """T5 Gate: check that empirical coverage rates are finite and lie within ``[lo, hi]``."""
+    cov = np.asarray(coverages, dtype=np.float64)
+    if cov.size == 0 or not np.all(np.isfinite(cov)):
+        return False
+    return bool(np.all((cov >= lo) & (cov <= hi)))
+
+
 __all__ = [
     "BudgetExceededError",
     "TimeoutError",
@@ -182,4 +263,10 @@ __all__ = [
     "check_no_nans",
     "check_normalized_weights",
     "check_unbiased_z",
+    "gate_finite_unbiased",
+    "gate_certified_containment",
+    "gate_asymptotic_exact",
+    "gate_tunable_stability",
+    "gate_projection_generalization",
+    "gate_frequentist_coverage",
 ]

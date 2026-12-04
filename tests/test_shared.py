@@ -16,6 +16,12 @@ from shared.gates import (
     check_no_nans,
     check_normalized_weights,
     check_unbiased_z,
+    gate_asymptotic_exact,
+    gate_certified_containment,
+    gate_finite_unbiased,
+    gate_frequentist_coverage,
+    gate_projection_generalization,
+    gate_tunable_stability,
     run_with_timeout,
 )
 from shared.metrics import (
@@ -188,3 +194,35 @@ def test_cache_artifacts_present_and_valid():
         dup_frac = 1.0 - len(np.unique(flat, axis=0)) / len(flat)
         dup_rates[entry["label"]].append(dup_frac)
     assert abs(np.mean(dup_rates[0]) - np.mean(dup_rates[1])) < 0.01
+
+
+def test_tier_gate_helpers():
+    # T0: finite unbiased
+    assert gate_finite_unbiased([1.01, 0.99, 1.02, 0.98], true_val=1.0)
+    assert not gate_finite_unbiased([5.0, 5.1, 4.9, 5.05], true_val=1.0)
+    assert not gate_finite_unbiased([1.0, np.nan], true_val=1.0)
+
+    # T1: certified containment
+    assert gate_certified_containment([(-1.0, 1.0), (2.0, 4.0)], [0.0, 3.0])
+    assert not gate_certified_containment([(-1.0, 1.0), (2.0, 4.0)], [0.0, 4.5])
+    assert not gate_certified_containment([(2.0, 1.0)], [1.5])
+
+    # T2: asymptotic exact
+    assert gate_asymptotic_exact(0.25, 0.15)
+    assert not gate_asymptotic_exact(2.5, 0.15)
+    assert not gate_asymptotic_exact(0.25, np.nan)
+
+    # T3: tunable stability
+    assert gate_tunable_stability(np.array([[0.1, -0.2], [3.0, 4.0]]))
+    assert not gate_tunable_stability(np.array([[0.1, 1e7]]))
+    assert not gate_tunable_stability(np.array([[np.inf, 0.0]]))
+
+    # T4: projection generalization
+    assert gate_projection_generalization(-0.5, -1.2)
+    assert not gate_projection_generalization(-0.5, -2e6)
+    assert not gate_projection_generalization(np.nan, -1.0)
+
+    # T5: frequentist coverage
+    assert gate_frequentist_coverage([0.88, 0.92, 0.95])
+    assert not gate_frequentist_coverage([0.70, 0.92])
+    assert not gate_frequentist_coverage([0.99, 0.90])

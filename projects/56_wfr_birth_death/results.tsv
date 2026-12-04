@@ -1,0 +1,2 @@
+timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
+2026-12-04T11:00:04+00:00	d80ef7b	baseline	-0.871340	-2.785422	True	2.61	wave4 baseline | hi_swd=0.6024 hi_aux=0.2690 ho_swd=2.2149 ho_aux=0.5705
