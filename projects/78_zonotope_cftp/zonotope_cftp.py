@@ -22,7 +22,7 @@ reference coupling.**
     each draw uses an independent noise path, so the emitted draws are
     i.i.d. (up to the O(rho^T) residual) with zero burn-in.
 
-The coupling rate `rho = exp(-h)` is a fixed two natural time units, so the
+The coupling rate is `rho = exp(-h)` with `h = 4` natural time units, so the
 backward horizon is `T = ceil(log(eps_coal / r_init) / log(rho))` and adapts
 only to the dimension through the enclosing radius.
 """
@@ -145,7 +145,6 @@ def _build_calibration(counted_target: CountedTarget, dim: int) -> dict[str, Any
     # the first two moments, iterated so the proposal tracks the target.
     rng = np.random.default_rng(12345)
     mean = mode.copy()
-    cov = _regularized_cov_from_precision(precision)
     ess = float("inf")
     for _ in range(_IS_ROUNDS):
         chol = np.linalg.cholesky(cov)
