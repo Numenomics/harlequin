@@ -1,2 +1,6 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:40:17+00:00	d7192e5	baseline	5.837378	1.180714	True	1.39	wave10 baseline | hi_ess1k=6.33 hi_swd=0.979 ho_ess1k=1.71 ho_swd=1.067
+2026-12-04T21:33:25+00:00	7a268d0	ok	202.215236	272.308378	True	2.07	heavy-tailed Student-t independence MH: inflated unimodal t + uniform-weight mode mixture, exact frozen MH | hi_ess1k=202.48 hi_swd=0.529 ho_ess1k=272.37 ho_swd=0.120
+2026-12-04T21:33:40+00:00	7a268d0	ok	146.502711	67.245664	True	2.04	iter1: conservative unimodal inflation + tighter mode mixture | hi_ess1k=146.77 hi_swd=0.529 ho_ess1k=67.30 ho_swd=0.099
+2026-12-04T21:33:46+00:00	7a268d0	ok	158.304827	199.798531	True	2.11	iter2: stronger tail inflation + near-isotropic mode covariance | hi_ess1k=158.54 hi_swd=0.478 ho_ess1k=199.89 ho_swd=0.181
+2026-12-04T21:33:53+00:00	7a268d0	ok	202.215236	272.308378	True	2.46	iter3/best: t_2.5 independence (scale x13 pilot cov) + uniform-weight t_16 mode mixture | hi_ess1k=202.48 hi_swd=0.529 ho_ess1k=272.37 ho_swd=0.120
