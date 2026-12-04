@@ -1,2 +1,5 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:48:00+00:00	9e7e1b6	baseline	-7.024569	-1.433698	True	0.21	wave11 baseline
+2026-12-04T21:35:08+00:00	1016ee9	baseline	-7.024569	-1.433698	True	0.32	repro baseline
+2026-12-04T21:47:29+00:00	1016ee9	keep	-0.113228	-0.063270	True	1.78	nested Laplace: GH quadrature over marginal-mode hyperparams + inner conditional Laplace + 3rd-order skew
+2026-12-04T21:51:17+00:00	1016ee9	keep	-0.076574	-0.062575	True	1.94	nested Laplace + adaptive 2-stage GH quadrature over marginal-mode hyperparams + 3rd-order skew/IS
