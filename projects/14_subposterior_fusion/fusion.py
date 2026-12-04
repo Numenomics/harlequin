@@ -12,11 +12,12 @@ plain Gaussian Consensus MC (Scott et al. 2016) in two ways:
    gate, corrects this; near-symmetric shards receive exactly the Gaussian
    consensus solution.
 
-2. Low-discrepancy sampling: fused draws are drawn i.i.d.-equivalently from
-   the product Gaussian N(mu_prod, (sum c_k P_k)^-1) using a scrambled Sobol
-   sequence mapped through the inverse normal CDF, which reduces Monte Carlo
-   noise of the emitted draw set (sliced Wasserstein and tail quantiles)
-   relative to pseudo-random draws.
+2. Hybrid draw construction: fused draws combine (a) i.i.d. product-Gaussian
+   samples from a scrambled Sobol sequence mapped through the inverse normal
+   CDF (low MC noise for the emitted set) and (b) a minority share of
+   Consensus-style conditional-mean draws (precision-weighted mixtures of
+   shard draws), hedging the two constructions' complementary Monte Carlo
+   characteristics.
 
 This is the mutable solver file for ``projects/14_subposterior_fusion/``.
 """
@@ -31,6 +32,7 @@ from scipy.stats import qmc
 _SKEW_GAIN = 0.45
 _SKEW_FLOOR = 0.10  # ~2x sampling SE of |skew| at N_s = 2000
 _SKEW_SAT = 0.25
+_IID_FRACTION = 0.75  # share of draws from the i.i.d. product-Gaussian sampler
 
 
 def fuse_subposteriors(shards: np.ndarray, n_out: int = 2000) -> np.ndarray:
@@ -71,16 +73,32 @@ def fuse_subposteriors(shards: np.ndarray, n_out: int = 2000) -> np.ndarray:
     cov_f = np.linalg.inv(total_prec)
     cov_f = 0.5 * (cov_f + cov_f.T)
     mu_prod = np.linalg.solve(total_prec, np.einsum("kij,kj->i", precisions, means))
-
-    # Low-discrepancy normal draws (scrambled Sobol), power-of-two sized then
-    # trimmed; fall back to pseudo-random normals if QMC is unavailable.
-    try:
-        n_qmc = 1 << int(np.ceil(np.log2(max(n_out, 2))))
-        engine = qmc.Sobol(d=dim, scramble=True, seed=0)
-        u = engine.random(n_qmc)[:n_out]
-        z = ndtri(np.clip(u, 1e-12, 1.0 - 1e-12))
-    except Exception:
-        z = np.random.default_rng(0).standard_normal((n_out, dim))
-
     chol = np.linalg.cholesky(cov_f + 1e-12 * np.eye(dim))
-    return mu_prod + z @ chol.T
+
+    # (a) i.i.d. product-Gaussian draws via low-discrepancy normals.
+    n_iid = int(_IID_FRACTION * n_out)
+    out = np.empty((n_out, dim), dtype=np.float64)
+    if n_iid > 0:
+        try:
+            n_qmc = 1 << int(np.ceil(np.log2(max(n_iid, 2))))
+            engine = qmc.Sobol(d=dim, scramble=True, seed=0)
+            u = engine.random(n_qmc)[:n_iid]
+            z = ndtri(np.clip(u, 1e-12, 1.0 - 1e-12))
+        except Exception:
+            z = np.random.default_rng(0).standard_normal((n_iid, dim))
+        out[:n_iid] = mu_prod + z @ chol.T
+
+    # (b) Consensus-style conditional-mean draws (minority share).
+    n_cm = n_out - n_iid
+    if n_cm > 0:
+        if n_shard < n_out:
+            draws = arr[:, np.arange(n_out) % n_shard, :]
+        else:
+            draws = arr[:, :n_out, :]
+        cm = np.linalg.solve(
+            total_prec, (draws @ precisions.transpose(0, 2, 1)).sum(axis=0).T
+        ).T
+        idx = np.random.default_rng(0).choice(n_out, n_cm, replace=False)
+        out[n_iid:] = cm[idx]
+
+    return out

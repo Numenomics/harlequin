@@ -3,3 +3,7 @@ timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	note
 2026-12-04T08:59:23+00:00	3579c1d	keep	-0.131370	-0.081938	True	1.66	iter1: skew-gated precision boost (gamma=5, sat=0.25) on Gaussian consensus | hi_swd=0.0211 hi_tail=0.2204 ho_swd=0.0085 ho_tail=0.1469
 2026-12-04T09:11:24+00:00	fa9b637	keep	-0.106187	-0.074684	True	1.70	iter2: floor-gated skew boost + iid product-Gaussian Sobol sampling | hi_swd=0.0192 hi_tail=0.1739 ho_swd=0.0079 ho_tail=0.1336
 2026-12-04T09:20:43+00:00	96d3f4a	keep	-0.102057	-0.072317	True	1.64	iter3: gate recalibration gamma=0.45 floor=0.10 sat=0.25 | hi_swd=0.0187 hi_tail=0.1667 ho_swd=0.0076 ho_tail=0.1294
+2026-12-04T09:21:28+00:00	27edf2c	discard	-0.198576	-0.078264	True	2.06	skew-corrected shard centers (mode≈mean−0.4·skew·sd), gated | hi_swd=0.0284 hi_tail=0.3403 ho_swd=0.0086 ho_tail=0.1393
+2026-12-04T09:21:31+00:00	27edf2c	discard	-0.123048	-0.079010	True	2.07	per-shard Mahalanobis trimming (5%) + gate | hi_swd=0.0205 hi_tail=0.2051 ho_swd=0.0089 ho_tail=0.1403
+2026-12-04T09:21:36+00:00	27edf2c	discard	-0.182323	-0.127503	True	3.23	SAS quantile-fit IS reweighting of consensus draws | hi_swd=0.0306 hi_tail=0.3035 ho_swd=0.0118 ho_tail=0.2313
+2026-12-04T09:29:39+00:00	27edf2c	keep	-0.101682	-0.068895	True	1.77	iter4: hybrid 75/25 iid-Sobol + consensus conditional-mean draws | hi_swd=0.0184 hi_tail=0.1667 ho_swd=0.0078 ho_tail=0.1222
