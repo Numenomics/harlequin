@@ -230,11 +230,11 @@ def _initial_proposal(
 def _adapt_proposal(
     x: np.ndarray, w: np.ndarray, prev: _Mixture, df: float, rng: np.random.Generator
 ) -> _Mixture:
-    """Refine mode covariances on the accumulated cloud, keeping modes fixed.
+    """Refine the mode mixture on the accumulated, MIS-weighted cloud.
 
-    Fixed mode locations make the refinement monotone: a mode discovered at an
-    early checkpoint can never be forgotten, and covariance updates cannot drift
-    the proposal away from the posterior mass it was built from.
+    Weights get a uniform floor and particles are winsorised before shrinkage-
+    regularised EM, so a degenerate early snapshot cannot collapse the proposal
+    or let heavy tails inflate its covariance without bound.
     """
     wt = np.clip(w, 0.0, None)
     wt /= wt.sum()
