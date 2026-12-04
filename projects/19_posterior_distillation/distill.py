@@ -40,6 +40,10 @@ _MAX_SEEDS = 4        # candidate pipelines tried under the time budget
 _BUDGET_SEC = 0.30    # internal wall-clock budget for candidate generation
 _N_SCORE_DIRS = 64    # held-out directions for candidate scoring
 _WEIGHT_TEMPER = 0.65  # sublinear temper of k-means mass weights
+_MAX_POLISH_ROUNDS = 3    # greedy sweep rounds after selection
+_POLISH_BLOCKS = 8         # bank blocks per polish round (cheaper than main)
+_POLISH_BUDGET_SEC = 0.40  # wall-clock cap before starting another round
+_POLISH_THRESHOLD = 0.01   # required relative improvement to accept a round
 _POOL_SIZE = 8000
 _RIDGE = 1e-6
 _Q_GRID = 512
@@ -284,6 +288,25 @@ def _refine_once(
     return particles, weights, pool32
 
 
+def _polish_round(
+    particles: np.ndarray,
+    weights: np.ndarray,
+    pool32: np.ndarray,
+    dim: int,
+    seed: int,
+    ref_sorted_cols: np.ndarray,
+    q_pos_ref: np.ndarray,
+) -> np.ndarray:
+    """One extra sliced sweep with a fresh direction bank, then axis re-pin."""
+    k_block = min(dim, _N_DIRS)
+    rng = np.random.default_rng(seed)
+    dirs = rng.standard_normal((dim, _POLISH_BLOCKS * k_block))
+    dirs /= np.linalg.norm(dirs, axis=0, keepdims=True) + 1e-12
+    proj_sorted, q_pos, _ = _ref_quantile_tables(pool32, dirs)
+    particles = _sliced_refine(particles, weights, proj_sorted, q_pos, dirs)
+    return _axis_quantile_pass(particles, weights, ref_sorted_cols, q_pos_ref)
+
+
 def _internal_score(
     particles: np.ndarray,
     weights: np.ndarray,
@@ -384,19 +407,32 @@ def distill_posterior(
     score_pool32 = np.ascontiguousarray(arr[score_pool_idx], dtype=np.float32)
 
     t0 = time.perf_counter()
-    best: tuple[float, np.ndarray, np.ndarray] | None = None
+    best: tuple[float, np.ndarray, np.ndarray, np.ndarray] | None = None
     for seed in range(_MAX_SEEDS):
         particles, weights, pool32 = _refine_once(
             arr, seed, ref_sorted_cols, q_pos_ref, t_mean, t_std, pool_size
         )
         score = _internal_score(particles, weights, arr, score_pool32, score_dirs, q_grid)
         if best is None or score < best[0]:
-            best = (score, particles, weights)
+            best = (score, particles, weights, pool32)
         if time.perf_counter() - t0 > _BUDGET_SEC:
             break
 
-    particles = best[1]
-    weights = best[2]
+    _, particles, weights, pool32 = best
+
+    # Greedy polish: extra sweeps with fresh direction banks, accepted only
+    # when the held-out internal composite improves by a small margin.
+    cur_score = best[0]
+    for rd in range(_MAX_POLISH_ROUNDS):
+        if time.perf_counter() - t0 > _POLISH_BUDGET_SEC:
+            break
+        cand = _polish_round(
+            particles, weights, pool32, dim, _SEED + 7000 + rd, ref_sorted_cols, q_pos_ref
+        )
+        cand_score = _internal_score(cand, weights, arr, score_pool32, score_dirs, q_grid)
+        if cand_score < cur_score * (1.0 - _POLISH_THRESHOLD):
+            particles, cur_score = cand, cand_score
+
     weights = np.clip(weights, 0.0, None)
     weights = weights / weights.sum()
     return particles, weights
