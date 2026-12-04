@@ -474,7 +474,10 @@ def build_flow(
         comp_candidate(bulk_comps, BASE_DF, 0.0, np.sqrt(0.5), 10),  # broad bulk Student-t
     ]
     candidates = [c for c in candidates if c is not None]
-    valid = [c for c in candidates if 0.05 <= c[1] <= 20.0 and c[3] <= 20.0]
+    valid = [
+        c for c in candidates
+        if 0.05 <= c[1] <= 20.0 and c[3] <= 20.0 and c[2] <= 200.0
+    ]
     if valid:
         chosen = max(valid, key=lambda c: (
             c[0] - 0.15 * c[4] - 0.001 * c[2]
