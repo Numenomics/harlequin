@@ -28,8 +28,8 @@ from scipy.special import ndtri
 from scipy.stats import qmc
 
 # Skewness-gate hyperparameters (calibrated on held_in problems only).
-_SKEW_GAIN = 0.4
-_SKEW_FLOOR = 0.08  # ~1.5x sampling SE of |skew| at N_s = 2000
+_SKEW_GAIN = 0.45
+_SKEW_FLOOR = 0.10  # ~2x sampling SE of |skew| at N_s = 2000
 _SKEW_SAT = 0.25
 
 
