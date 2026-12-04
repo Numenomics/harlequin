@@ -58,6 +58,7 @@ PILOT_GAIN = 0.30             # Robbins-Monro gain in log-step during the probe
 PROBE_EPS0 = 1.0              # initial probe substep time
 COV_WINDOW = 150
 EXTEND_FACTOR = 2             # leapfrog fallback warm-up = EXTEND_FACTOR * n_warmup
+LEAP_EPS_JITTER = 0.3         # relative uniform jitter of leapfrog step size
 INIT_FRAC = 0.1               # initial warm-up = INIT_FRAC * n_warmup
 EXTEND_WARMUP = True          # leapfrog fallback gets an extra warm-up round
 
@@ -303,13 +304,13 @@ def _sample(counted_target, dim, mode, warm, n_samples):
         def residual_force(q, g):
             return g + evecs_i @ (prec_i * (evecs_i.T @ (q - mu_i)))
 
-        def leapfrog_diag(q, p, lp, g):
+        def leapfrog_diag_jit(q, p, lp, g, eps_t):
             def body(_, state):
                 q_s, p_s, g_s, lp_s = state
-                p_half = p_s + 0.5 * eps_i * g_s
-                q_next = q_s + eps_i * (ims_i * ims_i) * p_half
+                p_half = p_s + 0.5 * eps_t * g_s
+                q_next = q_s + eps_t * (ims_i * ims_i) * p_half
                 lp_next, g_next = counted_target.value_and_grad(q_next)
-                p_next = p_half + 0.5 * eps_i * g_next
+                p_next = p_half + 0.5 * eps_t * g_next
                 return q_next, p_next, g_next, lp_next
             return jax.lax.fori_loop(0, N_LEAPFROG, body, (q, p, g, lp))
 
@@ -333,10 +334,11 @@ def _sample(counted_target, dim, mode, warm, n_samples):
             return _mh_accept(q, lp, g, h0, q2, lp2, g2, p2, h1, k_acc)
 
         def leap_proposal(q, lp, g, k):
-            k_mom, k_acc = jax.random.split(k, 2)
+            k_mom, k_acc, k_eps = jax.random.split(k, 3)
             p0 = (1.0 / ims_i) * jax.random.normal(k_mom, (dim,), dtype=jnp.float64)
             h0 = -lp + 0.5 * jnp.sum((ims_i * p0) ** 2)
-            q2, p2, g2, lp2 = leapfrog_diag(q, p0, lp, g)
+            eps_t = eps_i * (1.0 + LEAP_EPS_JITTER * (2.0 * jax.random.uniform(k_eps) - 1.0))
+            q2, p2, g2, lp2 = leapfrog_diag_jit(q, p0, lp, g, eps_t)
             h1 = -lp2 + 0.5 * jnp.sum((ims_i * p2) ** 2)
             return _mh_accept(q, lp, g, h0, q2, lp2, g2, p2, h1, k_acc)
 
