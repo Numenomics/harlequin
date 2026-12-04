@@ -18,27 +18,31 @@ def _systematic_resample(weights: np.ndarray, rng: np.random.Generator) -> np.nd
     return np.searchsorted(cumsum, positions)
 
 
+def _log_prior(x: np.ndarray, prior_scale: float) -> np.ndarray:
+    dim = x.shape[-1]
+    return -0.5 * np.sum((x / prior_scale) ** 2, axis=-1) - dim * np.log(prior_scale * np.sqrt(2.0 * np.pi))
+
+
 def run_annealing(
     metered_target: MeteredTarget,
     dim: int,
     seed: int = 0,
     n_particles: int = 256,
     prior_scale: float = 2.0,
-    target_ess_ratio: float = 0.85,
-    max_stages: int = 30,
+    target_ess_ratio: float = 0.9,
+    max_stages: int = 36,
 ) -> tuple[np.ndarray, np.ndarray, float]:
-    """Standard geometric annealing SMC (pi_t = pi_0^{1-t} pi_1^t) with ESS spacing."""
+    """Geometric annealing SMC with adaptive ESS spacing and covariance-adaptive RWM rejuvenation.
+
+    The temperature schedule is adaptively chosen by ESS (nonlinear in practice), and rejuvenation
+    uses a moment-matched Gaussian proposal to preserve diversity.
+    """
     rng = np.random.default_rng(seed)
     lp_vmap = jax.jit(jax.vmap(metered_target.log_prob))
 
-    def log_pi0(x: np.ndarray) -> np.ndarray:
-        return -0.5 * np.sum((x / prior_scale) ** 2, axis=-1) - dim * np.log(
-            prior_scale * np.sqrt(2.0 * np.pi)
-        )
-
     particles = rng.normal(0.0, prior_scale, size=(n_particles, dim))
-    lp0 = log_pi0(particles)
-    lp1 = np.asarray(lp_vmap(jnp.asarray(particles, dtype=jnp.float64)), dtype=np.float64)
+    lp0 = _log_prior(particles, prior_scale)
+    lp1 = np.array(lp_vmap(jnp.asarray(particles, dtype=jnp.float64)), dtype=np.float64, copy=True)
 
     log_w = np.zeros(n_particles, dtype=np.float64)
     log_z_hat = 0.0
@@ -51,9 +55,8 @@ def run_annealing(
         if stage == max_stages:
             t_next = 1.0
         else:
-            # Binary search for next temperature achieving target ESS
             lo, hi = t, 1.0
-            for _ in range(16):
+            for _ in range(20):
                 mid = 0.5 * (lo + hi)
                 inc = (mid - t) * delta_lp
                 lw_cand = log_w + inc
@@ -63,16 +66,15 @@ def run_annealing(
                     lo = mid
                 else:
                     hi = mid
-            t_next = 1.0 if (1.0 - lo) < 1e-3 else max(lo, t + 1.0 / max_stages)
+            min_step = (1.0 - t) / max(1, (max_stages - stage + 1))
+            t_next = 1.0 if (1.0 - lo) < 1e-3 else max(lo, t + 0.2 * min_step)
             t_next = min(t_next, 1.0)
 
         inc = (t_next - t) * delta_lp
         log_w = log_w + inc
-        # Incremental normalizing constant update
         log_z_hat += float(logsumexp(log_w) - np.log(n_particles))
         t = t_next
 
-        # Systematic resampling + reset weights
         w_norm = np.exp(log_w - logsumexp(log_w))
         idx = _systematic_resample(w_norm, rng)
         particles = particles[idx]
@@ -80,18 +82,34 @@ def run_annealing(
         lp1 = lp1[idx]
         log_w = np.zeros(n_particles, dtype=np.float64)
 
-        # Rejuvenate with 4 vectorized RWM steps at tempered target pi_t
-        step_scale = 0.4 * (1.0 - 0.4 * t)
+        # Covariance-adaptive RWM rejuvenation at tempered target pi_t
         lp_t = (1.0 - t) * lp0 + t * lp1
-        for _ in range(4):
-            prop = particles + step_scale * rng.normal(size=particles.shape)
-            lp0_p = log_pi0(prop)
-            lp1_p = np.asarray(lp_vmap(jnp.asarray(prop, dtype=jnp.float64)), dtype=np.float64)
+        cov = np.cov(particles.T)
+        if cov.ndim == 0:
+            cov = np.array([[float(cov)]])
+        cov = cov + 1e-6 * np.eye(dim)
+        scale = 0.6 / np.sqrt(dim)
+        try:
+            chol = np.linalg.cholesky(cov)
+        except np.linalg.LinAlgError:
+            chol = np.eye(dim) * (np.std(particles) + 1e-6)
+
+        n_steps = 6
+        for _ in range(n_steps):
+            noise = rng.normal(size=particles.shape)
+            prop = particles + scale * (noise @ chol.T)
+            lp0_p = _log_prior(prop, prior_scale)
+            lp1_p = np.array(lp_vmap(jnp.asarray(prop, dtype=jnp.float64)), dtype=np.float64, copy=True)
             lp_t_p = (1.0 - t) * lp0_p + t * lp1_p
             acc = np.log(rng.uniform(size=n_particles)) < (lp_t_p - lp_t)
             particles[acc] = prop[acc]
             lp0[acc] = lp0_p[acc]
             lp1[acc] = lp1_p[acc]
             lp_t[acc] = lp_t_p[acc]
+            acc_rate = float(np.mean(acc))
+            if acc_rate > 0.35:
+                scale = min(scale * 1.08, 1.5)
+            elif acc_rate < 0.15:
+                scale = max(scale * 0.92, 1e-4)
 
     return particles, log_w, float(log_z_hat)
