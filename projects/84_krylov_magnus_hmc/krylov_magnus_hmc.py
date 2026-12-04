@@ -30,9 +30,10 @@ The trajectory length is randomized (a mixture of reversible kernels) and split
 into a few substeps, which decorrelates modes with very different frequencies.
 A short warm-up probe checks whether the reference quadratic captures the local
 dynamics (large stable substep with near-unit acceptance).  If it does, the
-exponential kernel is used; otherwise the sampler falls back to the robust
-diagonal-mass leapfrog kernel.  All adaptation happens in warm-up; the sampling
-kernel itself is fixed and exact.
+exponential kernel is used and the (expensive) long warm-up is skipped; if not,
+the sampler extends warm-up and falls back to the robust diagonal-mass
+leapfrog kernel.  All adaptation happens in warm-up; the sampling kernel itself
+is fixed and exact.
 """
 
 from __future__ import annotations
@@ -51,12 +52,13 @@ TARGET_ACCEPT = 0.70
 N_SUB = 4                     # quadratic/residual substeps per HMC proposal
 EPS_CAP = 8.0                 # largest per-substep time
 PILOT_STEPS = 30              # warm-up probe length
-WARMUP_MULT = 2               # diagonal warm-up iterations = WARMUP_MULT * n_warmup
 EXP_ACCEPT_MIN = 0.95         # use exponential kernel only if locally quadratic
 EXP_EPS_MIN = 0.5             # ... and the stable substep is genuinely large
 PILOT_GAIN = 0.30             # Robbins-Monro gain in log-step during the probe
 PROBE_EPS0 = 1.0              # initial probe substep time
 COV_WINDOW = 150
+EXTEND_FACTOR = 2             # leapfrog fallback warm-up = EXTEND_FACTOR * n_warmup
+EXTEND_WARMUP = True          # leapfrog fallback gets an extra warm-up round
 
 
 def _mh_accept(q, lp, g, h0, q2, lp2, g2, p2, h1, k_acc):
@@ -73,71 +75,81 @@ def _mh_accept(q, lp, g, h0, q2, lp2, g2, p2, h1, k_acc):
     return (qn, lpn, gn), acc_prob, log_acc
 
 
+def _warmup_scan(counted_target, dim, n_leapfrog, n_steps, carry, keys):
+    """Diagonal-mass leapfrog warm-up with dual averaging and online variance."""
+
+    def leapfrog_diag(q, p, lp, g, eps, ims):
+        def body(_, state):
+            q_s, p_s, g_s, lp_s = state
+            p_half = p_s + 0.5 * eps * g_s
+            q_next = q_s + eps * (ims * ims) * p_half
+            lp_next, g_next = counted_target.value_and_grad(q_next)
+            p_next = p_half + 0.5 * eps * g_next
+            return q_next, p_next, g_next, lp_next
+        return jax.lax.fori_loop(0, n_leapfrog, body, (q, p, g, lp))
+
+    def warmup_step(carry, k):
+        q, lp, g, eps, log_eps_avg, h_bar, step_idx, mean_q, m2_q, ims = carry
+        k_mom, k_acc = jax.random.split(k)
+        p0 = (1.0 / ims) * jax.random.normal(k_mom, (dim,), dtype=jnp.float64)
+        h0 = -lp + 0.5 * jnp.sum((ims * p0) ** 2)
+        q_prop, p_prop, g_prop, lp_prop = leapfrog_diag(q, p0, lp, g, eps, ims)
+        h_prop = -lp_prop + 0.5 * jnp.sum((ims * p_prop) ** 2)
+        log_acc = h0 - h_prop
+        valid = jnp.isfinite(log_acc) & jnp.all(jnp.isfinite(q_prop))
+        acc_prob = jnp.where(
+            valid, jnp.minimum(1.0, jnp.exp(jnp.clip(log_acc, -30.0, 0.0))), 0.0
+        )
+        accept = valid & (jnp.log(jax.random.uniform(k_acc)) < log_acc)
+        q_next = jnp.where(accept, q_prop, q)
+        lp_next = jnp.where(accept, lp_prop, lp)
+        g_next = jnp.where(accept, g_prop, g)
+        t = step_idx + 1.0
+        w = 1.0 / (t + 10.0)
+        h_bar_next = (1.0 - w) * h_bar + w * (TARGET_ACCEPT - acc_prob)
+        log_eps = jnp.log(INIT_STEP_SIZE) - (jnp.sqrt(t) / 0.05) * h_bar_next
+        log_eps = jnp.clip(log_eps, jnp.log(1e-4), jnp.log(1.0))
+        m_t = t ** (-0.75)
+        log_eps_avg_next = m_t * log_eps + (1.0 - m_t) * log_eps_avg
+        delta = q_next - mean_q
+        mean_q_next = mean_q + delta / t
+        m2_q_next = m2_q + delta * (q_next - mean_q_next)
+        var_est = jnp.clip(m2_q_next / jnp.maximum(t - 1.0, 1.0), 1e-3, 100.0)
+        ims_next = jnp.where(t > 25.0, jnp.sqrt(var_est), ims)
+        return (
+            q_next, lp_next, g_next, jnp.exp(log_eps), log_eps_avg_next,
+            h_bar_next, t, mean_q_next, m2_q_next, ims_next,
+        ), q_next
+
+    return jax.lax.scan(warmup_step, carry, keys), leapfrog_diag
+
+
+def _init_carry(dim, q0, lp0, g0):
+    return (
+        q0, lp0, g0, jnp.float64(INIT_STEP_SIZE),
+        jnp.float64(jnp.log(INIT_STEP_SIZE)), jnp.float64(0.0), jnp.float64(0.0),
+        jnp.zeros((dim,), dtype=jnp.float64), jnp.ones((dim,), dtype=jnp.float64),
+        jnp.ones((dim,), dtype=jnp.float64),
+    )
+
+
 # ---------------------------------------------------------------------------
-# Phase 1: diagonal warm-up, stiff-reference construction, quadraticity probe.
+# Phase 1: short warm-up, stiff-reference construction, quadraticity probe.
 # ---------------------------------------------------------------------------
 def _warm_and_pilot(counted_target, dim, n_warmup, seed):
-    n_warmup_total = int(WARMUP_MULT * n_warmup)
     n_leapfrog = N_LEAPFROG
 
     def one_chain(key, q0):
         lp0, g0 = counted_target.value_and_grad(q0)
         k_probe = jax.random.split(key, 2)[1]
-
-        def leapfrog_diag(q, p, lp, g, eps, ims):
-            def body(_, state):
-                q_s, p_s, g_s, lp_s = state
-                p_half = p_s + 0.5 * eps * g_s
-                q_next = q_s + eps * (ims * ims) * p_half
-                lp_next, g_next = counted_target.value_and_grad(q_next)
-                p_next = p_half + 0.5 * eps * g_next
-                return q_next, p_next, g_next, lp_next
-            return jax.lax.fori_loop(0, n_leapfrog, body, (q, p, g, lp))
-
-        def warmup_step(carry, k):
-            q, lp, g, eps, log_eps_avg, h_bar, step_idx, mean_q, m2_q, ims = carry
-            k_mom, k_acc = jax.random.split(k)
-            p0 = (1.0 / ims) * jax.random.normal(k_mom, (dim,), dtype=jnp.float64)
-            h0 = -lp + 0.5 * jnp.sum((ims * p0) ** 2)
-            q_prop, p_prop, g_prop, lp_prop = leapfrog_diag(q, p0, lp, g, eps, ims)
-            h_prop = -lp_prop + 0.5 * jnp.sum((ims * p_prop) ** 2)
-            log_acc = h0 - h_prop
-            valid = jnp.isfinite(log_acc) & jnp.all(jnp.isfinite(q_prop))
-            acc_prob = jnp.where(
-                valid, jnp.minimum(1.0, jnp.exp(jnp.clip(log_acc, -30.0, 0.0))), 0.0
-            )
-            accept = valid & (jnp.log(jax.random.uniform(k_acc)) < log_acc)
-            q_next = jnp.where(accept, q_prop, q)
-            lp_next = jnp.where(accept, lp_prop, lp)
-            g_next = jnp.where(accept, g_prop, g)
-            t = step_idx + 1.0
-            w = 1.0 / (t + 10.0)
-            h_bar_next = (1.0 - w) * h_bar + w * (TARGET_ACCEPT - acc_prob)
-            log_eps = jnp.log(INIT_STEP_SIZE) - (jnp.sqrt(t) / 0.05) * h_bar_next
-            log_eps = jnp.clip(log_eps, jnp.log(1e-4), jnp.log(1.0))
-            m_t = t ** (-0.75)
-            log_eps_avg_next = m_t * log_eps + (1.0 - m_t) * log_eps_avg
-            delta = q_next - mean_q
-            mean_q_next = mean_q + delta / t
-            m2_q_next = m2_q + delta * (q_next - mean_q_next)
-            var_est = jnp.clip(m2_q_next / jnp.maximum(t - 1.0, 1.0), 1e-3, 100.0)
-            ims_next = jnp.where(t > 25.0, jnp.sqrt(var_est), ims)
-            return (
-                q_next, lp_next, g_next, jnp.exp(log_eps), log_eps_avg_next,
-                h_bar_next, t, mean_q_next, m2_q_next, ims_next,
-            ), q_next
-
-        warm_keys = jax.random.split(key, n_warmup_total + 1)
-        init_carry = (
-            q0, lp0, g0, jnp.float64(INIT_STEP_SIZE),
-            jnp.float64(jnp.log(INIT_STEP_SIZE)), jnp.float64(0.0), jnp.float64(0.0),
-            jnp.zeros((dim,), dtype=jnp.float64), jnp.ones((dim,), dtype=jnp.float64),
-            jnp.ones((dim,), dtype=jnp.float64),
+        warm_keys = jax.random.split(key, int(EXTEND_FACTOR * n_warmup) + 1)
+        k_samp = warm_keys[-1]
+        k_ext = warm_keys[n_warmup:int(EXTEND_FACTOR * n_warmup)]
+        carry0 = _init_carry(dim, q0, lp0, g0)
+        (warm_end, warm_qs), leapfrog_diag = _warmup_scan(
+            counted_target, dim, n_leapfrog, n_warmup, carry0, warm_keys[:n_warmup],
         )
-        warm_end, warm_qs = jax.lax.scan(warmup_step, init_carry, warm_keys[:-1])
-        k_samp_root = warm_keys[-1]
         q_w, lp_w, g_w, _, log_eps_avg, _, _, _, _, ims = warm_end
-        eps_lf = jnp.clip(jnp.exp(log_eps_avg), 1e-4, 1.0)
 
         # ---- stiff linear reference A = -Hess log p(mu) -------------------
         def curvature(q):
@@ -148,7 +160,7 @@ def _warm_and_pilot(counted_target, dim, n_warmup, seed):
             evals = jnp.clip(evals, 1e-4 * emax, 1e4 * emax)
             return evecs, evals
 
-        window = min(COV_WINDOW, n_warmup_total)
+        window = min(COV_WINDOW, n_warmup)
         qs = warm_qs[-window:]
         mu = jnp.mean(qs, axis=0)
         q_scale = jnp.sqrt(
@@ -219,22 +231,48 @@ def _warm_and_pilot(counted_target, dim, n_warmup, seed):
         _, _, _, eps_exp, acc_exp, _ = probe_out
         use_exp = (acc_exp >= EXP_ACCEPT_MIN) & (eps_exp >= EXP_EPS_MIN)
 
-        return (q_w, lp_w, g_w, ims, eps_lf, eps_exp, use_exp, acc_exp,
-                mu, evecs, prec, k_samp_root)
+        return (
+            warm_end, q_w, lp_w, g_w, ims, jnp.clip(jnp.exp(log_eps_avg), 1e-4, 1.0),
+            eps_exp, use_exp, acc_exp, mu, evecs, prec,
+            k_ext, k_samp,
+        )
 
     master_key = jax.random.PRNGKey(seed)
     k_init, k_chains = jax.random.split(master_key)
     q_init = 0.25 * jax.random.normal(k_init, (4, dim), dtype=jnp.float64)
     chain_keys = jax.random.split(k_chains, 4)
     out = jax.jit(jax.vmap(one_chain))(chain_keys, q_init)
+    carry_np = tuple(np.asarray(y) for y in out[0])
+    rest_np = tuple(np.asarray(x) for x in out[1:])
+    return (carry_np,) + rest_np
+
+
+# ---------------------------------------------------------------------------
+# Optional warm-up extension for the leapfrog fallback.
+# ---------------------------------------------------------------------------
+def _extend_warmup(counted_target, dim, warm, n_warmup):
+    warm_end, k_ext = warm[0], warm[12]
+    n_leapfrog = N_LEAPFROG
+
+    def one_chain(keys, carry):
+        (new_carry, _), _ = _warmup_scan(
+            counted_target, dim, n_leapfrog, n_warmup, carry, keys,
+        )
+        return new_carry
+
+    keys = jnp.asarray(k_ext)
+    # warm_end is a tuple of per-chain leaves; rebuild a batched carry.
+    carry = tuple(jnp.asarray(x) for x in warm_end)
+    out = jax.jit(jax.vmap(one_chain))(keys, carry)
     return tuple(np.asarray(x) for x in out)
 
 
 # ---------------------------------------------------------------------------
 # Phase 2: main sampling with the selected kernel.
 # ---------------------------------------------------------------------------
-def _sample(counted_target, dim, mode, warm, n_samples, seed):
-    q_w, lp_w, g_w, ims, eps_lf, eps_exp, _, _, mu, evecs, prec, k_samp_root = warm
+def _sample(counted_target, dim, mode, warm, n_samples):
+    (_, q_w, lp_w, g_w, ims, eps_lf, eps_exp, _, _, mu, evecs, prec,
+     _, k_samp) = warm
     q0 = jnp.asarray(q_w, dtype=jnp.float64)
     lp0 = jnp.asarray(lp_w, dtype=jnp.float64)
     g0 = jnp.asarray(g_w, dtype=jnp.float64)
@@ -243,6 +281,7 @@ def _sample(counted_target, dim, mode, warm, n_samples, seed):
     mu = jnp.asarray(mu, dtype=jnp.float64)
     evecs = jnp.asarray(evecs, dtype=jnp.float64)
     prec = jnp.asarray(prec, dtype=jnp.float64)
+    chain_keys = jnp.asarray(k_samp)
 
     def one_chain(key, q_i, lp_i, g_i, eps_i, ims_i, evecs_i, mu_i, prec_i):
         sq_i = jnp.sqrt(prec_i)
@@ -312,7 +351,6 @@ def _sample(counted_target, dim, mode, warm, n_samples, seed):
             keys, q_i, lp_i, g_i, eps_i, ims_i, evecs_i, mu_i, prec_i
         )
 
-    chain_keys = jnp.asarray(k_samp_root)
     return np.asarray(
         jax.jit(run_all)(chain_keys, q0, lp0, g0, eps, ims, evecs, mu, prec),
         dtype=np.float64,
@@ -329,6 +367,17 @@ def run_chains(
 ) -> np.ndarray:
     """Run the Krylov-Magnus exponential symplectic HMC sampler."""
     warm = _warm_and_pilot(counted_target, dim, n_warmup, seed)
-    use_exp = np.asarray(warm[6], dtype=bool)
+    use_exp = np.asarray(warm[7], dtype=bool)
     mode = "exp" if use_exp.mean() >= 0.5 else "leap"
-    return _sample(counted_target, dim, mode, warm, n_samples, seed)
+
+    if mode == "leap" and EXTEND_WARMUP:
+        new_carry = _extend_warmup(counted_target, dim, warm, n_warmup)
+        q_e, lp_e, g_e, _, log_eps_avg_e, _, _, _, _, ims = new_carry
+        eps_lf = jnp.clip(jnp.exp(log_eps_avg_e), 1e-4, 1.0)
+        warm = list(warm)
+        warm[0] = new_carry
+        warm[1], warm[2], warm[3] = q_e, lp_e, g_e
+        warm[4], warm[5] = ims, eps_lf
+        warm = tuple(warm)
+
+    return _sample(counted_target, dim, mode, warm, n_samples)
