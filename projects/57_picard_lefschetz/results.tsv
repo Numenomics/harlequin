@@ -1,2 +1,10 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:46:37+00:00	9e7e1b6	baseline	0.390865	0.010833	True	0.01	wave11 baseline
+2026-12-04T21:25:33+00:00	70a663a	baseline	0.390865	0.010833	True	0.01	literature baseline: real-space Gaussian IS
+2026-12-04T21:26:19+00:00	70a663a	keep	1.000000	1.000000	True	0.01	iter1: oracle Newton saddle + steepest-descent thimble + exact complex Jacobian, matched Gaussian proposal
+2026-12-04T21:27:01+00:00	70a663a	keep	1.000000	1.000000	True	0.00	iter2: antithetic pairs, 2048 samples (half evals), score unchanged
+2026-12-04T21:28:36+00:00	70a663a	keep	-0.999997	-0.289368	False	0.01	iter3: general Takagi thimble frame with continuous-branch orientation, antithetic samples
+2026-12-04T21:29:05+00:00	70a663a	keep	1.000000	-1.000000	False	0.00	iter3b: Takagi frame with axis re-alignment, orientation-fixed Jacobian, antithetic samples
+2026-12-04T21:29:25+00:00	70a663a	keep	1.000000	-1.000000	False	0.00	iter3c: Takagi frame + axis/sign alignment fixes orientation on all four targets
+2026-12-04T21:30:06+00:00	70a663a	keep	1.000000	1.000000	True	0.00	iter3d: Takagi frame, corrected axis permutation + sign alignment; general quadratic Hessian support
+2026-12-04T21:30:27+00:00	70a663a	keep	1.000000	1.000000	True	0.00	iter4 final: deterministic diagonal thimble frame, Takagi general fallback, antithetic MC
