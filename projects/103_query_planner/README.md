@@ -17,8 +17,8 @@ A database query planner does not materialize a whole table when the query touch
 
 ## Tricks
 
-- The query costs nothing against the budget. The code calls $g$, $\nabla g$ and $\nabla^2 g$ freely: it tests for an affine $g$ by comparing $\nabla g$ at two random points, and it detects an indicator query by evaluating $g$ at 96 random points and fitting a logistic regression that recovers $a$ and $c$.
-- For a detected tail query the proposal mean moves along $\hat\Sigma a$ until $a^\top\mu_q = c$. Half the draws then land in the rare event, and the weights $p/q$ undo the shift.
+- The query costs nothing against the budget. The code calls $g$, $\nabla g$ and $\nabla^2 g$ freely: it tests for an affine $g$ by comparing $\nabla g$ at two random points, and it detects an indicator query by evaluating $g$ at 96 random points and fitting a logistic regression that estimates $a$ and $c$.
+- For a detected tail query the proposal mean moves along $\hat\Sigma a$ until $a^\top\mu_q = c$. This puts the proposal mean on the fitted boundary, and the weights $p/q$ undo the shift. The share of draws that land in the true event depends on how close the fitted boundary is to the true one.
 - On a Gaussian target with a linear query, $g + c^\ast\mathcal L_p\phi$ is constant, so the estimator has zero variance. The fitted $c^\ast$ is clipped to $[-10, 10]$.
 - The MAP comes from 14 Adam steps. The Hessian comes from $d$ forward-difference gradient calls at the MAP, batched with `vmap`.
 

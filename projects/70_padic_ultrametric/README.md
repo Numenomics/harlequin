@@ -19,7 +19,7 @@ The targets are Gaussian mixtures whose centres sit on a binary tree: two cluste
 
 - Keeping $z$ fixed across the jump maps a point in one mode to the matching point in another mode. With one common $\sigma$ the density and Jacobian terms cancel, and the acceptance ratio reduces to $w_j\, q(j \to i) / (w_i\, q(i \to j))$. On these targets that is close to 1, so nearly every step jumps.
 - The leaf proposal includes its Hastings term $\log q(j \to i) - \log q(i \to j)$. The rows of the jump matrix have different normalizers, so this term is needed for the jump kernel to be reversible for the fitted model.
-- Chain $c$ starts at leaf $c \bmod k$ with $z \sim N(0, I)$, which is already a draw from the fitted model. No burn-in is needed in the second phase.
+- Chain $c$ starts at leaf $c \bmod k$ with $z \sim N(0, I)$. That is a draw from one component of the fitted model, so the chains start spread over the modes. The start is stationary only if the fitted weights are equal, and the second phase discards no burn-in.
 
 ## Guarantees
 
