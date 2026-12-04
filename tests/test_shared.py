@@ -1,0 +1,182 @@
+"""Verification tests for shared infrastructure and pre-computed cache."""
+
+from __future__ import annotations
+
+import json
+import numpy as np
+import jax
+import jax.numpy as jnp
+import pytest
+
+from shared import get_cache_dir
+from shared.gates import (
+    BudgetExceededError,
+    CountedTarget,
+    TimeoutError,
+    check_no_nans,
+    check_normalized_weights,
+    check_unbiased_z,
+    run_with_timeout,
+)
+from shared.metrics import (
+    energy_distance,
+    is_ess,
+    min_ess,
+    mmd_rbf,
+    mode_weight_tvd,
+    pareto_khat,
+    sliced_wasserstein_distance,
+)
+from shared.targets import TARGETS, get_target, list_targets
+
+
+def test_x64_enabled():
+    assert jax.config.jax_enable_x64 is True
+    arr = jnp.array([1.0])
+    assert arr.dtype == jnp.float64
+
+
+def test_cache_dir_resolves():
+    cdir = get_cache_dir()
+    assert cdir.name == "cache"
+    assert cdir.parent.name == "shared"
+    assert cdir.exists()
+
+
+def test_targets_registered_and_differentiable():
+    held_in = list_targets("held_in")
+    held_out = list_targets("held_out")
+    assert len(held_in) == 7
+    assert len(held_out) == 5
+
+    key = jax.random.PRNGKey(0)
+    for name, target in TARGETS.items():
+        theta = jnp.zeros(target.dim, dtype=jnp.float64)
+        lp, grad = jax.value_and_grad(target.log_prob)(theta)
+        assert jnp.isfinite(lp), f"{name} log_prob not finite at 0"
+        assert grad.shape == (target.dim,)
+        assert jnp.all(jnp.isfinite(grad)), f"{name} grad not finite at 0"
+        if target.exact_sample is not None:
+            s = target.exact_sample(key, 32)
+            assert s.shape == (32, target.dim)
+            assert jnp.all(jnp.isfinite(s))
+
+
+def test_metrics_properties():
+    rng = np.random.default_rng(42)
+    x = rng.normal(0.0, 1.0, size=(500, 5))
+    y = rng.normal(0.0, 1.0, size=(500, 5))
+    z = rng.normal(3.0, 1.0, size=(500, 5))
+
+    assert sliced_wasserstein_distance(x, y) < sliced_wasserstein_distance(x, z)
+    assert energy_distance(x, y) < energy_distance(x, z)
+    assert mmd_rbf(x, y) < mmd_rbf(x, z)
+
+    chains = rng.normal(0.0, 1.0, size=(4, 500, 3))
+    ess = min_ess(chains)
+    assert ess > 1000.0
+
+    # Pareto k-hat: uniform weights -> ~0; heavy-tailed Pareto(alpha=1.5) -> k ~ 0.67
+    lw_unif = np.zeros(1000)
+    assert pareto_khat(lw_unif) <= 0.1
+    assert np.isclose(is_ess(lw_unif), 1000.0)
+
+    pareto_samples = rng.pareto(a=1.2, size=2000) + 1.0
+    lw_heavy = np.log(pareto_samples)
+    k = pareto_khat(lw_heavy)
+    assert 0.4 < k < 1.2
+
+    centers = np.array([[0.0, 0.0], [5.0, 5.0]])
+    tw = np.array([0.3, 0.7])
+    samples = np.vstack([np.zeros((30, 2)), np.full((70, 2), 5.0)])
+    assert np.isclose(mode_weight_tvd(samples, centers, tw), 0.0)
+
+
+def test_gates_counted_target_eager_and_jit():
+    t = get_target("neals_funnel_10d")
+    ct = CountedTarget(t, max_evals=5)
+    theta = jnp.zeros(t.dim)
+
+    _ = ct.log_prob(theta)
+    assert ct.eval_count == 1
+
+    @jax.jit
+    def jitted_step(x):
+        v, g = ct.value_and_grad(x)
+        return v + jnp.sum(g)
+
+    _ = jitted_step(theta)
+    _ = jitted_step(theta + 0.1)
+    assert ct.grad_count == 2
+    assert ct.total_calls == 3
+
+    _ = ct.log_prob(theta)
+    _ = ct.log_prob(theta)
+    assert ct.total_calls == 5
+
+    with pytest.raises(BudgetExceededError):
+        ct.log_prob(theta)
+
+
+def test_gates_timeout_and_validators():
+    def fast():
+        return 42
+
+    assert run_with_timeout(fast, 1.0) == 42
+
+    def slow():
+        import time
+        time.sleep(2.0)
+
+    with pytest.raises(TimeoutError):
+        run_with_timeout(slow, 0.1)
+
+    check_no_nans(np.array([1.0, 2.0]))
+    with pytest.raises(ValueError):
+        check_no_nans(np.array([1.0, np.nan]))
+
+    check_normalized_weights(np.array([0.25, 0.75]))
+    with pytest.raises(ValueError):
+        check_normalized_weights(np.array([0.25, 0.25]))
+
+    passed, z_score = check_unbiased_z([0.01, -0.02, 0.005, -0.01], true_log_z=0.0)
+    assert passed and z_score < 3.0
+
+
+def test_cache_artifacts_present_and_valid():
+    cdir = get_cache_dir()
+
+    # Targets
+    for name, target in TARGETS.items():
+        path = cdir / "targets" / f"{name}.npz"
+        assert path.exists(), f"Missing target cache {path}"
+        data = np.load(path)
+        assert data["samples"].shape[1] == target.dim
+        assert np.all(np.isfinite(data["samples"]))
+
+    # p14_fusion
+    p14_manifest = json.loads((cdir / "p14_fusion" / "manifest.json").read_text())
+    assert len(p14_manifest) == 6
+    for entry in p14_manifest:
+        d = np.load(cdir / "p14_fusion" / entry["file"])
+        assert d["shard_samples"].shape[0] == entry["K"]
+        assert d["full_samples"].shape[1] == entry["dim"]
+
+    # p19_distill
+    p19_manifest = json.loads((cdir / "p19_distill" / "manifest.json").read_text())
+    assert len(p19_manifest) == 20
+    for entry in p19_manifest:
+        d = np.load(cdir / "p19_distill" / entry["file"])
+        assert d["samples"].shape == (20_000, entry["dim"])
+
+    # p23_repair
+    p23_manifest = json.loads((cdir / "p23_repair" / "manifest.json").read_text())
+    assert len(p23_manifest) == 30
+    for entry in p23_manifest:
+        assert entry["baseline_khat"] > 0.9
+
+    # p50_auditor
+    p50_manifest = json.loads((cdir / "p50_auditor" / "manifest.json").read_text())
+    assert len(p50_manifest) == 100
+    labels = [e["label"] for e in p50_manifest]
+    assert sum(labels) == 50
