@@ -183,7 +183,7 @@ def _make_seed_corpus(rng: np.random.Generator) -> list[PushforwardProgram]:
     # FC-2: K=2 hidden minor mode + subtle skew + rotation + pinch       [SinhArcsinh+...]
     seeds.append(_hidden_minor_mode(dim, rng, w_minor=0.05, pinch=True, skew=0.5, n_rot=1, name="adv_hidden_mode_skew"))
     # FC-3: K=1 subtle rotated skew/tail trap                            [SinhArcsinh+OrthogonalMix]
-    seeds.append(_k1_rotated_skew(dim, rng, kind="normal", skew=0.9, tail=1.15, name="adv_rot_skew"))
+    seeds.append(_k1_rotated_skew(dim, rng, kind="student_t", skew=0.9, tail=1.15, name="adv_rot_skew"))
     # FE/diversity: rotated skewed Student-t + subtle funnel (false-escalation capable)
     base_t = _base_k1(dim, "student_t", 0.9, df=4.5)
     prog4 = PushforwardProgram(base=base_t, warps=(FunnelWarp(axis=1, alpha=0.7),), name="adv_rot_skew_student_t_funnel")
