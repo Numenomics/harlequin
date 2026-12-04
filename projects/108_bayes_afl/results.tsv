@@ -1,2 +1,5 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T11:51:24+00:00	5968565	baseline	1.097563	1.109995	True	56.919	bayes-afl baseline | hi_e=0.080 ho_e=0.204 hi_br=3 ho_br=3
+2026-12-04T12:05:22+00:00	edcc219	keep	1.358296	1.358698	True	49.647	iter1 lean AFL: adversarial K=1 seeds + pf-IS pref + safe delta-shrink + diverse scheduling | hi_e=0.088 ho_e=0.093 hi_br=3 ho_br=3
+2026-12-04T12:10:23+00:00	ade5c35	discard	1.358296	1.358698	True	48.905	iter2 tie-break lower e_true | hi_e=0.088 ho_e=0.093 hi_br=3 ho_br=3
+2026-12-04T12:11:50+00:00	ade5c35	discard	1.358296	1.358698	True	47.836	iter3 robustness: skip numerically-failing candidates | hi_e=0.088 ho_e=0.093 hi_br=3 ho_br=3
