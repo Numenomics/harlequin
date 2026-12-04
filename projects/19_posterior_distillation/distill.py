@@ -33,6 +33,7 @@ _SEED = 0
 _N_DIRS = 32          # directions per block (capped at D)
 _N_BLOCKS = 12        # sequential blocks swept over the direction bank
 _N_AXIS_PASSES = 2    # marginal-quantile + moment alternating passes
+_REVERSE_SWEEP = True
 _POOL_SIZE = 8000
 _RIDGE = 1e-6
 _Q_GRID = 512
@@ -177,8 +178,11 @@ def _sliced_refine(
     scale = float(np.std(particles)) + 1e-9
     max_step = 2.0 * scale
     n_blocks = dirs.shape[1] // k_block
+    # Forward sweep then reverse sweep: later blocks overwrite earlier blocks'
+    # matches, so re-visiting in reverse order re-balances the constraints.
+    block_order = list(range(n_blocks)) + list(range(n_blocks - 2, -1, -1)) if _REVERSE_SWEEP else list(range(n_blocks))
 
-    for blk in range(n_blocks):
+    for blk in block_order:
         blk_dirs = dirs[:, blk * k_block : (blk + 1) * k_block]
         blk_sorted = proj_sorted[:, blk * k_block : (blk + 1) * k_block]
         proj = particles @ blk_dirs  # (M, K)
@@ -219,7 +223,8 @@ def _moment_calibration(
 def _axis_quantile_pass(
     particles: np.ndarray,
     weights: np.ndarray,
-    arr32: np.ndarray,
+    ref_sorted_cols: np.ndarray,
+    q_pos_ref: np.ndarray,
 ) -> np.ndarray:
     """Exact per-coordinate marginal quantile matching (axis-direction blocks).
 
@@ -228,19 +233,14 @@ def _axis_quantile_pass(
     axis-direction instance of the sliced update (Gram = identity).
     """
     m, dim = particles.shape
-    n_ref = arr32.shape[0]
-    q_pos_ref = (np.arange(n_ref) + 0.5) / n_ref
     for j in range(dim):
         coords = particles[:, j].copy()
         order = np.argsort(coords, kind="stable")
         w_sorted = weights[order]
         cdf = np.cumsum(w_sorted) - 0.5 * w_sorted
         cdf /= cdf[-1] + 0.5 * w_sorted[-1]
-        ref_col = np.sort(arr32[:, j])
-        targets = np.interp(cdf, q_pos_ref, ref_col)
-        new_coords = coords.copy()
-        new_coords[order] = targets
-        particles[:, j] = new_coords
+        targets = np.interp(cdf, q_pos_ref, ref_sorted_cols[:, j])
+        particles[order, j] = targets
     return particles
 
 
@@ -280,11 +280,16 @@ def distill_posterior(
 
     # Marginal quantile + moment alternating passes: axis matching pins the
     # per-coordinate quantiles (incl. 5%/95% tails), calibration pins mean/std.
+    arr32 = np.ascontiguousarray(arr, dtype=np.float32)
+    ref_sorted_cols = np.sort(arr32, axis=0)
+    q_pos_ref = (np.arange(n_draws) + 0.5) / n_draws
     t_mean = arr.mean(axis=0)
     t_std = arr.std(axis=0) + 1e-12
-    for _ in range(_N_AXIS_PASSES):
-        particles = _axis_quantile_pass(particles, weights, pool32)
-        particles = _moment_calibration(particles, weights, t_mean, t_std)
+    for step in ("axis", "cal", "axis"):
+        if step == "axis":
+            particles = _axis_quantile_pass(particles, weights, ref_sorted_cols, q_pos_ref)
+        else:
+            particles = _moment_calibration(particles, weights, t_mean, t_std)
 
     weights = np.clip(weights, 0.0, None)
     weights = weights / weights.sum()
