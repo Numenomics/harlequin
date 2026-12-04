@@ -43,7 +43,7 @@ VAR_FLOOR = 0.05
 MASS_BLEND = 0.0  # trace-validated preconditioner weight (0=identity; multi-seed validated)
 
 # --- sampling hyper-parameters ---
-N_LEAPFROG = 20
+N_LEAPFROG = 12
 # Log-uniform tier law: eps = eps0 * exp(U[TIER_JITTER_LO, TIER_JITTER_HI]).
 # The law is state independent, so the speculative tier dispatch is an exact
 # reversible mixture of fixed-step HMC kernels.
