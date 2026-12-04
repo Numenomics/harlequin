@@ -1,0 +1,2 @@
+timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
+2026-12-04T19:26:03+00:00	da736ad	baseline	-0.269146	-0.323027	True	0.86	wave8 baseline | hi_ess_eval=0.0219 hi_tvd=0.1455 ho_ess_eval=0.0286 ho_tvd=0.1758
