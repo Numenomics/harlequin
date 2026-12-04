@@ -49,7 +49,7 @@ N_LEAPFROG = 8
 TARGET_ACCEPT = 0.70
 
 # Exponential kernel configuration
-N_SUB = 4                     # quadratic/residual substeps per HMC proposal
+N_SUB = 2                     # quadratic/residual substeps per HMC proposal
 EPS_CAP = 8.0                 # largest per-substep time
 PILOT_STEPS = 30              # warm-up probe length
 EXP_ACCEPT_MIN = 0.95         # use exponential kernel only if locally quadratic
