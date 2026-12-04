@@ -1,2 +1,3 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:57:55+00:00	82067ae	baseline	-0.677590	-1.505442	True	1.52	wave13 baseline | hi_swd=0.252 hi_verr=0.426 ho_swd=0.558 ho_verr=0.948
+2026-12-04T22:45:45+00:00	0e77a8e	ok	-0.200060	-0.642110	True	2.55	SPH Euler flow: anisotropic cov-whitened kernel, exact -grad log rho pressure gradient, matrix-preconditioned H@score, underdamped momentum, variance-preserving bandwidth scaling (dim-corrected) | hi_swd=0.126 hi_verr=0.074 ho_swd=0.305 ho_verr=0.337
