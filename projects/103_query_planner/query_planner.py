@@ -62,7 +62,7 @@ def _is_affine(query_fn: Callable[[Array], Array], dim: int, rng: np.random.Gene
 
 def _detect_tail(
     query_fn: Callable[[Array], Array], dim: int, rng: np.random.Generator,
-    n_probe: int = 128, radius: float = 4.0,
+    n_probe: int = 96, radius: float = 4.0,
 ) -> tuple[np.ndarray, float] | None:
     """Detect g(theta)=1{a^T theta > c}. Return (a_unit, c) or None. Free (no target budget)."""
     X = rng.standard_normal((n_probe, dim)) * radius
