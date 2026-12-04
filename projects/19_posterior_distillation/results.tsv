@@ -7,3 +7,4 @@ timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	note
 2026-12-04T01:39:53+00:00	737f71a	keep	-0.833308	-0.699647	True	5.58	reverse sweep + full-chain axis tables + axis-final ordering | hi_swd=0.7122 hi_tail=0.0881 hi_mv=0.0329 ho_swd=0.6015 ho_tail=0.0549 ho_mv=0.0432 max_chain=0.388s
 2026-12-04T01:42:13+00:00	0e56e67	error	nan	nan	False	0.15	IndexError('shape mismatch: indexing arrays could not be broadcast together with shapes (250,) (1,64) ')
 2026-12-04T01:42:34+00:00	0e56e67	keep	-0.826442	-0.638292	True	9.64	time-budgeted multi-seed candidates with held-out internal selection | hi_swd=0.7080 hi_tail=0.0877 hi_mv=0.0307 ho_swd=0.5650 ho_tail=0.0343 ho_mv=0.0391 max_chain=0.559s
+2026-12-04T01:45:56+00:00	94884c1	keep	-0.572791	-0.473761	True	9.92	sublinear weight tempering + axis-final, no trailing calibration | hi_swd=0.4947 hi_tail=0.0056 hi_mv=0.0725 ho_swd=0.3769 ho_tail=0.0066 ho_mv=0.0903 max_chain=0.563s

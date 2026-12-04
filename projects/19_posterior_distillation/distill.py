@@ -39,6 +39,7 @@ _REVERSE_SWEEP = True
 _MAX_SEEDS = 4        # candidate pipelines tried under the time budget
 _BUDGET_SEC = 0.30    # internal wall-clock budget for candidate generation
 _N_SCORE_DIRS = 64    # held-out directions for candidate scoring
+_WEIGHT_TEMPER = 0.65  # sublinear temper of k-means mass weights
 _POOL_SIZE = 8000
 _RIDGE = 1e-6
 _Q_GRID = 512
@@ -271,11 +272,15 @@ def _refine_once(
 
     particles = _sliced_refine(particles, weights, proj_sorted, q_pos, dirs)
 
-    for step in ("axis", "cal", "axis"):
-        if step == "axis":
-            particles = _axis_quantile_pass(particles, weights, ref_sorted_cols, q_pos_ref)
-        else:
-            particles = _moment_calibration(particles, weights, t_mean, t_std)
+    # Temper the cluster-mass weights: degenerate k-means masses (a couple of
+    # mega-clusters) crowd the weighted-CDF positions at 0/1 and destroy
+    # quantile resolution.  A sublinear temper restores coverage; the final
+    # axis pass then re-pins the marginal quantiles under the tempered
+    # weights.  No trailing moment calibration: it is order-preserving and
+    # would only distort the pinned marginals.
+    tempered = weights**_WEIGHT_TEMPER
+    weights = tempered / tempered.sum()
+    particles = _axis_quantile_pass(particles, weights, ref_sorted_cols, q_pos_ref)
     return particles, weights, pool32
 
 
