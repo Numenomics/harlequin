@@ -31,7 +31,7 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 
-N_LEAPFROG = 12
+N_LEAPFROG = 10
 TARGET_ACCEPT = 0.75
 WARMUP_PHASE1_FRAC = 0.6
 MASS_BURNIN = 50.0
