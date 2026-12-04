@@ -6,7 +6,7 @@ target ``p``, it is approximately standard normal (or O(1) after a log transform
 *regardless of the target's dimension, scale or conditioning*.  That property is
 what lets a single fixed calibration transfer across unseen targets.
 
-Passive layer (256 draws, each costing one ``value_and_grad`` call):
+Passive layer (500 draws, each costing one ``value_and_grad`` call):
 
 * ``z_stlog``   -- Stein identity with the bounded radial test function
                   ``phi(x) = x log(1 + (r/r_med)^2)`` (mass/tail balance).
@@ -24,12 +24,14 @@ Passive layer (256 draws, each costing one ``value_and_grad`` call):
                   predicts the local radial decay, so the observed density at an
                   interior quantile should match; truncation inflates the ratio.
 
-Active layer (remaining budget): an adversarial mode hunt.  ``k``-means centres
-of the draws are reflected about their own mean and extrapolated outward; short
-normalised gradient-ascent probes are launched from those starts.  A probe that
-terminates at high target log-density *far from every observed draw* is evidence
-of a missing mode / unvisited high-density region.  The statistic is
-self-calibrated by the within-sample nearest-neighbour distance scale.
+Active layer (optional, off in the shipped calibration): an adversarial mode hunt.
+``k``-means centres of the draws are reflected about their own mean and
+extrapolated outward; short normalised gradient-ascent probes are launched from
+those starts.  A probe that terminates at high target log-density *far from
+every observed draw* is evidence of a missing mode / unvisited high-density
+region, self-calibrated by the within-sample nearest-neighbour distance scale.
+On this cache the extra probes were worth less than the passive draws they
+displaced, so the final model spends the whole budget on passive draws.
 
 A fixed logistic map (fitted on the held-in split only) turns the dimensionless
 statistics into ``p_broken``.
@@ -46,18 +48,17 @@ from shared.gates import CountedTarget
 # Order: intercept, then _FEATURE_NAMES in order.
 _WEIGHTS = np.array(
     [
-        -5.38053,
-        1.21095,
-        1.84409,
-        4.51665,
-        -0.51040,
-        -0.01630,
-        0.94102,
-        0.13573,
-        0.30503,
-        0.65005,
-        0.76926,
-        -0.67585,
+        -7.410839,
+        0.012948,
+        1.571104,
+        2.946495,
+        1.438720,
+        1.486398,
+        2.473155,
+        0.075331,
+        0.517638,
+        -0.903513,
+        -0.345008,
     ],
     dtype=np.float64,
 )
@@ -72,13 +73,12 @@ _FEATURE_NAMES = [
     "logp_skew",
     "diag_err",
     "bias60",
-    "scout_novel",
     "gap",
 ]
 
-_MAX_POINTS_PER_CHAIN = 64
+_MAX_POINTS_PER_CHAIN = 125
 _KSD_MAX = 256
-_USE_SCOUTS = True
+_USE_SCOUTS = False
 _N_SCOUT_K = (2, 3, 4, 5)
 _SCOUT_STEPS = 9
 
@@ -289,15 +289,13 @@ def _compute_features(
     # 9. interior radial mass consistency
     bias60 = _radial_bias(r, g_rad, 0.6)
 
-    # 10. active adversarial probes
-    scout_novel = 0.0
+    # 10. active adversarial probes (disabled in the final calibration: the
+    #     extra evaluations are worth more as passive draws on held-out targets)
     if _USE_SCOUTS and budget_left >= _SCOUT_STEPS:
         d2 = np.sum((z[:, None, :] - z[None, :, :]) ** 2, axis=-1)
         np.fill_diagonal(d2, np.inf)
         dnn_ref = max(float(np.median(np.sqrt(np.maximum(d2.min(axis=1), 0.0)))), 1e-9)
-        scout_novel = _scout_features(
-            x, logp, target, med, scale, z, dnn_ref, budget_left
-        )
+        _scout_features(x, logp, target, med, scale, z, dnn_ref, budget_left)
 
     # 11. log-density gap (a truncated/compressed chain has a smaller spread)
     lpmax = float(np.max(logp))
@@ -315,7 +313,6 @@ def _compute_features(
             logp_skew,
             np.log1p(diag_err),
             bias60,
-            scout_novel,
             gap,
         ],
         dtype=np.float64,
