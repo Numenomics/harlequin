@@ -22,6 +22,8 @@ Strategy
 
 from __future__ import annotations
 
+import time
+
 import numpy as np
 
 _M_PARTICLES = 50
@@ -34,6 +36,9 @@ _N_DIRS = 32          # directions per block (capped at D)
 _N_BLOCKS = 12        # sequential blocks swept over the direction bank
 _N_AXIS_PASSES = 2    # marginal-quantile + moment alternating passes
 _REVERSE_SWEEP = True
+_MAX_SEEDS = 4        # candidate pipelines tried under the time budget
+_BUDGET_SEC = 0.30    # internal wall-clock budget for candidate generation
+_N_SCORE_DIRS = 64    # held-out directions for candidate scoring
 _POOL_SIZE = 8000
 _RIDGE = 1e-6
 _Q_GRID = 512
@@ -244,17 +249,112 @@ def _axis_quantile_pass(
     return particles
 
 
+def _refine_once(
+    arr: np.ndarray,
+    seed: int,
+    ref_sorted_cols: np.ndarray,
+    q_pos_ref: np.ndarray,
+    t_mean: np.ndarray,
+    t_std: np.ndarray,
+    pool_size: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """One full pipeline pass: k-means init + sliced blocks + axis passes."""
+    n_draws, dim = arr.shape
+    rng = np.random.default_rng(_SEED + seed)
+    particles, weights = _kmeans_init(arr, rng)
+
+    k_block = min(dim, _N_DIRS)
+    dirs = rng.standard_normal((dim, _N_BLOCKS * k_block))
+    dirs /= np.linalg.norm(dirs, axis=0, keepdims=True) + 1e-12
+    pool32 = np.ascontiguousarray(arr[rng.permutation(n_draws)[:pool_size]], dtype=np.float32)
+    proj_sorted, q_pos, _ = _ref_quantile_tables(pool32, dirs)
+
+    particles = _sliced_refine(particles, weights, proj_sorted, q_pos, dirs)
+
+    for step in ("axis", "cal", "axis"):
+        if step == "axis":
+            particles = _axis_quantile_pass(particles, weights, ref_sorted_cols, q_pos_ref)
+        else:
+            particles = _moment_calibration(particles, weights, t_mean, t_std)
+    return particles, weights, pool32
+
+
+def _internal_score(
+    particles: np.ndarray,
+    weights: np.ndarray,
+    arr: np.ndarray,
+    pool32: np.ndarray,
+    score_dirs: np.ndarray,
+    q_grid: np.ndarray,
+) -> float:
+    """Held-out composite proxy: sliced quantile L2 + tail + moment terms.
+
+    Scores candidates on internal validation directions and marginals only,
+    never on the evaluator's own projection grid.
+    """
+    proj_sorted = np.sort(pool32 @ score_dirs, axis=0)  # (N_pool, R)
+    n_pool = proj_sorted.shape[0]
+    q_pos_pool = (np.arange(n_pool) + 0.5) / n_pool
+    hi = np.clip(np.searchsorted(q_pos_pool, q_grid, side="right"), 1, n_pool - 1)
+    lo = hi - 1
+    frac = (q_grid - q_pos_pool[lo]) / (q_pos_pool[hi] - q_pos_pool[lo])  # (G,)
+    ref_q = proj_sorted[lo] + frac[:, None] * (proj_sorted[hi] - proj_sorted[lo])  # (G, R)
+
+    pp = particles @ score_dirs  # (M, R)
+    order = np.argsort(pp, axis=0)
+    w_sorted = weights[order]
+    cdf = np.cumsum(w_sorted, axis=0) - 0.5 * w_sorted
+    cdf /= cdf[-1] + 0.5 * w_sorted[-1]
+    p_q = np.take_along_axis(pp, order, axis=0)
+    p_q = np.array([np.interp(q_grid, cdf[:, r], p_q[:, r]) for r in range(pp.shape[1])]).T
+    swd = float(np.sqrt(np.mean((p_q - ref_q) ** 2)))
+
+    tail = _tail_error(particles, weights, arr)
+    mv = _moment_error(particles, weights, arr)
+    return swd + tail + mv
+
+
+def _tail_error(particles: np.ndarray, weights: np.ndarray, arr: np.ndarray) -> float:
+    """Mean absolute 5%/95% marginal quantile error, scale-normalized."""
+    ref_std = arr.std(axis=0) + 1e-8
+    q_targets = np.array([0.05, 0.95])
+    errs = []
+    for j in range(arr.shape[1]):
+        ref_q = np.quantile(arr[:, j], q_targets)
+        o = np.argsort(particles[:, j])
+        w_sorted = weights[o]
+        cdf = np.cumsum(w_sorted) - 0.5 * w_sorted
+        cdf /= cdf[-1] + 0.5 * w_sorted[-1]
+        p_q = np.interp(q_targets, cdf, particles[o, j])
+        errs.append(np.abs(p_q - ref_q) / ref_std[j])
+    return float(np.mean(errs))
+
+
+def _moment_error(particles: np.ndarray, weights: np.ndarray, arr: np.ndarray) -> float:
+    """Mean/std match penalty: |mean err| + |std err| averaged over dims."""
+    ref_mean = arr.mean(axis=0)
+    ref_std = arr.std(axis=0) + 1e-8
+    p_mean = weights @ particles
+    p_var = weights @ (particles - p_mean[None, :]) ** 2
+    p_std = np.sqrt(np.maximum(p_var, 0.0))
+    return float(np.mean(np.abs(p_mean - ref_mean) / ref_std) + np.mean(np.abs(p_std - ref_std) / ref_std))
+
+
 def distill_posterior(
     samples: np.ndarray,
     log_prob: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Compress a 20,000-draw MCMC chain into M = 50 weighted super-particles."""
+    """Compress a 20,000-draw MCMC chain into M = 50 weighted super-particles.
+
+    Several internal random seeds are tried under a wall-clock budget; the
+    candidate with the best held-out internal composite score is returned.
+    """
     del log_prob
     arr = np.asarray(samples, dtype=np.float64)
     n_draws, dim = arr.shape
-    rng = np.random.default_rng(_SEED)
 
     if n_draws <= _M_PARTICLES:
+        rng = np.random.default_rng(_SEED)
         reps = int(np.ceil(_M_PARTICLES / max(n_draws, 1)))
         particles = np.repeat(arr, reps, axis=0)[:_M_PARTICLES].copy()
         if reps > 1:
@@ -263,34 +363,35 @@ def distill_posterior(
         weights /= weights.sum()
         return particles, weights
 
-    particles, weights = _kmeans_init(arr, rng)
-
-    # Internal projection directions: a bank of sequential blocks (independent
-    # of the evaluator's own random grid).  Reference quantile tables come
-    # from the same pooled subsample used for k-means.
-    k_block = min(dim, _N_DIRS)
-    dirs = rng.standard_normal((dim, _N_BLOCKS * k_block))
-    dirs /= np.linalg.norm(dirs, axis=0, keepdims=True) + 1e-12
-    pool_size = min(n_draws, max(_M_PARTICLES * 20, _POOL_SIZE))
-    pool_idx = rng.permutation(n_draws)[:pool_size]
-    pool32 = np.ascontiguousarray(arr[pool_idx], dtype=np.float32)
-    proj_sorted, q_pos, _ = _ref_quantile_tables(pool32, dirs)
-
-    particles = _sliced_refine(particles, weights, proj_sorted, q_pos, dirs)
-
-    # Marginal quantile + moment alternating passes: axis matching pins the
-    # per-coordinate quantiles (incl. 5%/95% tails), calibration pins mean/std.
+    # Shared artifacts across candidate seeds.
     arr32 = np.ascontiguousarray(arr, dtype=np.float32)
     ref_sorted_cols = np.sort(arr32, axis=0)
     q_pos_ref = (np.arange(n_draws) + 0.5) / n_draws
     t_mean = arr.mean(axis=0)
     t_std = arr.std(axis=0) + 1e-12
-    for step in ("axis", "cal", "axis"):
-        if step == "axis":
-            particles = _axis_quantile_pass(particles, weights, ref_sorted_cols, q_pos_ref)
-        else:
-            particles = _moment_calibration(particles, weights, t_mean, t_std)
+    pool_size = min(n_draws, max(_M_PARTICLES * 20, _POOL_SIZE))
 
+    score_rng = np.random.default_rng(_SEED + 999_331)
+    score_dirs = score_rng.standard_normal((dim, _N_SCORE_DIRS))
+    score_dirs /= np.linalg.norm(score_dirs, axis=0, keepdims=True) + 1e-12
+    q_grid = np.linspace(0.01, 0.99, 250)
+    score_pool_idx = score_rng.permutation(n_draws)[:pool_size]
+    score_pool32 = np.ascontiguousarray(arr[score_pool_idx], dtype=np.float32)
+
+    t0 = time.perf_counter()
+    best: tuple[float, np.ndarray, np.ndarray] | None = None
+    for seed in range(_MAX_SEEDS):
+        particles, weights, pool32 = _refine_once(
+            arr, seed, ref_sorted_cols, q_pos_ref, t_mean, t_std, pool_size
+        )
+        score = _internal_score(particles, weights, arr, score_pool32, score_dirs, q_grid)
+        if best is None or score < best[0]:
+            best = (score, particles, weights)
+        if time.perf_counter() - t0 > _BUDGET_SEC:
+            break
+
+    particles = best[1]
+    weights = best[2]
     weights = np.clip(weights, 0.0, None)
     weights = weights / weights.sum()
     return particles, weights
