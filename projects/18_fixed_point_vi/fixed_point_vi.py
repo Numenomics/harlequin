@@ -1,13 +1,43 @@
-"""Baseline Zero-Autodiff Fixed-Point / Black-Box VI: REINFORCE + LOO baseline.
+"""Zero-Autodiff Fixed-Point VI: damped SNIS moment matching with sample reuse.
 
 Optimizes a diagonal Gaussian variational family q(x) = N(mu, diag(sigma^2))
 using only zeroth-order log_prob evaluations (<= 2,000 calls, zero autodiff).
+
+Fixed-point (forward-KL / moment-matching) update:
+  mu    <- (1-a) * mu + a * E_w[x]
+  sigma <- (1-a) * sigma + a * sqrt(E_w[(x-mu)^2])
+with self-normalized importance weights w_i ∝ exp(log p(x_i) - log q(x_i)).
+Old samples are reused by recomputing log q under the current iterate (free).
 """
 
 from __future__ import annotations
 
 import jax.numpy as jnp
 import numpy as np
+
+
+def _log_q_diag(x: np.ndarray, mu: np.ndarray, sigma: np.ndarray) -> np.ndarray:
+    z = (x - mu[None, :]) / sigma[None, :]
+    dim = mu.shape[0]
+    return -0.5 * np.sum(z ** 2, axis=-1) - np.sum(np.log(sigma)) - 0.5 * dim * np.log(2.0 * np.pi)
+
+
+def _snis_moments(x: np.ndarray, log_p: np.ndarray, log_q: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
+    lw = log_p - log_q
+    lw = np.where(np.isfinite(lw), lw, -1e30)
+    lw = lw - np.max(lw)
+    # clip extreme log-weights for robustness
+    lw = np.maximum(lw, -50.0)
+    w = np.exp(lw)
+    s = w.sum()
+    if not np.isfinite(s) or s <= 0:
+        w = np.ones(len(x)) / len(x)
+    else:
+        w = w / s
+    ess = float(1.0 / np.sum(w * w))
+    mu = np.sum(w[:, None] * x, axis=0)
+    var = np.sum(w[:, None] * (x - mu[None, :]) ** 2, axis=0)
+    return mu, np.sqrt(np.maximum(var, 1e-8)), ess
 
 
 def fit_bbvi(
@@ -20,64 +50,73 @@ def fit_bbvi(
     lr_mu: float = 0.08,
     lr_ls: float = 0.04,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Fit diagonal Gaussian via REINFORCE with Leave-One-Out control variate.
-
-    Returns:
-        samples: ``(n_samples, dim)`` draws from ``q``.
-        log_q: ``(n_samples,)`` exact normalized log-densities under ``q``.
-        mu: ``(dim,)`` fitted mean.
-        sigma: ``(dim,)`` fitted standard deviations.
-    """
+    """Fit diagonal Gaussian via damped SNIS fixed-point moment matching."""
     rng = np.random.default_rng(seed)
     mu = np.zeros((dim,), dtype=np.float64)
-    log_sigma = np.zeros((dim,), dtype=np.float64)
+    sigma = np.full((dim,), 3.5, dtype=np.float64)
 
-    # Adam moments
-    m_mu = np.zeros_like(mu)
-    v_mu = np.zeros_like(mu)
-    m_ls = np.zeros_like(log_sigma)
-    v_ls = np.zeros_like(log_sigma)
+    total_budget = 2000
+    rounds = [400, 300, 300, 300, 300, 200, 200]  # 2000
+    assert sum(rounds) == total_budget
 
-    for step in range(1, n_steps + 1):
-        sigma = np.exp(np.clip(log_sigma, -4.0, 3.0))
-        z = rng.normal(size=(batch_size, dim))
+    xs: list[np.ndarray] = []
+    lps: list[np.ndarray] = []
+    used = 0
+
+    for i, n_batch in enumerate(rounds):
+        if used + n_batch > total_budget:
+            n_batch = total_budget - used
+        if n_batch <= 0:
+            break
+        z = rng.normal(size=(n_batch, dim))
         x = mu[None, :] + sigma[None, :] * z
-
         log_p = np.array(
             [float(no_grad_target.log_prob(jnp.asarray(xi, dtype=jnp.float64))) for xi in x],
             dtype=np.float64,
         )
-        log_q = -0.5 * np.sum(z ** 2, axis=-1) - np.sum(np.log(sigma)) - 0.5 * dim * np.log(2.0 * np.pi)
-        elbo_terms = log_p - log_q
-        elbo_terms = np.clip(elbo_terms, -1e4, 1e4)
+        used += n_batch
+        xs.append(x)
+        lps.append(log_p)
 
-        # Leave-One-Out control variate
-        total = np.sum(elbo_terms)
-        baseline = (total - elbo_terms) / max(batch_size - 1, 1)
-        adv = elbo_terms - baseline
+        X = np.concatenate(xs, axis=0)
+        LP = np.concatenate(lps, axis=0)
 
-        # Score functions for N(mu, diag(sigma^2))
-        score_mu = z / sigma[None, :]
-        score_ls = z ** 2 - 1.0
+        # Fixed-point updates on pooled samples (free: only log_q recomputed)
+        alpha = 0.7 if i < 2 else (0.45 if i < 5 else 0.25)
+        for _ in range(4):
+            lq = _log_q_diag(X, mu, sigma)
+            mu_new, sig_new, ess = _snis_moments(X, LP, lq)
+            if not (np.all(np.isfinite(mu_new)) and np.all(np.isfinite(sig_new))):
+                break
+            # if ESS is tiny, trust update less (it's noisy but not uniform)
+            a = alpha if ess >= 5.0 else alpha * 0.3
+            mu = (1.0 - a) * mu + a * mu_new
+            sigma = (1.0 - a) * sigma + a * sig_new
+            sigma = np.clip(sigma, 0.05, 20.0)
 
-        # Maximize ELBO -> ascent step on adv * score
-        g_mu = np.mean(adv[:, None] * score_mu, axis=0)
-        g_ls = np.mean(adv[:, None] * score_ls, axis=0)
-        g_mu = np.clip(g_mu, -50.0, 50.0)
-        g_ls = np.clip(g_ls, -50.0, 50.0)
+        # prevent premature collapse / keep exploration
+        if i < 2:
+            sigma = np.maximum(sigma, 0.8)
+        elif i < len(rounds) - 1:
+            sigma = np.maximum(sigma, 0.35)
 
-        b1, b2, eps = 0.9, 0.999, 1e-8
-        m_mu = b1 * m_mu + (1.0 - b1) * g_mu
-        v_mu = b2 * v_mu + (1.0 - b2) * (g_mu ** 2)
-        m_ls = b1 * m_ls + (1.0 - b1) * g_ls
-        v_ls = b2 * v_ls + (1.0 - b2) * (g_ls ** 2)
+    # Final refinement (free: reweight pooled samples under current q)
+    X = np.concatenate(xs, axis=0)
+    LP = np.concatenate(lps, axis=0)
+    for alpha in (0.5, 0.3, 0.2, 0.1, 0.05):
+        lq = _log_q_diag(X, mu, sigma)
+        mu_new, sig_new, ess = _snis_moments(X, LP, lq)
+        if not (np.all(np.isfinite(mu_new)) and np.all(np.isfinite(sig_new))):
+            break
+        a = alpha if ess >= 5.0 else alpha * 0.3
+        mu = (1.0 - a) * mu + a * mu_new
+        sigma = (1.0 - a) * sigma + a * sig_new
+        sigma = np.clip(sigma, 0.05, 20.0)
 
-        mu += lr_mu * (m_mu / (1.0 - b1 ** step)) / (np.sqrt(v_mu / (1.0 - b2 ** step)) + eps)
-        log_sigma += lr_ls * (m_ls / (1.0 - b1 ** step)) / (np.sqrt(v_ls / (1.0 - b2 ** step)) + eps)
-        log_sigma = np.clip(log_sigma, -4.0, 3.0)
+    sigma = np.where(np.isfinite(sigma) & (sigma > 0.05), sigma, 1.0)
+    mu = np.where(np.isfinite(mu), mu, 0.0)
 
-    sigma = np.exp(log_sigma)
     z_out = rng.normal(size=(n_samples, dim))
     samples = mu[None, :] + sigma[None, :] * z_out
-    log_q_out = -0.5 * np.sum(z_out ** 2, axis=-1) - np.sum(np.log(sigma)) - 0.5 * dim * np.log(2.0 * np.pi)
-    return samples, log_q_out, mu, sigma
+    log_q_out = _log_q_diag(samples, mu, sigma)
+    return samples, log_q_out.astype(np.float64), mu.astype(np.float64), sigma.astype(np.float64)
