@@ -19,11 +19,14 @@ from shared.metrics import is_ess, pareto_khat
 
 
 # --- General algorithm hyperparameters (not target specific) -----------------
-_N_POOL = 240                 # draws from the broad anchor proposal
+_N_ANCHOR = 100               # draws for the baseline anchor fit
+_N_WIDE = 140                 # draws from the broad diagnostic pool
 _INIT_INFLATE = 2.25          # variance inflation of the initial Student-t
 _INIT_DF = 5.0                # tail index of the initial / anchor Student-t
 _ALPHA_CAP_ANCHOR = 0.7       # shrinkage cap for the baseline anchor update
 _SHRINK_PRIOR = 10.0          # ESS pseudo-count for shrinkage
+_WIDE_INFLATE = 4.0           # variance inflation of the broad diagnostic pool
+_WIDE_DF = 5.0                # tail index of the broad diagnostic pool
 _CAND_SCALES = (1.0, 1.5, 2.0, 2.5, 3.5, 5.0)   # covariance inflation factors
 _CAND_ALPHAS = (0.4, 0.7, 0.95)                 # moment-matching shrinkage caps
 _CAND_DFS = (3.0, 5.0, 10.0, float("inf"))       # tail indices for candidates
@@ -91,9 +94,15 @@ class MixtureProposal:
             jax.random.categorical(k_idx, self.log_weights, shape=(n,)), dtype=np.int64
         )
         out = np.empty((n, self.components[0].dim), dtype=np.float64)
-        keys = jax.random.split(k_samp, n)
-        for i in range(n):
-            out[i] = self.components[int(idx[i])].sample(keys[i], 1)[0]
+        # Fixed sample count per component avoids per-call JIT recompilation.
+        pools = [
+            np.asarray(comp.sample(jax.random.fold_in(k_samp, j), n), dtype=np.float64)
+            for j, comp in enumerate(self.components)
+        ]
+        for j, comp in enumerate(self.components):
+            mask = idx == j
+            if np.any(mask):
+                out[mask] = pools[j][mask]
         return out
 
     def log_prob(self, theta: np.ndarray) -> np.ndarray:
@@ -121,6 +130,17 @@ def _composite(log_w: np.ndarray, n: int) -> float:
     return float(k < 0.5) + 0.5 * ess - 0.1 * float(np.minimum(k, 2.0))
 
 
+def _moments(x: np.ndarray, log_w: np.ndarray, blend_cov: np.ndarray, alpha_cap: float):
+    lw = log_w - logsumexp(log_w)
+    w = np.exp(lw)
+    m = np.sum(w[:, None] * x, axis=0)
+    c = x - m[None, :]
+    cov_new = (c * w[:, None]).T @ c
+    ess = 1.0 / max(np.sum(w**2), 1e-300)
+    alpha = max(0.15, min(alpha_cap, ess / (ess + _SHRINK_PRIOR)))
+    return m, alpha * cov_new + (1.0 - alpha) * blend_cov
+
+
 def repair_proposal(
     mean: np.ndarray,
     cov: np.ndarray,
@@ -133,54 +153,55 @@ def repair_proposal(
     dim = int(mean.shape[0])
     budget = int(target.max_evals or 500)
     cov_reg = 0.5 * (cov + cov.T) + 1e-6 * np.eye(dim)
-    L0 = np.linalg.cholesky(cov_reg)
+    k_a, k_w = jax.random.split(rng_key)
 
-    # --- Anchor diagnostic pool ---------------------------------------------
-    anchor = _make_t(mean, _INIT_INFLATE * cov_reg, df=_INIT_DF)
-    n_pool = min(_N_POOL, max(24, budget))
-    draws = np.asarray(anchor.sample(rng_key, n_pool), dtype=np.float64)
-    log_q0 = np.asarray(anchor.log_prob(draws), dtype=np.float64)
-    log_p = np.empty(n_pool, dtype=np.float64)
-    for i in range(n_pool):
-        log_p[i] = float(target.log_prob(jnp.asarray(draws[i])))
-    log_w0 = log_p - log_q0
-    if int(np.sum(np.isfinite(log_w0))) < max(10, dim + 2):
-        return anchor
-
-    def moments(log_w: np.ndarray, blend_cov: np.ndarray, alpha_cap: float):
-        lw = log_w - logsumexp(log_w)
-        w = np.exp(lw)
-        m = np.sum(w[:, None] * draws, axis=0)
-        c = draws - m[None, :]
-        cov_new = (c * w[:, None]).T @ c
-        ess = 1.0 / max(np.sum(w**2), 1e-300)
-        alpha = max(0.15, min(alpha_cap, ess / (ess + _SHRINK_PRIOR)))
-        return m, alpha * cov_new + (1.0 - alpha) * blend_cov
-
-    # --- Baseline anchor component -----------------------------------------
-    am, acov = moments(log_w0, _INIT_INFLATE * cov_reg, _ALPHA_CAP_ANCHOR)
+    # --- Baseline anchor component (fit from its own narrow pool) -----------
+    anchor_init = _make_t(mean, _INIT_INFLATE * cov_reg, df=_INIT_DF)
+    n_a = min(_N_ANCHOR, max(24, budget // 5))
+    xa = np.asarray(anchor_init.sample(k_a, n_a), dtype=np.float64)
+    lqa = np.asarray(anchor_init.log_prob(xa), dtype=np.float64)
+    lpa = np.empty(n_a, dtype=np.float64)
+    for i in range(n_a):
+        lpa[i] = float(target.log_prob(jnp.asarray(xa[i])))
+    lwa = lpa - lqa
+    if int(np.sum(np.isfinite(lwa))) < max(10, dim + 2):
+        return anchor_init
+    am, acov = _moments(xa, lwa, _INIT_INFLATE * cov_reg, _ALPHA_CAP_ANCHOR)
     q_base = _make_t(am, acov, df=_INIT_DF)
-    log_q_base = np.asarray(q_base.log_prob(draws), dtype=np.float64)
-    base_score = _composite(log_p - log_q_base, n_pool)
 
-    # --- Improved candidates from the same pool -----------------------------
+    # --- Broad diagnostic pool (reaches the target tails) -------------------
+    wide = _make_t(mean, _WIDE_INFLATE * cov_reg, df=_WIDE_DF)
+    n_w = min(_N_WIDE, max(24, budget - target.total_calls))
+    xw = np.asarray(wide.sample(k_w, n_w), dtype=np.float64)
+    lqw = np.asarray(wide.log_prob(xw), dtype=np.float64)
+    lpw = np.empty(n_w, dtype=np.float64)
+    for i in range(n_w):
+        lpw[i] = float(target.log_prob(jnp.asarray(xw[i])))
+    if not np.all(np.isfinite(lpw)):
+        return q_base
+
+    log_q_base_w = np.asarray(q_base.log_prob(xw), dtype=np.float64)
+    base_score = _composite(lpw - log_q_base_w, n_w)
+
+    # --- Candidates fitted from the broad pool via IS -----------------------
+    lw_w = lpw - lqw
     candidates: list[StudentTProposal] = []
     for alpha_cap in _CAND_ALPHAS:
         for scale in _CAND_SCALES:
-            cm, ccov = moments(log_w0, (scale**2) * cov_reg, alpha_cap)
+            cm, ccov = _moments(xw, lw_w, (scale**2) * cov_reg, alpha_cap)
             for df in _CAND_DFS:
                 candidates.append(_make_t(cm, ccov, df=df))
-    log_q_cands = [np.asarray(c.log_prob(draws), dtype=np.float64) for c in candidates]
+    log_q_cands = [np.asarray(c.log_prob(xw), dtype=np.float64) for c in candidates]
 
-    # --- Select defensive mixture via IS diagnostics on the anchor pool -----
+    # --- Select defensive mixture via IS diagnostics on the broad pool ------
     best_score, best_pi, best_idx = base_score, 0.0, 0
     for pi in _MIX_GRID[1:]:
         w0 = np.log1p(-pi) if pi < 1.0 else -np.inf
         w1 = np.log(pi) if pi > 0.0 else -np.inf
         for j, lqc in enumerate(log_q_cands):
-            parts = np.stack([w0 + log_q_base, w1 + lqc], axis=0)
-            lw = log_p - logsumexp(parts, axis=0)
-            score = _composite(lw, n_pool)
+            parts = np.stack([w0 + log_q_base_w, w1 + lqc], axis=0)
+            lw = lpw - logsumexp(parts, axis=0)
+            score = _composite(lw, n_w)
             if score > best_score + _DEV_MARGIN:
                 best_score, best_pi, best_idx = score, pi, j
 
