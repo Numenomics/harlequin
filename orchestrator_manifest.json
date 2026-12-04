@@ -1,5 +1,5 @@
 {
-  "total_projects": 101,
+  "total_projects": 102,
   "harnesses": {
     "harness_mcmc_stream.py": {
       "T0": [78],
@@ -10,7 +10,7 @@
     },
     "harness_weighted_particles.py": {
       "T0": [10, 29],
-      "T2": [6, 16, 28, 30, 45, 46, 48, 57, 75, 80, 81, 85, 87, 95, 96, 98, 101],
+      "T2": [6, 16, 28, 30, 45, 46, 48, 57, 75, 80, 81, 85, 87, 95, 96, 98, 101, 102],
       "T3": [19]
     },
     "harness_tractable_density.py": {

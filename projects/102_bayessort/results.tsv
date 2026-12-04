@@ -1,0 +1,5 @@
+timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
+2026-12-04T11:33:06+00:00	2d05b6e	gate_fail	-197.423523	-108.729147	False	42.29	bayessort baseline | hi_evals=345702 ho_evals=190997 hi_max_swd=1.852 ho_max_swd=1.186 hi_tvd=0.110 ho_tvd=0.000
+2026-12-04T11:34:21+00:00	2d05b6e	gate_fail	-231.847064	-120.525063	False	40.93	bayessort baseline | hi_evals=416409 ho_evals=214800 hi_max_swd=2.739 ho_max_swd=1.854 hi_tvd=0.123 ho_tvd=0.000
+2026-12-04T11:36:25+00:00	2d05b6e	gate_fail	-169.561140	-102.463075	False	41.59	bayessort baseline | hi_evals=291195 ho_evals=178287 hi_max_swd=1.143 ho_max_swd=0.638 hi_tvd=0.000 ho_tvd=0.000
+2026-12-04T11:38:14+00:00	2d05b6e	baseline	-165.098897	-95.811239	True	38.65	bayessort baseline | hi_evals=283535 ho_evals=169224 hi_max_swd=1.390 ho_max_swd=0.651 hi_tvd=0.050 ho_tvd=0.083

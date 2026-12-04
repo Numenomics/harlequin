@@ -12,6 +12,10 @@ from shared import get_cache_dir
 from shared.gates import (
     BudgetExceededError,
     CountedTarget,
+    ExecToken,
+    GateResult,
+    MeteredTarget,
+    PhaseViolationError,
     TimeoutError,
     check_no_nans,
     check_normalized_weights,
@@ -21,6 +25,15 @@ from shared.gates import (
     gate_finite_unbiased,
     gate_frequentist_coverage,
     gate_projection_generalization,
+    gate_t0_finite_unbiased,
+    gate_t1_certified_bounds,
+    gate_t2_bayessort_portfolio,
+    gate_t2_density_and_logz,
+    gate_t2_exact_start_invariance,
+    gate_t2_structural_bijection,
+    gate_t3_tunable_stability,
+    gate_t4_projection_generalization,
+    gate_t5_frequentist_coverage,
     gate_tunable_stability,
     run_with_timeout,
 )
@@ -226,3 +239,93 @@ def test_tier_gate_helpers():
     assert gate_frequentist_coverage([0.88, 0.92, 0.95])
     assert not gate_frequentist_coverage([0.70, 0.92])
     assert not gate_frequentist_coverage([0.99, 0.90])
+
+
+def test_metered_target_jit_vmap_scan_and_no_leakage():
+    t = get_target("neals_funnel_10d")
+    mt = MeteredTarget(t, max_evals=20)
+    assert mt.dim == t.dim
+    assert not hasattr(mt, "target")
+    assert not hasattr(mt, "name")
+
+    theta = jnp.zeros(t.dim)
+    _ = mt.log_prob(theta)
+    assert mt.eval_count == 1
+
+    # vmap under jit
+    batch = jnp.zeros((4, t.dim))
+    vals = jax.jit(jax.vmap(mt.log_prob))(batch)
+    assert vals.shape == (4,)
+    assert mt.eval_count == 5
+
+    # lax.scan under jit
+    def scan_body(carry, x):
+        v, g = mt.value_and_grad(x)
+        return carry + v + jnp.sum(g), None
+
+    _, _ = jax.jit(lambda xs: jax.lax.scan(scan_body, 0.0, xs))(jnp.zeros((3, t.dim)))
+    assert mt.grad_count == 3
+    assert mt.total_calls == 8
+
+    # vmap(grad_log_prob)
+    grads = jax.jit(jax.vmap(mt.grad_log_prob))(batch)
+    assert grads.shape == (4, t.dim)
+    assert mt.grad_count == 7
+    assert mt.total_calls == 12
+
+    mt.reset()
+    assert mt.total_calls == 0
+
+    mt_tight = MeteredTarget(t, max_evals=2)
+    _ = mt_tight.log_prob(theta)
+    _ = mt_tight.log_prob(theta)
+    with pytest.raises(BudgetExceededError):
+        _ = mt_tight.log_prob(theta)
+
+
+def test_exec_token_single_use():
+    tok = ExecToken("stage_1")
+    assert not tok.consumed
+    tok.consume()
+    assert tok.consumed
+    with pytest.raises(PhaseViolationError):
+        tok.consume()
+
+    tok2 = ExecToken("stage_2")
+    assert tok2(lambda x: x + 1, 41) == 42
+    with pytest.raises(PhaseViolationError):
+        tok2(lambda x: x + 1, 41)
+
+
+def test_hardened_tier_gates_smoke():
+    r0 = gate_t0_finite_unbiased([1.01, 0.99, 1.02, 0.98], true_val=1.0)
+    assert isinstance(r0, GateResult) and r0.passed and r0.tier == "T0"
+    assert not gate_t0_finite_unbiased([5.0, 5.1, 4.9], true_val=1.0).passed
+
+    r1 = gate_t1_certified_bounds([(-1.0, 1.0), (2.0, 4.0)], [0.0, 3.0])
+    assert r1.passed and r1.tier == "T1"
+    assert not gate_t1_certified_bounds([(-1.0, 1.0)], [2.0]).passed
+
+    rng = np.random.default_rng(0)
+    a = rng.normal(size=(200, 3))
+    b = rng.normal(size=(200, 3))
+    assert gate_t2_exact_start_invariance(a, b, max_swd=0.5, max_mean_diff=0.5).passed
+
+    lw = np.zeros(200)
+    r2_dl = gate_t2_density_and_logz(a, lw, b, log_z_hat=0.05, log_z_true=0.0)
+    assert r2_dl.passed and r2_dl.tier == "T2"
+
+    r2_bij = gate_t2_structural_bijection(a, a * 2.0 + 1.0, lambda z: (z - 1.0) / 2.0)
+    assert r2_bij.passed
+
+    r2_port = gate_t2_bayessort_portfolio(
+        [{"name": "m1", "gate_pass": True, "swd": 0.2}, {"name": "m2", "gate_pass": True, "swd": 0.4, "tvd": 0.05}]
+    )
+    assert r2_port.passed
+    assert not gate_t2_bayessort_portfolio(
+        [{"name": "m1", "gate_pass": True, "swd": 0.2, "tvd": 0.25}]
+    ).passed
+
+    assert gate_t3_tunable_stability(a).passed
+    assert gate_t4_projection_generalization(-1.0, -1.5, max_gap=1.0).passed
+    assert gate_t5_frequentist_coverage([0.88, 0.92, 0.95]).passed
