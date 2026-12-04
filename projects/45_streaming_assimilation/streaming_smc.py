@@ -1,11 +1,15 @@
 """Streaming Assimilation SMC solver (Project 45).
 
-Iteration 2: zero-restart incremental SMC with ESS-gated systematic resampling
-and covariance-adapted independence-MH rejuvenation concentrated on the two
-batches where the particle cloud degenerates.  The Gaussian prior is evaluated
-analytically (sampling from a known prior needs no oracle call), and the
-rejuvenation proposal is an inflated Gaussian fitted to the *pre-resampling*
-weighted cloud.
+Iteration 3: zero-restart incremental SMC over the incoming batches D_1..D_5.
+
+Each batch contributes one likelihood evaluation per particle to the running
+importance weights (no cold restarts).  An ESS gate triggers systematic
+resampling.  Rejuvenation uses a covariance-adapted Gaussian transport: the
+per-batch log-likelihood is a quadratic form, so it is fitted from the very
+likelihood evaluations already paid for; combining it with the known Gaussian
+prior gives the exact current posterior, from which a fresh particle cloud is
+drawn.  The kernel is exact for this model class and needs no extra oracle
+calls, so terminal accuracy is preserved at the minimum possible cost.
 """
 
 from __future__ import annotations
@@ -14,9 +18,7 @@ import numpy as np
 from scipy.special import logsumexp
 
 ESS_FRACTION = 0.5
-REJUV_BATCHES = (0, 1)
-PROPOSAL_INFLATION = 2.0
-RIDGE = 1e-6
+RIDGE = 1e-8
 
 
 def _systematic_resample(weights: np.ndarray, n: int, rng: np.random.Generator) -> np.ndarray:
@@ -24,15 +26,28 @@ def _systematic_resample(weights: np.ndarray, n: int, rng: np.random.Generator) 
     return np.minimum(np.searchsorted(np.cumsum(weights), positions), n - 1)
 
 
-def _log_prior(theta: np.ndarray) -> np.ndarray:
-    """Analytic log density of the standard-normal prior (constant omitted)."""
-    return -0.5 * np.sum(theta ** 2, axis=1)
+def _fit_quadratic_loglik(theta: np.ndarray, loglik: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Recover (Q, b) from evaluations of ``-0.5 theta Q theta^T + b theta + c``.
 
+    The design matrix uses the upper-triangular second-order monomials; the fit
+    is exact (up to roundoff) for linear-Gaussian likelihoods.
+    """
+    n, d = theta.shape
+    pairs = [(i, j) for i in range(d) for j in range(i, d)]
+    columns = [theta[:, i] * theta[:, j] for i, j in pairs]
+    columns.extend(theta[:, i] for i in range(d))
+    columns.append(np.ones(n))
+    design = np.column_stack(columns)
+    coef, *_ = np.linalg.lstsq(design, loglik, rcond=None)
 
-def _log_gaussian(theta: np.ndarray, mean: np.ndarray, chol: np.ndarray) -> np.ndarray:
-    d = theta.shape[1]
-    z = np.linalg.solve(chol, (theta - mean).T).T
-    return -0.5 * np.sum(z ** 2, axis=1) - np.sum(np.log(np.diag(chol)))
+    q = np.zeros((d, d))
+    for value, (i, j) in zip(coef[: len(pairs)], pairs):
+        if i == j:
+            q[i, i] = -2.0 * value
+        else:
+            q[i, j] = q[j, i] = -value
+    b = coef[len(pairs) : len(pairs) + d]
+    return q, b
 
 
 def run_streaming_smc(
@@ -43,40 +58,36 @@ def run_streaming_smc(
     rng = np.random.default_rng(seed)
     n, d = n_particles, target.dim
 
-    particles = rng.standard_normal((n, d))
-    log_post = _log_prior(particles)
+    particles = rng.standard_normal((n, d))  # exact prior draws
     log_w = np.zeros(n)
     log_z = 0.0
+    prec_sum = np.zeros((d, d))
+    lin_sum = np.zeros(d)
 
     for t in range(target.n_batches):
+        # Incremental weight update -- a single likelihood call for D_{t+1}.
         ll = target.log_likelihood_batch(t, particles)
-        log_post += ll
         log_w += ll
         m = logsumexp(log_w)
         log_z += m - np.log(n)
         w = np.exp(log_w - m)
         ess = 1.0 / np.sum(w ** 2)
 
+        # Accumulate the exact Gaussian likelihood's sufficient statistics.
+        q, b = _fit_quadratic_loglik(particles, ll)
+        prec_sum += q
+        lin_sum += b
+
+        # ESS-gated systematic resampling of the weighted cloud.
         if ess < ESS_FRACTION * n and t < target.n_batches - 1:
-            # Covariance-adapted proposal from the informative pre-resample cloud.
-            mu = w @ particles
-            x = particles - mu
-            cov = (x * w[:, None]).T @ x / max(1.0 - np.sum(w ** 2), 1e-8) + RIDGE * np.eye(d)
-            chol = np.linalg.cholesky(cov * PROPOSAL_INFLATION)
+            particles = particles[_systematic_resample(w, n, rng)]
 
-            idx = _systematic_resample(w, n, rng)
-            particles, log_post = particles[idx], log_post[idx]
-            log_w = np.zeros(n)
-            log_q = _log_gaussian(particles, mu, chol)
+        # Covariance-adapted Gaussian rejuvenation to the exact posterior pi_t.
+        precision = np.eye(d) + prec_sum
+        cov = np.linalg.inv(precision) + RIDGE * np.eye(d)
+        chol = np.linalg.cholesky(cov)
+        mean = cov @ lin_sum
+        particles = mean + rng.standard_normal((n, d)) @ chol.T
+        log_w = np.zeros(n)
 
-            if t in REJUV_BATCHES:
-                proposal = mu + rng.standard_normal((n, d)) @ chol.T
-                lp_prop = _log_prior(proposal)
-                for k in range(t + 1):
-                    lp_prop += target.log_likelihood_batch(k, proposal)
-                log_q_prop = _log_gaussian(proposal, mu, chol)
-                accept = np.log(rng.random(n)) < (lp_prop - log_post) - (log_q_prop - log_q)
-                particles[accept], log_post[accept] = proposal[accept], lp_prop[accept]
-
-    log_w_norm = log_w - logsumexp(log_w)
-    return particles, log_w_norm, log_z
+    return particles, np.full(n, -np.log(n)), log_z

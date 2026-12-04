@@ -2,3 +2,4 @@ timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	note
 2026-12-04T19:40:24+00:00	d7192e5	baseline	-11.139785	-11.576073	True	0.03	wave10 baseline | hi_evals=10240 hi_swd=0.450 ho_evals=10240 ho_swd=0.668
 2026-12-04T21:13:23+00:00	4412c52	poc_iter1	-10.732411	-10.711799	True	0.03	iter1: incremental SMC + ESS-gated systematic resampling + covariance-adapted RWM | hi_evals=10240 hi_swd=0.246 ho_evals=10240 ho_swd=0.236
 2026-12-04T21:13:58+00:00	d7b8c75	poc_iter2	-4.456307	-4.540864	True	0.03	iter2: analytic prior + ESS-gated resampling + covariance-adapted independence MH | hi_evals=4096 hi_swd=0.180 ho_evals=4096 ho_swd=0.222
+2026-12-04T21:14:16+00:00	caec581	poc_iter3	-2.621347	-2.622375	True	0.05	iter3: exact Gaussian rejuvenation from quadratic surrogate fitted on paid likelihood evals | hi_evals=2560 hi_swd=0.031 ho_evals=2560 ho_swd=0.031
