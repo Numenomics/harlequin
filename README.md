@@ -5,8 +5,8 @@ Autonomous Bayesian inference research monorepo using JAX, BlackJAX, and `uv`.
 ## Live Status
 
 - **Total scaffolded**: `108 / 108`
-- **PoC-upgraded (`PoC ✅`)**: `89` (projects with a gate-passing run beating baseline)
-- **Baseline-only (`Baseline`)**: `19`
+- **PoC-upgraded (`PoC ✅`)**: `93` (projects with a gate-passing run beating baseline)
+- **Baseline-only (`Baseline`)**: `15`
 
 ## Architecture
 
@@ -54,7 +54,7 @@ uv run python scripts/build_cache.py
 uv run python scripts/update_readme.py
 ```
 
-## 108-Project Live Scoreboard (89 PoC ✅ / 19 Baseline)
+## 108-Project Live Scoreboard (93 PoC ✅ / 15 Baseline)
 
 | # | Project | Harness / Tier | Baseline (hi / ho) | Best (hi / ho) | Wall (s) | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -125,12 +125,12 @@ uv run python scripts/update_readme.py
 | #65 | [65_warp_bridge](projects/65_warp_bridge/) | `functional` / `T2` | -0.618 / -0.825 | -0.147 / -0.306 | 0.22 | PoC ✅ |
 | #66 | [66_homotopy_bifurcation](projects/66_homotopy_bifurcation/) | `tractable_density` / `T2` | 1.464 / 1.439 | 1.484 / 1.484 | 0.30 | PoC ✅ |
 | #67 | [67_hilbert_collapse](projects/67_hilbert_collapse/) | `tractable_density` / `T2` | 0.195 / 0.012 | 0.981 / 0.981 | 0.05 | PoC ✅ |
-| #68 | [68_ricci_flatten](projects/68_ricci_flatten/) | `mcmc_stream` / `T2` | -4.011 / -7.834 | -4.011 / -7.834 | 3.30 | Baseline |
+| #68 | [68_ricci_flatten](projects/68_ricci_flatten/) | `mcmc_stream` / `T2` | -4.011 / -7.834 | 450.961 / 507.554 | 4.09 | PoC ✅ |
 | #69 | [69_suwa_todo_cont](projects/69_suwa_todo_cont/) | `mcmc_stream` / `T2` | 0.155 / 0.002 | 499.942 / 225.768 | 1.94 | PoC ✅ |
 | #70 | [70_padic_ultrametric](projects/70_padic_ultrametric/) | `mcmc_stream` / `T2` | -0.524 / 0.021 | 0.963 / 0.924 | 3.62 | PoC ✅ |
 | #71 | [71_cont_einsum](projects/71_cont_einsum/) | `functional` / `T2` | 2034.894 / 3153.105 | 11068174.554 / 9440865.517 | 2.60 | PoC ✅ |
 | #72 | [72_lll_lattice](projects/72_lll_lattice/) | `mcmc_stream` / `T2` | 6.509 / 0.614 | 145.194 / 134.793 | 0.84 | PoC ✅ |
-| #73 | [73_eikonal_ray](projects/73_eikonal_ray/) | `mcmc_stream` / `T2` | 1.622 / 0.859 | 1.622 / 0.859 | 0.76 | Baseline |
+| #73 | [73_eikonal_ray](projects/73_eikonal_ray/) | `mcmc_stream` / `T2` | 1.622 / 0.859 | 394.681 / 745.209 | 3.35 | PoC ✅ |
 | #74 | [74_syndrome_mcmc](projects/74_syndrome_mcmc/) | `mcmc_stream` / `T2` | -0.033 / -0.430 | 7884.704 / 6110.787 | 3.84 | PoC ✅ |
 | #75 | [75_auction_mcmc](projects/75_auction_mcmc/) | `weighted_particles` / `T2` | 195.565 / 206.787 | 207.486 / 221.650 | 3.02 | PoC ✅ |
 | #76 | [76_pade_continuation](projects/76_pade_continuation/) | `functional` / `T4` | -1.940 / -0.660 | -0.067 / -0.077 | 0.80 | PoC ✅ |
@@ -139,8 +139,8 @@ uv run python scripts/update_readme.py
 | #79 | [79_sheaf_atlas](projects/79_sheaf_atlas/) | `tractable_density` / `T2` | -0.130 / -0.135 | 0.986 / 0.984 | 0.25 | PoC ✅ |
 | #80 | [80_matrix_sl](projects/80_matrix_sl/) | `weighted_particles` / `T2` | -0.842 / -0.952 | 0.807 / 0.594 | 14.02 | PoC ✅ |
 | #81 | [81_continuous_wl](projects/81_continuous_wl/) | `weighted_particles` / `T2` | -0.720 / -1.298 | -0.548 / -1.056 | 2.36 | PoC ✅ |
-| #82 | [82_laguerre_sdot](projects/82_laguerre_sdot/) | `tractable_density` / `T2` | -0.021 / -0.086 | -0.021 / -0.086 | 0.47 | Baseline |
-| #83 | [83_sph_euler_flow](projects/83_sph_euler_flow/) | `mcmc_stream` / `T3` | -0.678 / -1.505 | -0.678 / -1.505 | 1.52 | Baseline |
+| #82 | [82_laguerre_sdot](projects/82_laguerre_sdot/) | `tractable_density` / `T2` | -0.021 / -0.086 | 0.950 / 0.956 | 0.73 | PoC ✅ |
+| #83 | [83_sph_euler_flow](projects/83_sph_euler_flow/) | `mcmc_stream` / `T3` | -0.678 / -1.505 | -0.200 / -0.642 | 2.55 | PoC ✅ |
 | #84 | [84_krylov_magnus_hmc](projects/84_krylov_magnus_hmc/) | `mcmc_stream` / `T2` | -1.598 / 15.522 | 497.388 / 23.693 | 19.71 | PoC ✅ |
 | #85 | [85_fleming_viot](projects/85_fleming_viot/) | `weighted_particles` / `T2` | -0.469 / -0.310 | -0.469 / -0.310 | 0.60 | Baseline |
 | #86 | [86_curl_liouville_fm](projects/86_curl_liouville_fm/) | `tractable_density` / `T2` | -0.574 / -2.101 | -0.200 / -1.725 | 5.09 | PoC ✅ |
