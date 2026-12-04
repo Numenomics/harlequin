@@ -44,7 +44,7 @@ _Z_CLIP = 30.0
 # robustness: a chain whose trajectory is near a resonance still has partners
 # that mix well.  Every step size defines a reversible Metropolis kernel for
 # the same target, so pooling the chains remains exact.
-_EPS_MULT = (1.0, 1.0, 1.5, 1.5)
+_EPS_MULT = (1.0, 1.2, 1.4, 1.6)
 
 
 def _regularized_chol(samples: np.ndarray, dim: int) -> tuple[np.ndarray, np.ndarray]:
