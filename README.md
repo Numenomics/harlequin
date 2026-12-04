@@ -5,8 +5,8 @@ Autonomous Bayesian inference research monorepo using JAX, BlackJAX, and `uv`.
 ## Live Status
 
 - **Total scaffolded**: `108 / 108`
-- **PoC-upgraded (`PoC ✅`)**: `62` (projects with a gate-passing run beating baseline)
-- **Baseline-only (`Baseline`)**: `46`
+- **PoC-upgraded (`PoC ✅`)**: `66` (projects with a gate-passing run beating baseline)
+- **Baseline-only (`Baseline`)**: `42`
 
 ## Architecture
 
@@ -54,7 +54,7 @@ uv run python scripts/build_cache.py
 uv run python scripts/update_readme.py
 ```
 
-## 108-Project Live Scoreboard (62 PoC ✅ / 46 Baseline)
+## 108-Project Live Scoreboard (66 PoC ✅ / 42 Baseline)
 
 | # | Project | Harness / Tier | Baseline (hi / ho) | Best (hi / ho) | Wall (s) | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -82,7 +82,7 @@ uv run python scripts/update_readme.py
 | #22 | [22_replica_graph](projects/22_replica_graph/) | `mcmc_stream` / `T2` | -0.255 / -0.492 | 0.966 / 0.913 | 7.98 | PoC ✅ |
 | #23 | [23_posthoc_repair](projects/23_posthoc_repair/) | `tractable_density` / `T2` | 0.091 / 0.565 | 0.412 / 0.776 | 19.60 | PoC ✅ |
 | #24 | [24_active_sbi](projects/24_active_sbi/) | `tractable_density` / `T5` | -0.118 / -0.425 | -0.100 / -0.324 | 0.27 | PoC ✅ |
-| #25 | [25_ftt_cross](projects/25_ftt_cross/) | `tractable_density` / `T2` | 0.829 / 0.735 | 0.829 / 0.735 | 0.19 | Baseline |
+| #25 | [25_ftt_cross](projects/25_ftt_cross/) | `tractable_density` / `T2` | 0.829 / 0.735 | 1.000 / 0.999 | 4.21 | PoC ✅ |
 | #26 | [26_function_space](projects/26_function_space/) | `mcmc_stream` / `T2` | 15.805 / 24.056 | 904.220 / 968.606 | 6.37 | PoC ✅ |
 | #27 | [27_gauge_quotient](projects/27_gauge_quotient/) | `mcmc_stream` / `T2` | 39.271 / 81.424 | 266.952 / 111.252 | 0.87 | PoC ✅ |
 | #28 | [28_controlled_diffusions](projects/28_controlled_diffusions/) | `weighted_particles` / `T2` | -0.121 / -0.487 | -0.104 / -0.206 | 0.92 | PoC ✅ |
@@ -104,9 +104,9 @@ uv run python scripts/update_readme.py
 | #44 | [44_particle_bp](projects/44_particle_bp/) | `mcmc_stream` / `T4` | -0.072 / -0.068 | -0.037 / -0.039 | 2.01 | PoC ✅ |
 | #45 | [45_streaming_assimilation](projects/45_streaming_assimilation/) | `weighted_particles` / `T2` | -11.140 / -11.576 | -2.621 / -2.622 | 0.05 | PoC ✅ |
 | #46 | [46_rare_event_splitting](projects/46_rare_event_splitting/) | `weighted_particles` / `T2` | -0.221 / -0.041 | -0.004 / -0.007 | 0.40 | PoC ✅ |
-| #47 | [47_meta_kernel](projects/47_meta_kernel/) | `mcmc_stream` / `T2` | 19.995 / 21.264 | 19.995 / 21.264 | 1.90 | Baseline |
-| #48 | [48_ot_ensemble_fusion](projects/48_ot_ensemble_fusion/) | `weighted_particles` / `T2` | 0.552 / 0.514 | 0.552 / 0.514 | 0.03 | Baseline |
-| #49 | [49_dual_sbvi](projects/49_dual_sbvi/) | `tractable_density` / `T4` | -0.510 / -0.118 | -0.510 / -0.118 | 0.37 | Baseline |
+| #47 | [47_meta_kernel](projects/47_meta_kernel/) | `mcmc_stream` / `T2` | 19.995 / 21.264 | 498.476 / 331.922 | 1.87 | PoC ✅ |
+| #48 | [48_ot_ensemble_fusion](projects/48_ot_ensemble_fusion/) | `weighted_particles` / `T2` | 0.552 / 0.514 | 0.594 / 0.600 | 0.04 | PoC ✅ |
+| #49 | [49_dual_sbvi](projects/49_dual_sbvi/) | `tractable_density` / `T4` | -0.510 / -0.118 | -0.157 / -0.118 | 0.44 | PoC ✅ |
 | #50 | [50_adversarial_auditors](projects/50_adversarial_auditors/) | `certified_audit` / `T1` | 0.657 / 0.658 | 0.983 / 0.966 | 14.90 | PoC ✅ |
 | #51 | [51_taylor_enclosures](projects/51_taylor_enclosures/) | `certified_audit` / `T1` | -4.483 / -1501.118 | -4.483 / -1501.118 | 0.01 | Baseline |
 | #52 | [52_tropical_polytopes](projects/52_tropical_polytopes/) | `tractable_density` / `T2` | -0.064 / 0.081 | -0.064 / 0.081 | 0.24 | Baseline |
