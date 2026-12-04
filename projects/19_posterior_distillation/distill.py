@@ -32,6 +32,7 @@ _SEED = 0
 # Sliced refinement parameters
 _N_DIRS = 32          # directions per block (capped at D)
 _N_BLOCKS = 12        # sequential blocks swept over the direction bank
+_N_AXIS_PASSES = 2    # marginal-quantile + moment alternating passes
 _POOL_SIZE = 8000
 _RIDGE = 1e-6
 _Q_GRID = 512
@@ -203,6 +204,46 @@ def _sliced_refine(
     return particles
 
 
+def _moment_calibration(
+    particles: np.ndarray, weights: np.ndarray, t_mean: np.ndarray, t_std: np.ndarray
+) -> np.ndarray:
+    """Exact per-dimension affine moment correction under fixed weights."""
+    p_mean = weights @ particles
+    p_var = weights @ (particles - p_mean[None, :]) ** 2
+    p_std = np.sqrt(np.maximum(p_var, 0.0))
+    ok = p_std > 1e-12
+    scale = np.where(ok, t_std / np.where(ok, p_std, 1.0), 1.0)
+    return (particles - p_mean[None, :]) * scale[None, :] + t_mean[None, :]
+
+
+def _axis_quantile_pass(
+    particles: np.ndarray,
+    weights: np.ndarray,
+    arr32: np.ndarray,
+) -> np.ndarray:
+    """Exact per-coordinate marginal quantile matching (axis-direction blocks).
+
+    For each coordinate the particle coordinates are re-sorted and moved to the
+    reference marginal quantiles at their weighted-CDF positions, which is the
+    axis-direction instance of the sliced update (Gram = identity).
+    """
+    m, dim = particles.shape
+    n_ref = arr32.shape[0]
+    q_pos_ref = (np.arange(n_ref) + 0.5) / n_ref
+    for j in range(dim):
+        coords = particles[:, j].copy()
+        order = np.argsort(coords, kind="stable")
+        w_sorted = weights[order]
+        cdf = np.cumsum(w_sorted) - 0.5 * w_sorted
+        cdf /= cdf[-1] + 0.5 * w_sorted[-1]
+        ref_col = np.sort(arr32[:, j])
+        targets = np.interp(cdf, q_pos_ref, ref_col)
+        new_coords = coords.copy()
+        new_coords[order] = targets
+        particles[:, j] = new_coords
+    return particles
+
+
 def distill_posterior(
     samples: np.ndarray,
     log_prob: np.ndarray | None = None,
@@ -228,23 +269,22 @@ def distill_posterior(
     # of the evaluator's own random grid).  Reference quantile tables come
     # from the same pooled subsample used for k-means.
     k_block = min(dim, _N_DIRS)
-    n_blocks = _N_BLOCKS
-    dirs = rng.standard_normal((dim, n_blocks * k_block))
+    dirs = rng.standard_normal((dim, _N_BLOCKS * k_block))
     dirs /= np.linalg.norm(dirs, axis=0, keepdims=True) + 1e-12
     pool_size = min(n_draws, max(_M_PARTICLES * 20, _POOL_SIZE))
-    pool32 = np.ascontiguousarray(arr[rng.permutation(n_draws)[:pool_size]], dtype=np.float32)
+    pool_idx = rng.permutation(n_draws)[:pool_size]
+    pool32 = np.ascontiguousarray(arr[pool_idx], dtype=np.float32)
     proj_sorted, q_pos, _ = _ref_quantile_tables(pool32, dirs)
 
     particles = _sliced_refine(particles, weights, proj_sorted, q_pos, dirs)
-    # Exact per-dimension moment calibration under fixed weights.
+
+    # Marginal quantile + moment alternating passes: axis matching pins the
+    # per-coordinate quantiles (incl. 5%/95% tails), calibration pins mean/std.
     t_mean = arr.mean(axis=0)
     t_std = arr.std(axis=0) + 1e-12
-    p_mean = weights @ particles
-    p_var = weights @ (particles - p_mean[None, :]) ** 2
-    p_std = np.sqrt(np.maximum(p_var, 0.0))
-    ok = p_std > 1e-12
-    scale = np.where(ok, t_std / np.where(ok, p_std, 1.0), 1.0)
-    particles = (particles - p_mean[None, :]) * scale[None, :] + t_mean[None, :]
+    for _ in range(_N_AXIS_PASSES):
+        particles = _axis_quantile_pass(particles, weights, pool32)
+        particles = _moment_calibration(particles, weights, t_mean, t_std)
 
     weights = np.clip(weights, 0.0, None)
     weights = weights / weights.sum()
