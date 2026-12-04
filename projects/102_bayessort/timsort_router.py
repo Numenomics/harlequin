@@ -13,6 +13,14 @@ from importance sampling, and IMQ-KSD Stein audits):
   scouts) or preconditioned geometric HMC (stiff/funnel/unrepaired targets),
   with the chain length scaled by the scout's diagonal curvature spread.
 
+Before either early exit is allowed, two cheap *independent soundness audits*
+guard against false confidence: a dispersed multiscale basin audit (short
+ascents from local and far-tail shells, with a stricter merge rule than the
+greedy scout) and an outer-shell log-density envelope audit against the
+IS-weighted Gaussian.  A target that fails either is escalated to tempered SMC
+rather than being reported from a local Laplace proposal; this removes the
+Gen-2 hidden-minor-mode / rotated-skew false-confidence failure modes.
+
 Each stage consumes its own single-use ``ExecToken`` at the stage boundary, so
 no adaptive-bias information is carried across stages.
 """
@@ -22,6 +30,7 @@ from __future__ import annotations
 from typing import Any
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 
 from primitives import (  # noqa: F401
@@ -52,6 +61,35 @@ CHEAP_HMC = {"n_warmup": 40, "n_samples": 56}
 MID_HMC = {"n_warmup": 100, "n_samples": 120}
 FULL_HMC = {"n_warmup": 200, "n_samples": 240}
 
+# --- Independent basin audit (Gen-2 false-confidence hardening) -------------
+# A single-basin scout verdict is not sufficient evidence for a Stage-1/2 early
+# exit: the greedy scout merges distinct stationary points that are separated by
+# less than a ~4-nat barrier, and its absolute gradient-norm filter can discard a
+# narrow secondary mode.  Before trusting an early exit we therefore run a cheap
+# *independent* multiscale ascent from dispersed starts (local -> far tail) and
+# refuse the exit if it exposes a competing near-stationary basin or an outright
+# denser peak.  Suspicious targets are escalated to tempered SMC, which is far
+# more robust to missed mass / skew than a warm-started local HMC chain.
+AUDIT_STARTS = 8
+AUDIT_STEPS = 25
+AUDIT_LR = 0.20
+AUDIT_SCALES = (1.0, 2.5, 6.0, 14.0)  # radial start shells, in local-sd units
+AUDIT_LP_MARGIN = 5.0   # competitor within this many nats of the scout's mode
+AUDIT_DIST_MIN = 1.5    # ... and at least this far away (RMS local-sd units)
+AUDIT_GRAD_MAX = 1.5    # ... and near-stationary (whitened gradient norm)
+AUDIT_PEAK_MARGIN = 0.3  # or outright denser than the scout's chosen mode
+
+# Outer-shell log-density envelope audit: probe along random whitened directions
+# at AUDIT_TAIL_RADIUS (in units of the IS-weighted empirical sd) and compare the
+# observed log density with the Gaussian envelope anchored at the weighted mean.
+# Heavy tails, skew and unmodelled secondary mass all show up as a large positive
+# excess; a well-specified Gaussian/Laplace target stays near zero.
+AUDIT_TAIL_RADIUS = 6.0
+AUDIT_TAIL_DIRS = 10
+AUDIT_TAIL_EXCESS = 6.0  # nats above the Gaussian envelope that count as a miss
+SUSPECT_PARTICLES = 128  # cheaper SMC for audit-flagged (usually low-dim) targets
+SUSPECT_DIM_SPLIT = 6    # above this dimension double the particle count
+
 
 def _hmc_budget(scout: dict[str, Any]) -> dict[str, int]:
     """Scale the HMC chain length with the scout's curvature spread (generic)."""
@@ -77,32 +115,165 @@ def _audit_ok(pf: dict[str, Any], n_draws: int) -> bool:
     return True
 
 
+def _dispersed_basin_audit(
+    target: MeteredTarget,
+    key: jax.Array,
+    mode: np.ndarray,
+    inv_hess_diag: np.ndarray,
+) -> dict[str, Any]:
+    """Independent multiscale basin audit around the scout's best mode.
+
+    Runs short Adam ascents from ``AUDIT_STARTS`` dispersed starts spread over
+    ``AUDIT_SCALES`` radial shells (in units of the scout's local diagonal
+    scale).  A converged local mode can only be trusted for an early exit if no
+    dispersed start reaches a *different* near-stationary basin that is almost as
+    dense as the reported mode (or denser than it).  This catches hidden narrow
+    minor modes that the greedy 24-start scout merged into the main basin, as
+    well as heavy-tailed/skewed targets whose far shells do not relax back to
+    the mode.
+    """
+    dim = target.dim
+    scales = np.asarray(AUDIT_SCALES, dtype=np.float64)
+    per = max(1, AUDIT_STARTS // len(scales))
+    shell = np.repeat(scales, per)[:AUDIT_STARTS]
+    if len(shell) < AUDIT_STARTS:  # keep the start count fixed
+        shell = np.resize(shell, AUDIT_STARTS)
+
+    loc = np.asarray(mode, dtype=np.float64).ravel()
+    sd = np.sqrt(np.clip(np.asarray(inv_hess_diag, dtype=np.float64).ravel(), 1e-3, 100.0))
+
+    k_dir, k_jit = jax.random.split(key)
+    u = np.array(jax.random.normal(k_dir, (AUDIT_STARTS, dim), dtype=jnp.float64))
+    u /= np.linalg.norm(u, axis=1, keepdims=True) + 1e-12
+    jitter = np.asarray(jax.random.uniform(k_jit, (AUDIT_STARTS,), minval=0.85, maxval=1.18,
+                                           dtype=jnp.float64))
+    x0 = loc[None, :] + u * (shell * jitter)[:, None] * sd[None, :]
+
+    def _run(starts: jax.Array) -> tuple[jax.Array, jax.Array]:
+        def _step(carry: tuple[jax.Array, jax.Array, jax.Array], t: jax.Array):
+            x, m, v = carry
+            grads = jax.vmap(target.grad_log_prob)(x)
+            g_norm = jnp.linalg.norm(grads, axis=-1, keepdims=True)
+            g = jnp.where(g_norm > 50.0, grads * (50.0 / (g_norm + 1e-12)), grads)
+            b1, b2, eps = 0.9, 0.99, 1e-8
+            m_new = b1 * m + (1.0 - b1) * g
+            v_new = b2 * v + (1.0 - b2) * (g**2)
+            m_hat = m_new / (1.0 - b1 ** (t + 1.0))
+            v_hat = v_new / (1.0 - b2 ** (t + 1.0))
+            lr_t = AUDIT_LR * 0.5 * (1.0 + jnp.cos(jnp.pi * t / float(AUDIT_STEPS)))
+            return (x + lr_t * m_hat / (jnp.sqrt(v_hat) + eps), m_new, v_new), None
+
+        (x_fin, _, _), _ = jax.lax.scan(
+            _step,
+            (starts, jnp.zeros_like(starts), jnp.zeros_like(starts)),
+            jnp.arange(AUDIT_STEPS, dtype=jnp.float64),
+        )
+        lps, grads = jax.vmap(target.value_and_grad)(x_fin)
+        return x_fin, lps, grads
+
+    x_fin, lps, grads = jax.jit(_run)(jnp.asarray(x0))
+    x_fin = np.asarray(x_fin, dtype=np.float64)
+    lps = np.asarray(lps, dtype=np.float64)
+    grads = np.asarray(grads, dtype=np.float64).reshape(AUDIT_STARTS, dim)
+
+    lp_mode = float(target.log_prob(jnp.asarray(loc)))
+    if not np.isfinite(lp_mode):
+        return {"suspect": False, "n_extra": 0, "n_denser": 0}
+
+    finite = np.isfinite(lps) & np.all(np.isfinite(x_fin), axis=1)
+    if not np.any(finite):
+        return {"suspect": True, "n_extra": AUDIT_STARTS, "n_denser": 0}
+
+    dist = np.sqrt(np.mean(((x_fin - loc[None, :]) / sd[None, :]) ** 2, axis=1))
+    wgrad = np.linalg.norm(grads * sd[None, :], axis=1)
+    competing = finite & (lps > lp_mode - AUDIT_LP_MARGIN) & (dist > AUDIT_DIST_MIN) \
+        & (wgrad < AUDIT_GRAD_MAX)
+    denser = finite & (lps > lp_mode + AUDIT_PEAK_MARGIN)
+    n_extra = int(np.sum(competing))
+    n_denser = int(np.sum(denser))
+    return {"suspect": bool(n_extra > 0 or n_denser > 0),
+            "n_extra": n_extra, "n_denser": n_denser}
+
+
+def _tail_envelope_audit(
+    target: MeteredTarget,
+    key: jax.Array,
+    mean: np.ndarray,
+    cov: np.ndarray,
+) -> dict[str, Any]:
+    """Outer-shell log-density audit against the empirical Gaussian envelope.
+
+    Samples ``AUDIT_TAIL_DIRS`` whitened directions at ``AUDIT_TAIL_RADIUS``
+    standard deviations from the IS-weighted mean and compares the target log
+    density with the Gaussian prediction ``lp(mean) - r^2 / 2``.  A large positive
+    excess means there is non-Gaussian mass (heavy tail / skew / a second lobe)
+    that a diagonal Laplace early exit cannot represent.
+    """
+    dim = target.dim
+    loc = np.asarray(mean, dtype=np.float64).ravel()
+    sd = np.sqrt(np.clip(np.asarray(cov, dtype=np.float64).ravel(), 1e-4, 200.0))
+
+    u = np.array(jax.random.normal(key, (AUDIT_TAIL_DIRS, dim), dtype=jnp.float64))
+    u /= np.linalg.norm(u, axis=1, keepdims=True) + 1e-12
+    pts = loc[None, :] + (AUDIT_TAIL_RADIUS * u) * sd[None, :]
+    # Only a few points: eager evaluation avoids a per-target JIT compile.
+    lps = np.asarray([float(target.log_prob(jnp.asarray(p))) for p in pts], dtype=np.float64)
+    lp_mean = float(target.log_prob(jnp.asarray(loc)))
+    if not np.isfinite(lp_mean):
+        return {"suspect": True, "excess": float("inf")}
+    gauss = lp_mean - 0.5 * AUDIT_TAIL_RADIUS**2
+    finite = np.isfinite(lps)
+    excess = float(np.max(lps[finite] - gauss)) if np.any(finite) else float("inf")
+    return {"suspect": bool(excess > AUDIT_TAIL_EXCESS), "excess": excess}
+
+
 def solve_bayessort(
     target: MeteredTarget,
     key: jax.Array,
     tokens: dict[str, ExecToken],
 ) -> dict[str, Any]:
     """Route ``target`` through the 3-stage BayesSort escalation cascade."""
-    k1, k2, k3 = jax.random.split(key, 3)
+    k1, k2, k3, k_audit = jax.random.split(key, 4)
 
     # --- Stage 1: fast mode & curvature scout + importance-sampling probe -----
     tokens["stage1"].consume()
     scout = prim_scout_lbfgs(target, k1, n_starts=SCOUT_STARTS, max_steps=SCOUT_STEPS)
     n_basins = int(scout["n_basins"])
+    suspect = False
+    audit_done = False
+
+    def _audit_suspect(mean: np.ndarray, cov: np.ndarray) -> bool:
+        """Lazily run (and memoise) the independent soundness audits."""
+        nonlocal suspect, audit_done
+        if not audit_done:
+            # The cheap outer-shell check runs first: if it already exposes
+            # non-Gaussian mass there is no need to pay for the ascent audit.
+            tail = _tail_envelope_audit(target, jax.random.split(k_audit)[1], mean, cov)
+            if tail["suspect"]:
+                suspect = True
+            else:
+                basin = _dispersed_basin_audit(
+                    target, k_audit, scout["modes"][0], scout["inv_hess_diag"]
+                )
+                suspect = bool(basin["suspect"])
+            audit_done = True
+        return suspect
 
     if n_basins == 1:
         n_is = 400
         pf = prim_pathfinder_is(target, k2, scout["modes"][0], scout["inv_hess_diag"], n_draws=n_is)
         ksd = float(prim_stein_audit(target, pf["draws"], pf["log_w"])["ksd"])
 
-        # Stage 1 early exit: unimodal and the IS proposal audits clean.
+        # Stage 1 early exit: unimodal, the IS proposal audits clean, *and* an
+        # independent dispersed-start audit confirms no missed basin.
         if _audit_ok(pf, n_is) and np.isfinite(ksd) and ksd <= MAX_KSD:
-            return {
-                "draws": np.asarray(pf["draws"], dtype=np.float64),
-                "log_w": np.asarray(pf["log_w"], dtype=np.float64),
-                "log_Z": float(pf["log_Z"]),
-                "stage_used": 1,
-            }
+            if not _audit_suspect(pf["mean"], pf["cov"]):
+                return {
+                    "draws": np.asarray(pf["draws"], dtype=np.float64),
+                    "log_w": np.asarray(pf["log_w"], dtype=np.float64),
+                    "log_Z": float(pf["log_Z"]),
+                    "stage_used": 1,
+                }
 
         # --- Stage 2: surgical tail repair for heavy-tailed targets ----------
         if np.isfinite(float(pf["k_hat"])) and float(pf["k_hat"]) >= MAX_KHAT:
@@ -111,12 +282,13 @@ def solve_bayessort(
             tr = prim_tail_repair(target, k3, pf["mean"], pf["cov"], n_draws=n_tr)
             tr_ksd = float(prim_stein_audit(target, tr["draws"], tr["log_w"])["ksd"])
             if _audit_ok(tr, n_tr) and np.isfinite(tr_ksd) and tr_ksd <= MAX_KSD:
-                return {
-                    "draws": np.asarray(tr["draws"], dtype=np.float64),
-                    "log_w": np.asarray(tr["log_w"], dtype=np.float64),
-                    "log_Z": float(tr["log_Z"]),
-                    "stage_used": 2,
-                }
+                if not _audit_suspect(pf["mean"], pf["cov"]):
+                    return {
+                        "draws": np.asarray(tr["draws"], dtype=np.float64),
+                        "log_w": np.asarray(tr["log_w"], dtype=np.float64),
+                        "log_Z": float(tr["log_Z"]),
+                        "stage_used": 2,
+                    }
 
     # --- Stage 3: escalation (tempered SMC for multimodal, HMC otherwise) ----
     tokens["stage3"].consume()
@@ -124,6 +296,19 @@ def solve_bayessort(
         # The scout already supplies mode-centred proposals, so one MH
         # rejuvenation step per tempering stage is sufficient.
         res = prim_global_smc(target, k3, init_modes=scout["modes"], n_mh_steps=1)
+    elif suspect:
+        # The local scout may have locked onto a narrow spurious peak or missed
+        # heavy tails: tempered SMC with a broad prior component is the safe
+        # escalation.  Low-dim traps get a cheap particle count (they dominate
+        # the fuzz budget); higher dimensions keep a safer resolution.
+        n_particles = SUSPECT_PARTICLES * (1 if target.dim <= SUSPECT_DIM_SPLIT else 2)
+        res = prim_global_smc(
+            target,
+            k3,
+            init_modes=scout["modes"],
+            n_mh_steps=1,
+            n_particles=n_particles,
+        )
     else:
         res = prim_geom_hmc(
             target,
