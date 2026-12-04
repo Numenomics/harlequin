@@ -38,9 +38,9 @@ from shared.gates import CountedTarget
 # Generic algorithmic constants (no target-specific values).
 _T_MIN = 0.01
 _T_MAX = 1.5
-_T_SCALE = 8.0
+_T_SCALE = 6.0
 _SLOPE_FLOOR = 0.05
-_KAPPA = 0.5
+_KAPPA = 1.2
 _CURV_FLOOR = 1e-9
 _REL_GUARD = 1e-2
 _ABS_GUARD = 1e-9
