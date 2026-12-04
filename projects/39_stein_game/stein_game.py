@@ -1,7 +1,13 @@
-"""Baseline Stein Game / KSD Pushforward solver (Project 39).
+"""Stein Game / KSD Pushforward solver (Project 39).
 
-Literature baseline: Linear pushforward generator G_phi(z) = mu + exp(log_std) * z
-trained by amortized IMQ-kernel Stein updates against target scores.
+Paradigm-true minimax adversarial Stein-critic / multi-scale IMQ-KSD game:
+- Generator: full affine pushforward G_phi(z) = mu + L z (lower-triangular L),
+  capturing correlations for ill-conditioned/correlated Gaussian targets.
+- Kernel Stein critic (adversarial): multi-scale IMQ Stein directions with
+  softmax weights over scales. The critic ascends on per-scale KSD estimates
+  to emphasize the hardest scale; the generator descends the weighted
+  discrepancy (minimax game over scale mixture).
+Target access is score-only (grad_log_prob_batch).
 """
 
 from __future__ import annotations
@@ -9,22 +15,45 @@ from __future__ import annotations
 import numpy as np
 
 
-def _imq_stein_direction(x: np.ndarray, scores: np.ndarray) -> np.ndarray:
-    """Compute IMQ-kernel Stein RKHS direction phi*(x_i) without diagonal collapse."""
+def _imq_stein_direction(x: np.ndarray, scores: np.ndarray, scale: float) -> np.ndarray:
+    """IMQ-kernel Stein RKHS direction for one scale (U-statistic, no diagonal)."""
     b, d = x.shape
-    diff = x[:, None, :] - x[None, :, :]  # x_i - x_j, (B, B, D)
-    sq_dist = np.sum(diff ** 2, axis=-1)  # (B, B)
-    inv_2d = 1.0 / (2.0 * d)
-    base = 1.0 + inv_2d * sq_dist
+    diff = x[:, None, :] - x[None, :, :]  # (B, B, D)
+    sq_dist = np.sum(diff ** 2, axis=-1)
+    inv = 1.0 / (2.0 * d * (scale * scale))
+    base = 1.0 + inv * sq_dist
     k = base ** (-0.5)
-    np.fill_diagonal(k, 0.0)  # U-statistic: exclude i == j self-attraction
+    np.fill_diagonal(k, 0.0)
 
-    attract = k.T @ scores  # (B, D)
-    # grad_{x_j} k(x_j, x_i) = inv_2d * base^(-1.5) * (x_i - x_j)
-    dk = inv_2d * (base ** (-1.5))
+    attract = k.T @ scores
+    dk = inv * (base ** (-1.5))
     np.fill_diagonal(dk, 0.0)
-    repulse = np.sum(diff * dk[:, :, None], axis=1)  # (B, D)
+    repulse = np.sum(diff * dk[:, :, None], axis=1)
     return (attract + repulse) / max(b - 1, 1)
+
+
+def _imq_ksd_estimate(x: np.ndarray, scores: np.ndarray, scale: float) -> float:
+    """Scalar IMQ-KSD estimate for adversarial scale weighting."""
+    b, d = x.shape
+    diff = x[:, None, :] - x[None, :, :]
+    sq_dist = np.sum(diff ** 2, axis=-1)
+    inv = 1.0 / (2.0 * d * (scale * scale))
+    base = 1.0 + inv * sq_dist
+    k = base ** (-0.5)
+    dk = inv * (base ** (-1.5))
+    tr_term = d * inv * (base ** (-1.5)) - 3.0 * (inv * inv) * sq_dist * (base ** (-2.5))
+    s_dot = scores @ scores.T
+    si_diff = np.sum(scores[:, None, :] * diff, axis=-1)
+    sj_diff = np.sum(scores[None, :, :] * diff, axis=-1)
+    u = s_dot * k + sj_diff * dk - si_diff * dk + tr_term
+    np.fill_diagonal(u, 0.0)
+    return float(np.sum(u) / max(b * (b - 1), 1))
+
+
+def _softmax(logits: np.ndarray) -> np.ndarray:
+    z = logits - np.max(logits)
+    e = np.exp(z)
+    return e / np.sum(e)
 
 
 def fit_and_sample_stein_game(
@@ -32,37 +61,74 @@ def fit_and_sample_stein_game(
     dim: int,
     n_samples: int = 512,
     seed: int = 0,
-    n_steps: int = 120,
+    n_steps: int = 140,
     batch_size: int = 64,
-    lr: float = 0.06,
+    lr: float = 0.03,
 ) -> np.ndarray:
-    """Fit diagonal-linear pushforward G_phi(z) via amortized IMQ-Stein updates."""
+    """Fit full-affine pushforward via adversarial multi-scale IMQ-Stein game."""
     rng = np.random.default_rng(seed)
+
+    # Generator: G(z) = mu + L z, L lower-triangular
     mu = np.zeros(dim, dtype=np.float64)
-    log_std = np.zeros(dim, dtype=np.float64)
-    m_mu = np.zeros(dim, dtype=np.float64)
-    v_mu = np.zeros(dim, dtype=np.float64)
-    m_ls = np.zeros(dim, dtype=np.float64)
-    v_ls = np.zeros(dim, dtype=np.float64)
+    L = np.eye(dim, dtype=np.float64) * 0.9
+
+    # Adam state
+    m_mu = np.zeros(dim)
+    v_mu = np.zeros(dim)
+    m_L = np.zeros((dim, dim))
+    v_L = np.zeros((dim, dim))
+
+    # Adversarial multi-scale kernel Stein critic
+    scales = np.array([0.5, 1.0, 2.0, 4.0], dtype=np.float64)
+    log_w = np.zeros(len(scales), dtype=np.float64)
+    critic_lr = 0.25
+
+    tril = np.tril(np.ones((dim, dim), dtype=np.float64))
 
     for step in range(1, n_steps + 1):
         z = rng.normal(size=(batch_size, dim))
-        std = np.exp(log_std)
-        x = mu[None, :] + z * std[None, :]
+        x = mu[None, :] + z @ L.T
         scores = target.grad_log_prob_batch(x)
 
-        phi = _imq_stein_direction(x, scores)
+        # --- Critic (adversarial): ascend on per-scale KSD to weight hardest scales ---
+        ksd_vals = np.array([_imq_ksd_estimate(x, scores, float(s)) for s in scales])
+        w = _softmax(log_w)
+        grad_logw = w * (ksd_vals - np.sum(w * ksd_vals))
+        log_w = log_w + critic_lr * grad_logw
+        log_w = log_w - np.max(log_w)
+        w = _softmax(log_w)
+
+        # --- Generator: minimize weighted multi-scale Stein discrepancy ---
+        phi = np.zeros((batch_size, dim), dtype=np.float64)
+        for wi, s in zip(w, scales):
+            if wi > 1e-3:
+                phi = phi + wi * _imq_stein_direction(x, scores, float(s))
+
         g_mu = np.mean(phi, axis=0)
-        g_ls = np.mean(phi * (z * std[None, :]), axis=0)
+        g_L = (phi.T @ z) / batch_size
+        g_L = g_L * tril
 
-        m_mu = 0.9 * m_mu + 0.1 * g_mu
-        v_mu = 0.999 * v_mu + 0.001 * (g_mu ** 2)
-        m_ls = 0.9 * m_ls + 0.1 * g_ls
-        v_ls = 0.999 * v_ls + 0.001 * (g_ls ** 2)
+        # Adam
+        beta1, beta2, eps_adam = 0.9, 0.999, 1e-8
+        m_mu = beta1 * m_mu + (1 - beta1) * g_mu
+        v_mu = beta2 * v_mu + (1 - beta2) * (g_mu * g_mu)
+        m_L = beta1 * m_L + (1 - beta1) * g_L
+        v_L = beta2 * v_L + (1 - beta2) * (g_L * g_L)
+        mh_mu = m_mu / (1 - beta1 ** step)
+        vh_mu = v_mu / (1 - beta2 ** step)
+        mh_L = m_L / (1 - beta1 ** step)
+        vh_L = v_L / (1 - beta2 ** step)
 
-        mu += lr * (m_mu / (1.0 - 0.9 ** step)) / (np.sqrt(v_mu / (1.0 - 0.999 ** step)) + 1e-8)
-        log_std += lr * (m_ls / (1.0 - 0.9 ** step)) / (np.sqrt(v_ls / (1.0 - 0.999 ** step)) + 1e-8)
-        log_std = np.clip(log_std, -2.5, 2.5)
+        lr_t = lr * (1.0 - 0.3 * step / n_steps)
+        mu = mu + lr_t * mh_mu / (np.sqrt(vh_mu) + eps_adam)
+        L = L + lr_t * mh_L / (np.sqrt(vh_L) + eps_adam)
+        L = L * tril
+
+        # Stabilize: keep Cholesky well-conditioned (non-degenerate)
+        diag = np.clip(np.diag(L), 0.12, 4.0)
+        np.fill_diagonal(L, diag)
+        off = L - np.diag(diag)
+        L = np.diag(diag) + np.clip(off, -3.0, 3.0)
 
     z_out = rng.normal(size=(n_samples, dim))
-    return mu[None, :] + z_out * np.exp(log_std)[None, :]
+    return mu[None, :] + z_out @ L.T
