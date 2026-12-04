@@ -127,21 +127,22 @@ def _pilot(metered_target, dim, rng, n_chains, n_steps, n_collect):
 
 
 def _hessian_fd(metered_target, mus: np.ndarray, delta: float):
-    """Central-difference Hessian of -log p at each row of ``mus`` (C,d).
+    """Forward-difference Hessian of -log p at each row of ``mus`` (C,d).
 
     ``H[:, :, i] = -d grad / d q_i`` is assembled from one batched gradient
-    pass over ``2d`` coordinate perturbations; this is the ``O(d)`` HVP proxy
-    for the local Fisher/Newton metric.
+    pass over the ``d`` coordinate perturbations plus the centre; this is the
+    ``O(d)`` HVP proxy for the local Fisher/Newton metric.
     """
     vag = jax.jit(jax.vmap(metered_target.value_and_grad))
     n_chains, dim = mus.shape
     eye = np.eye(dim)
-    plus = mus[:, None, :] + delta * eye[None, :, :]
-    minus = mus[:, None, :] - delta * eye[None, :, :]
-    pts = np.concatenate([plus, minus], axis=1).reshape(-1, dim)
+    pts = np.concatenate(
+        [mus[:, None, :], mus[:, None, :] + delta * eye[None, :, :]], axis=1
+    ).reshape(-1, dim)
     _, g_j = vag(jnp.asarray(pts))
-    gpts = np.asarray(g_j, dtype=np.float64).reshape(n_chains, 2 * dim, dim)
-    hess = -(gpts[:, :dim, :] - gpts[:, dim:, :]).transpose(0, 2, 1) / (2.0 * delta)
+    gpts = np.asarray(g_j, dtype=np.float64).reshape(n_chains, dim + 1, dim)
+    g0 = gpts[:, 0, :]
+    hess = -(gpts[:, 1:, :] - g0[:, None, :]).transpose(0, 2, 1) / delta
     return 0.5 * (hess + hess.transpose(0, 2, 1))
 
 
@@ -229,7 +230,7 @@ def run_preconditioned_hmc(
     seed: int = 0,
     n_chains: int = 4,
     n_warmup: int = 150,
-    n_samples: int = 300,
+    n_samples: int = 375,
     n_leapfrog: int = 5,
     base_step_size: float = 0.08,
 ) -> np.ndarray:
@@ -244,7 +245,9 @@ def run_preconditioned_hmc(
     )
 
     # Per-chain metric centre = mean of the pilot draws, then Newton-refined
-    # towards the local mode using the local Hessian (the Fisher metric).
+    # towards the local mode using the local Hessian (the Fisher metric).  The
+    # Hessian is built once; near the mode it is an accurate Fisher proxy and
+    # rebuilding it is not worth the extra gradient evaluations.
     mus = _per_chain_means(pilot_draws) if pilot_draws else x.copy()
     hess = _hessian_fd(metered_target, mus, HESS_DELTA)
     lam, V = _metric_from_hessian(hess)
@@ -256,8 +259,6 @@ def run_preconditioned_hmc(
         scale = np.linalg.norm(mus, axis=-1, keepdims=True) + 1.0
         step = step * np.minimum(1.0, (2.0 * scale) / (nrm + 1e-30))
         mus = mus + step
-        hess = _hessian_fd(metered_target, mus, HESS_DELTA)
-        lam, V = _metric_from_hessian(hess)
     ref = _Ref(mus, lam, V)
 
     # Adapt the exponential-kernel substep time on the reference kernel.
