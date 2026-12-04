@@ -1,2 +1,3 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:53:08+00:00	fcfbf42	baseline	-0.032723	-0.430149	True	0.32	wave12 baseline | hi_tvd=0.123 hi_jump=0.79 ho_tvd=0.307 ho_jump=0.87
+2026-12-04T22:19:47+00:00	faafd2c	keep	7884.704454	6110.787023	True	3.84	gradient-probed Ising surrogate + syndrome cluster Gibbs + locally-balanced MH (exact MH balance; 14/16 oracle calls) | hi_tvd=0.011 hi_jump=2.43 ho_tvd=0.032 ho_jump=4.29
