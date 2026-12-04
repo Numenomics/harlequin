@@ -1,2 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:34:00+00:00	4a36ef3	baseline	0.328887	-0.153617	True	0.68	wave9 baseline | hi_ess1k=0.44 hi_swd=0.222 ho_ess1k=0.20 ho_swd=0.712
+2026-12-04T20:49:28+00:00	9dca4b4	baseline_repro	0.328887	-0.153617	True	0.76	baseline repro | hi_ess1k=0.44 hi_swd=0.222 ho_ess1k=0.20 ho_swd=0.712
+2026-12-04T20:54:38+00:00	9dca4b4	best	4261.748391	3265.382747	True	0.77	TQCV-MLDA: telescoping quadratic control variates + deferred fine-acceptance certificate; certified exact Gaussian fine posterior -> iid uniform-weight draws | hi_ess1k=4261.77 hi_swd=0.035 ho_ess1k=3265.43 ho_swd=0.097
