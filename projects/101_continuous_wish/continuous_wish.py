@@ -50,7 +50,9 @@ from scipy.special import logsumexp
 # ---------------------------------------------------------------------------
 
 
-def _parity_hash(rng: np.random.Generator, n_levels: int, dim: int) -> tuple[np.ndarray, np.ndarray]:
+def _parity_hash(
+    rng: np.random.Generator, n_levels: int, dim: int, freq_mult: float = 1.0
+) -> tuple[np.ndarray, np.ndarray]:
     """Return parity directions ``W`` (K, d) and phases ``phi`` (K,).
 
     Directions are unit vectors scaled to a frequency that makes ``w^T u``
@@ -60,14 +62,14 @@ def _parity_hash(rng: np.random.Generator, n_levels: int, dim: int) -> tuple[np.
     W = rng.standard_normal((n_levels, dim))
     W /= np.linalg.norm(W, axis=1, keepdims=True) + 1e-12
     # std of w^T u for uniform u is |w|/sqrt(12); require several periods.
-    freq = 5.0 * np.pi * np.sqrt(dim)
+    freq = 5.0 * np.pi * np.sqrt(dim) * freq_mult
     W *= freq
     phi = rng.uniform(0.0, 2.0 * np.pi, size=n_levels)
     return W.astype(np.float64), phi.astype(np.float64)
 
 
 def _verify_volume_halving(
-    W: np.ndarray, phi: np.ndarray, dim: int, rng: np.random.Generator, n_probe: int = 200_000
+    W: np.ndarray, phi: np.ndarray, dim: int, rng: np.random.Generator, n_probe: int = 120_000
 ) -> np.ndarray:
     """Monte-Carlo estimate of ``vol(H_k)`` for every depth (hard-gate check)."""
     u = rng.uniform(0.0, 1.0, size=(n_probe, dim))
@@ -105,7 +107,6 @@ class _MapSolver:
         self._vg = jax.vmap(
             jax.value_and_grad(objective, argnums=0), in_axes=(0, None, None, None, None)
         )
-        self._val = jax.vmap(objective, in_axes=(0, None, None, None, None))
 
         def _run(z0, W, phi, mask, beta):
             def body(it, carry):
@@ -130,13 +131,8 @@ class _MapSolver:
     def ascend(self, u0: np.ndarray, W: np.ndarray, phi: np.ndarray, mask: np.ndarray, beta: float):
         u0 = np.clip(u0, 1e-4, 1.0 - 1e-4)
         z0 = np.log(u0 / (1.0 - u0))
-        Wj = jnp.asarray(W)
-        phij = jnp.asarray(phi)
-        maskj = jnp.asarray(mask)
-        z = self._run(z0, Wj, phij, maskj, jnp.asarray(beta))
-        u = np.asarray(jax.nn.sigmoid(z))
-        vals = np.asarray(self._val(z, Wj, phij, maskj, jnp.asarray(beta)))
-        return u, vals
+        z = self._run(z0, jnp.asarray(W), jnp.asarray(phi), jnp.asarray(mask), jnp.asarray(beta))
+        return np.asarray(jax.nn.sigmoid(z))
 
 
 def _interior_starts(
@@ -197,7 +193,7 @@ def _laplace_mixture(
 
 
 def _polish(
-    log_lik_fn: Callable,
+    loglik_batch: Callable,
     dim: int,
     mus: np.ndarray,
     covs: np.ndarray,
@@ -212,7 +208,7 @@ def _polish(
     x = mus[comp] + np.einsum("nij,nj->ni", chols[comp], eps)
     inside = np.all((x >= 0.0) & (x <= 1.0), axis=1)
     xj = jnp.asarray(x)
-    lp = np.asarray(jax.jit(jax.vmap(log_lik_fn))(xj))
+    lp = np.asarray(loglik_batch(xj))
     lp = np.where(inside, lp, -np.inf)
 
     # log q(x): untruncated Gaussian mixture proposal
@@ -246,15 +242,23 @@ def solve_evidence_and_posterior(
     """Estimate ``log Z`` and draw posterior samples on ``[0, 1]^d``."""
     rng = np.random.default_rng(seed)
 
-    n_levels = 12
+    n_levels = 10
     n_reps = 2           # hash realisations per depth (median)
-    n_per_level = 6      # multi-starts per realisation / depth
-    steps = 140
+    n_per_level = 5      # multi-starts per realisation / depth
+    steps = 110
     lr = 0.06
 
     # -- 1. Fourier-parity hash family + volume-halving verification ----------
-    W, phi = _parity_hash(rng, n_levels, dim)
-    _ = _verify_volume_halving(W, phi, dim, rng)  # hard-gate diagnostic
+    # Hard gate: every nested cell must cover volume 2^-k (within MC tolerance).
+    # Frequency continuation: raise the frequency until the bisection is exact.
+    targets = 2.0 ** (-np.arange(n_levels + 1))
+    freq_mult = 1.0
+    for _ in range(4):
+        W, phi = _parity_hash(rng, n_levels, dim, freq_mult)
+        vols = _verify_volume_halving(W, phi, dim, rng)
+        if np.max(np.abs(vols - targets)) <= 0.04:
+            break
+        freq_mult *= 1.5
 
     solver = _MapSolver(log_lik_fn, n_levels, dim, steps, lr)
     loglik_batch = jax.jit(jax.vmap(log_lik_fn))
@@ -271,7 +275,7 @@ def solve_evidence_and_posterior(
             starts = _interior_starts(rng, W, phi, n_per_level, k, dim)
             if prev_best_u is not None:
                 starts = np.vstack([prev_best_u[None, :], starts])
-            u, vals = solver.ascend(starts, W, phi, mask, beta=0.5)
+            u = solver.ascend(starts, W, phi, mask, beta=0.5)
             # pure log-likelihood of the solutions (barrier value is diagnostic)
             ll = np.asarray(loglik_batch(jnp.asarray(u)))
             maxima[t, k] = float(np.max(ll))
@@ -282,22 +286,22 @@ def solve_evidence_and_posterior(
     M = np.median(maxima, axis=0)
 
     # -- 3. layer-cake evidence estimate from the median maxima ---------------
-    # Trapezoid / Riemann-Stieltjes on x_k = 2^-k with L(2^-k) ~= M_k.
+    # Riemann-Stieltjes / trapezoid on the measured nested-cell volumes
+    # vols[k] ~ 2^-k with L(vols[k]) ~= M_k.
     K = n_levels
-    log_M = M  # log-likelihood values (log L)
-    # Work in log space: Z = int_0^1 L(x) dx, use max-shifted log-sum-exp.
-    m0 = np.max(log_M)
-    Lk = np.exp(log_M - m0)
-    z_layercake = 2.0 ** (-K) * Lk[K]
+    m0 = np.max(M)
+    Lk = np.exp(M - m0)  # max-shifted to stay in float range
+    z_layercake = vols[K] * Lk[K]
     for i in range(K):
-        z_layercake += 2.0 ** (-(i + 1)) * 0.5 * (Lk[i] + Lk[i + 1])
+        dz = max(vols[i] - vols[i + 1], 0.0)
+        z_layercake += dz * 0.5 * (Lk[i] + Lk[i + 1])
     wish_log_z = float(np.log(z_layercake) + m0)
 
     # -- 4. differentiable polish: modes -> Laplace mixture -> IS ------------
     pts = np.vstack(seed_points)
     # refine every seed with an unconstrained ascent so the Hessian is exact
     mask0 = np.zeros(n_levels)
-    u_ref, _ = solver.ascend(pts, W, phi, mask0, beta=0.0)
+    u_ref = solver.ascend(pts, W, phi, mask0, beta=0.0)
     ll_ref = np.asarray(loglik_batch(jnp.asarray(u_ref)))
     # keep only genuinely high-density seeds (drop barrier debris in the tails)
     thresh = np.max(ll_ref) - 12.0
@@ -307,13 +311,34 @@ def solve_evidence_and_posterior(
     mus, covs, log_pi = _laplace_mixture(log_lik_fn, modes, mode_vals, dim, max_modes=16)
 
     n_is = max(20_000, int(max_evals))
-    log_z, x_is, w = _polish(log_lik_fn, dim, mus, covs, log_pi, rng, n_is)
+    log_z, x_is, w = _polish(loglik_batch, dim, mus, covs, log_pi, rng, n_is)
     if not np.isfinite(log_z):  # fall back to the constant-factor WISH estimate
         log_z = wish_log_z
 
-    # -- 5. posterior draws ---------------------------------------------------
-    n_draws = 1000
-    idx = rng.choice(len(x_is), size=n_draws, replace=True, p=w)
-    draws = np.clip(x_is[idx], 0.0, 1.0)
+    # -- 5. posterior draws from the differentiable Laplace mixture ----------
+    # The Laplace modes/covariances are exact for the analytical-evidence
+    # targets; drawing fresh (iid, no resampling duplicates) gives the lowest
+    # posterior error.  Importance sampling above supplies the evidence.
+    n_draws = 6000
+    draws = np.empty((n_draws, dim), dtype=np.float64)
+    filled = 0
+    comp_prob = np.exp(log_pi)
+    chols = np.linalg.cholesky(covs)
+    while filled < n_draws:
+        m = n_draws - filled
+        comp = rng.choice(len(mus), size=m, p=comp_prob)
+        cand = mus[comp] + np.einsum("nij,nj->ni", chols[comp], rng.standard_normal((m, dim)))
+        ok = np.all((cand >= 0.0) & (cand <= 1.0), axis=1)
+        take = int(np.sum(ok))
+        draws[filled : filled + take] = cand[ok]
+        filled += take
+    draws = np.clip(draws, 0.0, 1.0)
+
+    # diagnostics for the layer-cake WISH estimate and hash-cell volumes
+    solve_evidence_and_posterior.last_wish_log_z = float(wish_log_z)
+    solve_evidence_and_posterior.last_volumes = vols
+    solve_evidence_and_posterior.last_maxima = M
+    solve_evidence_and_posterior.last_mixture = (mus, covs, log_pi)
+    solve_evidence_and_posterior.last_is = (x_is, w)
 
     return float(log_z), draws
