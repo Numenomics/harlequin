@@ -53,9 +53,9 @@ PILOT_POLISH = 8
 DEDUP_TOL = 0.35
 MAX_MODES = 16
 MIN_MODE_MASS = 1e-3
-PRIOR_MIX = 0.2  # defensive prior component of the proposal mixture
-N_TEMPS = 7
-FINAL_STEPS = 3  # extra beta=1 sweeps for final mixing
+PRIOR_MIX = 0.25  # defensive prior component of the proposal mixture
+N_TEMPS = 8
+FINAL_STEPS = 4  # extra beta=1 sweeps for final mixing
 SMC_ESS_THRESHOLD = 0.5
 STEP_SIZE = 1.0
 MAX_DRIFT = 1.5  # trust-region cap on the whitened Langevin drift
@@ -209,10 +209,15 @@ def _build_proposal(means, covs, log_mass, dim):
     tail region or a mode that the pilot failed to localise; the Laplace share
     keeps it near-exact when the pilot is good.
     """
-    m = np.concatenate([means, np.zeros((1, dim))], axis=0)
-    c = np.concatenate([covs, (PRIOR_STD**2) * np.eye(dim)[None, :, :]], axis=0)
+    ladder = np.array([0.4, 0.8, 2.5]) * PRIOR_STD  # inverse-gamma-like scale ladder
+    share = np.array([0.4, 0.35, 0.25])
+    eye = np.eye(dim)
+    m = np.concatenate([means] + [np.zeros((1, dim))] * len(ladder), axis=0)
+    c = np.concatenate(
+        [covs] + [(s2**2) * eye[None, :, :] for s2 in ladder], axis=0
+    )
     lm = np.concatenate(
-        [np.log1p(-PRIOR_MIX) + log_mass, np.array([np.log(PRIOR_MIX)])]
+        [np.log1p(-PRIOR_MIX) + log_mass, np.log(PRIOR_MIX * share)]
     )
     return m, c, lm - logsumexp(lm)
 
