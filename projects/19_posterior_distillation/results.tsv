@@ -1,0 +1,2 @@
+timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
+2026-12-04T01:21:04+00:00	9253814	baseline	-1.527911	-1.502519	True	1.95	Uniform thinning baseline | hi_swd=0.9393 hi_tail=0.2539 hi_mv=0.3347 ho_swd=0.9055 ho_tail=0.2652 ho_mv=0.3318 max_chain=0.000s

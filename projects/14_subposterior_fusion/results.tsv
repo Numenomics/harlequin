@@ -1,0 +1,2 @@
+timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
+2026-12-04T01:21:06+00:00	9253814	baseline	-0.152752	-0.086593	True	1.61	Gaussian Consensus MC baseline | hi_swd=0.0249 hi_tail=0.2558 ho_swd=0.0097 ho_tail=0.1539

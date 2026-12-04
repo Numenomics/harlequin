@@ -1,0 +1,2 @@
+timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
+2026-12-04T01:21:01+00:00	9253814	baseline	0.656829	0.658328	True	5.24	Passive RBF KSD + score norm baseline | hi_auc=0.5900 hi_ap=0.6723 hi_brier=0.2763 ho_auc=0.5875 ho_ap=0.6446 ho_brier=0.2708 mean_evals=64.0

@@ -1,0 +1,2 @@
+timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
+2026-12-04T01:21:21+00:00	9253814	baseline	0.091245	0.564663	True	11.61	Defensive Student-t + 1-step MMIS baseline | hi_k<0.5=0.167 hi_ess=0.095 hi_k=1.231 ho_k<0.5=0.583 ho_ess=0.078 ho_k=0.578 mean_evals=200.0
