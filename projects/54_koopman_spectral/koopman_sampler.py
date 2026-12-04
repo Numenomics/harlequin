@@ -492,9 +492,23 @@ def koopman_importance_sample(
     scale = np.std(X, axis=0)
     scale = np.where(scale > 1e-6, scale, 1.0)
 
-    # RBF centers: choose from snapshots by stratified/random selection
-    n_centers = min(30, max(10, X.shape[0] // 20))
-    center_idx = rng.choice(X.shape[0], size=n_centers, replace=False)
+    # RBF centers: diverse selection (farthest-point) from snapshots
+    n_centers = min(35, max(12, X.shape[0] // 18))
+    # seed with highest-lp point for stability
+    lp_for_centers = np.asarray(LPS, dtype=np.float64)
+    lp_for_centers = np.where(np.isfinite(lp_for_centers), lp_for_centers, -1e30)
+    first = int(np.argmax(lp_for_centers))
+    chosen = [first]
+    dmin = np.sum((X - X[first])**2, axis=1)
+    for _ in range(1, n_centers):
+        # mix diversity with lp
+        probs = dmin + 1e-12
+        probs = probs / probs.sum()
+        # pick among top diverse candidates
+        cand = int(rng.choice(X.shape[0], p=probs))
+        chosen.append(cand)
+        dmin = np.minimum(dmin, np.sum((X - X[cand])**2, axis=1))
+    center_idx = np.array(chosen, dtype=int)
     centers = X[center_idx]
 
     # Random Fourier features for kernel approximation
