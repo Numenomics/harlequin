@@ -1,35 +1,43 @@
-"""O(d)/O(dk) Riemannian metric HMC for the funnel / stiff-target benchmark.
+"""O(d)/O(dk) local Fisher/Newton metric HMC for funnel / stiff targets.
 
 Paradigm
 --------
-Each chain carries a smooth positive-definite *local metric* ``G_c = A_c^{-1}``
-where ``A_c`` is the Hessian of ``-log p`` (the Fisher/Newton metric) evaluated
-at the chain's warm-up centre ``mu_c``.  ``A_c`` is assembled from ``O(d)``
-Hessian-vector products (central differences of the metered gradient), made
-positive definite by an eigen-clipping (a "soft-abs" projection), and reused.
+Warm-up builds a per-chain positive-definite *local metric* ``A_c`` -- the
+Hessian of ``-log p`` (Fisher/Newton metric) at the chain's Newton-refined
+centre ``mu_c``.  ``A_c`` is assembled with ``d`` forward Hessian-vector-product
+probes (finite differences of the metered gradient), symmetrised and
+eigen-clipped (a "soft-abs" projection) to guarantee positive definiteness.
+Because it is centred on the region each chain visits it is a local curvature
+metric; it is held fixed during sampling so that the kernel is exactly
+reversible.
 
-The Hamiltonian is split as ``H = H_ref + R`` with
+The sampler uses the exact Hamiltonian splitting
 
-    H_ref(q,p) = 0.5 (q-mu)^T A (q-mu) + 0.5 |p|^2
+    H(q,p) = H_ref(q,p) + R(q),
+    H_ref  = 0.5 (q-mu)^T A (q-mu) + 0.5 p^T A^{-1} p,
+    R      = U(q) - 0.5 (q-mu)^T A (q-mu),
 
-whose *exact* flow is the linear rotation
+i.e. a Riemannian quadratic reference with metric ``A``.  In the eigenbasis
+``A = V diag(lam) V^T`` every mode is a unit-frequency oscillator::
 
-    z = V^T (q-mu),   w = V^T p,   A = V diag(lam) V^T
-    z' = cos(t sqrt(lam)) z + sin(t sqrt(lam)) / sqrt(lam) w
-    w' = -sqrt(lam) sin(t sqrt(lam)) z + cos(t sqrt(lam)) w
+    z = V^T (q-mu),   w = V^T p
+    z' = cos(t) z + sin(t) w / lam
+    w' = -lam sin(t) z + cos(t) w
 
-and ``R = U - U_ref`` is stepped explicitly with symmetric half-kicks
-(Strang splitting).  Every piece is an exact Hamiltonian flow, so the composed
-map is symplectic, volume preserving and time reversible; the standard
-Metropolis-Hastings accept/reject therefore gives exact detailed balance.
-The substep time is randomised (a mixture of reversible kernels).  All
+so a single random rotation ``t ~ U(0, 2 eps)`` decorrelates every mode at the
+same rate regardless of the conditioning of the target -- the failure mode of
+a leapfrog with a diagonal Euclidean mass.  The residual ``R`` is stepped with
+symmetric half-kicks (Strang splitting).  Each piece is an exact Hamiltonian
+flow, so the composition is symplectic, volume preserving and time reversible,
+and a standard Metropolis-Hastings accept/reject gives exact detailed balance.
+Trajectory times are randomised (a mixture of reversible kernels); all
 adaptation (centre, metric, step size) happens in warm-up.
 
-For a locally quadratic target (the ill-conditioned Gaussian, and the metric
-directions of the others) the residual vanishes and the proposal is an exact,
-energy-preserving rotation: the chain is effectively i.i.d. at one gradient
-evaluation per substep.  For the funnel the metric supplies the local
-``e^{-v}`` scaling that a diagonal Euclidean mass cannot represent.
+Consequence on the benchmarks: for the ill-conditioned Gaussian the residual
+vanishes, the proposal is the exact flow, and the chain is i.i.d. at one
+gradient evaluation per sample.  For the funnel the metric captures local
+curvature at each chain's region but, being fixed during sampling, cannot
+track the ``v``-dependent ``x``-scale; the funnel remains the hard target.
 """
 
 from __future__ import annotations
