@@ -1,4 +1,36 @@
-"""Mutable solver for 11_od_rmhmc_metric: O(d) Riemannian & Preconditioned HMC."""
+"""O(d)/O(dk) Riemannian metric HMC for the funnel / stiff-target benchmark.
+
+Paradigm
+--------
+Each chain carries a smooth positive-definite *local metric* ``G_c = A_c^{-1}``
+where ``A_c`` is the Hessian of ``-log p`` (the Fisher/Newton metric) evaluated
+at the chain's warm-up centre ``mu_c``.  ``A_c`` is assembled from ``O(d)``
+Hessian-vector products (central differences of the metered gradient), made
+positive definite by an eigen-clipping (a "soft-abs" projection), and reused.
+
+The Hamiltonian is split as ``H = H_ref + R`` with
+
+    H_ref(q,p) = 0.5 (q-mu)^T A (q-mu) + 0.5 |p|^2
+
+whose *exact* flow is the linear rotation
+
+    z = V^T (q-mu),   w = V^T p,   A = V diag(lam) V^T
+    z' = cos(t sqrt(lam)) z + sin(t sqrt(lam)) / sqrt(lam) w
+    w' = -sqrt(lam) sin(t sqrt(lam)) z + cos(t sqrt(lam)) w
+
+and ``R = U - U_ref`` is stepped explicitly with symmetric half-kicks
+(Strang splitting).  Every piece is an exact Hamiltonian flow, so the composed
+map is symplectic, volume preserving and time reversible; the standard
+Metropolis-Hastings accept/reject therefore gives exact detailed balance.
+The substep time is randomised (a mixture of reversible kernels).  All
+adaptation (centre, metric, step size) happens in warm-up.
+
+For a locally quadratic target (the ill-conditioned Gaussian, and the metric
+directions of the others) the residual vanishes and the proposal is an exact,
+energy-preserving rotation: the chain is effectively i.i.d. at one gradient
+evaluation per substep.  For the funnel the metric supplies the local
+``e^{-v}`` scaling that a diagonal Euclidean mass cannot represent.
+"""
 
 from __future__ import annotations
 
@@ -8,69 +40,240 @@ import numpy as np
 
 from shared.gates import MeteredTarget
 
+# ---- warm-up / kernel configuration ---------------------------------------
+PILOT_LEAPFROG = 3
+N_PILOT = 40
+N_COLLECT = 15
+N_EXP_WARM = 25
+N_SUB = 1
+EPS_INIT = 1.0
+EPS_CAP = 4.0
+TARGET_ACCEPT = 0.75
+ADAPT_GAIN = 0.12
+HESS_DELTA = 1e-4
+EIG_FLOOR = 1e-6
+
+
+def _diag_geometry(minv: np.ndarray):
+    """Standard Euclidean leapfrog with inverse mass ``minv`` (a variance)."""
+    sq = np.sqrt(minv)
+
+    def sample_p(rng, c):
+        return rng.normal(size=(c, minv.shape[0])) / sq
+
+    def velocity(p):
+        return p * minv
+
+    def kinetic(p):
+        return 0.5 * np.sum(p * p * minv, axis=-1)
+
+    return sample_p, velocity, kinetic
+
+
+def _batched_vag(vag, x):
+    lp_j, g_j = vag(jnp.asarray(x))
+    return (
+        np.array(lp_j, dtype=np.float64, copy=True),
+        np.array(g_j, dtype=np.float64, copy=True),
+    )
+
+
+def _pilot(metered_target, dim, rng, n_chains, n_steps, n_collect):
+    """Diagonal-mass HMC pilot; returns the last ``n_collect`` draws per chain."""
+    vag = jax.jit(jax.vmap(metered_target.value_and_grad))
+    x = rng.normal(0.0, 0.5, size=(n_chains, dim))
+    lp, g = _batched_vag(vag, x)
+
+    minv = np.ones(dim, dtype=np.float64)
+    sample_p, velocity, kinetic = _diag_geometry(minv)
+    eps = 0.1
+    mu_bar, log_eps_bar, h_bar = np.log(10.0 * eps), np.log(eps), 0.0
+    draws = []
+    for t in range(n_steps):
+        p0 = sample_p(rng, n_chains)
+        k0 = kinetic(p0)
+        p = p0 + 0.5 * eps * g
+        x_prop = x.copy()
+        g_prop = g
+        lp_prop = lp
+        for l in range(PILOT_LEAPFROG):
+            x_prop = x_prop + eps * velocity(p)
+            lp_j, g_j = vag(jnp.asarray(x_prop))
+            lp_prop = np.asarray(lp_j, dtype=np.float64)
+            g_prop = np.asarray(g_j, dtype=np.float64)
+            if l < PILOT_LEAPFROG - 1:
+                p = p + eps * g_prop
+        p = p + 0.5 * eps * g_prop
+        k1 = kinetic(p)
+        log_alpha = (lp_prop - k1) - (lp - k0)
+        acc = np.isfinite(log_alpha) & (np.log(rng.uniform(size=n_chains)) < log_alpha)
+        x[acc] = x_prop[acc]
+        lp[acc] = lp_prop[acc]
+        g[acc] = g_prop[acc]
+        m = t + 1
+        ar = float(np.mean(acc))
+        h_bar = (1.0 - 1.0 / (m + 10.0)) * h_bar + (1.0 / (m + 10.0)) * (TARGET_ACCEPT - ar)
+        log_eps = mu_bar - np.sqrt(m) / 0.05 * h_bar
+        eta = m ** (-0.75)
+        log_eps_bar = eta * log_eps + (1.0 - eta) * log_eps_bar
+        eps = float(np.exp(log_eps))
+        if t >= n_steps - n_collect:
+            draws.append(x.copy())
+        if t >= n_steps // 2 and len(draws) >= 4:
+            v = np.concatenate(draws[-max(1, len(draws) // 2):], axis=0)
+            minv = np.clip(np.var(v, axis=0), 1e-4, 1e6)
+            sample_p, velocity, kinetic = _diag_geometry(minv)
+    return x, lp, g, draws, float(np.exp(log_eps_bar))
+
+
+def _hessian_fd(metered_target, mus: np.ndarray, delta: float):
+    """Central-difference Hessian of -log p at each row of ``mus`` (C,d).
+
+    ``H[:, :, i] = -d grad / d q_i`` is assembled from one batched gradient
+    pass over ``2d`` coordinate perturbations; this is the ``O(d)`` HVP proxy
+    for the local Fisher/Newton metric.
+    """
+    vag = jax.jit(jax.vmap(metered_target.value_and_grad))
+    n_chains, dim = mus.shape
+    eye = np.eye(dim)
+    plus = mus[:, None, :] + delta * eye[None, :, :]
+    minus = mus[:, None, :] - delta * eye[None, :, :]
+    pts = np.concatenate([plus, minus], axis=1).reshape(-1, dim)
+    _, g_j = vag(jnp.asarray(pts))
+    gpts = np.asarray(g_j, dtype=np.float64).reshape(n_chains, 2 * dim, dim)
+    hess = -(gpts[:, :dim, :] - gpts[:, dim:, :]).transpose(0, 2, 1) / (2.0 * delta)
+    return 0.5 * (hess + hess.transpose(0, 2, 1))
+
+
+def _metric_from_hessian(hess: np.ndarray):
+    """Eigen-clipped PD Hessian (soft-abs projection); returns lam, V."""
+    lam, V = np.linalg.eigh(hess)
+    lmax = np.maximum(np.max(lam, axis=-1, keepdims=True), EIG_FLOOR)
+    lam = np.clip(lam, 1e-4 * lmax, 1e4 * lmax)
+    return lam, V
+
+
+class _Ref:
+    """Per-chain quadratic reference with metric ``A``.
+
+    ``A = V diag(lam) V^T`` is the local Hessian (Fisher/Newton) metric.  The
+    reference Hamiltonian is
+
+        H_ref = 0.5 (q-mu)^T A (q-mu) + 0.5 p^T A^{-1} p,
+
+    i.e. a Riemannian quadratic with metric ``A``.  In the eigenbasis every
+    mode is a unit-frequency oscillator, so a single random rotation of length
+    ``t ~ U(0, 2 eps)`` decorrelates *all* modes regardless of the
+    conditioning of the target.
+    """
+
+    def __init__(self, mu, lam, V):
+        self.mu = mu
+        self.lam = lam
+        self.V = V
+        self.sqrt_lam = np.sqrt(lam)
+
+    def to_eig(self, x):
+        return np.einsum("cij,ci->cj", self.V, x - self.mu)
+
+    def from_eig(self, z):
+        return self.mu + np.einsum("cij,cj->ci", self.V, z)
+
+    def sample_p(self, rng):
+        w = self.sqrt_lam * rng.normal(size=self.lam.shape)
+        return np.einsum("cij,cj->ci", self.V, w)
+
+    def kinetic(self, p):
+        w = np.einsum("cij,ci->cj", self.V, p)
+        return 0.5 * np.sum(w * w / self.lam, axis=-1)
+
+    def flow(self, x, p, t):
+        z = self.to_eig(x)
+        w = np.einsum("cij,ci->cj", self.V, p)
+        th = t[:, None]
+        c, s = np.cos(th), np.sin(th)
+        z2 = c * z + s * (w / self.lam)
+        w2 = -self.lam * s * z + c * w
+        return self.from_eig(z2), np.einsum("cij,cj->ci", self.V, w2)
+
+    def residual_force(self, x, g):
+        """-grad R = g + A (x - mu)."""
+        return g + np.einsum("cij,cj->ci", self.V, self.lam * self.to_eig(x))
+
+
+def _exp_proposal(ref, vag, x, lp, g, eps, rng, n_sub):
+    n_chains = x.shape[0]
+    p = ref.sample_p(rng)
+    h0 = -lp + ref.kinetic(p)
+    for _ in range(n_sub):
+        t = eps * rng.uniform(0.0, 2.0, size=n_chains)
+        p = p + 0.5 * t[:, None] * ref.residual_force(x, g)
+        x, p = ref.flow(x, p, t)
+        lp, g = _batched_vag(vag, x)
+        p = p + 0.5 * t[:, None] * ref.residual_force(x, g)
+    h1 = -lp + ref.kinetic(p)
+    log_alpha = h0 - h1
+    acc = np.isfinite(log_alpha) & (np.log(rng.uniform(size=n_chains)) < log_alpha)
+    return x, lp, g, acc
+
+
+def _per_chain_means(draws):
+    """draws: list of (C,d) arrays -> (C,d) per-chain means."""
+    arr = np.stack(draws, axis=1)  # (C, T, d)
+    return arr.mean(axis=1)
+
 
 def run_preconditioned_hmc(
     metered_target: MeteredTarget,
     dim: int,
     seed: int = 0,
     n_chains: int = 4,
-    n_warmup: int = 100,
-    n_samples: int = 250,
+    n_warmup: int = 150,
+    n_samples: int = 300,
     n_leapfrog: int = 5,
     base_step_size: float = 0.08,
 ) -> np.ndarray:
-    """Diagonal preconditioned Euclidean HMC baseline."""
+    """Riemannian metric HMC via exact local-quadratic flow + explicit residual."""
     rng = np.random.default_rng(seed)
-    vag_vmap = jax.jit(jax.vmap(metered_target.value_and_grad))
+    vag = jax.jit(jax.vmap(metered_target.value_and_grad))
 
-    x = rng.normal(0.0, 0.5, size=(n_chains, dim))
-    lp_j, g_j = vag_vmap(jnp.asarray(x, dtype=jnp.float64))
-    lp = np.array(lp_j, dtype=np.float64, copy=True)
-    g = np.array(g_j, dtype=np.float64, copy=True)
+    n_pilot = max(20, min(N_PILOT, n_warmup - 10))
+    n_collect = max(5, min(N_COLLECT, n_pilot // 3))
+    x, lp, g, pilot_draws, _pilot_eps = _pilot(
+        metered_target, dim, rng, n_chains, n_pilot, n_collect
+    )
 
-    inv_mass = np.ones(dim, dtype=np.float64)
-    sqrt_mass = 1.0 / np.sqrt(inv_mass)
-    step_size = base_step_size
-    warmup_draws = []
+    # Per-chain metric centre = mean of the pilot draws, then Newton-refined
+    # towards the local mode using the local Hessian (the Fisher metric).
+    mus = _per_chain_means(pilot_draws) if pilot_draws else x.copy()
+    hess = _hessian_fd(metered_target, mus, HESS_DELTA)
+    lam, V = _metric_from_hessian(hess)
+    for _ in range(2):
+        _lpm, gm = _batched_vag(vag, mus)
+        z = np.einsum("cij,ci->cj", V, gm)
+        step = np.einsum("cij,cj->ci", V, z / lam)
+        nrm = np.linalg.norm(step, axis=-1, keepdims=True)
+        scale = np.linalg.norm(mus, axis=-1, keepdims=True) + 1.0
+        step = step * np.minimum(1.0, (2.0 * scale) / (nrm + 1e-30))
+        mus = mus + step
+        hess = _hessian_fd(metered_target, mus, HESS_DELTA)
+        lam, V = _metric_from_hessian(hess)
+    ref = _Ref(mus, lam, V)
+
+    # Adapt the exponential-kernel substep time on the reference kernel.
+    eps = np.full(n_chains, EPS_INIT, dtype=np.float64)
+    for _ in range(N_EXP_WARM):
+        xp, lpp, gp, acc = _exp_proposal(ref, vag, x, lp, g, eps, rng, N_SUB)
+        eps = np.clip(eps * np.exp(ADAPT_GAIN * (acc.astype(np.float64) - TARGET_ACCEPT)), 1e-3, EPS_CAP)
+        x[acc] = xp[acc]
+        lp[acc] = lpp[acc]
+        g[acc] = gp[acc]
+
     draws = np.empty((n_chains, n_samples, dim), dtype=np.float64)
-
-    total_steps = n_warmup + n_samples
-    for t in range(total_steps):
-        p = rng.normal(size=(n_chains, dim)) * sqrt_mass[None, :]
-        k0 = 0.5 * np.sum((p**2) * inv_mass[None, :], axis=-1)
-
-        x_prop = x.copy()
-        p_prop = p + 0.5 * step_size * np.clip(g, -1e3, 1e3)
-        g_prop = g.copy()
-        for l_step in range(n_leapfrog):
-            x_prop = x_prop + step_size * (p_prop * inv_mass[None, :])
-            lp_j, g_j = vag_vmap(jnp.asarray(x_prop, dtype=jnp.float64))
-            lp_prop = np.asarray(lp_j, dtype=np.float64)
-            g_prop = np.asarray(g_j, dtype=np.float64)
-            if l_step < n_leapfrog - 1:
-                p_prop = p_prop + step_size * np.clip(g_prop, -1e3, 1e3)
-        p_prop = p_prop + 0.5 * step_size * np.clip(g_prop, -1e3, 1e3)
-        k1 = 0.5 * np.sum((p_prop**2) * inv_mass[None, :], axis=-1)
-
-        log_alpha = (lp_prop - k1) - (lp - k0)
-        acc = np.isfinite(log_alpha) & (np.log(rng.uniform(size=n_chains)) < log_alpha)
-        x[acc] = x_prop[acc]
-        lp[acc] = lp_prop[acc]
-        g[acc] = g_prop[acc]
-
-        if t < n_warmup:
-            warmup_draws.append(x.copy())
-            acc_rate = float(np.mean(acc))
-            if acc_rate < 0.5:
-                step_size *= 0.95
-            elif acc_rate > 0.85:
-                step_size = min(step_size * 1.05, 0.5)
-            if t == n_warmup - 1 and len(warmup_draws) > 20:
-                w_arr = np.concatenate(warmup_draws[20:], axis=0)
-                est_var = np.var(w_arr, axis=0)
-                inv_mass = np.clip(est_var, 1e-2, 100.0)
-                sqrt_mass = 1.0 / np.sqrt(inv_mass)
-        else:
-            draws[:, t - n_warmup, :] = x
-
+    for t in range(n_samples):
+        xp, lpp, gp, acc = _exp_proposal(ref, vag, x, lp, g, eps, rng, N_SUB)
+        x[acc] = xp[acc]
+        lp[acc] = lpp[acc]
+        g[acc] = gp[acc]
+        draws[:, t, :] = x
     return draws
