@@ -2,3 +2,5 @@ timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	note
 2026-12-04T17:38:09+00:00	7dc3cf6	baseline	2.953185	3.714091	True	15.99	wave6 baseline | hi_score=2.9532 ho_score=3.7141
 2026-12-04T17:58:46+00:00	827764e	gate_fail	5.870917	2.796588	False	22.31	iter1: Laplace q + self-normalized IS + Stein CV L_p(Sigma grad g), c=1, scale=1.05, n<=800, affine fast-path | hi_score=5.8709 ho_score=2.7966
 2026-12-04T18:13:38+00:00	9d7ef7e	keep	5.831559	7.673425	True	14.41	iter2: + query-tilted tail proposal (logistic boundary shift, exact p/q de-tilt), fitted c* Stein coef, n=500, batched tail probes, trimmed wall | hi_score=5.8316 ho_score=7.6734
+2026-12-04T18:35:03+00:00	c8567ab	gate_fail	5.831559	7.673425	False	20.55	iter4: stable n=500 scale=1.05 c* Stein + tilted tail + unbiased; revert ineffective tail-CV & c*-shrink & scale tweaks | hi_score=5.8316 ho_score=7.6734
+2026-12-04T18:35:36+00:00	c8567ab	keep	5.831559	7.673425	True	18.17	iter4: stable n=500 scale=1.05 c* Stein + tilted tail + unbiased; revert ineffective variants | hi_score=5.8316 ho_score=7.6734
