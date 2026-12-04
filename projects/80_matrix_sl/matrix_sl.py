@@ -53,8 +53,8 @@ PILOT_POLISH = 8
 DEDUP_TOL = 0.35
 MAX_MODES = 16
 MIN_MODE_MASS = 1e-3
-PRIOR_MIX = 0.2 
-T_DF = 3.0  # degrees of freedom of the heavy-tailed defensive components # defensive prior component of the proposal mixture
+PRIOR_MIX = 0.2  # mass of the heavy-tailed defensive part of the proposal
+T_DF = 3.0  # degrees of freedom of the defensive Student-t components
 N_TEMPS = 10
 FINAL_STEPS = 4  # extra beta=1 sweeps for final mixing
 SMC_ESS_THRESHOLD = 0.5
