@@ -5,8 +5,8 @@ Autonomous Bayesian inference research monorepo using JAX, BlackJAX, and `uv`.
 ## Live Status
 
 - **Total scaffolded**: `108 / 108`
-- **PoC-upgraded (`PoC ✅`)**: `77` (projects with a gate-passing run beating baseline)
-- **Baseline-only (`Baseline`)**: `31`
+- **PoC-upgraded (`PoC ✅`)**: `81` (projects with a gate-passing run beating baseline)
+- **Baseline-only (`Baseline`)**: `27`
 
 ## Architecture
 
@@ -54,7 +54,7 @@ uv run python scripts/build_cache.py
 uv run python scripts/update_readme.py
 ```
 
-## 108-Project Live Scoreboard (77 PoC ✅ / 31 Baseline)
+## 108-Project Live Scoreboard (81 PoC ✅ / 27 Baseline)
 
 | # | Project | Harness / Tier | Baseline (hi / ho) | Best (hi / ho) | Wall (s) | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -118,16 +118,16 @@ uv run python scripts/update_readme.py
 | #58 | [58_shadow_hmc](projects/58_shadow_hmc/) | `mcmc_stream` / `T2` | 0.603 / 4.357 | 17.916 / 22.507 | 10.60 | PoC ✅ |
 | #59 | [59_mirror_bregman](projects/59_mirror_bregman/) | `mcmc_stream` / `T2` | 999.971 / 621.715 | 999.974 / 999.969 | 6.92 | PoC ✅ |
 | #60 | [60_wavelet_trees](projects/60_wavelet_trees/) | `tractable_density` / `T2` | 0.816 / 0.107 | 0.971 / 0.547 | 0.36 | PoC ✅ |
-| #61 | [61_general_inla](projects/61_general_inla/) | `functional` / `T4` | -7.025 / -1.434 | -7.025 / -1.434 | 0.21 | Baseline |
+| #61 | [61_general_inla](projects/61_general_inla/) | `functional` / `T4` | -7.025 / -1.434 | -0.077 / -0.063 | 1.94 | PoC ✅ |
 | #62 | [62_fourier_bayes](projects/62_fourier_bayes/) | `functional` / `T3` | -0.633 / -0.960 | -0.042 / -0.177 | 0.96 | PoC ✅ |
 | #63 | [63_cma_mcmc](projects/63_cma_mcmc/) | `mcmc_stream` / `T2` | 4.848 / 3.724 | 7.162 / 4.968 | 1.87 | PoC ✅ |
 | #64 | [64_proj_pursuit_bayes](projects/64_proj_pursuit_bayes/) | `tractable_density` / `T2` | 0.184 / 0.272 | 0.981 / 0.974 | 0.06 | PoC ✅ |
-| #65 | [65_warp_bridge](projects/65_warp_bridge/) | `functional` / `T2` | -0.618 / -0.825 | -0.618 / -0.825 | 0.03 | Baseline |
+| #65 | [65_warp_bridge](projects/65_warp_bridge/) | `functional` / `T2` | -0.618 / -0.825 | -0.147 / -0.306 | 0.22 | PoC ✅ |
 | #66 | [66_homotopy_bifurcation](projects/66_homotopy_bifurcation/) | `tractable_density` / `T2` | 1.464 / 1.439 | 1.484 / 1.484 | 0.30 | PoC ✅ |
-| #67 | [67_hilbert_collapse](projects/67_hilbert_collapse/) | `tractable_density` / `T2` | 0.195 / 0.012 | 0.195 / 0.012 | 0.04 | Baseline |
+| #67 | [67_hilbert_collapse](projects/67_hilbert_collapse/) | `tractable_density` / `T2` | 0.195 / 0.012 | 0.981 / 0.981 | 0.05 | PoC ✅ |
 | #68 | [68_ricci_flatten](projects/68_ricci_flatten/) | `mcmc_stream` / `T2` | -4.011 / -7.834 | -4.011 / -7.834 | 3.30 | Baseline |
 | #69 | [69_suwa_todo_cont](projects/69_suwa_todo_cont/) | `mcmc_stream` / `T2` | 0.155 / 0.002 | 0.155 / 0.002 | 1.16 | Baseline |
-| #70 | [70_padic_ultrametric](projects/70_padic_ultrametric/) | `mcmc_stream` / `T2` | -0.524 / 0.021 | -0.524 / 0.021 | 0.72 | Baseline |
+| #70 | [70_padic_ultrametric](projects/70_padic_ultrametric/) | `mcmc_stream` / `T2` | -0.524 / 0.021 | 0.963 / 0.924 | 3.62 | PoC ✅ |
 | #71 | [71_cont_einsum](projects/71_cont_einsum/) | `functional` / `T2` | 2034.894 / 3153.105 | 2034.894 / 3153.105 | 0.38 | Baseline |
 | #72 | [72_lll_lattice](projects/72_lll_lattice/) | `mcmc_stream` / `T2` | 6.509 / 0.614 | 6.509 / 0.614 | 0.66 | Baseline |
 | #73 | [73_eikonal_ray](projects/73_eikonal_ray/) | `mcmc_stream` / `T2` | 1.622 / 0.859 | 1.622 / 0.859 | 0.76 | Baseline |
