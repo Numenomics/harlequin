@@ -1,2 +1,11 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T10:59:47+00:00	d80ef7b	baseline	-0.422696	-0.249118	True	3.03	wave4 baseline | hi_z_err=0.3520 hi_swd=0.0707 ho_z_err=0.1803 ho_swd=0.0688
+2026-12-04T11:05:45+00:00	ad23bc4	baseline_check	-0.422696	-0.249118	True	3.32	confirm baseline | hi_z_err=0.3520 hi_swd=0.0707 ho_z_err=0.1803 ho_swd=0.0688
+2026-12-04T11:19:59+00:00	ad23bc4	iter1	-0.009566	-0.008410	True	11.43	iter1: Fourier-parity hash MAP + Laplace/IS polish | hi_z_err=0.0001 hi_swd=0.0095 ho_z_err=0.0007 ho_swd=0.0077
+2026-12-04T11:22:22+00:00	4a27ae5	keep	-0.006647	-0.009909	True	12.26	iter2: adaptive volume-halving gate + weighted WoR IS draws | hi_z_err=0.0000 hi_swd=0.0066 ho_z_err=0.0006 ho_swd=0.0093
+2026-12-04T11:26:01+00:00	4a27ae5	gate_fail	-0.008386	-0.005724	False	20.19	iter3: iid Laplace-mixture posterior draws (no resampling dupes) | hi_z_err=0.0001 hi_swd=0.0083 ho_z_err=0.0002 ho_swd=0.0055
+2026-12-04T11:27:26+00:00	4a27ae5	keep	-0.005305	-0.006761	True	15.79	iter3b: optimized compile/wall + iid Laplace mixture draws | hi_z_err=0.0001 hi_swd=0.0052 ho_z_err=0.0006 ho_swd=0.0062
+2026-12-04T11:30:14+00:00	2314281	discard	-0.006185	-0.008116	True	9.65	iter4: 3000 posterior draws for cheaper SWD / wall margin | hi_z_err=0.0001 hi_swd=0.0061 ho_z_err=0.0006 ho_swd=0.0075
+2026-12-04T11:34:21+00:00	2314281	discard	-0.005793	-0.007392	True	10.64	iter5: stratified+antithetic mixture draws (low-variance, wall margin) | hi_z_err=0.0001 hi_swd=0.0057 ho_z_err=0.0006 ho_swd=0.0068
+2026-12-04T11:35:21+00:00	2314281	discard	-0.005500	-0.007556	True	12.01	iter6: iid 5000 draws (wall/score balance) | hi_z_err=0.0001 hi_swd=0.0054 ho_z_err=0.0006 ho_swd=0.0070
+2026-12-04T11:36:40+00:00	2314281	keep	-0.005305	-0.006761	True	14.15	final: confirm best iter3b config (6000 iid Laplace-mixture draws) | hi_z_err=0.0001 hi_swd=0.0052 ho_z_err=0.0006 ho_swd=0.0062
