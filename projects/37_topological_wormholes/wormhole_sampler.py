@@ -264,7 +264,7 @@ def run_wormhole_sampler(
     n_leapfrog: int = 5,
     sigma_init: float = 0.3,
     wormhole_prob: float = 1.0,
-    n_starts: int = 96,
+    n_starts: int = 48,
 ) -> np.ndarray:
     """Run exact reversible wormhole + local-HMC chains.
 
