@@ -138,7 +138,7 @@ def _init_carry(dim, q0, lp0, g0):
 # ---------------------------------------------------------------------------
 # Phase 1: short warm-up, stiff-reference construction, quadraticity probe.
 # ---------------------------------------------------------------------------
-def _warm_and_pilot(counted_target, dim, n_warmup, seed):
+def _warm_and_pilot(counted_target, dim, n_warmup, n_chains, seed):
     n_leapfrog = N_LEAPFROG
 
     def one_chain(key, q0):
@@ -243,8 +243,8 @@ def _warm_and_pilot(counted_target, dim, n_warmup, seed):
 
     master_key = jax.random.PRNGKey(seed)
     k_init, k_chains = jax.random.split(master_key)
-    q_init = 0.25 * jax.random.normal(k_init, (4, dim), dtype=jnp.float64)
-    chain_keys = jax.random.split(k_chains, 4)
+    q_init = 0.25 * jax.random.normal(k_init, (n_chains, dim), dtype=jnp.float64)
+    chain_keys = jax.random.split(k_chains, n_chains)
     out = jax.jit(jax.vmap(one_chain))(chain_keys, q_init)
     carry_np = tuple(np.asarray(y) for y in out[0])
     rest_np = tuple(np.asarray(x) for x in out[1:])
@@ -372,7 +372,7 @@ def run_chains(
     seed: int = 0,
 ) -> np.ndarray:
     """Run the Krylov-Magnus exponential symplectic HMC sampler."""
-    warm = _warm_and_pilot(counted_target, dim, n_warmup, seed)
+    warm = _warm_and_pilot(counted_target, dim, n_warmup, n_chains, seed)
     use_exp = np.asarray(warm[7], dtype=bool)
     mode = "exp" if use_exp.mean() >= 0.5 else "leap"
 
