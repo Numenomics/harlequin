@@ -338,9 +338,16 @@ def _is_quadratic_target(
 
 
 def _sample_base(rng: np.random.Generator, n: int, dim: int, base: str, nu: float) -> np.ndarray:
+    # Antithetic variates: base is symmetric about 0, so pairing y with -y
+    # preserves exact normalization while reducing sampling variance.
+    half = (n + 1) // 2
     if base == "student_t":
-        return rng.standard_t(nu, size=(n, dim)).astype(np.float64)
-    return rng.standard_normal((n, dim)).astype(np.float64)
+        core = rng.standard_t(nu, size=(half, dim)).astype(np.float64)
+    else:
+        core = rng.standard_normal((half, dim)).astype(np.float64)
+    # interleave pairs (y, -y) so any contiguous split keeps symmetry
+    anti = np.stack([core, -core], axis=1).reshape(2 * half, dim)[:n]
+    return anti
 
 
 def _base_log_prob(y: np.ndarray, base: str, nu: float) -> np.ndarray:
