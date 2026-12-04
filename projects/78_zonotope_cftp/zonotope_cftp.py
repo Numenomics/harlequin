@@ -42,7 +42,7 @@ from shared.gates import CountedTarget
 _H_COUPLING = 4.0          # natural time units per backward coupling step
 _EPS_COAL = 0.5            # moderate coalescence radius (not tiny)
 _INIT_RADIUS_PER_SQRT_DIM = 6.0
-_PILOT_SAMPLES = 1024
+_PILOT_SAMPLES = 4096
 _IS_ROUNDS = 2
 _ESS_GAUSSIAN_FRAC = 0.95  # above this the Laplace moments are exact enough
 _FD_EPS = 1e-4
