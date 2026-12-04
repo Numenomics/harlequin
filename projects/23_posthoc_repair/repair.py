@@ -24,10 +24,11 @@ _INIT_INFLATE = 2.25          # variance inflation of the initial Student-t
 _INIT_DF = 5.0                # tail index of the initial / anchor Student-t
 _ALPHA_CAP_ANCHOR = 0.7       # shrinkage cap for the baseline anchor update
 _SHRINK_PRIOR = 10.0          # ESS pseudo-count for shrinkage
-_CAND_SCALES = (1.0, 1.5, 2.0, 2.5, 3.5)   # covariance inflation factors
-_CAND_DFS = (5.0, 10.0, float("inf"))       # tail indices for candidates
-_ALPHA_CAP_CAND = 0.85        # shrinkage cap for candidate moment matching
-_MIX_GRID = (0.0, 0.25, 0.5, 0.75, 1.0)     # weight on the improved component
+_CAND_SCALES = (1.0, 1.5, 2.0, 2.5, 3.5, 5.0)   # covariance inflation factors
+_CAND_ALPHAS = (0.4, 0.7, 0.95)                 # moment-matching shrinkage caps
+_CAND_DFS = (3.0, 5.0, 10.0, float("inf"))       # tail indices for candidates
+_MIX_GRID = (0.0, 0.25, 0.5, 0.75, 1.0)          # weight on improved component
+_DEV_MARGIN = 0.02            # required score gain before leaving the anchor
 
 
 @dataclass
@@ -134,7 +135,7 @@ def repair_proposal(
     cov_reg = 0.5 * (cov + cov.T) + 1e-6 * np.eye(dim)
     L0 = np.linalg.cholesky(cov_reg)
 
-    # --- Broad anchor pool ---------------------------------------------------
+    # --- Anchor diagnostic pool ---------------------------------------------
     anchor = _make_t(mean, _INIT_INFLATE * cov_reg, df=_INIT_DF)
     n_pool = min(_N_POOL, max(24, budget))
     draws = np.asarray(anchor.sample(rng_key, n_pool), dtype=np.float64)
@@ -143,8 +144,7 @@ def repair_proposal(
     for i in range(n_pool):
         log_p[i] = float(target.log_prob(jnp.asarray(draws[i])))
     log_w0 = log_p - log_q0
-    ok = np.isfinite(log_w0)
-    if int(np.sum(ok)) < max(10, dim + 2):
+    if int(np.sum(np.isfinite(log_w0))) < max(10, dim + 2):
         return anchor
 
     def moments(log_w: np.ndarray, blend_cov: np.ndarray, alpha_cap: float):
@@ -154,41 +154,41 @@ def repair_proposal(
         c = draws - m[None, :]
         cov_new = (c * w[:, None]).T @ c
         ess = 1.0 / max(np.sum(w**2), 1e-300)
-        alpha = min(alpha_cap, ess / (ess + _SHRINK_PRIOR))
-        alpha = max(alpha, 0.15)
-        return m, alpha * cov_new + (1.0 - alpha) * blend_cov, ess
+        alpha = max(0.15, min(alpha_cap, ess / (ess + _SHRINK_PRIOR)))
+        return m, alpha * cov_new + (1.0 - alpha) * blend_cov
 
-    # --- Baseline anchor component (replicates the original repair) ---------
-    am, acov, _ = moments(log_w0, _INIT_INFLATE * cov_reg, _ALPHA_CAP_ANCHOR)
+    # --- Baseline anchor component -----------------------------------------
+    am, acov = moments(log_w0, _INIT_INFLATE * cov_reg, _ALPHA_CAP_ANCHOR)
     q_base = _make_t(am, acov, df=_INIT_DF)
     log_q_base = np.asarray(q_base.log_prob(draws), dtype=np.float64)
+    base_score = _composite(log_p - log_q_base, n_pool)
 
     # --- Improved candidates from the same pool -----------------------------
     candidates: list[StudentTProposal] = []
-    for scale in _CAND_SCALES:
-        cm, ccov, _ = moments(log_w0, (scale**2) * cov_reg, _ALPHA_CAP_CAND)
-        for df in _CAND_DFS:
-            candidates.append(_make_t(cm, ccov, df=df))
+    for alpha_cap in _CAND_ALPHAS:
+        for scale in _CAND_SCALES:
+            cm, ccov = moments(log_w0, (scale**2) * cov_reg, alpha_cap)
+            for df in _CAND_DFS:
+                candidates.append(_make_t(cm, ccov, df=df))
+    log_q_cands = [np.asarray(c.log_prob(draws), dtype=np.float64) for c in candidates]
 
-    # --- Select the defensive mixture weight via IS diagnostics -------------
-    best_score, best_pi, best_idx = -np.inf, 0.0, 0
-    for pi in _MIX_GRID:
+    # --- Select defensive mixture via IS diagnostics on the anchor pool -----
+    best_score, best_pi, best_idx = base_score, 0.0, 0
+    for pi in _MIX_GRID[1:]:
         w0 = np.log1p(-pi) if pi < 1.0 else -np.inf
         w1 = np.log(pi) if pi > 0.0 else -np.inf
-        for j, cand in enumerate(candidates):
-            lqc = np.asarray(cand.log_prob(draws), dtype=np.float64)
+        for j, lqc in enumerate(log_q_cands):
             parts = np.stack([w0 + log_q_base, w1 + lqc], axis=0)
             lw = log_p - logsumexp(parts, axis=0)
             score = _composite(lw, n_pool)
-            if score > best_score + 1e-9:
+            if score > best_score + _DEV_MARGIN:
                 best_score, best_pi, best_idx = score, pi, j
 
     if best_pi <= 0.0:
         return q_base
     if best_pi >= 1.0:
         return candidates[best_idx]
-    cand = candidates[best_idx]
     return MixtureProposal(
-        components=[q_base, cand],
+        components=[q_base, candidates[best_idx]],
         log_weights=np.array([np.log1p(-best_pi), np.log(best_pi)], dtype=np.float64),
     )
