@@ -31,7 +31,7 @@ _CAND_SCALES = (1.0, 1.5, 2.0, 2.5, 3.5, 5.0)   # covariance inflation factors
 _CAND_ALPHAS = (0.4, 0.7, 0.95)                 # moment-matching shrinkage caps
 _CAND_DFS = (3.0, 5.0, 10.0, float("inf"))       # tail indices for candidates
 _MIX_GRID = (0.0, 0.25, 0.5, 0.75, 1.0)          # weight on improved component
-_DEV_MARGIN = 0.02            # required score gain before leaving the anchor
+_DEV_MARGIN = 0.0             # required score gain before leaving the anchor
 
 
 @dataclass
