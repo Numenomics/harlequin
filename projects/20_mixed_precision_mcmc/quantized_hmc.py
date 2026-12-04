@@ -184,13 +184,30 @@ def run_chain(
         carry1, _ = jax.lax.scan(phase1_step, init1, keys[:n_phase1])
         q1, lp1, g1, ls1, _, _, mean1, cov1, inv_m1, idx1 = carry1
 
-        # ---------------- Build regularized dense metric -------------------
-        count1 = jnp.maximum(1.0, (idx1 - 1.0) - (MASS_BURNIN - 1.0))
-        cov_est = cov1 / count1  # population covariance estimate
-        diag_cov = jnp.diag(jnp.diag(cov_est))
-        sigma = (1.0 - MASS_SHRINK) * cov_est + MASS_SHRINK * diag_cov
-        sigma = sigma + MASS_JITTER * jnp.mean(jnp.diag(cov_est)) * jnp.eye(dim)
-        sigma = 0.5 * (sigma + sigma.T)  # enforce symmetry numerically
+        # ---------------- Build Laplace (finite-difference) metric ---------
+        # Exact Hessian of -log p at q1 via central differences of the fp64
+        # gradient: prec = -d(grad)/dq.  For (locally) quadratic targets this
+        # is the exact precision, independent of how well warmup explored.
+        eps = 1e-4 * (1.0 + jnp.abs(q1))
+
+        def _fd_col(i, jac):
+            e = jax.nn.one_hot(i, dim, dtype=jnp.float64)
+            gp = fp64.value_and_grad(q1 + eps * e)[1]
+            gm = fp64.value_and_grad(q1 - eps * e)[1]
+            return jac.at[:, i].set((gp - gm) / (2.0 * eps[i]))
+
+        jac = jax.lax.fori_loop(
+            0, dim, _fd_col, jnp.zeros((dim, dim), dtype=jnp.float64)
+        )
+        prec_raw = -0.5 * (jac + jac.T)  # Hessian of -log p (symmetric)
+        evals, evecs = jnp.linalg.eigh(prec_raw)
+        scale = jnp.maximum(jnp.max(jnp.abs(evals)), 1e-6)
+        evals = jnp.clip(jnp.abs(evals), 1e-3 * scale, 1e3 * scale)
+        prec = (evecs * evals) @ evecs.T
+        prec = prec + MASS_JITTER * jnp.mean(jnp.diag(prec)) * jnp.eye(dim)
+        prec = 0.5 * (prec + prec.T)
+        sigma = jnp.linalg.inv(prec)
+        sigma = 0.5 * (sigma + sigma.T)
         chol = jnp.linalg.cholesky(sigma)
 
         # ---------------- Phase 2: dense mass + step adaptation -------------
