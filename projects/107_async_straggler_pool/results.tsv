@@ -1,2 +1,5 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T17:38:15+00:00	7dc3cf6	baseline	-4.006523	-0.997918	True	2.19	wave6 baseline | hi_ess_t=0.021 hi_swd=2.0140 ho_ess_t=0.026 ho_swd=0.5120
+2026-12-04T18:10:36+00:00	827764e	gate_fail	-3.850440	-1.715614	False	4.52	iter1: async locally-clocked fixed-step HMC, diag preconditioning, equal weights | hi_ess_t=0.019 hi_swd=1.9346 ho_ess_t=0.583 ho_swd=1.1495
+2026-12-04T18:19:41+00:00	827764e	discard	-3.689730	-1.132466	True	4.92	iter3: inverse-latency inspection HMC, finer grid; held_out regression | hi_ess_t=0.168 hi_swd=1.9287 ho_ess_t=0.291 ho_swd=0.7120
+2026-12-04T18:20:27+00:00	827764e	keep	-3.516261	-0.960909	True	5.06	iter4: inverse-latency inspection + exact fleet exchange, full exchange rate | hi_ess_t=0.464 hi_swd=1.9902 ho_ess_t=0.556 ho_swd=0.7585
