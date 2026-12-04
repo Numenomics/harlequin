@@ -15,7 +15,7 @@ The Suwa-Todo geometric allocation builds a transition matrix $P$ among discrete
 
 `sample_suwa_todo_cont` in `suwa_todo_cont.py` first fits a Gaussian surrogate $N(\mu, \Gamma^{-1})$ and whitens with it. Each step draws a random orthonormal frame of $k = \min(d-2, 7)$ directions. Each frame coordinate is standard normal under the surrogate. The code splits the real line into 9 cells with masses $(1,2,3,4,5,4,3,2,1)/25$, draws a new cell from the Suwa-Todo row of the current cell, and then draws the coordinate exactly within that cell by the inverse normal CDF. Because $P$ preserves the cell masses, the standard normal stays invariant and nothing is rejected.
 
-This kernel leaves the surrogate invariant. The target enters only through the fit. The code uses the kernel only when the relative residual of the fit is below $10^{-8}$, which means $\log p$ is exactly quadratic. Otherwise it falls back to a Metropolis block independence proposal. All benchmark targets are Gaussian, so the Suwa-Todo branch always runs.
+This kernel leaves the surrogate invariant. The target enters only through the fit. The code uses the kernel only when the relative residual of the fit is below $10^{-8}$, which means $\log p$ is quadratic at the probe points. The check is a heuristic on a finite set of probes and says nothing about the rest of the space. Otherwise the code falls back to a Metropolis block independence proposal. All benchmark targets are Gaussian, so the Suwa-Todo branch always runs.
 
 ## Tricks
 
@@ -29,7 +29,7 @@ This kernel leaves the surrogate invariant. The target enters only through the f
 | | |
 | :--- | :--- |
 | In theory | If $\log p$ is exactly quadratic and the fit recovers it, each update leaves the target invariant, and the chain is exact in the limit of long run time. For any other target the Suwa-Todo branch samples the surrogate, so it is biased. |
-| Where it can break | Any non-quadratic target goes to the fallback. The fallback acceptance has the wrong sign on its proposal term: the code uses $\log p' - \log p - \tfrac12(\lVert a' \rVert^2 - \lVert a \rVert^2)$, and independence Metropolis-Hastings needs $+\tfrac12$. That chain targets a distribution narrower than $p$. No benchmark target reaches this branch. |
+| Where it can break | A target that is quadratic near the probes and different elsewhere passes the residual check. Two well-separated Gaussian modes are an example: the chain then samples one Gaussian and misses the other mode, with no rejection to signal it. A target that fails the check goes to the fallback. The fallback acceptance has the wrong sign on its proposal term: the code uses $\log p' - \log p - \tfrac12(\lVert a' \rVert^2 - \lVert a \rVert^2)$, and independence Metropolis-Hastings needs $+\tfrac12$. That chain targets a distribution narrower than $p$. No benchmark target reaches this branch. |
 | What the harness checks | At most 100,000 calls per target. No NaNs. A reported rejection rate in $[0, 1]$. Unstandardized SWD $\le 5.0$ and mean error per $\sqrt d$ $\le 5.0$ against 1024 exact draws. Wall time $\le 10$ s. |
 | Measured | Rejection rate 0. ESS per 1000 calls 500 held-in and 226 held-out. SWD is not logged. The score formula implies about 0.10 on both splits. Wall time 1.9 s. |
 

@@ -28,7 +28,7 @@ The model is $\theta \sim N(0, 1.5^2 I)$, $z \mid \theta \sim N(A\theta, 0.5^2 I
 | :--- | :--- |
 | In theory | If the joint log density is exactly quadratic with a positive definite $H$, each chain is a sequence of exact independent draws from $p(\theta \mid y)$. This is stronger than the `T2` label. |
 | Where it can break | Everything rests on the joint being quadratic. For any other model the probes at $0$ and at the unit vectors become finite differences with step 1, $H$ and $b$ are wrong, and the draws come from the wrong Gaussian with no warning. The code does not test for quadratic structure and does not search for a mode. |
-| What the harness checks | At most 50,000 calls per target. No NaNs. Unstandardized SWD $\le 3.0$ and mean error per $\sqrt{d_g}$ $\le 3.0$ against 1024 draws from the exact marginal. Wall time $\le 10$ s. |
+| What the harness checks | At most 50,000 calls per target. No NaNs. Unstandardized SWD $\le 3.0$ against 1024 draws from the exact marginal. Mean error per $\sqrt{d_g}$ $\le 3.0$ against the analytic marginal mean. Wall time $\le 10$ s. |
 | Measured | Mean error per $\sqrt{d_g}$ is 0.0000 on both splits (to four decimals). ESS per second is 1.1e7 held-in and 9.4e6 held-out. SWD is not logged. Wall time 2.60 s. |
 
 ## Good to know
