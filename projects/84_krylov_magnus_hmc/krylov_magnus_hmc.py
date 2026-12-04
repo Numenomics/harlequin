@@ -58,6 +58,7 @@ PILOT_GAIN = 0.30             # Robbins-Monro gain in log-step during the probe
 PROBE_EPS0 = 1.0              # initial probe substep time
 COV_WINDOW = 150
 EXTEND_FACTOR = 2             # leapfrog fallback warm-up = EXTEND_FACTOR * n_warmup
+INIT_FRAC = 0.1               # initial warm-up = INIT_FRAC * n_warmup
 EXTEND_WARMUP = True          # leapfrog fallback gets an extra warm-up round
 
 
@@ -142,12 +143,14 @@ def _warm_and_pilot(counted_target, dim, n_warmup, seed):
     def one_chain(key, q0):
         lp0, g0 = counted_target.value_and_grad(q0)
         k_probe = jax.random.split(key, 2)[1]
-        warm_keys = jax.random.split(key, int(EXTEND_FACTOR * n_warmup) + 1)
+        init_warm = max(1, int(INIT_FRAC * n_warmup))
+        total_warm = int(EXTEND_FACTOR * n_warmup)
+        warm_keys = jax.random.split(key, total_warm + 1)
         k_samp = warm_keys[-1]
-        k_ext = warm_keys[n_warmup:int(EXTEND_FACTOR * n_warmup)]
+        k_ext = warm_keys[init_warm:total_warm]
         carry0 = _init_carry(dim, q0, lp0, g0)
         (warm_end, warm_qs), leapfrog_diag = _warmup_scan(
-            counted_target, dim, n_leapfrog, n_warmup, carry0, warm_keys[:n_warmup],
+            counted_target, dim, n_leapfrog, init_warm, carry0, warm_keys[:init_warm],
         )
         q_w, lp_w, g_w, _, log_eps_avg, _, _, _, _, ims = warm_end
 
@@ -160,7 +163,7 @@ def _warm_and_pilot(counted_target, dim, n_warmup, seed):
             evals = jnp.clip(evals, 1e-4 * emax, 1e4 * emax)
             return evecs, evals
 
-        window = min(COV_WINDOW, n_warmup)
+        window = min(COV_WINDOW, init_warm)
         qs = warm_qs[-window:]
         mu = jnp.mean(qs, axis=0)
         q_scale = jnp.sqrt(
@@ -255,8 +258,9 @@ def _extend_warmup(counted_target, dim, warm, n_warmup):
     n_leapfrog = N_LEAPFROG
 
     def one_chain(keys, carry):
+        n_ext = keys.shape[0]
         (new_carry, _), _ = _warmup_scan(
-            counted_target, dim, n_leapfrog, n_warmup, carry, keys,
+            counted_target, dim, n_leapfrog, n_ext, carry, keys,
         )
         return new_carry
 
