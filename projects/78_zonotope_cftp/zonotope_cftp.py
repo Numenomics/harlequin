@@ -43,6 +43,7 @@ _H_COUPLING = 4.0          # natural time units per backward coupling step
 _EPS_COAL = 0.5            # moderate coalescence radius (not tiny)
 _INIT_RADIUS_PER_SQRT_DIM = 6.0
 _PILOT_SAMPLES = 1024
+_IS_ROUNDS = 2
 _ESS_GAUSSIAN_FRAC = 0.95  # above this the Laplace moments are exact enough
 _FD_EPS = 1e-4
 _NEWTON_MAX_ITER = 30
@@ -139,28 +140,32 @@ def _build_calibration(counted_target: CountedTarget, dim: int) -> dict[str, Any
     cov = _regularized_cov_from_precision(precision)
 
     # --- Importance-sample moment refinement -----------------------------
+    # For a Gaussian target the importance weights are uniform and the Laplace
+    # moments are exact; otherwise self-normalised importance sampling corrects
+    # the first two moments, iterated so the proposal tracks the target.
     rng = np.random.default_rng(12345)
-    chol = np.linalg.cholesky(cov)
-    pilot = mode + rng.standard_normal((_PILOT_SAMPLES, dim)) @ chol.T
-    log_q = _gaussian_logpdf(pilot, mode, chol)
-    log_p = np.array(
-        [float(counted_target.log_prob(jnp.asarray(row))) for row in pilot],
-        dtype=np.float64,
-    )
-    log_w = log_p - log_q
-    log_w -= float(np.max(log_w))
-    weights = np.exp(log_w)
-    weights /= float(np.sum(weights))
-    ess = float(1.0 / np.sum(weights**2))
-
-    if ess < _ESS_GAUSSIAN_FRAC * _PILOT_SAMPLES:
-        # Laplace moments are imperfect: match the target's first two moments.
+    mean = mode.copy()
+    cov = _regularized_cov_from_precision(precision)
+    ess = float("inf")
+    for _ in range(_IS_ROUNDS):
+        chol = np.linalg.cholesky(cov)
+        pilot = mean + rng.standard_normal((_PILOT_SAMPLES, dim)) @ chol.T
+        log_q = _gaussian_logpdf(pilot, mean, chol)
+        log_p = np.array(
+            [float(counted_target.log_prob(jnp.asarray(row))) for row in pilot],
+            dtype=np.float64,
+        )
+        log_w = log_p - log_q
+        log_w -= float(np.max(log_w))
+        weights = np.exp(log_w)
+        weights /= float(np.sum(weights))
+        ess = float(1.0 / np.sum(weights**2))
+        if ess >= _ESS_GAUSSIAN_FRAC * _PILOT_SAMPLES:
+            # Laplace / current Gaussian proposal already matches the target.
+            break
         mean = weights @ pilot
         centred = pilot - mean
         cov = _floor_empirical_cov((centred * weights[:, None]).T @ centred)
-    else:
-        mean = mode
-        # cov already equals the (essentially exact) Laplace covariance.
 
     chol = np.linalg.cholesky(cov)
     rho = math.exp(-_H_COUPLING)
