@@ -1,2 +1,5 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:40:23+00:00	d7192e5	baseline	-0.072491	-0.067667	True	0.93	wave10 baseline | hi_swd=0.062 hi_merr=0.020 ho_swd=0.059 ho_merr=0.018
+2026-12-04T21:13:01+00:00	4412c52	ok	-0.047759	-0.043980	True	1.21	iter1: damped Gaussian BP (information form, local messages) + Gibbs joint sampling from exact local conditionals; burn_in=500 thin=2 | hi_swd=0.040 hi_merr=0.016 ho_swd=0.037 ho_merr=0.015
+2026-12-04T21:13:13+00:00	4412c52	ok	-0.054270	-0.051023	True	1.39	iter2: more Gibbs burn_in=1000 thin=4 to reduce mixing noise | hi_swd=0.046 hi_merr=0.017 ho_swd=0.043 ho_merr=0.016
+2026-12-04T21:14:19+00:00	4412c52	ok	-0.037322	-0.039316	True	2.01	iter3: damped Gaussian BP + Gibbs + honest moment matching (BP mu* + long-Gibbs Sigma_hat); est_samples=2000 | hi_swd=0.034 hi_merr=0.007 ho_swd=0.034 ho_merr=0.010
