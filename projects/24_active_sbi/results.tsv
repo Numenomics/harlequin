@@ -1,2 +1,3 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:26:35+00:00	da736ad	baseline	-0.117889	-0.424972	True	0.28	wave8 baseline | hi_swd=0.0894 hi_cov=0.900 ho_swd=0.3892 ho_cov=0.917
+2026-12-04T20:27:24+00:00	c2c0ca7	ok	-0.100373	-0.323613	True	0.27	adaptive 3-round TSNPE: tighter exploration->exploitation truncation, local regression adjustment, RA+mixture posterior | hi_swd=0.0918 hi_cov=0.887 ho_swd=0.2887 ho_cov=0.917
