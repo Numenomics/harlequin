@@ -1,0 +1,2 @@
+timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
+2026-12-04T19:20:06+00:00	f3c6076	baseline	44.618354	-8.250408	True	4.61	wave7 baseline | hi_ess1k=48.082 hi_swd=6.9279 ho_ess1k=0.574 ho_swd=17.6493
