@@ -106,8 +106,8 @@ def _hidden_minor_mode(dim: int, rng: np.random.Generator, *, sep: float | None 
     hides the separation axis.  Target remains exactly invertible & Tier-A and
     is *provably* solvable (oracle ``prim_global_smc`` / ``prim_pathfinder_is``).
     """
-    sep = float(rng.uniform(3.5, 4.6)) if sep is None else float(sep)
-    s_minor = float(rng.uniform(0.18, 0.32)) if s_minor is None else float(s_minor)
+    sep = float(rng.uniform(3.8, 4.8)) if sep is None else float(sep)
+    s_minor = float(rng.uniform(0.20, 0.30)) if s_minor is None else float(s_minor)
     w_minor = float(np.clip(w_minor, 0.05, 0.45))
     m1 = rng.normal(0.0, 0.12, size=dim)
     direction = rng.normal(size=dim)
@@ -140,7 +140,7 @@ def _hidden_minor_mode(dim: int, rng: np.random.Generator, *, sep: float | None 
 
 
 def _k1_rotated_skew(dim: int, rng: np.random.Generator, *, kind: str = "normal",
-                     skew: float = 0.8, tail: float = 1.2, name: str = "adv_rot_skew") -> PushforwardProgram:
+                     skew: float = 0.9, tail: float = 1.15, name: str = "adv_rot_skew") -> PushforwardProgram:
     """**Gen-2 False-Confidence trap**: K=1 base + subtle ``SinhArcsinh``
     skew/tail warp + rigid rotation.  Single basin, but the symmetric narrow
     diagonal proposal underestimates skewed mass; ``k_hat < 0.7`` & KSD ``<= 3``
@@ -183,7 +183,7 @@ def _make_seed_corpus(rng: np.random.Generator) -> list[PushforwardProgram]:
     # FC-2: K=2 hidden minor mode + subtle skew + rotation + pinch       [SinhArcsinh+...]
     seeds.append(_hidden_minor_mode(dim, rng, w_minor=0.05, pinch=True, skew=0.5, n_rot=1, name="adv_hidden_mode_skew"))
     # FC-3: K=1 subtle rotated skew/tail trap                            [SinhArcsinh+OrthogonalMix]
-    seeds.append(_k1_rotated_skew(dim, rng, kind="normal", skew=0.8, tail=1.2, name="adv_rot_skew"))
+    seeds.append(_k1_rotated_skew(dim, rng, kind="normal", skew=0.9, tail=1.15, name="adv_rot_skew"))
     # FE/diversity: rotated skewed Student-t + subtle funnel (false-escalation capable)
     base_t = _base_k1(dim, "student_t", 0.9, df=4.5)
     prog4 = PushforwardProgram(base=base_t, warps=(FunnelWarp(axis=1, alpha=0.7),), name="adv_rot_skew_student_t_funnel")
