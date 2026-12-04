@@ -1,2 +1,5 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:44:29+00:00	9e7e1b6	baseline	-0.300000	-0.300000	True	0.00	wave11 baseline
+2026-12-04T21:36:00+00:00	70a663a	discard	-0.000000	-0.000000	True	0.65	iter2: adaptive GL + Stein IBP audit + PSD M2, dim-adaptive face order
+2026-12-04T21:36:59+00:00	70a663a	keep	-0.000000	-0.000000	True	0.67	iter3: Lasserre PoC - adaptive GL moment functional + Stein/IBP identities + PSD-projected degree-2 moment matrix; certified radii from order-discrepancy + IBP residuals
+2026-12-04T21:37:11+00:00	306dc7b	keep	-0.000000	-0.000000	True	0.34	final: committed PoC verification
