@@ -1,2 +1,7 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:44:45+00:00	9e7e1b6	baseline	0.840048	0.679030	True	0.03	wave11 baseline
+2026-12-04T21:28:39+00:00	70a663a	keep	0.738569	0.984312	True	0.04	iter1: full-cov quadratic fit + residual bimodal mixture
+2026-12-04T21:30:40+00:00	70a663a	keep	0.778895	0.983349	True	0.05	iter2: OMP quadratic + holdout sparsity selection
+2026-12-04T21:31:17+00:00	70a663a	keep	0.827644	0.983211	True	0.06	iter3: uniform design + OMP holdout sparsity
+2026-12-04T21:32:37+00:00	70a663a	keep	0.827644	0.983211	True	0.05	iter4: structured diag/omp/full selection + holdout BIC
+2026-12-04T21:33:29+00:00	70a663a	keep	0.863356	0.983211	True	0.04	iter5: prefer diagonal unless >25% val improvement
