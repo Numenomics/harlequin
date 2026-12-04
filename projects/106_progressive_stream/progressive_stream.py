@@ -267,10 +267,15 @@ def run_progressive_stream(
     directly into every later snapshot.
     """
     rng = np.random.default_rng(seed)
+    # One scrambled Sobol sequence for the whole stream.  Each checkpoint takes
+    # a power-of-two aligned block: Sobol blocks starting at 2^k are balanced,
+    # whereas arbitrary offsets have poor low-discrepancy properties.
     n_uniform = int(checkpoints[-1])
-    U = qmc.Sobol(d=dim + 2, scramble=True, seed=seed + 1237).random_base2(
-        m=int(np.ceil(np.log2(max(n_uniform, 2))))
-    )[:n_uniform]
+    m = int(np.ceil(np.log2(max(n_uniform, 2)))) + 2
+    U = qmc.Sobol(d=dim + 1, scramble=True, seed=seed + 1237).random_base2(m=m)
+    # A 1-D scale-mixing variate gains little from QMC but suffers badly from
+    # the extreme quantiles of low-discrepancy points, so randomise it iid.
+    rng_chi = np.random.default_rng(seed + 4561)
     uptr = 0
 
     df = 4.0
@@ -294,8 +299,17 @@ def run_progressive_stream(
         n_new = budget - counted_target.total_calls
         if n_new < 20:
             raise ValueError(f"Insufficient remaining budget ({n_new}) at checkpoint {budget}")
-        u = U[uptr : uptr + n_new]
-        uptr += n_new
+        block = 1 << (n_new - 1).bit_length()
+        if uptr:
+            uptr = 1 << (uptr - 1).bit_length()
+        u = np.concatenate(
+            [
+                U[uptr : uptr + block][:n_new],
+                rng_chi.random(n_new)[:, None],
+            ],
+            axis=1,
+        )
+        uptr += block
         fresh = proposal.sample(u)
         fresh_logp = np.array(
             [float(counted_target.log_prob(jnp.asarray(p))) for p in fresh],
