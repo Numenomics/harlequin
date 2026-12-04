@@ -1,2 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T01:21:04+00:00	9253814	baseline	-1.527911	-1.502519	True	1.95	Uniform thinning baseline | hi_swd=0.9393 hi_tail=0.2539 hi_mv=0.3347 ho_swd=0.9055 ho_tail=0.2652 ho_mv=0.3318 max_chain=0.000s
+2026-12-04T01:30:01+00:00	777f2af	reject	-1.888959	-1.876208	True	5.28	kmeans++ quantization: euclidean-optimal but sliced-metric regression (hi_swd 1.06 hi_tail 0.51) | hi_swd=1.0604 hi_tail=0.5084 hi_mv=0.3201 ho_swd=0.8021 ho_tail=0.6505 ho_mv=0.4236 max_chain=0.307s
+2026-12-04T01:35:59+00:00	777f2af	keep	-0.949990	-0.848645	True	5.86	sliced-quantile block refinement on kmeans init + moment calibration | hi_swd=0.7364 hi_tail=0.2136 hi_mv=0.0000 ho_swd=0.6267 ho_tail=0.2219 ho_mv=0.0000 max_chain=0.512s
