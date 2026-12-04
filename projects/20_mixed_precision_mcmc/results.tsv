@@ -1,2 +1,8 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T08:42:36+00:00	3579c1d	baseline	0.501897	3.498673	True	22.71	wave2 baseline | hi_ess=28.9 hi_cost=57604 hi_swd=0.2811 ho_ess=201.5 ho_cost=57604 ho_swd=1.4241
+2026-12-04T10:23:44+00:00	7ecfecf	keep	0.610313	34.474412	True	24.81	it1: bf16 inner leapfrog + exact fp64 endpoint MH (cost 57.6k->19.2k, 3x) | hi_ess=11.7 hi_cost=19205 hi_swd=0.3051 ho_ess=662.1 ho_cost=19205 ho_swd=1.4009
+2026-12-04T10:33:25+00:00	7ecfecf	keep	10.487846	58.116449	True	29.25	it2: 2-phase warmup + covariance diagonal mass (kinetic fix), bf16 inner; hi~10.5 ho~58 | hi_ess=201.4 hi_cost=19205 hi_swd=0.4010 ho_ess=1116.1 ho_cost=19205 ho_swd=1.4281
+2026-12-04T10:39:22+00:00	3040089	keep	28.666271	50.180979	True	32.15	it3: N_LEAPFROG=10 sweet spot (hi 10.5->28.7; ho 58->50 within variance) | hi_ess=481.7 hi_cost=16805 hi_swd=0.4266 ho_ess=843.3 ho_cost=16805 ho_swd=1.3928
+2026-12-04T10:46:47+00:00	84dc438	keep	44.715666	50.268757	True	38.23	it4: Laplace/FD-Hessian precision metric fixes ill_cond (ess 5->1968); hi 28.7->44.7 ho ~same | hi_ess=781.8 hi_cost=17125 hi_swd=0.3531 ho_ess=848.9 ho_cost=16917 ho_swd=1.3938
+2026-12-04T10:50:52+00:00	ee4f66f	keep	59.011143	65.972083	True	34.20	it5: target_accept 0.75->0.80 with Laplace metric (hi 44.7->59.0 ho 50.3->66.0) | hi_ess=1024.2 hi_cost=17125 hi_swd=0.3484 ho_ess=1114.7 ho_cost=16917 ho_swd=1.3865
+2026-12-04T10:55:22+00:00	abc1efd	gate_fail	49.524731	41.108914	False	47.71	it6: phase1_frac 0.6->0.5 (regresses; keep 0.6) | hi_ess=863.0 hi_cost=17125 hi_swd=0.2881 ho_ess=694.1 ho_cost=16917 ho_swd=1.3872
