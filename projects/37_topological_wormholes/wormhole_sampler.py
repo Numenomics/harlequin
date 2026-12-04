@@ -259,7 +259,7 @@ def run_wormhole_sampler(
     seed: int = 0,
     n_chains: int = 8,
     n_steps: int = 320,
-    burn_in: int = 60,
+    burn_in: int = 30,
     hmc_eps: float = 0.2,
     n_leapfrog: int = 5,
     sigma_init: float = 0.3,
