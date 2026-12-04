@@ -15,7 +15,7 @@ The Suwa-Todo geometric allocation builds a transition matrix $P$ among discrete
 
 `sample_suwa_todo_cont` in `suwa_todo_cont.py` first fits a Gaussian surrogate $N(\mu, \Gamma^{-1})$ and whitens with it. Each step draws a random orthonormal frame of $k = \min(d-2, 7)$ directions. Each frame coordinate is standard normal under the surrogate. The code splits the real line into 9 cells with masses $(1,2,3,4,5,4,3,2,1)/25$, draws a new cell from the Suwa-Todo row of the current cell, and then draws the coordinate exactly within that cell by the inverse normal CDF. Because $P$ preserves the cell masses, the standard normal stays invariant and nothing is rejected.
 
-This kernel leaves the surrogate invariant. The target enters only through the fit. The code uses the kernel only when the relative residual of the fit is below $10^{-8}$, which means $\log p$ is quadratic at the probe points. The check is a heuristic on a finite set of probes and says nothing about the rest of the space. Otherwise the code falls back to a Metropolis block independence proposal. All benchmark targets are Gaussian, so the Suwa-Todo branch always runs.
+This kernel leaves the surrogate invariant. The target enters only through the fit. The code uses the kernel only when the relative residual of the fit is below $10^{-8}$, which means the sampled gradients are approximately affine in the probe positions. The check is a heuristic on a finite set of probes and says nothing about the rest of the space. Otherwise the code falls back to a Metropolis block independence proposal. All benchmark targets are Gaussian, so the Suwa-Todo branch always runs.
 
 ## Tricks
 
