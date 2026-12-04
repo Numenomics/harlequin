@@ -1,2 +1,8 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:18:44+00:00	f3c6076	baseline	-12.940129	-11.777816	True	4.10	wave7 baseline | hi_swd=12.1061 hi_verr=0.8340 ho_swd=10.8939 ho_verr=0.8839
+2026-12-04T19:54:50+00:00	da736ad	iter1	-13.008195	-11.779711	True	9.87	iter1: additive anisotropic PSD kernel + dim-scaled repulsion/schedule | hi_swd=12.1462 hi_verr=0.8620 ho_swd=10.8933 ho_verr=0.8864
+2026-12-04T19:56:01+00:00	da736ad	gate_fail	-12.354677	-11.099118	False	29.28	iter2: fixed Stein repulsion sign; additive anisotropic PSD kernel + dim-scaled repulsion | hi_swd=11.6064 hi_verr=0.7483 ho_swd=10.5611 ho_verr=0.5381
+2026-12-04T19:57:20+00:00	da736ad	gate_fail	-12.388936	-11.138656	False	21.92	iter3: shorter dim-scaled schedule for wall safety | hi_swd=11.6395 hi_verr=0.7495 ho_swd=10.5715 ho_verr=0.5672
+2026-12-04T19:59:40+00:00	da736ad	iter4	-12.350849	-11.098730	True	10.14	iter4: tuned anisotropic PSD kernel, repulsion=256, dim-scaled steps | hi_swd=11.5886 hi_verr=0.7623 ho_swd=10.5615 ho_verr=0.5373
+2026-12-04T20:02:58+00:00	da736ad	gate_fail	-12.267523	-11.074414	False	33.01	iter5: hybrid damped-Langevin injection + anisotropic PSD kernel + dim-scaled repulsion | hi_swd=11.5313 hi_verr=0.7363 ho_swd=10.5413 ho_verr=0.5332
+2026-12-04T20:04:20+00:00	da736ad	iter5_final	-12.335157	-11.077871	True	17.25	iter5 final: anisotropic PSD Stein kernel + dim-scaled repulsion + hybrid annealed noise | hi_swd=11.5917 hi_verr=0.7435 ho_swd=10.5539 ho_verr=0.5240
