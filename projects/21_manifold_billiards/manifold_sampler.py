@@ -376,7 +376,7 @@ def run_manifold_hmc(
     seed: int = 0,
     n_chains: int = 4,
     n_steps: int = 600,
-    burn_in: int = 50,
+    burn_in: int = 20,
     step_size: float = 0.22,
     n_leapfrog: int = 5,
 ) -> np.ndarray:
