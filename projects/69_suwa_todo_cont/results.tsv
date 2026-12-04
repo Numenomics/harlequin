@@ -1,2 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:53:00+00:00	fcfbf42	baseline	0.155394	0.002019	True	1.16	wave12 baseline | hi_ess1k=0.442 hi_rej=0.343 ho_ess1k=0.427 ho_rej=0.470
+2026-12-04T22:08:11+00:00	e83799b	keep	499.942002	225.768213	True	1.94	iter1 FINAL: continuous Suwa-Todo cyclic-shift block Gibbs, frozen learned Gaussian surrogate, K=8 cells | hi_ess1k=499.993 hi_rej=0.000 ho_ess1k=225.820 ho_rej=0.000
+2026-12-04T22:08:14+00:00	e83799b	keep	499.942002	225.768213	True	1.89	iter2 FINAL: reproducibility check on identical committed code | hi_ess1k=499.993 hi_rej=0.000 ho_ess1k=225.820 ho_rej=0.000
