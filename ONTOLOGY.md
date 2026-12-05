@@ -1,8 +1,10 @@
 # `bayes-autoresearch` 6-Axis Ontology & Routing Architecture
 
-The 101-project `bayes-autoresearch` catalog is organized around **6 Output Representations** (which determine the reusable evaluation harness template in `templates/`), **6 Exactness Tiers** (`T0`–`T5`, which determine the validity-gate module in `shared/gates.py`), and the **Polishability Bridge** connecting fast approximate inference to asymptotically exact or unbiased inference.
+> **Showroom Role:** This ontology is the conceptual paradigm catalog for [`Numenomics/harlequin`](README.md). Its ideas and output/exactness taxonomy feed [`Numenomics/apin`](https://github.com/Numenomics/apin) v3's `(Output, Access, Workload)` evaluation model, where promising paradigms graduate to real-posterior, Frontier, and GPU benchmarks.
 
-See [`orchestrator_manifest.json`](orchestrator_manifest.json) for the complete 101-project routing table.
+The 108-project `bayes-autoresearch` catalog is organized around **6 Output Representations** (which determine the reusable evaluation harness template in `templates/`), **6 Exactness Tiers** (`T0`–`T5`, which determine the validity-gate module in `shared/gates.py`), and the **Polishability Bridge** connecting fast approximate inference to asymptotically exact or unbiased inference.
+
+See [`orchestrator_manifest.json`](orchestrator_manifest.json) for the complete 108-project routing table.
 
 ---
 
