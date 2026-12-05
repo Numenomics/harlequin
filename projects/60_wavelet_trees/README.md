@@ -38,9 +38,9 @@ A Haar approximation at level $j$ is piecewise constant on dyadic boxes. You can
 
 ## Files
 
-- `wavelet_tree.py`: the tree builder, sampler and density. This is the file the research loop edits.
+- `wavelet_tree.py`: the tree builder, sampler and density.
 - `harness.py`: the four box-truncated targets with exact $\log Z$, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

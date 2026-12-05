@@ -40,9 +40,9 @@ When each call to $\log p$ is expensive and no gradient exists, standard random-
 
 ## Files
 
-- `surrogate_mcmc.py`: the frozen-surrogate delayed-acceptance and red-black DE sampler. This is the file the research loop edits.
+- `surrogate_mcmc.py`: the frozen-surrogate delayed-acceptance and red-black DE sampler.
 - `harness.py`: the zero-gradient oracle, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

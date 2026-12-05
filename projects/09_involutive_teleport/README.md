@@ -40,9 +40,9 @@ Involutive MCMC (Neklyudov et al. 2020) builds an MH kernel from any map $T$ wit
 
 ## Files
 
-- `involution.py`: mode discovery, the involution and the sampler. This is the file the research loop edits.
+- `involution.py`: mode discovery, the involution and the sampler.
 - `harness.py`: the targets, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

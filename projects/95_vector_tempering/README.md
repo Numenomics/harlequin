@@ -46,7 +46,7 @@ Given the direction $d$, `_select_delta` chooses a step scale $\alpha$ by bisect
 
 - `vector_tempering.py`: the vector-temperature SMC sampler.
 - `harness.py`: the regression targets, reference, gates, and scoring. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

@@ -47,7 +47,7 @@ At the converged $(\mu, G)$, the code evaluates the 2PI 1-loop evidence function
 
 - `feynman_bayes.py`: the 2-loop 2PI Feynman estimator.
 - `harness.py`: the targets, quadrature truth, gates, and scoring. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

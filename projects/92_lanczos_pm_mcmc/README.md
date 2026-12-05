@@ -48,7 +48,7 @@ Evaluating a Gaussian-process log marginal likelihood requires $y^\top K(\theta)
 
 - `lanczos_pm_mcmc.py`: the Russian-roulette Hutch++ Block-Lanczos SLQ + CG correlated pseudo-marginal sampler.
 - `harness.py`: the spatial GP targets, matvec accounting, reference sampler, gates, and scoring.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

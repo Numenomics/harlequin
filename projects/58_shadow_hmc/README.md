@@ -42,7 +42,7 @@ A second-order leapfrog integrator conserves a shadow Hamiltonian $\tilde{H} = H
 
 - `shadow_hmc.py`: the 4th-order VEFRL HMC sampler with warmup adaptation.
 - `harness.py`: runs the chains under a counted budget and computes gates and scores.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

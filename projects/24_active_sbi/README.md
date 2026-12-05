@@ -41,9 +41,9 @@ In simulation-based inference the likelihood is unavailable, and only forward si
 
 ## Files
 
-- `sbi_loop.py`: the 3-round TSNPE loop and conditional GMM estimator (`fit_tsnpe`). This is the file the research loop edits.
+- `sbi_loop.py`: the 3-round TSNPE loop and conditional GMM estimator (`fit_tsnpe`).
 - `harness.py`: the three simulators, reference posteriors, simulator budget, TARP coverage check, and score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

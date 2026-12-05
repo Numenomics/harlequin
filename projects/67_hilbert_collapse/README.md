@@ -42,7 +42,7 @@ A space-filling curve such as the Hilbert curve maps $[0, 1]$ onto $[0, 1]^d$ wh
 
 - `hilbert_collapse.py`: Skilling-Butz Hilbert indexing, weighted quadratic fit, Hilbert-cell reweighting, and stratified QMC sampler.
 - `harness.py`: gradient-free targets (including 6D Student-t), normalization and T2 gates, and score.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

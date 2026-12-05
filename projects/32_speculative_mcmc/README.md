@@ -40,9 +40,9 @@ Serial Metropolis-Hastings makes one exact target call per Markov step. When exa
 
 ## Files
 
-- `speculative_mcmc.py`: the speculative binary lookahead tree-MH sampler (`run_speculative_mcmc`). This is the file the research loop edits.
+- `speculative_mcmc.py`: the speculative binary lookahead tree-MH sampler (`run_speculative_mcmc`).
 - `harness.py`: the two 10D targets, diagonal surrogate, batch counter, gates, and `min_ess/batch` score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

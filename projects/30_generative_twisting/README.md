@@ -39,9 +39,9 @@ The target pairs a Gaussian-mixture diffusion prior (accessed strictly through `
 
 ## Files
 
-- `twister.py`: the score-only TDS sampler (`run_twisted_smc`, `_log_psi_and_grad_m`, `_grad_log_psi_wrt_x`). This is the file the research loop edits.
+- `twister.py`: the score-only TDS sampler (`run_twisted_smc`, `_log_psi_and_grad_m`, `_grad_log_psi_wrt_x`).
 - `harness.py`: the mixture prior, the linear observation model, the exact posterior, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

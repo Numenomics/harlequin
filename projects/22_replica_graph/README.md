@@ -40,9 +40,9 @@ Parallel tempering connects separated modes by running $K$ replicas along $\pi_\
 
 ## Files
 
-- `replica_graph.py`: unimodal reference fit, adaptive ladder, and connected graph-structured non-reversible PT driver (`run_parallel_tempering`). This is the file the research loop edits.
+- `replica_graph.py`: unimodal reference fit, adaptive ladder, and connected graph-structured non-reversible PT driver (`run_parallel_tempering`).
 - `harness.py`: runs the sampler, computes mode-weight TVD and SWD, enforces gates, and scores runs. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

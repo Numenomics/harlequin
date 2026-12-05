@@ -43,7 +43,7 @@ The sampler anneals 256 particles along the geometric bridge $\pi_\beta(x) \prop
 
 - `levy_bridge.py`: the heavy-tailed Lévy-bridge SMC sampler (`run_levy_bridge`).
 - `harness.py`: the heavy-tailed targets with known $\log Z$, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

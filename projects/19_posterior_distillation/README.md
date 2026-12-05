@@ -40,9 +40,9 @@ A small weighted coreset is cheap to store and pass through downstream computati
 
 ## Files
 
-- `distill.py`: the compressor (`distill_posterior`). This is the file the research loop edits.
+- `distill.py`: the compressor (`distill_posterior`).
 - `harness.py`: loads cached chains, runs the compressor, checks shapes, weights and runtime, and computes the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

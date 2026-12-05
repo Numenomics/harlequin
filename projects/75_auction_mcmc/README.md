@@ -46,7 +46,7 @@ Equal compute across parallel MCMC chains wastes gradient calls on well-mixed ch
 
 - `auction_mcmc.py`: two-stage auction preconditioned MALA, Horvitz-Thompson weighting, and defensive Student-$t$ IS `log_z_hat`.
 - `harness.py`: multimodal and heavy-tailed targets, cross-seed bias gate, and scoring.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: recorded runs.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

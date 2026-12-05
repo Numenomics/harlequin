@@ -42,7 +42,7 @@ Bridge sampling (Meng and Wong 1996) estimates $Z = \int \tilde p(x)\,dx$ from t
 
 - `warp_bridge.py`: proposal fitting, sinh-arcsinh warp, IMH target sampler, and log-space Meng-Wong bridge estimator.
 - `harness.py`: analytical-evidence targets, gates, and score.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

@@ -44,7 +44,7 @@ The targets are location models $y_i = \theta + \varepsilon_i$ with $\alpha$-sta
 
 - `fourier_bayes.py`: the two-stage importance-weighted ECF-ABC estimator.
 - `harness.py`: the simulator-only targets, reference moments, gates, and scoring.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

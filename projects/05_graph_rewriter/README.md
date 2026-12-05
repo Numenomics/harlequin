@@ -40,9 +40,9 @@ Fixed-step vanilla HMC (step size 0.05, 5 leapfrog steps, unit mass) mixes poorl
 
 ## Files
 
-- `rewriter.py`: graph inspection, funnel detection, Laplace whitening, and bijection builders. This is the file the research loop edits.
+- `rewriter.py`: graph inspection, funnel detection, Laplace whitening, and bijection builders.
 - `harness.py`: the fixed HMC sampler, surjectivity and `jacfwd` checks, and the score.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

@@ -46,7 +46,7 @@ In Mahalanobis polar coordinates $\theta = \mu + L (r u)$ with $u \in S^{d-1}$ u
 
 - `jet_radial_collapse.py`: Adam MAP, dense Laplace whitening, `jax.experimental.jet` ray fitting, and untruncated radial mixture sampler.
 - `harness.py`: target suite, `CountedTarget` metering, Pareto $\hat{k}$ and ESS/SWD scoring.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: recorded runs.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

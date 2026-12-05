@@ -43,9 +43,9 @@ A one-step pushforward $x = T(z)$ with $z \sim N(0, I)$ gives exact importance w
 
 ## Files
 
-- `energy_reflow.py`: the one-step transport map and energy-only fitting pipeline. This is the file the research loop edits.
+- `energy_reflow.py`: the one-step transport map and energy-only fitting pipeline.
 - `harness.py`: the targets, gates, and score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

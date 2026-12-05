@@ -42,7 +42,7 @@ When a smooth log-density depends on only a sparse set of quadratic interactions
 
 - `compressive_bayes.py`: gradient-free OMP quadratic recovery, BIC sparsity selection, and optional two-component Gaussian mixture proposal.
 - `harness.py`: four gradient-free targets, normalization check, budget-metered IS evaluation, and logging.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

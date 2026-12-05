@@ -45,7 +45,7 @@ Strongly coupled binary models have parity constraints where single-bit flips cr
 
 - `syndrome_mcmc.py`: GF(2) parity discovery, locally-balanced codeword jumps, and DMALA sampler.
 - `harness.py`: 4-spin parity Ising targets, binary oracle validation, exact $2^D$ TVD gate, and scoring.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: recorded runs.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

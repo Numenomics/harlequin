@@ -42,7 +42,7 @@ Reverse-KL variational inference ($\alpha = -1$) is mode-seeking and collapses o
 
 - `alpha_manifold_flow.py`: the adaptive $\alpha(t)$-divergence natural-gradient mixture flow (`fit_and_sample_alpha_flow`).
 - `harness.py`: the four targets, the budget, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

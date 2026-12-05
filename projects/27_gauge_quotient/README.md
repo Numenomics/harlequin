@@ -41,9 +41,9 @@ In a bilinear model $y \approx u \odot v$ or a factorization $Y \approx W W^\top
 
 ## Files
 
-- `gauge_fixer.py`: online gauge detection and both Faddeev-Popov quotient samplers (`run_gauge_sampler`). This is the file the research loop edits.
+- `gauge_fixer.py`: online gauge detection and both Faddeev-Popov quotient samplers (`run_gauge_sampler`).
 - `harness.py`: the two targets, reference draws, gates and score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

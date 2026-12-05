@@ -43,7 +43,7 @@ Stein variational gradient descent (SVGD) is a Wasserstein gradient flow of KL d
 
 - `wfr_flow.py`: the SVGD plus probabilistic Fisher-Rao birth-death particle flow.
 - `harness.py`: the budgeted evaluation loop, gates, and scoring.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

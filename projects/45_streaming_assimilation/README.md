@@ -45,7 +45,7 @@ At initialization, $N = 512$ particles are drawn from $q_0 = \mathcal{N}(0, I)$,
 
 - `streaming_smc.py`: exact Tier-2 IBIS / streaming SMC (`run_streaming_smc`).
 - `harness.py`: the streaming linear-regression targets, `_MeteredStreamingOracle`, gates, and score.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

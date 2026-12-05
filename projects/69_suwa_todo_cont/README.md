@@ -42,7 +42,7 @@ The Suwa-Todo geometric allocation (Suwa and Todo 2010, Eq. 10) builds a transit
 
 - `suwa_todo_cont.py`: Suwa-Todo geometric allocation, frozen defensive preconditioner, and pool MCMC sampler.
 - `harness.py`: correlated Gaussian and Student-t targets, gates, and score.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

@@ -1,45 +1,45 @@
 # Harlequin
 
-**Showcase / Showroom** — a completed 108-idea Bayesian inference paradigm catalog and conceptual taxonomy ([`ONTOLOGY.md`](ONTOLOGY.md)), built with JAX, BlackJAX, and `uv`.
+A 108-idea Bayesian inference showroom and taxonomy ([`ONTOLOGY.md`](ONTOLOGY.md)), built in JAX, BlackJAX, and `uv`. Each folder under `projects/` holds one self-contained prototype, a verification harness, and a README describing the math, guarantees, and failure modes.
 
-> **Scope & Status:** `harlequin/shared/` is **frozen** as the proof-of-concept prototype harness for this showroom catalog. Serious adversarial-grade evaluation, real-posterior & Frontier benchmarks, GPU (`T4`) arenas, and verified leaderboard competition live in [`Numenomics/apin`](https://github.com/Numenomics/apin).
+> **Scope:** `shared/` is frozen as a lightweight prototype verification harness for this catalog. Real-posterior benchmarks, Frontier cases, GPU workloads, and leaderboard evaluation live in [`Numenomics/apin`](https://github.com/Numenomics/apin).
 
-## Catalog Status
+## Catalog overview
 
-- **Total cataloged**: `108 / 108`
-- **PoC-verified (`PoC ✅`)**: `108` (projects with a gate-passing PoC run beating baseline)
-- **Baseline-only (`Baseline`)**: `0`
+- Total ideas cataloged: `108 / 108`
+- Exactness tiers: `T0`: 3, `T1`: 4, `T2`: 81, `T3`: 8, `T4`: 9, `T5`: 3
+- Every project includes an executable `harness.py` that checks mathematical invariants, evaluation budgets, and synthetic target accuracy.
 
 ## Graduation to `apin`
 
-Harlequin explores breadth across inference paradigms on fast synthetic targets. Promising paradigms graduate from this showroom into [`Numenomics/apin`](https://github.com/Numenomics/apin), where they are evaluated under v3's `(Output, Access, Workload)` model on real Stan posteriors, exact-truth Frontier cases, and GPU (`T4`) workloads using per-run reliability scoring $S(b, r)$. As ideas graduate, entries here will link to their verified `apin` records.
+Harlequin explores breadth across inference ideas on fast synthetic targets. Promising methods graduate from this showroom into [`Numenomics/apin`](https://github.com/Numenomics/apin), where they are tested under the `(Output, Access, Workload)` evaluation model on real Stan posteriors, exact-truth Frontier cases, and GPU workloads. As ideas graduate, entries here will link to their `apin` records.
 
-## Architecture
+## Repository layout
 
 ```text
 harlequin/
-├── shared/                    # Frozen PoC prototype harness (serious eval lives in Numenomics/apin)
-│   ├── __init__.py            # Freeze notice, jax_enable_x64=True & shared cache resolution
-│   ├── targets.py             # Held-in & held-out synthetic benchmark log-densities
+├── shared/                    # Frozen prototype harness (serious benchmarks live in Numenomics/apin)
+│   ├── __init__.py            # Freeze notice, jax_enable_x64=True, shared cache resolution
+│   ├── targets.py             # Held-in and held-out synthetic benchmark log-densities
 │   ├── metrics.py             # SWD, Energy Distance, RBF MMD, split-ESS, PSIS k_hat, TVD
-│   ├── gates.py               # CountedTarget, BudgetExceededError, T0-T5 gate helpers
+│   ├── gates.py               # MeteredTarget, CountedTarget, ExecToken, T0-T5 gate helpers
 │   └── cache/                 # Pre-computed reference posteriors (gitignored)
-├── templates/                 # 6 output-representation harness templates & program.md
-├── scripts/                   # build_cache.py, launch_worktree.sh, update_readme.py
-├── projects/                  # 108 Bayesian inference paradigm PoCs (01..108)
-├── ONTOLOGY.md                # 6-axis conceptual taxonomy & Polishability Bridge
-└── orchestrator_manifest.json # Complete 108-project harness & tier routing table
+├── templates/                 # 6 output-representation harness templates and brief template
+├── scripts/                   # build_cache.py, update_readme.py
+├── projects/                  # 108 Bayesian inference prototypes (01..108)
+├── ONTOLOGY.md                # 6-axis taxonomy and Polishability Bridge
+└── orchestrator_manifest.json # Complete 108-project representation and tier routing table
 ```
 
-## Ontology Summary (`ONTOLOGY.md`)
+## Ontology summary
 
-Every project is routed by **6 Output Representations** (`templates/`) and **6 Exactness Tiers** (`shared/gates.py`):
+Every idea sits at one output representation (`templates/`) and one exactness tier (`shared/gates.py`). See [`ONTOLOGY.md`](ONTOLOGY.md) for definitions.
 
 | Axis | Categories |
 | :--- | :--- |
-| **Output Representations** | `mcmc_stream`, `weighted_particles`, `tractable_density`, `implicit_generator`, `functional`, `certified_audit` |
-| **Exactness Tiers** | `T0` Finite-Sample Unbiased · `T1` Certified Containment · `T2` Asymptotically Exact · `T3` Tunable Stability · `T4` Projection/Generalization · `T5` Frequentist Coverage |
-| **Polishability Bridge** | Connects fast approximate solvers (`T3`/`T4`) to exact/unbiased inference (`T2`/`T0`/`T1`) via IS/PSIS, MCMC warm-start/preconditioning, and certified audits. |
+| Output representations | `mcmc_stream`, `weighted_particles`, `tractable_density`, `implicit_generator`, `functional`, `certified_audit` |
+| Exactness tiers | `T0` Finite-sample unbiased, `T1` Certified containment, `T2` Asymptotically exact, `T3` Tunable stability, `T4` Structural projection, `T5` Frequentist coverage |
+| Polishability bridge | Promotes fast `T3`/`T4` approximations to `T2`/`T0`/`T1` via importance sampling, MCMC preconditioning, or certified audits. |
 
 ## Quickstart
 
@@ -47,128 +47,167 @@ Every project is routed by **6 Output Representations** (`templates/`) and **6 E
 # Install dependencies
 uv sync
 
-# Build reference cache (CPU)
+# Build reference cache on CPU
 uv run python scripts/build_cache.py
 
-# Verify a project harness
+# Run a project verification harness
 (cd projects/01_auto_bounding_pdmp && uv run python harness.py --no-log)
 
-# Regenerate this README scoreboard
+# Regenerate this catalog README
 uv run python scripts/update_readme.py
 ```
 
-## 108-Project Scoreboard (108 PoC ✅ / 0 Baseline)
+## 108-idea catalog
 
-| # | Project | Harness / Tier | Baseline (hi / ho) | Best (hi / ho) | Wall (s) | Status |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| #01 | [01_auto_bounding_pdmp](projects/01_auto_bounding_pdmp/) | `mcmc_stream` / `T2` | 0.420 / 2.632 | 3.655 / 16.111 | 18.54 | PoC ✅ |
-| #02 | [02_highd_svgd](projects/02_highd_svgd/) | `mcmc_stream` / `T3` | -12.940 / -11.778 | -12.335 / -11.078 | 17.25 | PoC ✅ |
-| #03 | [03_unadjusted_integrators](projects/03_unadjusted_integrators/) | `mcmc_stream` / `T3` | -1.227 / -2.046 | -1.062 / -2.041 | 16.48 | PoC ✅ |
-| #04 | [04_beating_pathfinder](projects/04_beating_pathfinder/) | `tractable_density` / `T2` | -1.066 / 0.002 | -0.351 / 0.657 | 6.31 | PoC ✅ |
-| #05 | [05_graph_rewriter](projects/05_graph_rewriter/) | `mcmc_stream` / `T2` | 9.761 / 4.819 | 18.914 / 9.355 | 4.03 | PoC ✅ |
-| #06 | [06_nonlinear_annealing](projects/06_nonlinear_annealing/) | `weighted_particles` / `T2` | 0.236 / 0.175 | 0.593 / 0.209 | 3.94 | PoC ✅ |
-| #07 | [07_surrogate_da_mcmc](projects/07_surrogate_da_mcmc/) | `mcmc_stream` / `T2` | 0.751 / 0.164 | 1.692 / 3.257 | 18.12 | PoC ✅ |
-| #08 | [08_active_quadrature](projects/08_active_quadrature/) | `functional` / `T2` | -14.751 / -7.732 | -5.428 / -3.780 | 3.00 | PoC ✅ |
-| #09 | [09_involutive_teleport](projects/09_involutive_teleport/) | `mcmc_stream` / `T2` | -0.914 / -1.182 | 0.471 / 0.387 | 3.21 | PoC ✅ |
-| #10 | [10_coalescence_mcmc](projects/10_coalescence_mcmc/) | `weighted_particles` / `T0` | -22.456 / -20.448 | -4.375 / -2.025 | 10.44 | PoC ✅ |
-| #11 | [11_od_rmhmc_metric](projects/11_od_rmhmc_metric/) | `mcmc_stream` / `T2` | 44.618 / -8.250 | 288.756 / 178.727 | 12.16 | PoC ✅ |
-| #12 | [12_discrete_multiflip](projects/12_discrete_multiflip/) | `mcmc_stream` / `T2` | -0.269 / -0.323 | -0.209 / -0.275 | 2.53 | PoC ✅ |
-| #13 | [13_triangular_transport](projects/13_triangular_transport/) | `tractable_density` / `T2` | -0.113 / -0.358 | -0.012 / -0.051 | 4.13 | PoC ✅ |
-| #14 | [14_subposterior_fusion](projects/14_subposterior_fusion/) | `mcmc_stream` / `T4` | -0.153 / -0.087 | -0.097 / -0.063 | 1.65 | PoC ✅ |
-| #15 | [15_parareal_mcmc](projects/15_parareal_mcmc/) | `mcmc_stream` / `T2` | 1.155 / 1.141 | 4.230 / 3.804 | 1.14 | PoC ✅ |
-| #16 | [16_branchless_nested](projects/16_branchless_nested/) | `weighted_particles` / `T2` | -0.477 / -0.204 | -0.214 / -0.244 | 14.75 | PoC ✅ |
-| #17 | [17_cross_dim_rjmcmc](projects/17_cross_dim_rjmcmc/) | `mcmc_stream` / `T2` | 0.126 / 0.044 | 0.533 / 0.651 | 4.16 | PoC ✅ |
-| #18 | [18_fixed_point_vi](projects/18_fixed_point_vi/) | `tractable_density` / `T4` | -1.951 / -3.881 | -1.767 / -3.846 | 1.82 | PoC ✅ |
-| #19 | [19_posterior_distillation](projects/19_posterior_distillation/) | `weighted_particles` / `T3` | -1.528 / -1.503 | -0.556 / -0.445 | 14.87 | PoC ✅ |
-| #20 | [20_mixed_precision_mcmc](projects/20_mixed_precision_mcmc/) | `mcmc_stream` / `T2` | 0.502 / 3.499 | 59.011 / 65.972 | 34.20 | PoC ✅ |
-| #21 | [21_manifold_billiards](projects/21_manifold_billiards/) | `mcmc_stream` / `T2` | 11.898 / 8.240 | 85.853 / 71.249 | 9.57 | PoC ✅ |
-| #22 | [22_replica_graph](projects/22_replica_graph/) | `mcmc_stream` / `T2` | -0.255 / -0.492 | 0.966 / 0.913 | 7.98 | PoC ✅ |
-| #23 | [23_posthoc_repair](projects/23_posthoc_repair/) | `tractable_density` / `T2` | 0.091 / 0.565 | 0.412 / 0.776 | 19.60 | PoC ✅ |
-| #24 | [24_active_sbi](projects/24_active_sbi/) | `tractable_density` / `T5` | -0.118 / -0.425 | -0.100 / -0.324 | 0.27 | PoC ✅ |
-| #25 | [25_ftt_cross](projects/25_ftt_cross/) | `tractable_density` / `T2` | 0.829 / 0.735 | 1.000 / 0.999 | 4.21 | PoC ✅ |
-| #26 | [26_function_space](projects/26_function_space/) | `mcmc_stream` / `T2` | 15.805 / 24.056 | 904.220 / 968.606 | 6.37 | PoC ✅ |
-| #27 | [27_gauge_quotient](projects/27_gauge_quotient/) | `mcmc_stream` / `T2` | 39.271 / 81.424 | 266.952 / 111.252 | 0.87 | PoC ✅ |
-| #28 | [28_controlled_diffusions](projects/28_controlled_diffusions/) | `weighted_particles` / `T2` | -0.121 / -0.487 | -0.104 / -0.206 | 0.92 | PoC ✅ |
-| #29 | [29_multifidelity_mcmc](projects/29_multifidelity_mcmc/) | `weighted_particles` / `T0` | 0.329 / -0.154 | 4261.748 / 3265.383 | 0.77 | PoC ✅ |
-| #30 | [30_generative_twisting](projects/30_generative_twisting/) | `weighted_particles` / `T2` | 0.390 / 0.048 | 0.762 / 0.663 | 0.66 | PoC ✅ |
-| #31 | [31_martingale_posteriors](projects/31_martingale_posteriors/) | `implicit_generator` / `T5` | -0.027 / -0.023 | -0.017 / -0.017 | 0.59 | PoC ✅ |
-| #32 | [32_speculative_mcmc](projects/32_speculative_mcmc/) | `mcmc_stream` / `T2` | 3.739 / 3.580 | 1341.791 / 1127.513 | 2.07 | PoC ✅ |
-| #33 | [33_thermo_hardware](projects/33_thermo_hardware/) | `mcmc_stream` / `T3` | -0.912 / -0.674 | -0.307 / -0.220 | 0.45 | PoC ✅ |
-| #34 | [34_gibbs_posteriors](projects/34_gibbs_posteriors/) | `mcmc_stream` / `T5` | -2.031 / -1.815 | -2.015 / -1.796 | 1.01 | PoC ✅ |
-| #35 | [35_rg_posterior_flows](projects/35_rg_posterior_flows/) | `tractable_density` / `T2` | -0.342 / -0.313 | 0.380 / -0.302 | 16.92 | PoC ✅ |
-| #36 | [36_algebraic_blowup](projects/36_algebraic_blowup/) | `mcmc_stream` / `T2` | 19.565 / 43.718 | 110.048 / 47.772 | 7.91 | PoC ✅ |
-| #37 | [37_topological_wormholes](projects/37_topological_wormholes/) | `mcmc_stream` / `T2` | -1.120 / -0.681 | 0.764 / 0.775 | 5.24 | PoC ✅ |
-| #38 | [38_implicit_wgf](projects/38_implicit_wgf/) | `implicit_generator` / `T4` | -0.510 / -0.621 | -0.086 / -0.103 | 0.43 | PoC ✅ |
-| #39 | [39_stein_game](projects/39_stein_game/) | `implicit_generator` / `T4` | -0.468 / -0.657 | -0.217 / -0.348 | 1.85 | PoC ✅ |
-| #40 | [40_ring_polymer](projects/40_ring_polymer/) | `mcmc_stream` / `T2` | -0.082 / -0.387 | 0.990 / 0.988 | 4.18 | PoC ✅ |
-| #41 | [41_hyperbolic_geodesic](projects/41_hyperbolic_geodesic/) | `mcmc_stream` / `T2` | -1.345 / -3.281 | 37.827 / 0.194 | 15.07 | PoC ✅ |
-| #42 | [42_fractional_levy](projects/42_fractional_levy/) | `mcmc_stream` / `T2` | 5.837 / 1.181 | 202.215 / 272.308 | 2.07 | PoC ✅ |
-| #43 | [43_dag_interventional](projects/43_dag_interventional/) | `mcmc_stream` / `T2` | 138.834 / 75.001 | 1869003.121 / 1635037.442 | 4.55 | PoC ✅ |
-| #44 | [44_particle_bp](projects/44_particle_bp/) | `mcmc_stream` / `T4` | -0.072 / -0.068 | -0.037 / -0.039 | 2.01 | PoC ✅ |
-| #45 | [45_streaming_assimilation](projects/45_streaming_assimilation/) | `weighted_particles` / `T2` | -11.140 / -11.576 | -2.621 / -2.622 | 0.05 | PoC ✅ |
-| #46 | [46_rare_event_splitting](projects/46_rare_event_splitting/) | `weighted_particles` / `T2` | -0.221 / -0.041 | -0.004 / -0.007 | 0.40 | PoC ✅ |
-| #47 | [47_meta_kernel](projects/47_meta_kernel/) | `mcmc_stream` / `T2` | 19.995 / 21.264 | 498.476 / 331.922 | 1.87 | PoC ✅ |
-| #48 | [48_ot_ensemble_fusion](projects/48_ot_ensemble_fusion/) | `weighted_particles` / `T2` | 0.552 / 0.514 | 0.594 / 0.600 | 0.04 | PoC ✅ |
-| #49 | [49_dual_sbvi](projects/49_dual_sbvi/) | `tractable_density` / `T4` | -0.510 / -0.118 | -0.157 / -0.118 | 0.44 | PoC ✅ |
-| #50 | [50_adversarial_auditors](projects/50_adversarial_auditors/) | `certified_audit` / `T1` | 0.657 / 0.658 | 0.983 / 0.966 | 14.90 | PoC ✅ |
-| #51 | [51_taylor_enclosures](projects/51_taylor_enclosures/) | `certified_audit` / `T1` | -4.483 / -1501.118 | -0.049 / -0.072 | 1.63 | PoC ✅ |
-| #52 | [52_tropical_polytopes](projects/52_tropical_polytopes/) | `tractable_density` / `T2` | -0.064 / 0.081 | 0.705 / 0.453 | 0.60 | PoC ✅ |
-| #53 | [53_compressive_recovery](projects/53_compressive_recovery/) | `tractable_density` / `T2` | 0.840 / 0.679 | 0.863 / 0.983 | 0.04 | PoC ✅ |
-| #54 | [54_koopman_spectral](projects/54_koopman_spectral/) | `tractable_density` / `T2` | -0.190 / -0.122 | -0.146 / -0.196 | 13.54 | PoC ✅ |
-| #55 | [55_lasserre_sos](projects/55_lasserre_sos/) | `certified_audit` / `T1` | -0.300 / -0.300 | -0.000 / -0.000 | 0.67 | PoC ✅ |
-| #56 | [56_wfr_birth_death](projects/56_wfr_birth_death/) | `mcmc_stream` / `T3` | -0.871 / -2.785 | -0.742 / -2.664 | 4.59 | PoC ✅ |
-| #57 | [57_picard_lefschetz](projects/57_picard_lefschetz/) | `weighted_particles` / `T2` | 0.391 / 0.011 | 1.000 / 1.000 | 0.01 | PoC ✅ |
-| #58 | [58_shadow_hmc](projects/58_shadow_hmc/) | `mcmc_stream` / `T2` | 0.603 / 4.357 | 17.916 / 22.507 | 10.60 | PoC ✅ |
-| #59 | [59_mirror_bregman](projects/59_mirror_bregman/) | `mcmc_stream` / `T2` | 999.971 / 621.715 | 999.974 / 999.969 | 6.92 | PoC ✅ |
-| #60 | [60_wavelet_trees](projects/60_wavelet_trees/) | `tractable_density` / `T2` | 0.816 / 0.107 | 0.971 / 0.547 | 0.36 | PoC ✅ |
-| #61 | [61_general_inla](projects/61_general_inla/) | `functional` / `T4` | -7.025 / -1.434 | -0.077 / -0.063 | 1.94 | PoC ✅ |
-| #62 | [62_fourier_bayes](projects/62_fourier_bayes/) | `functional` / `T3` | -0.633 / -0.960 | -0.042 / -0.177 | 0.96 | PoC ✅ |
-| #63 | [63_cma_mcmc](projects/63_cma_mcmc/) | `mcmc_stream` / `T2` | 4.848 / 3.724 | 7.162 / 4.968 | 1.87 | PoC ✅ |
-| #64 | [64_proj_pursuit_bayes](projects/64_proj_pursuit_bayes/) | `tractable_density` / `T2` | 0.184 / 0.272 | 0.981 / 0.974 | 0.06 | PoC ✅ |
-| #65 | [65_warp_bridge](projects/65_warp_bridge/) | `functional` / `T2` | -0.618 / -0.825 | -0.147 / -0.306 | 0.22 | PoC ✅ |
-| #66 | [66_homotopy_bifurcation](projects/66_homotopy_bifurcation/) | `tractable_density` / `T2` | 1.464 / 1.439 | 1.484 / 1.484 | 0.30 | PoC ✅ |
-| #67 | [67_hilbert_collapse](projects/67_hilbert_collapse/) | `tractable_density` / `T2` | 0.195 / 0.012 | 0.981 / 0.981 | 0.05 | PoC ✅ |
-| #68 | [68_ricci_flatten](projects/68_ricci_flatten/) | `mcmc_stream` / `T2` | -4.011 / -7.834 | 450.961 / 507.554 | 4.09 | PoC ✅ |
-| #69 | [69_suwa_todo_cont](projects/69_suwa_todo_cont/) | `mcmc_stream` / `T2` | 0.155 / 0.002 | 499.942 / 225.768 | 1.94 | PoC ✅ |
-| #70 | [70_padic_ultrametric](projects/70_padic_ultrametric/) | `mcmc_stream` / `T2` | -0.524 / 0.021 | 0.963 / 0.924 | 3.62 | PoC ✅ |
-| #71 | [71_cont_einsum](projects/71_cont_einsum/) | `functional` / `T2` | 2034.894 / 3153.105 | 11068174.554 / 9440865.517 | 2.60 | PoC ✅ |
-| #72 | [72_lll_lattice](projects/72_lll_lattice/) | `mcmc_stream` / `T2` | 6.509 / 0.614 | 145.194 / 134.793 | 0.84 | PoC ✅ |
-| #73 | [73_eikonal_ray](projects/73_eikonal_ray/) | `mcmc_stream` / `T2` | 1.622 / 0.859 | 394.681 / 745.209 | 3.35 | PoC ✅ |
-| #74 | [74_syndrome_mcmc](projects/74_syndrome_mcmc/) | `mcmc_stream` / `T2` | -0.033 / -0.430 | 7884.704 / 6110.787 | 3.84 | PoC ✅ |
-| #75 | [75_auction_mcmc](projects/75_auction_mcmc/) | `weighted_particles` / `T2` | 195.565 / 206.787 | 207.486 / 221.650 | 3.02 | PoC ✅ |
-| #76 | [76_pade_continuation](projects/76_pade_continuation/) | `functional` / `T4` | -1.940 / -0.660 | -0.067 / -0.077 | 0.80 | PoC ✅ |
-| #77 | [77_jet_radial_collapse](projects/77_jet_radial_collapse/) | `tractable_density` / `T2` | -1.602 / -2.240 | -0.923 / -1.575 | 17.73 | PoC ✅ |
-| #78 | [78_zonotope_cftp](projects/78_zonotope_cftp/) | `mcmc_stream` / `T0` | -5.299 / -5.782 | -0.887 / -0.892 | 6.42 | PoC ✅ |
-| #79 | [79_sheaf_atlas](projects/79_sheaf_atlas/) | `tractable_density` / `T2` | -0.130 / -0.135 | 0.986 / 0.984 | 0.25 | PoC ✅ |
-| #80 | [80_matrix_sl](projects/80_matrix_sl/) | `weighted_particles` / `T2` | -0.842 / -0.952 | 0.807 / 0.594 | 14.02 | PoC ✅ |
-| #81 | [81_continuous_wl](projects/81_continuous_wl/) | `weighted_particles` / `T2` | -0.720 / -1.298 | -0.548 / -1.056 | 2.36 | PoC ✅ |
-| #82 | [82_laguerre_sdot](projects/82_laguerre_sdot/) | `tractable_density` / `T2` | -0.021 / -0.086 | 0.950 / 0.956 | 0.73 | PoC ✅ |
-| #83 | [83_sph_euler_flow](projects/83_sph_euler_flow/) | `mcmc_stream` / `T3` | -0.678 / -1.505 | -0.200 / -0.642 | 2.55 | PoC ✅ |
-| #84 | [84_krylov_magnus_hmc](projects/84_krylov_magnus_hmc/) | `mcmc_stream` / `T2` | -1.598 / 15.522 | 497.388 / 23.693 | 19.71 | PoC ✅ |
-| #85 | [85_fleming_viot](projects/85_fleming_viot/) | `weighted_particles` / `T2` | -0.469 / -0.310 | -0.359 / -0.260 | 0.67 | PoC ✅ |
-| #86 | [86_curl_liouville_fm](projects/86_curl_liouville_fm/) | `tractable_density` / `T2` | -0.574 / -2.101 | -0.200 / -1.725 | 5.09 | PoC ✅ |
-| #87 | [87_discrete_energy_fm](projects/87_discrete_energy_fm/) | `weighted_particles` / `T2` | 0.616 / 0.647 | 0.994 / 0.994 | 5.00 | PoC ✅ |
-| #88 | [88_energy_reflow](projects/88_energy_reflow/) | `tractable_density` / `T2` | -0.242 / -0.051 | 0.897 / 0.905 | 1.02 | PoC ✅ |
-| #89 | [89_spectral_fp](projects/89_spectral_fp/) | `functional` / `T3` | -0.122 / -0.492 | -0.099 / -0.144 | 0.90 | PoC ✅ |
-| #90 | [90_contact_sampler](projects/90_contact_sampler/) | `mcmc_stream` / `T2` | 22.966 / 14.588 | 87.146 / 28.694 | 3.98 | PoC ✅ |
-| #91 | [91_active_subspace](projects/91_active_subspace/) | `tractable_density` / `T2` | -0.056 / -0.075 | 0.981 / 0.986 | 3.12 | PoC ✅ |
-| #92 | [92_lanczos_pm_mcmc](projects/92_lanczos_pm_mcmc/) | `mcmc_stream` / `T2` | 1.402 / 0.476 | 15.234 / 8.903 | 5.10 | PoC ✅ |
-| #93 | [93_chaotic_billiard](projects/93_chaotic_billiard/) | `mcmc_stream` / `T2` | 0.021 / -0.359 | 27.633 / 9.638 | 12.27 | PoC ✅ |
-| #94 | [94_feynman_bayes](projects/94_feynman_bayes/) | `functional` / `T4` | -0.323 / -0.588 | -0.098 / -0.104 | 0.05 | PoC ✅ |
-| #95 | [95_vector_tempering](projects/95_vector_tempering/) | `weighted_particles` / `T2` | 0.678 / 0.031 | 0.874 / 0.575 | 5.07 | PoC ✅ |
-| #96 | [96_zero_waste_recycle](projects/96_zero_waste_recycle/) | `weighted_particles` / `T2` | -0.231 / -0.082 | -0.079 / -0.079 | 0.15 | PoC ✅ |
-| #97 | [97_perturb_map](projects/97_perturb_map/) | `tractable_density` / `T2` | 0.052 / -0.018 | 0.986 / 0.980 | 1.02 | PoC ✅ |
-| #98 | [98_levy_bridge](projects/98_levy_bridge/) | `weighted_particles` / `T2` | 0.406 / 0.572 | 0.887 / 0.795 | 0.06 | PoC ✅ |
-| #99 | [99_alpha_manifold_flow](projects/99_alpha_manifold_flow/) | `tractable_density` / `T2` | 0.576 / 0.286 | 0.906 / 0.829 | 1.26 | PoC ✅ |
-| #100 | [100_symbolic_dsl](projects/100_symbolic_dsl/) | `mcmc_stream` / `T2` | -2.366 / -2.456 | 1.956 / 8.880 | 16.22 | PoC ✅ |
-| #101 | [101_continuous_wish](projects/101_continuous_wish/) | `weighted_particles` / `T2` | -0.423 / -0.249 | -0.005 / -0.007 | 15.79 | PoC ✅ |
-| #102 | [102_bayessort](projects/102_bayessort/) | `weighted_particles` / `T2` | -165.099 / -95.811 | -67.981 / -26.029 | 30.22 | PoC ✅ |
-| #103 | [103_query_planner](projects/103_query_planner/) | `weighted_particles` / `T2` | 2.953 / 3.714 | 5.865 / 7.652 | 17.76 | PoC ✅ |
-| #104 | [104_incremental_diff](projects/104_incremental_diff/) | `weighted_particles` / `T2` | -14.830 / -10.121 | -1.542 / -1.656 | 5.08 | PoC ✅ |
-| #105 | [105_spatial_jit](projects/105_spatial_jit/) | `mcmc_stream` / `T2` | -2.338 / -3.885 | 31.847 / -3.601 | 19.67 | PoC ✅ |
-| #106 | [106_progressive_stream](projects/106_progressive_stream/) | `weighted_particles` / `T2` | -1.254 / -2.062 | -0.569 / -1.963 | 18.61 | PoC ✅ |
-| #107 | [107_async_straggler_pool](projects/107_async_straggler_pool/) | `weighted_particles` / `T2` | -4.007 / -0.998 | -3.320 / -1.368 | 6.17 | PoC ✅ |
-| #108 | [108_bayes_afl](projects/108_bayes_afl/) | `certified_audit` / `T1` | 1.098 / 1.110 | 2.488 / 1.507 | 48.56 | PoC ✅ |
+### Correlated sample streams (45)
+
+Markov chains and particle flows returning correlated posterior draws.
+
+| # | Idea | Tier | Summary |
+| :--- | :--- | :--- | :--- |
+| #01 | [Auto-bounding PDMPs](projects/01_auto_bounding_pdmp/README.md) | `T2` | A Bouncy Particle Sampler (BPS) that builds its own Poisson-thinning bounds from local derivative probes, so no one has to derive a rate bound by hand for each model. |
+| #02 | [High-D SVGD](projects/02_highd_svgd/README.md) | `T3` | Stein variational gradient descent (SVGD) with 64 particles using a hybrid matrix-valued and eigen-sliced inverse multi-quadric (IMQ) kernel to reduce variance collapse in 10 to 50 dimensions while keeping the exact Stein identity. |
+| #03 | [Unadjusted non-reversible integrators](projects/03_unadjusted_integrators/README.md) | `T3` | An unadjusted underdamped Langevin sampler (BAOAB splitting) with a diagonal preconditioner, run on a budget of 2,000 gradient evaluations per target. |
+| #05 | [Posterior coordinate rewriter](projects/05_graph_rewriter/README.md) | `T2` | A white-box coordinate rewriter that inspects the JAX computation graph and local Hessian of `log_prob`, detects centered hierarchical funnels, and builds an unbounded $\mathbb{R}^d \to \mathbb{R}^d$ non-centering and Laplace whitening bijection for a fixed, untuned HMC sampler. |
+| #07 | [Surrogate delayed-acceptance MCMC](projects/07_surrogate_da_mcmc/README.md) | `T2` | Gradient-free MCMC on a budget of 5,000 log-density calls per target. |
+| #09 | [Involutive teleportation kernels](projects/09_involutive_teleport/README.md) | `T2` | An MCMC sampler for separated modes. It finds mode centers by batched gradient ascent, then proposes deterministic reflections that swap two modes, accepted by a Metropolis-Hastings (MH) step, mixed with local HMC. |
+| #11 | [Metric discovery for Riemannian HMC](projects/11_od_rmhmc_metric/README.md) | `T2` | NUTS on a learned triangular transport composed with a score-regression dense affine layer, paired with an exact independence Metropolis-Hastings step. |
+| #12 | [Multi-flip discrete kernels](projects/12_discrete_multiflip/README.md) | `T2` | Gibbs-with-Gradients (GWG) MCMC on binary vectors that flips one to three bits per step, with an exact Metropolis-Hastings correction for the unordered set of flipped bits. |
+| #14 | [Non-Gaussian subposterior fusion](projects/14_subposterior_fusion/README.md) | `T4` | A non-Gaussian product combiner that fits a factorized Azzalini Skew-Normal density to each shard in symmetrically whitened coordinates and samples the product via Laplace importance sampling. |
+| #15 | [Parallel-in-time single-chain MCMC](projects/15_parareal_mcmc/README.md) | `T2` | Sliding-window Parareal fixed-point MALA that evaluates blocks of 32 time slices in parallel via `jax.vmap` and reproduces the exact serial MALA trajectory under identical pre-drawn noise. |
+| #17 | [Automated cross-dimensional RJMCMC maps](projects/17_cross_dim_rjmcmc/README.md) | `T2` | A reversible-jump sampler over nested regression models with $k \in \{1, 2, 3\}$ coefficients, whose birth and death moves are built from per-model Laplace fits so that model switches are almost always accepted. |
+| #20 | [Exact mixed-precision MCMC](projects/20_mixed_precision_mcmc/README.md) | `T2` | HMC whose leapfrog steps use a cheap `bfloat16` gradient and whose accept step uses the exact `float64` log density, so the chain still targets the `float64` posterior. |
+| #21 | [Implicit manifold and hard-boundary billiards](projects/21_manifold_billiards/README.md) | `T2` | Constrained HMC on an implicit surface $c(\theta) = 0$ that also has a hard wall $g(\theta) \ge 0$. It uses RATTLE steps with elastic reflections at the wall. |
+| #22 | [Graph-structured non-reversible replica exchange](projects/22_replica_graph/README.md) | `T2` | Connected non-reversible parallel tempering between a unimodal Gaussian reference and the target across 12 replicas, combining Deterministic Even/Odd (DEO) adjacent swaps with periodic 2-hop chord edges and an adaptive communication-barrier ladder. |
+| #26 | [Dimension-independent function-space samplers](projects/26_function_space/README.md) | `T2` | A preconditioned Crank-Nicolson (pCN) sampler for Gaussian-prior inverse problems that picks its step size from a short probe before running frozen-kernel chains, and on these targets selects prior independence sampling. |
+| #27 | [Gauge-fixed / quotient-space sampling](projects/27_gauge_quotient/README.md) | `T2` | An HMC sampler for targets with continuous gauge symmetries that detects gauge directions from the Jacobian of the invariant observable and runs exact Faddeev-Popov quotient-space HMC on both scaling and rotation gauges. |
+| #32 | [Speculative draft-and-verify MCMC](projects/32_speculative_mcmc/README.md) | `T2` | A speculative binary lookahead tree Metropolis-Hastings sampler that drafts a full depth-8 decision tree with a cheap preconditioned surrogate MALA kernel, evaluates all $2^8 - 1 = 255$ candidate states per chain in one parallel batch, and traverses the exact serial MH path including repeated states on rejection. |
+| #33 | [Thermodynamic hardware-co-designed samplers](projects/33_thermo_hardware/README.md) | `T3` | Dithered underdamped Langevin dynamics driven by a simulated analog gradient chip with 6-bit quantization and 5% per-channel gain and offset mismatch, with online thermostat compensation for readout noise. |
+| #34 | [Auto-calibrated Gibbs posteriors](projects/34_gibbs_posteriors/README.md) | `T5` | A generalized-Bayes sampler for misspecified linear regression: a Huber-loss Gibbs posterior whose learning rate $\eta$ is calibrated by 5-fold cross-validation and the Lyddon-Holmes sandwich temperature, sampled with preconditioned MALA. |
+| #36 | [Algebraic blow-up samplers](projects/36_algebraic_blowup/README.md) | `T2` | HMC for singular posteriors (bilinear ridges, cusps, degenerate mixtures) run in an $\operatorname{asinh}$ blow-up chart whitened from warmup draws, paired with exact global sign-flip involutions and the exact Jacobian folded into the target. |
+| #37 | [Topological wormhole samplers](projects/37_topological_wormholes/README.md) | `T2` | An MCMC sampler for separated multimodal targets that finds the modes by multi-start gradient ascent, then alternates local HMC with Metropolis-Hastings jumps that translate the state from one mode to another. |
+| #40 | [Quantum-tunneling ring-polymer samplers](projects/40_ring_polymer/README.md) | `T2` | A tempered $P$-bead ring-polymer HMC sampler that evolves coupled beads in normal-mode spring coordinates and exchanges adjacent beads along the ring while preserving the exact classical marginal on the physical bead. |
+| #41 | [Hyperbolic-space geodesic samplers](projects/41_hyperbolic_geodesic/README.md) | `T2` | HMC for hierarchical funnels that learns a coordinate-order-invariant log-scale warp during a two-stage warmup, then samples in the warped chart with the exact Jacobian. |
+| #42 | [Fractional Langevin and Levy-flight samplers](projects/42_fractional_levy/README.md) | `T2` | An exact independence Metropolis-Hastings sampler using a pilot-fitted elliptical multivariate Student-$t$ mixture with heavy power-law tails, replacing Gaussian-proposal MALA on heavy-tailed and multimodal targets. |
+| #43 | [Causal and DAG-aware interventional proposals](projects/43_dag_interventional/README.md) | `T2` | A DAG-aware MCMC sampler that estimates a sparse moral-graph precision matrix and causal descendant propagator from `target.adj` and metered gradient evaluations during warmup, then composes preconditioned HMC with causal `do`-interventional moves. |
+| #44 | [Decentralized particle belief propagation](projects/44_particle_bp/README.md) | `T4` | Damped Gaussian belief propagation plus Gibbs sampling on pairwise Gaussian Markov random fields, with the output draws moment-matched to the BP mean and a Gibbs covariance estimate. |
+| #47 | [Meta-learned dimension-agnostic transition kernels](projects/47_meta_kernel/README.md) | `T2` | A single coordinate-equivariant L2HMC kernel with O(1) shared meta-parameters that adapts step size and covariance during warmup, freezes them, and samples across Gaussian and non-Gaussian targets of varying dimensions with exact detailed balance. |
+| #56 | [Wasserstein-Fisher-Rao birth-death flows](projects/56_wfr_birth_death/README.md) | `T3` | 64 SVGD particles paired with probabilistic Fisher-Rao birth-death updates driven by the centered log-density discrepancy $\alpha_i = (\log p(x_i) - \log \hat{q}(x_i)) - \bar{\alpha}$, so particle mass teleports between modes and stops moving when $\hat{q} = p$. |
+| #58 | [Shadow-Hamiltonian compensated HMC](projects/58_shadow_hmc/README.md) | `T2` | Fourth-order symplectic HMC using the Velocity Extended Forest-Ruth Like (VEFRL) splitting with warmup diagonal mass matrix and step-size adaptation, plus exact Metropolis-Hastings correction on the true Hamiltonian. |
+| #59 | [Mirror-descent and Bregman-geometry samplers](projects/59_mirror_bregman/README.md) | `T2` | HMC on positive-orthant and simplex posteriors, run in the dual coordinates of the entropic mirror map: $\log\theta$ on the orthant and a centered softmax on the simplex. |
+| #63 | [CMA-ES covariance-adapted MCMC](projects/63_cma_mcmc/README.md) | `T2` | A gradient-free random-walk Metropolis sampler whose proposal covariance and step size are learned during burn-in with the CMA-ES update rules, then frozen for sampling. |
+| #68 | [Discrete Ricci-flow posterior flattening](projects/68_ricci_flatten/README.md) | `T2` | A sampler that fits a lower-triangular flattening diffeomorphism to the target and runs Hamiltonian Monte Carlo (HMC) in the flattened coordinates with an exact Jacobian and Metropolis correction. |
+| #69 | [Continuous-space Suwa-Todo lifting](projects/69_suwa_todo_cont/README.md) | `T2` | A target-exact, non-reversible continuous MCMC sampler that applies the Suwa-Todo geometric weight allocation to an importance-weighted candidate pool drawn from a frozen Laplace-preconditioned defensive mixture. |
+| #70 | [Ultrametric / p-adic tree-space samplers](projects/70_padic_ultrametric/README.md) | `T2` | Mode jumping on hierarchical multimodal targets using a subdominant ultrametric tree. |
+| #72 | [LLL-lattice-reduced fundamental-domain samplers](projects/72_lll_lattice/README.md) | `T2` | Preconditioned Hamiltonian Monte Carlo (HMC) in the coordinates of an LLL-reduced lattice basis, mixed with Metropolis jumps by single lattice vectors, on a posterior whose modes sit on a skewed lattice. |
+| #73 | [Optical eikonal / Snell's-law ray-tracing samplers](projects/73_eikonal_ray/README.md) | `T2` | Event-driven Hamiltonian ray-tracing MCMC for piecewise-smooth targets whose log density has kinks. |
+| #74 | [Syndrome-decoded combinatorial jumps](projects/74_syndrome_mcmc/README.md) | `T2` | Exact discrete MCMC on binary vectors in $\{0, 1\}^D$ combining GF(2) parity-check codeword jumps with multi-bit locally-balanced DMALA. |
+| #78 | [Set-valued contractive CFTP](projects/78_zonotope_cftp/README.md) | `T0` | Coupling from the past (CFTP) with a bounding zonotope: push an enclosing zonotope forward from time $-T$ to $0$ through a target-evaluating implicit midpoint Langevin map until its enclosing radius drops below 0.05, then emit the coalesced centers as zero-burn-in draws. |
+| #83 | [Compressible Euler-Poisson / SPH fluid samplers](projects/83_sph_euler_flow/README.md) | `T3` | This project transports 128 particles to an ill-conditioned posterior using an anisotropic smoothed particle hydrodynamics (SPH) pressure-gradient flow. |
+| #84 | [Krylov-Magnus exponential symplectic HMC](projects/84_krylov_magnus_hmc/README.md) | `T2` | This project implements a matrix-free Krylov-Magnus exponential symplectic HMC sampler that integrates stiff local harmonic modes analytically via a rank-12 Lanczos subspace built from metered Hessian-vector products, while stepping only the nonlinear residual with symmetric Strang kicks. |
+| #90 | [Contact-geometry / Nosé-Hoover thermostatted samplers](projects/90_contact_sampler/README.md) | `T2` | A Contact / Nosé-Hoover thermostatted HMC sampler that augments whitened phase space with a thermostat friction variable $\xi$ and includes the exact phase-space volume compression factor in the Metropolis-Hastings acceptance test. |
+| #92 | [Russian-roulette Lanczos pseudo-marginal MCMC](projects/92_lanczos_pm_mcmc/README.md) | `T2` | Correlated pseudo-marginal MCMC for Gaussian-process hyperparameters using only kernel matrix-vector products (matvecs) via Russian-roulette Hutch++ Block-Lanczos Stochastic Lanczos Quadrature (SLQ) and Conjugate Gradients (CG). |
+| #93 | [Deterministic chaotic-billiard thermostat samplers](projects/93_chaotic_billiard/README.md) | `T2` | A mass-whitened Hamiltonian Monte Carlo (HMC) sampler that replaces per-step pseudo-random numbers with one seeded Arnold cat-map and scrambled Sobol torus field. |
+| #100 | [Conjecture-and-proof MCMC synthesis](projects/100_symbolic_dsl/README.md) | `T2` | An automated synthesizer that conjectures symmetric splitting programs in a measure-preserving DSL, verifies both volume preservation and momentum-flip reversibility, and runs the winning program inside a Metropolis-Hastings loop. |
+| #105 | [Spatial tracing-JIT samplers](projects/105_spatial_jit/README.md) | `T2` | An HMC sampler with a giant-step speculative fast path, early-exit geometric guards, reversible deoptimization bailout to a tiny-step safe integrator, and strict forward-backward guard verification for exact Tier-2 detailed balance. |
+
+### Weighted particle clouds (25)
+
+Particle sets with importance or path weights and normalizing-constant estimates.
+
+| # | Idea | Tier | Summary |
+| :--- | :--- | :--- | :--- |
+| #06 | [Non-linear annealing paths](projects/06_nonlinear_annealing/README.md) | `T2` | Sequential Monte Carlo (SMC) along a nonlinear $q$-path power-mean bridge from a heavy-tailed Student-$t$ reference to the posterior, paired with cross-fitted escorted Jarzynski affine transport and red-black differential-evolution rejuvenation. |
+| #10 | [Coalescence engineering for unbiased MCMC](projects/10_coalescence_mcmc/README.md) | `T0` | Coupled HMC and two-scale maximal-reflection MALA with the untruncated Glynn-Rhee bias correction of Jacob, O'Leary and Atchade (2020). |
+| #16 | [Branchless GPU nested sampling kernels](projects/16_branchless_nested/README.md) | `T2` | The constrained MCMC step inside a nested sampler: a jitted, fixed-step kernel that moves all 128 live points at once inside the likelihood contour $L(\theta) > L^*$. |
+| #19 | [Optimal posterior distillation](projects/19_posterior_distillation/README.md) | `T3` | A compressor that turns 20,000 posterior draws into 50 weighted super-particles using k-means initialization followed by sliced quantile matching. |
+| #28 | [Controlled non-equilibrium diffusions](projects/28_controlled_diffusions/README.md) | `T2` | Controlled Monte Carlo Diffusion (CMCD) over 64 Euler-Maruyama bridge steps from a Gaussian prior to the target, with a parametric drift control $u_k(x)$ fitted on warmup paths and exact discrete-time Radon-Nikodym path weights that give an unbiased estimate of $Z$. |
+| #29 | [Multi-fidelity telescoping MCMC](projects/29_multifidelity_mcmc/README.md) | `T0` | A three-level Multilevel Delayed-Acceptance (MLDA) MCMC sampler for inverse problems with coarse, medium, and fine solvers at costs 1, 10, and 100 that screens cheap proposals on lower levels before paying for fine evaluations. |
+| #30 | [Optimal twisting for pretrained generative priors](projects/30_generative_twisting/README.md) | `T2` | A 32-particle Twisted Diffusion Sampler (TDS) that conditions a pretrained reverse VP-SDE prior on linear Gaussian observations using score-only Tweedie twisting potentials and exact Feynman-Kac Radon-Nikodym importance weights. |
+| #45 | [Streaming and online exact posterior assimilation](projects/45_streaming_assimilation/README.md) | `T2` | An exact Tier-2 Iterated Batch Importance Sampling (IBIS / streaming SMC) sampler that assimilates incoming data batches with incremental importance weights, ESS-triggered systematic resampling, and Metropolis-Hastings rejuvenation. |
+| #46 | [Rare-event and tail-splitting samplers](projects/46_rare_event_splitting/README.md) | `T2` | An estimator for tail probabilities $P(g(\theta) > c) \approx 10^{-4}$ under a Gaussian prior: subset simulation finds the rare region, then cross-entropy importance sampling estimates the probability. |
+| #48 | [Optimal-transport ensemble fusion](projects/48_ot_ensemble_fusion/README.md) | `T2` | Fuses three imperfect sampler clouds through a Bures-Wasserstein barycenter and geodesic moment refinement, then draws fresh particles from the frozen mixture for exact importance sampling. |
+| #57 | [Picard-Lefschetz thimbles](projects/57_picard_lefschetz/README.md) | `T2` | Monte Carlo estimation of oscillatory integrals $Z = \int e^{-S(x)}\,dx$ with complex action $S$, after the real contour is moved onto the steepest-descent thimble through the complex saddle. |
+| #75 | [Auction-allocated multi-chain exploration](projects/75_auction_mcmc/README.md) | `T2` | Multi-chain diagonal-preconditioned MALA with a two-stage compute auction across adaptation and sampling. |
+| #80 | [Matrix-controlled stochastic localization](projects/80_matrix_sl/README.md) | `T2` | Finite-horizon Matrix-Controlled Stochastic Localization (SL) with exact discrete-time Girsanov path-space Radon-Nikodym weights. |
+| #81 | [Continuous Wang-Landau density-of-states samplers](projects/81_continuous_wl/README.md) | `T2` | Flat-histogram sampling in energy for deep-well multimodal targets: learn the density of states $g(E)$, freeze it, sample $\propto 1/g(E(x))$, then reweight to the posterior and estimate $\log Z$. |
+| #85 | [Fleming-Viot interacting particle systems](projects/85_fleming_viot/README.md) | `T2` | This project samples separated multimodal targets under a matched gradient budget using an annealed Fleming-Viot interacting particle system. |
+| #87 | [Discrete-jump flow matching (CTMC)](projects/87_discrete_energy_fm/README.md) | `T2` | A continuous-time Markov chain (CTMC) annealing bridge on binary states $\{0, 1\}^D$ with locally-balanced single-bit-flip jump rates and exact path-space Girsanov importance weights. |
+| #95 | [Per-datum vector-temperature annealing](projects/95_vector_tempering/README.md) | `T2` | Sequential Monte Carlo (SMC) tempering for outlier-contaminated regression posteriors using an adaptive per-datum temperature vector $\beta \in [0, 1]^N$. |
+| #96 | [Zero-waste warmup and rejected-trajectory recycling](projects/96_zero_waste_recycle/README.md) | `T2` | A post-processor that turns a raw HMC trace into weighted particles by Rao-Blackwellizing rejected proposals and recycling the verified stationary tail of warmup. |
+| #98 | [Heavy-tailed Lévy-bridge samplers](projects/98_levy_bridge/README.md) | `T2` | An annealed SMC sampler for Cauchy and Student-t targets that replaces the Gaussian reference with an adapted multivariate Cauchy reference and rejuvenates particles with radial-scaling and heavy-tailed jump moves. |
+| #101 | [Continuous WISH](projects/101_continuous_wish/README.md) | `T2` | Evidence estimation and Tier-2 exact posterior sampling on $[0, 1]^d$ using independent random Fourier-parity constraints, constrained multi-start optimization, and defensive Student-t importance resampling within a metered 20,000-evaluation budget. |
+| #102 | [BayesSort escalation cascade](projects/102_bayessort/README.md) | `T2` | A router that sends each posterior in a mixed portfolio through cheap inference first and escalates to tempered SMC or HMC only when its diagnostics fail. |
+| #103 | [Query-driven lazy inference](projects/103_query_planner/README.md) | `T2` | An estimator of a single posterior expectation $\mathbb E_p[g(\theta)]$ that inspects the query $g$ first, tilts a heavy-tailed Student-t Laplace proposal toward query-sensitive regions, and applies cross-fitted Stein control variates under a metered evaluation budget. |
+| #104 | [Incremental hot-reload inference](projects/104_incremental_diff/README.md) | `T2` | Incremental Bayesian inference across a sequence of model edits that carries exact cumulative importance weights across PSIS steps, falls back to a short warm HMC bridge when overlap drops, and resamples carried coordinates before lifting to higher dimensions. |
+| #106 | [Progressive posterior streaming](projects/106_progressive_stream/README.md) | `T2` | An anytime importance sampler that emits a weighted posterior snapshot at 250, 1,000, 3,000, and 8,000 target evaluations, folding every earlier evaluation into each later snapshot. |
+| #107 | [Straggler-proof asynchronous fleet](projects/107_async_straggler_pool/README.md) | `T2` | A simulated fleet of 32 MCMC workers whose step latency is 20 times higher in one region of the posterior. |
+
+### Explicit tractable densities (23)
+
+Normalized densities q(theta) supporting direct sampling, exact log_q evaluation, and importance polishing.
+
+| # | Idea | Tier | Summary |
+| :--- | :--- | :--- | :--- |
+| #04 | [Beating Pathfinder](projects/04_beating_pathfinder/README.md) | `T2` | A fast importance-sampling proposal: a Student-t mixture placed at L-BFGS end points, shaped by finite-difference Hessians and picked by its own Pareto $\hat k$ on pilot draws. |
+| #13 | [Triangular transport maps](projects/13_triangular_transport/README.md) | `T2` | Lower-triangular Knothe-Rosenblatt transport maps with exact closed-form log-determinants, fitted by ELBO ascent and used as importance-sampling proposals. |
+| #18 | [Fixed-point variational inference without autodiff](projects/18_fixed_point_vi/README.md) | `T4` | Diagonal Gaussian variational inference fitted by balance-heuristic multiple importance sampling (MIS) moment matching using only zeroth-order log-density calls. |
+| #23 | [Post-hoc posterior repair operators](projects/23_posthoc_repair/README.md) | `T2` | A repair step that takes a broken Gaussian approximation (Laplace or mean-field ADVI with Pareto $\hat k > 0.9$) and returns a Student-t mixture that works better as an importance sampling proposal, using at most 500 target calls. |
+| #24 | [Active truncated simulation-based inference](projects/24_active_sbi/README.md) | `T5` | A three-round Truncated Sequential Neural Posterior Estimation (TSNPE) loop that draws rounds 2 and 3 from the truncated prior via rejection sampling and fits a normalized conditional Gaussian mixture by EM within 2,000 simulator calls. |
+| #25 | [Functional tensor-train cross-approximation](projects/25_ftt_cross/README.md) | `T2` | A gradient-free density fit on the box $[-4, 4]^d$ where TT-cross builds a functional tensor train for $f = \sqrt{\tilde p}$, giving a proposal $q = f^2 / Z_q$ that normalizes and samples exactly within the 20,000-call zeroth-order budget. |
+| #35 | [Renormalization-group posterior flows](projects/35_rg_posterior_flows/README.md) | `T2` | An importance sampler built from a multi-scale nonlinear renormalization-group (RG) flow: greedy block-spin pairing and exact Schur-complement coarse-graining across $L = \lceil \log_2 d \rceil$ scales, augmented at every level with invertible nonlinear wavelet-lifting couplings trained by reverse-KL, with an exactly normalized $\log q$. |
+| #49 | [Sample-free dual Schrödinger-bridge VI](projects/49_dual_sbvi/README.md) | `T4` | Fits a tractable full-rank Gaussian mixture using only score queries by transporting a reference cloud through an annealed Schrödinger-bridge SDE and refining the mixture with exact mixture-score dual gradients. |
+| #52 | [Tropical polytopes](projects/52_tropical_polytopes/README.md) | `T2` | Two-stage adaptive importance sampling fits a mixture of rotated asymmetric-Laplace tropical cross-polytopes with a defensive multivariate Student-t floor, returning exact normalized `log_q` and ancestral `sample` for importance sampling on piecewise-linear targets. |
+| #53 | [Compressive recovery](projects/53_compressive_recovery/README.md) | `T2` | Gradient-free Orthogonal Matching Pursuit recovers a sparse quadratic log-density surrogate from 768 uniform design evaluations, turning it into a normalized Gaussian or two-component Gaussian mixture proposal for importance sampling. |
+| #54 | [Koopman spectral samplers](projects/54_koopman_spectral/README.md) | `T2` | Short-burst preconditioned MALA transitions feed ridge-regularized Extended Dynamic Mode Decomposition (EDMD) to extract Perron-Frobenius stationary weights and metastable clusters, building an exact normalized Gaussian and Student-t mixture proposal for importance sampling. |
+| #60 | [Adaptive multiresolution wavelet trees](projects/60_wavelet_trees/README.md) | `T2` | A gradient-free, piecewise-constant density on an adaptive dyadic tree of boxes (a Haar scaling-function approximation), used as an importance proposal that also estimates $\log Z$. |
+| #64 | [Projection-pursuit conjugate Bayes](projects/64_proj_pursuit_bayes/README.md) | `T2` | A normalized density $q$ built from an orthogonal rotation followed by a lower-triangular quadratic ridge map. |
+| #66 | [Bifurcation-tracking homotopy continuation](projects/66_homotopy_bifurcation/README.md) | `T2` | Mode finding by continuation from a broad Gaussian to the target, with branch splitting along flat Hessian directions. |
+| #67 | [Space-filling-curve 1D collapse](projects/67_hilbert_collapse/README.md) | `T2` | Gradient-free importance sampling from a Gaussian proposal fitted by density-weighted least squares to $\log p$ values on a Hilbert-ordered Sobol design, refined by a 16-cell piecewise-constant correction along a Skilling-Butz Hilbert curve. |
+| #77 | [Taylor-mode AD radial-ray collapse](projects/77_jet_radial_collapse/README.md) | `T2` | Tractable polar importance-sampling proposal built by propagating 1D Taylor series with `jax.experimental.jet` along 128 whitened rays. |
+| #79 | [Cech-nerve / sheaf-glued local atlas posteriors](projects/79_sheaf_atlas/README.md) | `T2` | A tractable density for curved posteriors (rings, bananas, and general curved ridges). |
+| #82 | [Semi-discrete OT / Laguerre cell samplers](projects/82_laguerre_sdot/README.md) | `T2` | This project builds a tractable proposal density on non-convex and multimodal 4D to 10D targets using a semi-discrete optimal transport (SDOT) Laguerre power diagram. |
+| #86 | [Curl-gauge Liouville flow matching](projects/86_curl_liouville_fm/README.md) | `T2` | A four-step continuous-time flow trained with zero target samples by minimizing the Liouville continuity PDE residual and terminal reverse KL, with an exact normalized $\log q$ for importance sampling (IS) polishing. |
+| #88 | [Energy-weighted 1-step reflow](projects/88_energy_reflow/README.md) | `T2` | A single-step invertible transport map from $N(0, I)$ to the posterior with an exact Jacobian log-determinant and normalized $\log q$, fitted from target energy and gradients alone. |
+| #91 | [Active-subspace posterior factorization](projects/91_active_subspace/README.md) | `T2` | Importance sampling for 50- to 100-dimensional inverse problems that discovers the low-rank likelihood subspace from posterior gradients, fits a refined proposal in that subspace, and pairs it with the exact Gaussian prior on the orthogonal complement. |
+| #97 | [Learned perturb-and-MAP](projects/97_perturb_map/README.md) | `T2` | Importance sampling (IS) from a learned strictly convex surrogate energy whose linearly perturbed argmin defines a global bijection with an exact implicit-differentiation Jacobian. |
+| #99 | [Adaptive α-divergence manifold flows](projects/99_alpha_manifold_flow/README.md) | `T2` | A mass-covering variational fit within a strict 2,000-evaluation budget that trains a full-covariance Gaussian mixture on the statistical manifold via adaptive $\alpha(t)$-divergence natural-gradient updates and a Multiple Importance Sampling replay buffer. |
+
+### Implicit pushforward generators (3)
+
+Direct sample generators without a tractable log_q density.
+
+| # | Idea | Tier | Summary |
+| :--- | :--- | :--- | :--- |
+| #31 | [Martingale posteriors and predictive resampling](projects/31_martingale_posteriors/README.md) | `T5` | A martingale-posterior sampler that imputes 120 future observations via Normal-Inverse-Gamma predictive resampling with online variance updates, antithetic Student-t innovations, and exact finite-horizon truncation tails. |
+| #38 | [One-step implicit WGF samplers](projects/38_implicit_wgf/README.md) | `T4` | A one-step linear pushforward $G(z) = \mu + Lz$ whose parameters are fitted from target score evaluations alone, by the Wasserstein-2 gradient flow of $\mathrm{KL}(q \,\Vert\, p)$ projected onto Gaussians. |
+| #39 | [Adversarial Stein-game inference](projects/39_stein_game/README.md) | `T4` | A linear pushforward $G(z) = \mu + Lz$ trained from target scores alone by amortized Stein variational gradient descent, with an adversary that reweights the kernel scales of the Stein discrepancy. |
+
+### Sampling-free functionals (8)
+
+Direct estimates of moments, marginals, quantiles, or log evidence without full posterior sampling.
+
+| # | Idea | Tier | Summary |
+| :--- | :--- | :--- | :--- |
+| #08 | [Active posterior quadrature with control variates](projects/08_active_quadrature/README.md) | `T2` | Posterior means, variances, 95% quantiles and $\log Z$ from at most 1,000 target evaluations using two-stage active adaptive importance quadrature (AMIS-QMC), defensive Student-$t$ mixtures, balance-heuristic multiple importance sampling, and Stein control variates. |
+| #61 | [Black-box generalized INLA](projects/61_general_inla/README.md) | `T4` | A nested Laplace approximation (INLA) that works from a black-box log-density and its gradient, and returns marginal means, variances and 5% and 95% quantiles for hierarchical models. |
+| #62 | [Fourier-domain posterior recovery](projects/62_fourier_bayes/README.md) | `T3` | Approximate Bayesian computation (ABC) that compares simulated and observed data through their empirical characteristic functions (ECF), for location models whose noise has no usable closed-form density. |
+| #65 | [Optimal warp-bridge evidence estimators](projects/65_warp_bridge/README.md) | `T2` | Log-evidence estimation within 1,000 target evaluations using a Laplace-weighted sinh-arcsinh warped mixture proposal, genuine target draws from independent Metropolis-Hastings, and a log-space Meng-Wong bridge fixed point. |
+| #71 | [Continuous-variable tensor-network contraction](projects/71_cont_einsum/README.md) | `T2` | Exact Gaussian marginalization of the nuisance variables of a hierarchical linear-Gaussian model by a Schur complement, followed by independent i.i.d. draws of the global parameters. |
+| #76 | [Multipoint Borel-Padé analytic continuation](projects/76_pade_continuation/README.md) | `T4` | Estimates $\log Z$, posterior means and posterior variances at $\beta = 1$ from tempered statistics measured only at $\beta \le 0.35$, by fitting rational functions on a grid of small $\beta$ and evaluating them at $\beta = 1$. |
+| #89 | [Sparse-grid spectral Fokker-Planck solver](projects/89_spectral_fp/README.md) | `T3` | A deterministic, zero-RNG quadrature solver that estimates $\log Z$, the mean, the covariance, and the 95% quantile of coordinate 0 using multi-mode full-covariance Gauss-Hermite mixture quadrature. |
+| #94 | [Multi-loop Feynman-diagrammatic perturbative Bayes](projects/94_feynman_bayes/README.md) | `T4` | Estimates $\log Z$, the posterior mean, and the marginal variances from higher-order derivatives using a 2-loop 2PI Feynman-diagrammatic expansion. |
+
+### Certified sets and audits (4)
+
+Deterministic enclosures, moment bounds, failure detectors, and adversarial fuzzers.
+
+| # | Idea | Tier | Summary |
+| :--- | :--- | :--- | :--- |
+| #50 | [Adversarial posterior-failure auditors](projects/50_adversarial_auditors/README.md) | `T1` | A classifier that reads a finished multi-chain MCMC output plus 500 target evaluations and returns the probability that the draws do not represent the posterior. |
+| #51 | [Taylor-model certified enclosures](projects/51_taylor_enclosures/README.md) | `T1` | Branch-and-bound over boxes with first-order mean-value Taylor models returns intervals that contain $\log Z$ and every posterior mean and variance of a low-dimensional target on a compact box. |
+| #55 | [Lasserre moment-SOS hierarchy posteriors](projects/55_lasserre_sos/README.md) | `T1` | Certified Tier-1 interval bounds on first and second moments of polynomial exponential-family densities on $[-1, 1]^D$, solved via a primal-dual Lasserre Moment-SOS semidefinite program with vanishing-boundary Stein constraints and verified dual SOS certificates. |
+| #108 | [Bayes-AFL model fuzzer](projects/108_bayes_afl/README.md) | `T1` | A coverage-guided red-team fuzzer that mutates small invertible test posteriors with exact ground truth to expose false-confidence and false-escalation failures in the BayesSort router of project 102. |
 
 ## License
 

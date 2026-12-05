@@ -40,9 +40,9 @@ First, `_discovery` evaluates 64 scrambled Sobol probes in $[-8, 8]^d$ (128 when
 
 ## Files
 
-- `quadrature.py`: discovery, mode finding, two-stage defensive Student-$t$ AMIS-QMC, and Stein control variates. This is the file the research loop edits.
+- `quadrature.py`: discovery, mode finding, two-stage defensive Student-$t$ AMIS-QMC, and Stein control variates.
 - `harness.py`: the targets, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

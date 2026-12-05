@@ -42,9 +42,9 @@ A chain on a multimodal target rarely crosses the high-energy barriers between w
 
 ## Files
 
-- `continuous_wl.py`: the Wang-Landau sampler. This is the file the research loop edits.
+- `continuous_wl.py`: the Wang-Landau sampler.
 - `harness.py`: the deep-well targets, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

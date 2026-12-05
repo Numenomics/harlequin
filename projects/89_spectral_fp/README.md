@@ -41,9 +41,9 @@ Deterministic quadrature removes Monte Carlo variance in low dimensions, while a
 
 ## Files
 
-- `spectral_fp.py`: the multi-mode Gauss-Hermite quadrature solver. This is the file the research loop edits.
+- `spectral_fp.py`: the multi-mode Gauss-Hermite quadrature solver.
 - `harness.py`: the targets, exact reference values, gates, and score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

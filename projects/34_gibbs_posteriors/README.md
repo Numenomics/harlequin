@@ -41,9 +41,9 @@ When the noise model is wrong (Student-t noise or outliers fitted with a Gaussia
 
 ## Files
 
-- `gibbs_calibrator.py`: Huber loss, sandwich and 5-fold CV calibration, and preconditioned MALA (`sample_gibbs_posterior`). This is the file the research loop edits.
+- `gibbs_calibrator.py`: Huber loss, sandwich and 5-fold CV calibration, and preconditioned MALA (`sample_gibbs_posterior`).
 - `harness.py`: the misspecified regression datasets, the coverage gate, and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

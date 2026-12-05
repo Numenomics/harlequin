@@ -42,7 +42,7 @@ For unimodal targets, `_unimodal_proposal` builds a two-component elliptical Stu
 
 - `levy_sampler.py`: MALA pilot, mode discovery, elliptical Student-$t$ mixture, and independence MH (`run_levy_sampler`).
 - `harness.py`: the `student_t_10d` and `gmm_4mode_10d` targets, gates, and score.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

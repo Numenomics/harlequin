@@ -39,9 +39,9 @@ The target exposes the same inverse problem at three grid resolutions (6, 14, an
 
 ## Files
 
-- `multifidelity.py`: the 3-level MLDA sampler (`run_multifidelity_mcmc`, `_coarse_warmup`, `_precond_mala_step`). This is the file the research loop edits.
+- `multifidelity.py`: the 3-level MLDA sampler (`run_multifidelity_mcmc`, `_coarse_warmup`, `_precond_mala_step`).
 - `harness.py`: the four 3-level PDE targets (linear-Gaussian and non-Gaussian), cost meter, gates, and score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

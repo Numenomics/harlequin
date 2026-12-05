@@ -43,7 +43,7 @@ Interval arithmetic gives a box $B$ a constant enclosure of $\log p$ over $B$. S
 
 - `taylor_enclosure.py`: the adaptive Taylor-model enclosure code.
 - `harness.py`: the four targets with their interval extensions, quadrature ground truth, containment gates, and score.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

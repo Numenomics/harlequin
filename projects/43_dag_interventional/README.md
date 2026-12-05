@@ -46,7 +46,7 @@ Both $\hat{P}$ and $T$ are frozen before sampling. Each step of the four chains 
 
 - `dag_sampler.py`: moral-graph precision fitting, preconditioned HMC, and causal `do`-interventional moves (`run_dag_sampler`).
 - `harness.py`: the `causal_dag_8d` and `causal_dag_16d` targets, `_MeteredDAGOracle`, gates, and score.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

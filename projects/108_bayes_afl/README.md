@@ -39,10 +39,10 @@ Every model is a pushforward $\theta = T_K \circ \dots \circ T_1(z)$ of a Gaussi
 
 ## Files
 
-- `model_fuzzer.py`: the 2-seed initializer, 8 AST mutation operators, branch-hit energy scheduler, and `delta_shrink` promotion in `run_fuzz_round`. This is the file the research loop edits.
+- `model_fuzzer.py`: the 2-seed initializer, 8 AST mutation operators, branch-hit energy scheduler, and `delta_shrink` promotion in `run_fuzz_round`.
 - `grammar_and_gates.py`: the pushforward grammar, `MixBase.responsibilities`, `evaluate_against_exact`, `check_red_hygiene`, `oracle_solvability_gate`, and `delta_shrink`. Fixed.
 - `harness.py`: runs `run_fuzz_round`, checks `n_mutations >= 1`, wraps counterexamples in `with_random_isometry`, verifies `ExecToken` consumption, and computes the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

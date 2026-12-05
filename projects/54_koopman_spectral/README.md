@@ -42,7 +42,7 @@ A short burst of dispersed Markov chains rarely equilibrates across separated mo
 
 - `koopman_sampler.py`: preconditioned MALA burst, EDMD Koopman operator, Perron-Frobenius weights, spectral clustering, and normalized GMM + Student-t proposal.
 - `harness.py`: five benchmark targets, `CountedTarget` budget enforcement, bridge-sampling normalization check, and IS scoring.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

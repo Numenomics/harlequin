@@ -47,7 +47,7 @@ When the gradient norm varies (curved nonsmooth media such as `sharp_ridge_6d`),
 
 - `eikonal_ray.py`: tomography, analytic harmonic-kink ray integrator, and MCMC sampler.
 - `harness.py`: sharp-interface targets, tightened `T2` gates, and scoring.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: recorded runs (prior rows with the Student-$t$ proposal mismatch are marked `discard`).
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

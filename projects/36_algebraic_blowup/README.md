@@ -40,9 +40,9 @@ In singular models such as $y \sim \mathcal{N}(uv, \sigma^2)$ or $y \sim \mathca
 
 ## Files
 
-- `blowup_sampler.py`: the blow-up chart, dual-averaging warmup, jittered HMC, and sign-flip involution (`sample_singular_posterior`). This is the file the research loop edits.
+- `blowup_sampler.py`: the blow-up chart, dual-averaging warmup, jittered HMC, and sign-flip involution (`sample_singular_posterior`).
 - `harness.py`: the four singular targets, their invariants and reference draws, the gates, and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

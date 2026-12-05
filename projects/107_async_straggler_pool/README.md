@@ -39,9 +39,9 @@ Waiting at a synchronous barrier for the slowest worker wrecks throughput when s
 
 ## Files
 
-- `async_straggler_pool.py`: the asynchronous renewal-weighted fleet (`run_straggler_fleet`). This is the file the research loop edits.
+- `async_straggler_pool.py`: the asynchronous renewal-weighted fleet (`run_straggler_fleet`).
 - `harness.py`: `MeteredTarget`, `MeteredLatency`, harness-computed weighted ESS, 6-seed survivorship-bias gate, and scoring. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

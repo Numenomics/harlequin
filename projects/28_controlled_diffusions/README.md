@@ -43,9 +43,9 @@ Because every backward kernel is normalized, the expectation of $w$ under the fo
 
 ## Files
 
-- `diffusion_bridge.py`: the CMCD sampler (`run_controlled_ais`, `_simulate_cmcd`, `_fit_control_off_policy`). This is the file the research loop edits.
+- `diffusion_bridge.py`: the CMCD sampler (`run_controlled_ais`, `_simulate_cmcd`, `_fit_control_off_policy`).
 - `harness.py`: the two mixture targets with known $\log Z$, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

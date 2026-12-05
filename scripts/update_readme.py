@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""Regenerate README.md from orchestrator_manifest.json and projects/*/results.tsv."""
+"""Regenerate README.md as a showroom catalog from orchestrator_manifest.json and projects/*/README.md."""
 
 from __future__ import annotations
 
-import csv
 import json
-import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,158 +13,98 @@ MANIFEST_PATH = ROOT / "orchestrator_manifest.json"
 PROJECTS_DIR = ROOT / "projects"
 README_PATH = ROOT / "README.md"
 
-NON_POC_STATUSES = {
-    "baseline",
-    "baseline_check",
-    "discard",
-    "reject",
-    "error",
-    "gate_fail",
-    "test",
-}
+REPRESENTATION_META: list[tuple[str, str, str]] = [
+    (
+        "mcmc_stream",
+        "Correlated sample streams",
+        "Markov chains and particle flows returning correlated posterior draws.",
+    ),
+    (
+        "weighted_particles",
+        "Weighted particle clouds",
+        "Particle sets with importance or path weights and normalizing-constant estimates.",
+    ),
+    (
+        "tractable_density",
+        "Explicit tractable densities",
+        "Normalized densities q(theta) supporting direct sampling, exact log_q evaluation, and importance polishing.",
+    ),
+    (
+        "implicit_generator",
+        "Implicit pushforward generators",
+        "Direct sample generators without a tractable log_q density.",
+    ),
+    (
+        "functional",
+        "Sampling-free functionals",
+        "Direct estimates of moments, marginals, quantiles, or log evidence without full posterior sampling.",
+    ),
+    (
+        "certified_audit",
+        "Certified sets and audits",
+        "Deterministic enclosures, moment bounds, failure detectors, and adversarial fuzzers.",
+    ),
+]
 
 
 @dataclass
-class ResultRow:
-    status: str
-    held_in: float | None
-    held_out: float | None
-    gate_pass: bool
-    wall_sec: float | None
-
-
-@dataclass
-class ProjectSummary:
+class ProjectEntry:
     pid: int
     dir_name: str
-    harness: str
+    title: str
+    summary: str
+    representation: str
     tier: str
-    baseline: ResultRow | None
-    best: ResultRow | None
-    improved: bool
-
-
-def _parse_float(val: str | None) -> float | None:
-    if val is None:
-        return None
-    s = val.strip()
-    if not s or s.lower() in {"nan", "none", "null", "na", "-"}:
-        return None
-    try:
-        x = float(s)
-        return x if math.isfinite(x) else None
-    except ValueError:
-        return None
-
-
-def _parse_bool(val: str | None) -> bool:
-    if val is None:
-        return False
-    return val.strip().lower() in {"true", "1", "yes", "pass"}
-
-
-def _get_field(row: dict[str, str], *names: str) -> str:
-    for name in names:
-        if name in row and row[name] is not None:
-            return row[name]
-    return ""
-
-
-def parse_results_tsv(tsv_path: Path) -> tuple[ResultRow | None, ResultRow | None, bool]:
-    """Parse a project's results.tsv, tolerating column layout variations."""
-    if not tsv_path.exists():
-        return None, None, False
-
-    rows: list[ResultRow] = []
-    with tsv_path.open("r", encoding="utf-8", newline="") as f:
-        reader = csv.DictReader(f, delimiter="\t")
-        if reader.fieldnames is None:
-            return None, None, False
-        for raw in reader:
-            norm = {
-                k.strip().lower(): (v.strip() if v is not None else "")
-                for k, v in raw.items()
-                if k is not None
-            }
-            status = _get_field(norm, "status").lower()
-            held_in = _parse_float(_get_field(norm, "held_in_score", "held_in", "hi_score"))
-            held_out = _parse_float(_get_field(norm, "held_out_score", "held_out", "ho_score"))
-            gate_pass = _parse_bool(_get_field(norm, "gate_pass", "gate", "passed"))
-            wall_sec = _parse_float(_get_field(norm, "wall_sec", "wall_s", "wall_time"))
-            rows.append(
-                ResultRow(
-                    status=status,
-                    held_in=held_in,
-                    held_out=held_out,
-                    gate_pass=gate_pass,
-                    wall_sec=wall_sec,
-                )
-            )
-
-    if not rows:
-        return None, None, False
-
-    baseline_rows = [r for r in rows if r.status == "baseline" and r.held_in is not None]
-    if not baseline_rows:
-        baseline_rows = [r for r in rows if r.held_in is not None]
-    baseline = baseline_rows[0] if baseline_rows else rows[0]
-
-    candidates = [
-        r
-        for r in rows
-        if r.gate_pass
-        and r.status not in NON_POC_STATUSES
-        and r.held_in is not None
-    ]
-
-    best: ResultRow | None = None
-    if candidates:
-        best = max(candidates, key=lambda r: r.held_in if r.held_in is not None else -math.inf)
-
-    improved = (
-        best is not None
-        and baseline.held_in is not None
-        and best.held_in is not None
-        and best.held_in > baseline.held_in
-    )
-
-    if not improved:
-        best = baseline
-
-    return baseline, best, improved
 
 
 def load_manifest_routing(manifest_path: Path) -> tuple[int, dict[int, tuple[str, str]]]:
-    """Return (total_projects, {pid: (harness_short, tier)})."""
+    """Return (total_projects, {pid: (representation_key, tier)})."""
     data = json.loads(manifest_path.read_text(encoding="utf-8"))
     total = int(data.get("total_projects", 108))
     routing: dict[int, tuple[str, str]] = {}
     for harness_file, tiers in data.get("harnesses", {}).items():
-        short_harness = re.sub(r"^harness_", "", harness_file)
-        short_harness = re.sub(r"\.py$", "", short_harness)
+        rep = re.sub(r"^harness_", "", harness_file)
+        rep = re.sub(r"\.py$", "", rep)
         for tier, pids in tiers.items():
             for pid in pids:
-                routing[int(pid)] = (short_harness, tier)
+                routing[int(pid)] = (rep, tier)
     return total, routing
 
 
-def fmt_pair(row: ResultRow | None) -> str:
-    if row is None or (row.held_in is None and row.held_out is None):
-        return "—"
-    hi = f"{row.held_in:.3f}" if row.held_in is not None else "—"
-    ho = f"{row.held_out:.3f}" if row.held_out is not None else "—"
-    return f"{hi} / {ho}"
+def parse_project_readme(readme_path: Path, fallback_name: str) -> tuple[str, str]:
+    """Extract (title, first_sentence_summary) from a project's README.md."""
+    if not readme_path.exists():
+        return fallback_name, ""
+
+    text = readme_path.read_text(encoding="utf-8").strip()
+    blocks = [b.strip() for b in re.split(r"\n\s*\n", text) if b.strip()]
+
+    title = fallback_name
+    summary = ""
+    for block in blocks:
+        if block.startswith("# "):
+            heading = block.splitlines()[0][2:].strip()
+            heading = re.sub(r"^\d+\s*[·:.-]\s*", "", heading).strip()
+            if heading:
+                title = heading
+            continue
+        if block.startswith("|") or block.startswith("#") or block.startswith(">"):
+            continue
+        collapsed = " ".join(line.strip() for line in block.splitlines())
+        # Take the first sentence for a crisp table cell; keep full paragraph if short.
+        if len(collapsed) > 170:
+            m = re.match(r"^(.+?\.)(?:\s+[A-Z`$\(]|$)", collapsed)
+            if m and len(m.group(1)) >= 40:
+                collapsed = m.group(1)
+        summary = collapsed.replace("|", "\\|")
+        break
+
+    return title, summary
 
 
-def fmt_wall(row: ResultRow | None) -> str:
-    if row is None or row.wall_sec is None:
-        return "—"
-    return f"{row.wall_sec:.2f}"
-
-
-def collect_projects() -> tuple[int, list[ProjectSummary]]:
+def collect_projects() -> tuple[int, list[ProjectEntry]]:
     total_manifest, routing = load_manifest_routing(MANIFEST_PATH)
-    summaries: list[ProjectSummary] = []
+    entries: list[ProjectEntry] = []
 
     for d in sorted(PROJECTS_DIR.iterdir()):
         if not d.is_dir():
@@ -175,72 +113,78 @@ def collect_projects() -> tuple[int, list[ProjectSummary]]:
         if not m:
             continue
         pid = int(m.group(1))
-        harness, tier = routing.get(pid, ("unknown", "?"))
-        baseline, best, improved = parse_results_tsv(d / "results.tsv")
-        summaries.append(
-            ProjectSummary(
+        rep, tier = routing.get(pid, ("unknown", "?"))
+        title, summary = parse_project_readme(d / "README.md", d.name)
+        entries.append(
+            ProjectEntry(
                 pid=pid,
                 dir_name=d.name,
-                harness=harness,
+                title=title,
+                summary=summary,
+                representation=rep,
                 tier=tier,
-                baseline=baseline,
-                best=best,
-                improved=improved,
             )
         )
 
-    summaries.sort(key=lambda s: s.pid)
-    return total_manifest, summaries
+    entries.sort(key=lambda e: e.pid)
+    return total_manifest, entries
 
 
-def build_readme(total_manifest: int, projects: list[ProjectSummary]) -> str:
-    scaffolded = len(projects)
-    poc_count = sum(1 for p in projects if p.improved)
-    baseline_count = scaffolded - poc_count
+def build_readme(total_manifest: int, projects: list[ProjectEntry]) -> str:
+    by_rep: dict[str, list[ProjectEntry]] = {}
+    for p in projects:
+        by_rep.setdefault(p.representation, []).append(p)
+
+    tier_counts: dict[str, int] = {}
+    for p in projects:
+        tier_counts[p.tier] = tier_counts.get(p.tier, 0) + 1
+    tier_summary = ", ".join(
+        f"`{t}`: {tier_counts[t]}" for t in sorted(tier_counts)
+    )
 
     lines: list[str] = [
         "# Harlequin",
         "",
-        "**Showcase / Showroom** — a completed 108-idea Bayesian inference paradigm catalog and conceptual taxonomy ([`ONTOLOGY.md`](ONTOLOGY.md)), built with JAX, BlackJAX, and `uv`.",
+        "A 108-idea Bayesian inference showroom and taxonomy ([`ONTOLOGY.md`](ONTOLOGY.md)), built in JAX, BlackJAX, and `uv`. Each folder under `projects/` holds one self-contained prototype, a verification harness, and a README describing the math, guarantees, and failure modes.",
         "",
-        "> **Scope & Status:** `harlequin/shared/` is **frozen** as the proof-of-concept prototype harness for this showroom catalog. Serious adversarial-grade evaluation, real-posterior & Frontier benchmarks, GPU (`T4`) arenas, and verified leaderboard competition live in [`Numenomics/apin`](https://github.com/Numenomics/apin).",
+        "> **Scope:** `shared/` is frozen as a lightweight prototype verification harness for this catalog. Real-posterior benchmarks, Frontier cases, GPU workloads, and leaderboard evaluation live in [`Numenomics/apin`](https://github.com/Numenomics/apin).",
         "",
-        "## Catalog Status",
+        "## Catalog overview",
         "",
-        f"- **Total cataloged**: `{scaffolded} / {total_manifest}`",
-        f"- **PoC-verified (`PoC ✅`)**: `{poc_count}` (projects with a gate-passing PoC run beating baseline)",
-        f"- **Baseline-only (`Baseline`)**: `{baseline_count}`",
+        f"- Total ideas cataloged: `{len(projects)} / {total_manifest}`",
+        f"- Exactness tiers: {tier_summary}",
+        "- Every project includes an executable `harness.py` that checks mathematical invariants, evaluation budgets, and synthetic target accuracy.",
         "",
         "## Graduation to `apin`",
         "",
-        "Harlequin explores breadth across inference paradigms on fast synthetic targets. Promising paradigms graduate from this showroom into [`Numenomics/apin`](https://github.com/Numenomics/apin), where they are evaluated under v3's `(Output, Access, Workload)` model on real Stan posteriors, exact-truth Frontier cases, and GPU (`T4`) workloads using per-run reliability scoring $S(b, r)$. As ideas graduate, entries here will link to their verified `apin` records.",
+        "Harlequin explores breadth across inference ideas on fast synthetic targets. Promising methods graduate from this showroom into [`Numenomics/apin`](https://github.com/Numenomics/apin), where they are tested under the `(Output, Access, Workload)` evaluation model on real Stan posteriors, exact-truth Frontier cases, and GPU workloads. As ideas graduate, entries here will link to their `apin` records.",
         "",
-        "## Architecture",
+        "## Repository layout",
         "",
         "```text",
         "harlequin/",
-        "├── shared/                    # Frozen PoC prototype harness (serious eval lives in Numenomics/apin)",
-        "│   ├── __init__.py            # Freeze notice, jax_enable_x64=True & shared cache resolution",
-        "│   ├── targets.py             # Held-in & held-out synthetic benchmark log-densities",
+        "├── shared/                    # Frozen prototype harness (serious benchmarks live in Numenomics/apin)",
+        "│   ├── __init__.py            # Freeze notice, jax_enable_x64=True, shared cache resolution",
+        "│   ├── targets.py             # Held-in and held-out synthetic benchmark log-densities",
         "│   ├── metrics.py             # SWD, Energy Distance, RBF MMD, split-ESS, PSIS k_hat, TVD",
-        "│   ├── gates.py               # CountedTarget, BudgetExceededError, T0-T5 gate helpers",
+        "│   ├── gates.py               # MeteredTarget, CountedTarget, ExecToken, T0-T5 gate helpers",
         "│   └── cache/                 # Pre-computed reference posteriors (gitignored)",
-        "├── templates/                 # 6 output-representation harness templates & program.md",
-        "├── scripts/                   # build_cache.py, launch_worktree.sh, update_readme.py",
-        "├── projects/                  # 108 Bayesian inference paradigm PoCs (01..108)",
-        "├── ONTOLOGY.md                # 6-axis conceptual taxonomy & Polishability Bridge",
-        "└── orchestrator_manifest.json # Complete 108-project harness & tier routing table",
+        "├── templates/                 # 6 output-representation harness templates and brief template",
+        "├── scripts/                   # build_cache.py, update_readme.py",
+        "├── projects/                  # 108 Bayesian inference prototypes (01..108)",
+        "├── ONTOLOGY.md                # 6-axis taxonomy and Polishability Bridge",
+        "└── orchestrator_manifest.json # Complete 108-project representation and tier routing table",
         "```",
         "",
-        "## Ontology Summary (`ONTOLOGY.md`)",
+        "## Ontology summary",
         "",
-        "Every project is routed by **6 Output Representations** (`templates/`) and **6 Exactness Tiers** (`shared/gates.py`):",
+        "Every idea sits at one output representation (`templates/`) and one exactness tier (`shared/gates.py`). See [`ONTOLOGY.md`](ONTOLOGY.md) for definitions.",
         "",
         "| Axis | Categories |",
         "| :--- | :--- |",
-        "| **Output Representations** | `mcmc_stream`, `weighted_particles`, `tractable_density`, `implicit_generator`, `functional`, `certified_audit` |",
-        "| **Exactness Tiers** | `T0` Finite-Sample Unbiased · `T1` Certified Containment · `T2` Asymptotically Exact · `T3` Tunable Stability · `T4` Projection/Generalization · `T5` Frequentist Coverage |",
-        "| **Polishability Bridge** | Connects fast approximate solvers (`T3`/`T4`) to exact/unbiased inference (`T2`/`T0`/`T1`) via IS/PSIS, MCMC warm-start/preconditioning, and certified audits. |",
+        "| Output representations | `mcmc_stream`, `weighted_particles`, `tractable_density`, `implicit_generator`, `functional`, `certified_audit` |",
+        "| Exactness tiers | `T0` Finite-sample unbiased, `T1` Certified containment, `T2` Asymptotically exact, `T3` Tunable stability, `T4` Structural projection, `T5` Frequentist coverage |",
+        "| Polishability bridge | Promotes fast `T3`/`T4` approximations to `T2`/`T0`/`T1` via importance sampling, MCMC preconditioning, or certified audits. |",
         "",
         "## Quickstart",
         "",
@@ -248,37 +192,36 @@ def build_readme(total_manifest: int, projects: list[ProjectSummary]) -> str:
         "# Install dependencies",
         "uv sync",
         "",
-        "# Build reference cache (CPU)",
+        "# Build reference cache on CPU",
         "uv run python scripts/build_cache.py",
         "",
-        "# Verify a project harness",
+        "# Run a project verification harness",
         "(cd projects/01_auto_bounding_pdmp && uv run python harness.py --no-log)",
         "",
-        "# Regenerate this README scoreboard",
+        "# Regenerate this catalog README",
         "uv run python scripts/update_readme.py",
         "```",
         "",
-        f"## 108-Project Scoreboard ({poc_count} PoC ✅ / {baseline_count} Baseline)",
+        "## 108-idea catalog",
         "",
-        "| # | Project | Harness / Tier | Baseline (hi / ho) | Best (hi / ho) | Wall (s) | Status |",
-        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
     ]
 
-    for p in projects:
-        pid_str = f"#{p.pid:02d}"
-        proj_link = f"[{p.dir_name}](projects/{p.dir_name}/)"
-        harness_tier = f"`{p.harness}` / `{p.tier}`"
-        base_str = fmt_pair(p.baseline)
-        best_str = fmt_pair(p.best)
-        wall_str = fmt_wall(p.best)
-        status_str = "PoC ✅" if p.improved else "Baseline"
-        lines.append(
-            f"| {pid_str} | {proj_link} | {harness_tier} | {base_str} | {best_str} | {wall_str} | {status_str} |"
-        )
+    for rep_key, heading, blurb in REPRESENTATION_META:
+        group = by_rep.get(rep_key, [])
+        lines.append(f"### {heading} ({len(group)})")
+        lines.append("")
+        lines.append(blurb)
+        lines.append("")
+        lines.append("| # | Idea | Tier | Summary |")
+        lines.append("| :--- | :--- | :--- | :--- |")
+        for p in group:
+            pid_str = f"#{p.pid:02d}"
+            link = f"[{p.title}](projects/{p.dir_name}/README.md)"
+            lines.append(f"| {pid_str} | {link} | `{p.tier}` | {p.summary} |")
+        lines.append("")
 
     lines.extend(
         [
-            "",
             "## License",
             "",
             "Licensed under the [Apache License, Version 2.0](LICENSE).",
@@ -292,11 +235,7 @@ def main() -> None:
     total_manifest, projects = collect_projects()
     content = build_readme(total_manifest, projects)
     README_PATH.write_text(content, encoding="utf-8")
-    poc_count = sum(1 for p in projects if p.improved)
-    print(
-        f"Updated {README_PATH.name}: {len(projects)}/{total_manifest} projects "
-        f"({poc_count} PoC, {len(projects) - poc_count} Baseline)."
-    )
+    print(f"Updated {README_PATH.name}: {len(projects)}/{total_manifest} ideas indexed across 6 output representations.")
 
 
 if __name__ == "__main__":

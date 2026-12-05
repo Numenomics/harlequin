@@ -41,9 +41,9 @@ Convergence diagnostics such as $\hat R$ compare chains with each other. They ca
 
 ## Files
 
-- `auditor.py`: the auditor. This is the file the research loop edits.
+- `auditor.py`: the auditor.
 - `harness.py`: loads the labelled cache, runs the auditor under a counted budget, and scores it. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

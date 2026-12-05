@@ -41,9 +41,9 @@ The harness offers the target at three precisions with a fixed cost per call: `f
 
 ## Files
 
-- `quantized_hmc.py`: the sampler. This is the file the research loop edits.
+- `quantized_hmc.py`: the sampler.
 - `harness.py`: the three precision wrappers and their cost accounting, the reference checks, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

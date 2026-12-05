@@ -42,9 +42,9 @@ A single Laplace fit at the joint mode fails on hierarchical posteriors. The joi
 
 ## Files
 
-- `general_inla.py`: the nested Laplace fit. This is the file the research loop edits.
+- `general_inla.py`: the nested Laplace fit.
 - `harness.py`: runs the fit under a metered budget and scores it against reference moments. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

@@ -46,7 +46,7 @@ Training `_ConvexEnergy` maximizes the exact log-likelihood $\sum_i w_i \log q_\
 
 - `perturb_map.py`: the learned convex perturb-and-MAP sampler (`fit_and_sample_perturb_map`).
 - `harness.py`: the targets, the reference, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

@@ -41,9 +41,9 @@ The posterior is $\pi(u) \propto N(u; 0, C_0)\, e^{-\Phi(u)}$ for a field $u$ on
 
 ## Files
 
-- `func_sampler.py`: the sampler (`run_pcn`). This is the file the research loop edits.
+- `func_sampler.py`: the sampler (`run_pcn`).
 - `harness.py`: the targets, the reference chain, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

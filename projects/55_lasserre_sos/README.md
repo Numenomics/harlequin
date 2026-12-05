@@ -45,7 +45,7 @@ Combining these linear identities with the Lasserre positive semidefinite (PSD) 
 
 - `lasserre_bayes.py`: polynomial identification, correlative sparsity decomposition, and primal-dual Lasserre Moment-SOS SDP solver.
 - `harness.py`: the four targets, reference moments, gates, and scoring.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

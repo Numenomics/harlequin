@@ -45,7 +45,7 @@ In a funnel, the scale of a location coordinate is $\exp$ of a linear function o
 
 - `hyperbolic_hmc.py`: DAG-permuted warp learning, two-stage warmup, and HMC chain (`run_chain`).
 - `harness.py`: the targets, the gates, and the score.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

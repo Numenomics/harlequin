@@ -46,7 +46,7 @@ Because $Q$ is orthogonal ($\lvert \det Q \rvert = 1$) and the ridge map is lowe
 
 - `proj_pursuit_bayes.py`: the orthogonal projection-pursuit ridge fit.
 - `harness.py`: the targets, gates, IS step, and score.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

@@ -42,9 +42,9 @@ Homotopy continuation follows the maximizers of $H(x, t) = (1 - t)\,(-\lVert x \
 
 ## Files
 
-- `homotopy_bifurcation.py`: the continuation, the splitting, the Newton polish and the mixture. This is the file the research loop edits. `_newton_corrector` and `_grad_hess_homotopy` are defined but not called.
+- `homotopy_bifurcation.py`: the continuation, the splitting, the Newton polish and the mixture. `_newton_corrector` and `_grad_hess_homotopy` are defined but not called.
 - `harness.py`: the mixture targets, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

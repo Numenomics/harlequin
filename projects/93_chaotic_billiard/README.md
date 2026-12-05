@@ -41,9 +41,9 @@ Standard HMC draws a fresh normal momentum and a uniform Metropolis threshold fr
 
 ## Files
 
-- `chaotic_billiard.py`: the zero-PRNG cat-map/Sobol HMC sampler. This is the file the research loop edits.
+- `chaotic_billiard.py`: the zero-PRNG cat-map/Sobol HMC sampler.
 - `harness.py`: the run settings, gates, and score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

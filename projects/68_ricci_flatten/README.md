@@ -43,9 +43,9 @@ Neal's funnel and the Rosenbrock banana have curvature that changes by orders of
 
 ## Files
 
-- `ricci_flatten.py`: the triangular diffeomorphism fitter and z-space HMC sampler. This is the file the research loop edits.
+- `ricci_flatten.py`: the triangular diffeomorphism fitter and z-space HMC sampler.
 - `harness.py`: the target list, gates, and score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

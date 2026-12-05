@@ -40,10 +40,10 @@ Timsort runs fast because real inputs often contain sorted runs that a cheap pas
 
 ## Files
 
-- `timsort_router.py`: the routing policy, thresholds, `plan_key`/`exec_key` split, and Gen-2 audits. This is the file the research loop edits.
+- `timsort_router.py`: the routing policy, thresholds, `plan_key`/`exec_key` split, and Gen-2 audits.
 - `primitives.py`: the six fixed primitives (`prim_scout_lbfgs`, `prim_pathfinder_is`, `prim_stein_audit`, `prim_tail_repair`, `prim_geom_hmc`, `prim_global_smc`). Fixed.
 - `harness.py`: the portfolio, per-model gates, `ExecToken` checks, and cost score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

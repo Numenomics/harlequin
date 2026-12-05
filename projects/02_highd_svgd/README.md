@@ -41,9 +41,9 @@ Standard SVGD moves particles along $\phi(x_i) = \frac{1}{n}\sum_k [K(x_k, x_i)\
 
 ## Files
 
-- `interaction.py`: the matrix-valued and eigen-sliced IMQ kernel and SVGD loop. This is the file the research loop edits.
+- `interaction.py`: the matrix-valued and eigen-sliced IMQ kernel and SVGD loop.
 - `harness.py`: the targets, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

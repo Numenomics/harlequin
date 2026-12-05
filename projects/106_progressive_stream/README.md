@@ -40,9 +40,9 @@ A progressive JPEG renders a coarse image right away and sharpens it as more dat
 
 ## Files
 
-- `progressive_stream.py`: the streaming sampler (`run_progressive_stream`, `_Mixture`, `_weighted_em`). This is the file the research loop edits.
+- `progressive_stream.py`: the streaming sampler (`run_progressive_stream`, `_Mixture`, `_weighted_em`).
 - `harness.py`: checkpoints, `MeteredTarget` metering, gates, and AUC-ET scoring. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

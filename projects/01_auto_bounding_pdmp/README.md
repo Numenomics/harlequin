@@ -42,9 +42,9 @@ BPS moves in straight lines and bounces off the gradient at the events of a Pois
 
 ## Files
 
-- `bounder.py`: the bounder. This is the file the research loop edits.
+- `bounder.py`: the bounder.
 - `harness.py`: the BPS loop, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

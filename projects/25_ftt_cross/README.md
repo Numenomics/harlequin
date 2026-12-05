@@ -41,9 +41,9 @@ A tensor train writes a $d$-variate function as a product of small matrices, one
 
 ## Files
 
-- `ftt_cross.py`: the TT-cross fit (`fit_ftt_cross`), exact normalization, ancestral sampler, and fallback. This is the file the research loop edits.
+- `ftt_cross.py`: the TT-cross fit (`fit_ftt_cross`), exact normalization, ancestral sampler, and fallback.
 - `harness.py`: the three box-bounded targets with exact $\log Z$, call counter, gates, and score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

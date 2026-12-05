@@ -39,9 +39,9 @@ Euclidean HMC on a constrained domain either steps across the boundary or crawls
 
 ## Files
 
-- `mirror_sampler.py`: the mirror maps and the dual-space HMC. This is the file the research loop edits.
+- `mirror_sampler.py`: the mirror maps and the dual-space HMC.
 - `harness.py`: the four constrained targets, exact reference draws, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

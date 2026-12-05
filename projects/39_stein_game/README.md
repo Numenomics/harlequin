@@ -42,7 +42,7 @@ The generator may only call `grad_log_prob_batch`. Kernelized Stein discrepancy 
 
 - `stein_game.py`: the generator, the Stein directions, and the scale critic (`fit_and_sample_stein_game`).
 - `harness.py`: the score-only targets, the gates, and the score.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

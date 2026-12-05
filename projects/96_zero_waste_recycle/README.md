@@ -45,7 +45,7 @@ Second, `_stationary_warmup_cutoff` extracts a stationary tail `warmup_draws[:, 
 
 - `zero_waste_recycle.py`: the RB-MH and stationary-warmup-tail recycler.
 - `harness.py`: the targets, HMC trace generator, gates, and scoring. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

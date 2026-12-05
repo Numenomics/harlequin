@@ -40,9 +40,9 @@ Standard annealed SMC interpolates log-densities linearly along the geometric pa
 
 ## Files
 
-- `bridge.py`: the $q$-path escorted Jarzynski-SMC sampler. This is the file the research loop edits.
+- `bridge.py`: the $q$-path escorted Jarzynski-SMC sampler.
 - `harness.py`: the targets, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

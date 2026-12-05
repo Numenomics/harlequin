@@ -44,7 +44,7 @@ Each iteration alternates two exact Metropolis-Hastings moves using only the met
 
 - `ring_polymer.py`: normal-mode ring-polymer HMC and bead-exchange sweeps (`run_ring_polymer_mcmc`).
 - `harness.py`: the double-well targets, `_MeteredOracle`, the gates, and the score.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

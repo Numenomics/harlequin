@@ -42,7 +42,7 @@ A concave piecewise-linear (tropical or max-plus) log-density has the form $-\ma
 
 - `tropical_approx.py`: two-stage tropical asymmetric-Laplace polytope mixture and Student-t defensive proposal.
 - `harness.py`: four piecewise-linear targets, normalization check, IS evaluation, and logging.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

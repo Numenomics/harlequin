@@ -42,9 +42,9 @@ A renormalization-group posterior flow groups strongly coupled variables into co
 
 ## Files
 
-- `rg_flow.py`: the multi-scale Schur-complement and nonlinear wavelet-lifting RG flow (`rg_importance_sample`). This is the file the research loop edits.
+- `rg_flow.py`: the multi-scale Schur-complement and nonlinear wavelet-lifting RG flow (`rg_importance_sample`).
 - `harness.py`: the targets, the bridge normalization check, the gates, and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

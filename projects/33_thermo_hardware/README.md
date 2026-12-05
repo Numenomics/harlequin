@@ -41,9 +41,9 @@ Analog or thermodynamic hardware can return a force $\nabla \log p(x)$ fast, tho
 
 ## Files
 
-- `thermo_sampler.py`: the dithered BAOAB sampler (`run_thermo_sampler`). This is the file the research loop edits.
+- `thermo_sampler.py`: the dithered BAOAB sampler (`run_thermo_sampler`).
 - `harness.py`: the hardware simulator, the targets, the reference draws, the gates, and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

@@ -39,9 +39,9 @@ A martingale posterior replaces an explicit prior and likelihood with a sequenti
 
 ## Files
 
-- `martingale_update.py`: the predictive resampling sampler (`sample_martingale_posterior`, `_antithetic_student_t`). This is the file the research loop edits.
+- `martingale_update.py`: the predictive resampling sampler (`sample_martingale_posterior`, `_antithetic_student_t`).
 - `harness.py`: the simulated datasets, the exact conjugate posteriors, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

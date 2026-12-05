@@ -42,9 +42,9 @@ In a high-dimensional inverse problem with a standard normal prior $N(0, I_d)$ a
 
 ## Files
 
-- `active_subspace.py`: the active-subspace detector, subspace Laplace and PMC fitter, and full-space sampler. This is the file the research loop edits.
+- `active_subspace.py`: the active-subspace detector, subspace Laplace and PMC fitter, and full-space sampler.
 - `harness.py`: the targets, reference draws, gates, and score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).
