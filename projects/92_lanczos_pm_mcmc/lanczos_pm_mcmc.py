@@ -45,10 +45,18 @@ _CG_TOL = 1e-12         # Relative residual tolerance for y_tilde^T S^{-1} y_til
 _RHO_CPM = 0.95         # Crank-Nicolson correlation for auxiliary probes Z
 
 
-def _cho_solve_fast(c_fac: np.ndarray, b: np.ndarray) -> np.ndarray:
-    """Solve (L L^T) x = b directly via LAPACK dpotrs without SciPy wrapper overhead."""
-    x, _ = dpotrs(c_fac, b, lower=1)
-    return x
+def _cho_solve_fast(
+    c_fac: np.ndarray,
+    b: np.ndarray,
+    d_scale: np.ndarray | None = None,
+) -> np.ndarray:
+    """Solve (D L L^T D) x = b directly via LAPACK dpotrs."""
+    if d_scale is None:
+        x, _ = dpotrs(c_fac, b, lower=1)
+        return x
+    sc = d_scale[:, None] if b.ndim == 2 else d_scale
+    x, _ = dpotrs(c_fac, b / sc, lower=1)
+    return x / sc
 
 
 def _apply_schur(
@@ -57,12 +65,13 @@ def _apply_schur(
     vr: np.ndarray,
     wr: np.ndarray,
     c_fac: np.ndarray,
+    d_scale: np.ndarray | None,
     x: np.ndarray,
 ) -> np.ndarray:
     """Apply Schur complement S = P_perp (K - W_r A^{-1} W_r^T) P_perp to x."""
     kx = np.asarray(target.matvec(theta, x), dtype=np.float64)
     wtx = wr.T @ x
-    inva_wtx = _cho_solve_fast(c_fac, wtx)
+    inva_wtx = _cho_solve_fast(c_fac, wtx, d_scale)
     res = kx - wr @ inva_wtx
     res -= vr @ (vr.T @ res)
     return res
@@ -154,8 +163,8 @@ def _build_schur_subspace(
     y: np.ndarray,
     sketch: np.ndarray,
     u0_cached: np.ndarray | None = None,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, float, float]:
-    """Deterministically build orthonormal V_r, W_r = K V_r, L_A, log|A|, alpha."""
+) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, np.ndarray | None, float, float]:
+    """Deterministically build orthonormal V_r, W_r = K V_r, L_A, d_scale, log|A|, alpha."""
     n = y.shape[0]
     b = min(_BLOCK_SIZE, n)
     max_r = min(n, b * (_INIT_BLOCKS + _MAX_EXTRA_BLOCKS + 1))
@@ -203,19 +212,46 @@ def _build_schur_subspace(
             break
 
     extra = 0
+    rotated = False
     while True:
         vr = u_all[:, :r]
         wr = w_all[:, :r]
         a_mat = vr.T @ wr
         a_mat = 0.5 * (a_mat + a_mat.T)
+        d_scale: np.ndarray | None = None
         try:
             c_fac, _ = cho_factor(a_mat, lower=True, check_finite=False)
         except np.linalg.LinAlgError:
-            return vr, wr, None, 0.0, -1.0
-        ld_a = 2.0 * float(np.sum(np.log(np.diag(c_fac))))
+            return vr, wr, None, None, 0.0, -1.0
+        c_diag = np.diag(c_fac)
+        ld_a = 2.0 * float(np.sum(np.log(c_diag)))
+
+        # If A is severely ill-conditioned (cond(A) > 1e6), rotate V_r into its
+        # Ritz eigenbasis and re-evaluate W_r = K V_r with diagonal equilibration
+        # so dominant modes do not swamp small-eigenvalue matvec precision.
+        if not rotated and float(np.max(c_diag)) > 1e3 * float(np.min(c_diag)):
+            rotated = True
+            _, vec_a = np.linalg.eigh(a_mat)
+            # Order largest Ritz modes first so QR preserves exact separation from noise modes
+            vr_rot, _ = np.linalg.qr(vr @ vec_a[:, ::-1], mode="reduced")
+            wr_rot = np.asarray(target.matvec(theta, vr_rot), dtype=np.float64)
+            u_all[:, :r] = vr_rot
+            w_all[:, :r] = wr_rot
+            vr = u_all[:, :r]
+            wr = w_all[:, :r]
+            a_mat = vr.T @ wr
+            a_mat = 0.5 * (a_mat + a_mat.T)
+            d_scale = np.sqrt(np.maximum(np.diag(a_mat), 1e-30))
+            a_eq = a_mat / np.outer(d_scale, d_scale)
+            a_eq = 0.5 * (a_eq + a_eq.T)
+            try:
+                c_fac, _ = cho_factor(a_eq, lower=True, check_finite=False)
+            except np.linalg.LinAlgError:
+                return vr, wr, None, None, 0.0, -1.0
+            ld_a = 2.0 * float(np.sum(np.log(np.diag(c_fac))) + np.sum(np.log(d_scale)))
 
         if r >= n:
-            return vr, wr, c_fac, ld_a, 1.0
+            return vr, wr, c_fac, d_scale, ld_a, 1.0
 
         # Deterministic 2-step Lanczos on S using next orthonormal direction
         if r < avail_r:
@@ -229,7 +265,7 @@ def _build_schur_subspace(
         else:
             v_probe /= vp_norm
 
-        w0 = _apply_schur(target, theta, vr, wr, c_fac, v_probe)
+        w0 = _apply_schur(target, theta, vr, wr, c_fac, d_scale, v_probe)
         a0 = float(v_probe @ w0)
         res0 = w0 - a0 * v_probe
         res0 -= vr @ (vr.T @ res0)
@@ -238,7 +274,7 @@ def _build_schur_subspace(
             ev_s_min = ev_s_max = a0
         else:
             v1 = res0 / b0
-            w1 = _apply_schur(target, theta, vr, wr, c_fac, v1)
+            w1 = _apply_schur(target, theta, vr, wr, c_fac, d_scale, v1)
             a1 = float(v1 @ w1)
             tr = a0 + a1
             disc = float(np.sqrt(max(0.0, (a0 - a1) ** 2 + 4.0 * b0 * b0)))
@@ -248,16 +284,18 @@ def _build_schur_subspace(
         if ev_s_min <= 0.0:
             if extra < _MAX_EXTRA_BLOCKS and _add_block():
                 extra += 1
+                rotated = False
                 continue
-            return vr, wr, None, 0.0, -1.0
+            return vr, wr, None, None, 0.0, -1.0
 
         if (ev_s_max / ev_s_min) <= _MAX_COND_S or extra >= _MAX_EXTRA_BLOCKS or (n - r) <= 4:
-            return vr, wr, c_fac, ld_a, 0.96 * ev_s_min
+            return vr, wr, c_fac, d_scale, ld_a, 0.96 * ev_s_min
 
         if _add_block():
             extra += 1
+            rotated = False
         else:
-            return vr, wr, c_fac, ld_a, 0.96 * ev_s_min
+            return vr, wr, c_fac, d_scale, ld_a, 0.96 * ev_s_min
 
 
 def _solve_schur_quad_exact(
@@ -266,6 +304,7 @@ def _solve_schur_quad_exact(
     vr: np.ndarray,
     wr: np.ndarray,
     c_fac: np.ndarray,
+    d_scale: np.ndarray | None,
     y_tilde: np.ndarray,
     y_norm: float,
 ) -> float:
@@ -297,7 +336,7 @@ def _solve_schur_quad_exact(
     c_cur = yt_norm
     for k in range(p_dim):
         q_k = q_basis[:, k]
-        w = _apply_schur(target, theta, vr, wr, c_fac, q_k)
+        w = _apply_schur(target, theta, vr, wr, c_fac, d_scale, q_k)
         a_k = float(q_k @ w)
 
         if k == 0:
@@ -350,7 +389,9 @@ def unbiased_gp_log_likelihood(
     E_{z_probes}[exp(log_lik_hat)] = L(theta) with zero Cholesky calls on K.
     """
     n = y.shape[0]
-    vr, wr, c_fac, ld_a, alpha = _build_schur_subspace(target, theta, y, sketch, u0_cached)
+    vr, wr, c_fac, d_scale, ld_a, alpha = _build_schur_subspace(
+        target, theta, y, sketch, u0_cached
+    )
     if c_fac is None or alpha <= 0.0:
         return -np.inf
 
@@ -358,7 +399,7 @@ def unbiased_gp_log_likelihood(
 
     # Exact quadratic form y^T K^{-1} y via Schur complement + reorthogonalized Lanczos
     y1 = vr.T @ y
-    inva_y1 = _cho_solve_fast(c_fac, y1)
+    inva_y1 = _cho_solve_fast(c_fac, y1, d_scale)
     q_a = float(y1 @ inva_y1)
     if r >= n:
         ll = -0.5 * n * np.log(2.0 * np.pi) - 0.5 * ld_a - 0.5 * q_a
@@ -368,7 +409,7 @@ def unbiased_gp_log_likelihood(
     wy = wr @ inva_y1
     y_tilde = y_perp - (wy - vr @ (vr.T @ wy))
     q_s = _solve_schur_quad_exact(
-        target, theta, vr, wr, c_fac, y_tilde, float(np.linalg.norm(y))
+        target, theta, vr, wr, c_fac, d_scale, y_tilde, float(np.linalg.norm(y))
     )
     quad = q_a + q_s
 
@@ -378,7 +419,7 @@ def unbiased_gp_log_likelihood(
     u_probes = zp / np.sqrt(alpha)
     ku = np.asarray(target.matvec(theta, u_probes), dtype=np.float64)
     wtu = wr.T @ u_probes
-    inva_wtu = _cho_solve_fast(c_fac, wtu)
+    inva_wtu = _cho_solve_fast(c_fac, wtu, d_scale)
     usu = np.sum(u_probes * ku, axis=0) - np.sum(wtu * inva_wtu, axis=0)
     z2 = np.sum(zp * zp, axis=0)
 
