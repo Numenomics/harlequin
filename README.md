@@ -1,27 +1,33 @@
-# bayes-autoresearch
+# Harlequin
 
-Autonomous Bayesian inference research monorepo using JAX, BlackJAX, and `uv`.
+**Showcase / Showroom** — a completed 108-idea Bayesian inference paradigm catalog and conceptual taxonomy ([`ONTOLOGY.md`](ONTOLOGY.md)), built with JAX, BlackJAX, and `uv`.
 
-## Live Status
+> **Scope & Status:** `harlequin/shared/` is **frozen** as the proof-of-concept prototype harness for this showroom catalog. Serious adversarial-grade evaluation, real-posterior & Frontier benchmarks, GPU (`T4`) arenas, and verified leaderboard competition live in [`Numenomics/apin`](https://github.com/Numenomics/apin).
 
-- **Total scaffolded**: `108 / 108`
-- **PoC-upgraded (`PoC ✅`)**: `108` (projects with a gate-passing run beating baseline)
+## Catalog Status
+
+- **Total cataloged**: `108 / 108`
+- **PoC-verified (`PoC ✅`)**: `108` (projects with a gate-passing PoC run beating baseline)
 - **Baseline-only (`Baseline`)**: `0`
+
+## Graduation to `apin`
+
+Harlequin explores breadth across inference paradigms on fast synthetic targets. Promising paradigms graduate from this showroom into [`Numenomics/apin`](https://github.com/Numenomics/apin), where they are evaluated under v3's `(Output, Access, Workload)` model on real Stan posteriors, exact-truth Frontier cases, and GPU (`T4`) workloads using per-run reliability scoring $S(b, r)$. As ideas graduate, entries here will link to their verified `apin` records.
 
 ## Architecture
 
 ```text
-bayes-autoresearch/
-├── shared/                    # Immutable evaluation & reference infrastructure
-│   ├── __init__.py            # Enforces jax_enable_x64=True & shared cache resolution
-│   ├── targets.py             # Held-in & held-out benchmark log-densities
+harlequin/
+├── shared/                    # Frozen PoC prototype harness (serious eval lives in Numenomics/apin)
+│   ├── __init__.py            # Freeze notice, jax_enable_x64=True & shared cache resolution
+│   ├── targets.py             # Held-in & held-out synthetic benchmark log-densities
 │   ├── metrics.py             # SWD, Energy Distance, RBF MMD, split-ESS, PSIS k_hat, TVD
 │   ├── gates.py               # CountedTarget, BudgetExceededError, T0-T5 gate helpers
 │   └── cache/                 # Pre-computed reference posteriors (gitignored)
 ├── templates/                 # 6 output-representation harness templates & program.md
 ├── scripts/                   # build_cache.py, launch_worktree.sh, update_readme.py
-├── projects/                  # 108 autonomous research projects (01..108)
-├── ONTOLOGY.md                # 6-axis ontology & Polishability Bridge specification
+├── projects/                  # 108 Bayesian inference paradigm PoCs (01..108)
+├── ONTOLOGY.md                # 6-axis conceptual taxonomy & Polishability Bridge
 └── orchestrator_manifest.json # Complete 108-project harness & tier routing table
 ```
 
@@ -47,14 +53,11 @@ uv run python scripts/build_cache.py
 # Verify a project harness
 (cd projects/01_auto_bounding_pdmp && uv run python harness.py --no-log)
 
-# Launch an isolated research worktree
-./scripts/launch_worktree.sh exp/my-project
-
 # Regenerate this README scoreboard
 uv run python scripts/update_readme.py
 ```
 
-## 108-Project Live Scoreboard (108 PoC ✅ / 0 Baseline)
+## 108-Project Scoreboard (108 PoC ✅ / 0 Baseline)
 
 | # | Project | Harness / Tier | Baseline (hi / ho) | Best (hi / ho) | Wall (s) | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
