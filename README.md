@@ -5,8 +5,8 @@ Autonomous Bayesian inference research monorepo using JAX, BlackJAX, and `uv`.
 ## Live Status
 
 - **Total scaffolded**: `108 / 108`
-- **PoC-upgraded (`PoC ✅`)**: `97` (projects with a gate-passing run beating baseline)
-- **Baseline-only (`Baseline`)**: `11`
+- **PoC-upgraded (`PoC ✅`)**: `104` (projects with a gate-passing run beating baseline)
+- **Baseline-only (`Baseline`)**: `4`
 
 ## Architecture
 
@@ -54,7 +54,7 @@ uv run python scripts/build_cache.py
 uv run python scripts/update_readme.py
 ```
 
-## 108-Project Live Scoreboard (97 PoC ✅ / 11 Baseline)
+## 108-Project Live Scoreboard (104 PoC ✅ / 4 Baseline)
 
 | # | Project | Harness / Tier | Baseline (hi / ho) | Best (hi / ho) | Wall (s) | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -146,14 +146,14 @@ uv run python scripts/update_readme.py
 | #86 | [86_curl_liouville_fm](projects/86_curl_liouville_fm/) | `tractable_density` / `T2` | -0.574 / -2.101 | -0.200 / -1.725 | 5.09 | PoC ✅ |
 | #87 | [87_discrete_energy_fm](projects/87_discrete_energy_fm/) | `weighted_particles` / `T2` | 0.616 / 0.647 | 0.994 / 0.994 | 5.00 | PoC ✅ |
 | #88 | [88_energy_reflow](projects/88_energy_reflow/) | `tractable_density` / `T2` | -0.242 / -0.051 | 0.897 / 0.905 | 1.02 | PoC ✅ |
-| #89 | [89_spectral_fp](projects/89_spectral_fp/) | `functional` / `T3` | -0.122 / -0.492 | -0.122 / -0.492 | 0.01 | Baseline |
-| #90 | [90_contact_sampler](projects/90_contact_sampler/) | `mcmc_stream` / `T2` | 22.966 / 14.588 | 22.966 / 14.588 | 7.42 | Baseline |
-| #91 | [91_active_subspace](projects/91_active_subspace/) | `tractable_density` / `T2` | -0.056 / -0.075 | -0.056 / -0.075 | 0.71 | Baseline |
+| #89 | [89_spectral_fp](projects/89_spectral_fp/) | `functional` / `T3` | -0.122 / -0.492 | -0.099 / -0.144 | 0.90 | PoC ✅ |
+| #90 | [90_contact_sampler](projects/90_contact_sampler/) | `mcmc_stream` / `T2` | 22.966 / 14.588 | 87.146 / 28.694 | 3.98 | PoC ✅ |
+| #91 | [91_active_subspace](projects/91_active_subspace/) | `tractable_density` / `T2` | -0.056 / -0.075 | 0.981 / 0.986 | 3.12 | PoC ✅ |
 | #92 | [92_lanczos_pm_mcmc](projects/92_lanczos_pm_mcmc/) | `mcmc_stream` / `T2` | 1.402 / 0.476 | 1.402 / 0.476 | 3.47 | Baseline |
-| #93 | [93_chaotic_billiard](projects/93_chaotic_billiard/) | `mcmc_stream` / `T2` | 0.021 / -0.359 | 0.021 / -0.359 | 6.78 | Baseline |
-| #94 | [94_feynman_bayes](projects/94_feynman_bayes/) | `functional` / `T4` | -0.323 / -0.588 | -0.323 / -0.588 | 0.01 | Baseline |
-| #95 | [95_vector_tempering](projects/95_vector_tempering/) | `weighted_particles` / `T2` | 0.678 / 0.031 | 0.678 / 0.031 | 0.96 | Baseline |
-| #96 | [96_zero_waste_recycle](projects/96_zero_waste_recycle/) | `weighted_particles` / `T2` | -0.231 / -0.082 | -0.231 / -0.082 | 0.11 | Baseline |
+| #93 | [93_chaotic_billiard](projects/93_chaotic_billiard/) | `mcmc_stream` / `T2` | 0.021 / -0.359 | 27.633 / 9.638 | 12.27 | PoC ✅ |
+| #94 | [94_feynman_bayes](projects/94_feynman_bayes/) | `functional` / `T4` | -0.323 / -0.588 | -0.098 / -0.104 | 0.05 | PoC ✅ |
+| #95 | [95_vector_tempering](projects/95_vector_tempering/) | `weighted_particles` / `T2` | 0.678 / 0.031 | 0.874 / 0.575 | 5.07 | PoC ✅ |
+| #96 | [96_zero_waste_recycle](projects/96_zero_waste_recycle/) | `weighted_particles` / `T2` | -0.231 / -0.082 | -0.079 / -0.079 | 0.15 | PoC ✅ |
 | #97 | [97_perturb_map](projects/97_perturb_map/) | `tractable_density` / `T2` | 0.052 / -0.018 | 0.052 / -0.018 | 0.64 | Baseline |
 | #98 | [98_levy_bridge](projects/98_levy_bridge/) | `weighted_particles` / `T2` | 0.406 / 0.572 | 0.406 / 0.572 | 0.14 | Baseline |
 | #99 | [99_alpha_manifold_flow](projects/99_alpha_manifold_flow/) | `tractable_density` / `T2` | 0.576 / 0.286 | 0.576 / 0.286 | 0.28 | Baseline |
