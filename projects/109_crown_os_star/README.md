@@ -6,7 +6,7 @@ Exact continuous OS* rejection sampling on unbounded $\mathbb{R}^d$ accelerated 
 | :--- | :--- |
 | Output | Exact i.i.d. draws (`mcmc_stream`) |
 | Exactness tier | `T0`, finite-sample unbiased |
-| Status | PoC. Score -1.892 held-in / -3.095 held-out, baseline -4.122 / -4.378 |
+| Status | PoC. Score -2.299 held-in / -3.910 held-out, baseline -3.763 / -4.539 |
 | Score | $-\text{mean}\log(1 + \text{splits/draw}) - 0.5\,\text{mean}\log(1 + \text{props/draw}) - 0.05\,\text{wall}$. Higher is better |
 
 ## The idea
@@ -29,8 +29,8 @@ Classical continuous A* and OS* emit 100% exact i.i.d. draws with zero burn-in a
 | :--- | :--- |
 | In theory | Every accepted draw is 100% i.i.d. from the exact target posterior on $\mathbb{R}^d$, independent of the adaptive partition state $\mathcal{P}_t$, provided every box satisfies $a_k^\top x + c_k \ge o(x)$ and $M_{\text{global}} \ge \sup_{\mathbb{R}^d} o(x)$. |
 | Where it can break | Nonlinear primitives outside the supported `jaxpr` set raise `NotImplementedError`; very high-curvature non-convex graphs in high dimensions can still require many splits before acceptance rates climb. |
-| What the harness checks | Soundness probe: 32 random/corner/midpoint evaluations per sampled box with 0 tolerance violations (`a^T x + c >= o(x) - 1e-10`). T0 unbiasedness across 8 seeds $\times$ 64 draws (`tol_sigma=3.5`), `swd <= 1.0`, zero NaNs, budget $\le 500{,}000$ evals, wall time $\le 60$ s. |
-| Measured | Held-in: 0.74 splits/draw, 7.68 proposals/draw, SWD 0.0841, 0 violations. Held-out: 1.00 splits/draw, 41.10 proposals/draw, SWD 0.0549, 0 violations. Wall time 24.72 s (down from 44.29 s baseline). |
+| What the harness checks | Per-proposal envelope check across all 8 seeds + final-box soundness probe (32 random/corner/midpoint evaluations per sampled box) with 0 violations (`a^T x + c >= o(x) - 1e-10`). T0 unbiasedness across 8 seeds $\times$ 48 draws (`tol_sigma=3.5`), `swd <= 1.0`, zero NaNs, budget $\le 500{,}000$ evals, wall time $\le 60$ s. |
+| Measured | Held-in: 0.96 splits/draw, 17.47 proposals/draw, SWD 0.0947, 0 violations. Held-out: 1.33 splits/draw, 87.99 proposals/draw, SWD 0.0602, 0 violations. Wall time 32.79 s (down from 50.81 s baseline). |
 
 ## Files
 

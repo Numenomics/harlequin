@@ -1,13 +1,13 @@
 # Harlequin
 
-A 108-idea Bayesian inference showroom and taxonomy ([`ONTOLOGY.md`](ONTOLOGY.md)), built in JAX, BlackJAX, and `uv`. Each folder under `projects/` holds one self-contained prototype, a verification harness, and a README describing the math, guarantees, and failure modes.
+A 110-idea Bayesian inference showroom and taxonomy ([`ONTOLOGY.md`](ONTOLOGY.md)), built in JAX, BlackJAX, and `uv`. Each folder under `projects/` holds one self-contained prototype, a verification harness, and a README describing the math, guarantees, and failure modes.
 
 > **Scope:** `shared/` is frozen as a lightweight prototype verification harness for this catalog. Real-posterior benchmarks, Frontier cases, GPU workloads, and leaderboard evaluation live in [`Numenomics/apin`](https://github.com/Numenomics/apin).
 
 ## Catalog overview
 
-- Total ideas cataloged: `108 / 108`
-- Exactness tiers: `T0`: 1, `T1`: 4, `T2`: 82, `T3`: 9, `T4`: 9, `T5`: 3
+- Total ideas cataloged: `110 / 110`
+- Exactness tiers: `T0`: 2, `T1`: 4, `T2`: 83, `T3`: 9, `T4`: 9, `T5`: 3
 - Every project includes an executable `harness.py` that checks mathematical invariants, evaluation budgets, and synthetic target accuracy.
 
 ## Graduation to `apin`
@@ -26,9 +26,9 @@ harlequin/
 │   └── cache/                 # Pre-computed reference posteriors (gitignored)
 ├── templates/                 # 6 output-representation harness templates and brief template
 ├── scripts/                   # build_cache.py, update_readme.py
-├── projects/                  # 108 Bayesian inference prototypes (01..108)
+├── projects/                  # 110 Bayesian inference prototypes (01..110)
 ├── ONTOLOGY.md                # 6-axis taxonomy and Polishability Bridge
-└── orchestrator_manifest.json # Complete 108-project representation and tier routing table
+└── orchestrator_manifest.json # Complete 110-project representation and tier routing table
 ```
 
 ## Ontology summary
@@ -60,9 +60,9 @@ uv run python scripts/build_cache.py
 uv run python scripts/update_readme.py
 ```
 
-## 108-idea catalog
+## 110-idea catalog
 
-### Correlated sample streams (45)
+### Correlated sample streams (46)
 
 Markov chains and particle flows returning correlated posterior draws.
 
@@ -113,8 +113,9 @@ Markov chains and particle flows returning correlated posterior draws.
 | #93 | [Deterministic chaotic-billiard thermostat samplers](projects/93_chaotic_billiard/README.md) | `T2` | A mass-whitened Hamiltonian Monte Carlo (HMC) sampler that replaces per-step pseudo-random numbers with one seeded Arnold cat-map and scrambled Sobol torus field. |
 | #100 | [Conjecture-and-proof MCMC synthesis](projects/100_symbolic_dsl/README.md) | `T2` | An automated synthesizer that conjectures symmetric splitting programs in a measure-preserving DSL, verifies both volume preservation and momentum-flip reversibility, and runs the winning program inside a Metropolis-Hastings loop. |
 | #105 | [Spatial tracing-JIT samplers](projects/105_spatial_jit/README.md) | `T2` | An HMC sampler with a giant-step speculative fast path, early-exit geometric guards, reversible deoptimization bailout to a tiny-step safe integrator, and strict forward-backward guard verification for exact Tier-2 detailed balance. |
+| #109 | [CROWN-Accelerated Piecewise-Tilted OS* Sampling](projects/109_crown_os_star/README.md) | `T0` | Exact continuous OS* rejection sampling on unbounded $\mathbb{R}^d$ accelerated by backward linear bound propagation (CROWN) over traced `jaxpr` computation graphs. |
 
-### Weighted particle clouds (25)
+### Weighted particle clouds (26)
 
 Particle sets with importance or path weights and normalizing-constant estimates.
 
@@ -145,6 +146,7 @@ Particle sets with importance or path weights and normalizing-constant estimates
 | #104 | [Incremental hot-reload inference](projects/104_incremental_diff/README.md) | `T2` | Incremental Bayesian inference across a sequence of model edits that carries exact cumulative importance weights across PSIS steps, falls back to a short warm HMC bridge when overlap drops, and resamples carried coordinates before lifting to higher dimensions. |
 | #106 | [Progressive posterior streaming](projects/106_progressive_stream/README.md) | `T2` | An anytime importance sampler that emits a weighted posterior snapshot at 250, 1,000, 3,000, and 8,000 target evaluations, folding every earlier evaluation into each later snapshot. |
 | #107 | [Straggler-proof asynchronous fleet](projects/107_async_straggler_pool/README.md) | `T2` | A simulated fleet of 32 MCMC workers whose step latency is 20 times higher in one region of the posterior. |
+| #110 | [FEP-Style Cycle-Closure Perturbation Graphs for Multi-Model Bayes](projects/110_model_fep_graph/README.md) | `T2` | Simultaneous Bayesian model selection across families of $M = 16$ nested and varying-dimension probabilistic models using a sparse 2-edge-connected perturbation graph, conditional Student-$t$ dimension-lifting bridges, weighted Graph Laplacian reconciliation, and zero-ground-truth cycle-closure holonomy diagnostics. |
 
 ### Explicit tractable densities (23)
 

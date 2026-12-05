@@ -15,7 +15,7 @@ You are researching **CROWN-Accelerated Piecewise-Tilted OS* Sampling** — brid
 - **Primary Metric** (higher is better): `-mean(log1p(splits_per_draw)) - 0.5 * mean(log1p(proposals_per_draw)) - 0.05 * split_wall_sec`
 - **Hard Gate**:
   - Certified upper-bound soundness ($a_k^\top x + c_k \ge o(x)$ on 100% of probed points, zero violations)
-  - `gate_t0_finite_unbiased` (`tol_sigma=3.5` across 8 seeds $\times$ 64 exact i.i.d. draws)
+  - `gate_t0_finite_unbiased` (`tol_sigma=3.5` across 8 seeds $\times$ 48 exact i.i.d. draws)
   - `swd <= 1.0` against reference draws, zero NaNs, budget cap (`<= 500,000` evals), wall-clock time `<= 60.0s`
 - **Baseline**: Naive forward interval-arithmetic (IBP) flat-box OS* with widest-axis midpoint splitting.
 

@@ -6,7 +6,7 @@ Simultaneous Bayesian model selection across families of $M = 16$ nested and var
 | :--- | :--- |
 | Output | Pairwise log-Bayes factors & relative evidences (`weighted_particles`) |
 | Exactness tier | `T2`, asymptotically exact |
-| Status | PoC. Score -0.477 held-in / -0.143 held-out, baseline -0.659 / -0.455 |
+| Status | PoC. Score -0.588 held-in / -0.212 held-out, baseline -0.675 / -0.355 |
 | Score | $-\text{RMSE}_{\text{pair}} - 0.1\,\max|\text{err}| - 0.02\,\text{wall}$. Higher is better |
 
 ## The idea
@@ -24,8 +24,8 @@ Running $M$ independent marginal-likelihood estimators wastes budget re-integrat
 | :--- | :--- |
 | In theory | Strict `plan_key` / `exec_key` separation prevents adaptive-bias leakage; normalized conditional pseudo-priors preserve exact evidence ratios; GLS cycle-closure reconciliation achieves minimum-variance combination of edge estimators. |
 | Where it can break | If both endpoints of an edge miss the same isolated mode in `exec_key` node sampling, that mode is invisible to local bridges unless a cycle connects through a model whose sampler found it. |
-| What the harness checks | All $\binom{16}{2} = 120$ pairwise log-Bayes factors against exact analytical $\log Z$ (`rmse <= 0.60`, `max_err <= 2.2`, `mean_bias <= 0.25`), synthetic mode-drop cycle-closure alarm recall `> 0.80` across 12 corrupted-edge trials, budget $\le 320{,}000$ evals, wall time $\le 45$ s. |
-| Measured | Held-in (`nested_glm_16`): RMSE 0.0642 (vs 0.4271 baseline, 6.7× lower), recall 1.00, 113,536 evals (vs 200,704). Held-out (`hierarchical_mixed_16`): RMSE 0.0275 (vs 0.3330 baseline, 12.1× lower), recall 1.00, 109,824 evals. Wall time 25.27 s. |
+| What the harness checks | All $\binom{16}{2} = 120$ pairwise log-Bayes factors against exact analytical $\log Z$ (`rmse <= 0.60`, `max_err <= 2.2`, `mean_bias <= 0.25`), clean-graph alarm-free check + synthetic mode-drop cycle-closure alarm recall `> 0.80` on affected cycles across 12 corrupted-edge trials, budget $\le 320{,}000$ evals, wall time $\le 45$ s. |
+| Measured | Held-in (`nested_glm_16`): RMSE 0.0642 (vs 0.4271 baseline, 6.7× lower), recall 1.00, 113,536 evals (vs 200,704). Held-out (`hierarchical_mixed_16`, Mahalanobis separation 5.7–6.0 on bimodal models): RMSE 0.0781 (vs 0.2427 baseline, 3.1× lower), recall 0.92, 115,200 evals. Wall time 30.73 s. |
 
 ## Files
 
