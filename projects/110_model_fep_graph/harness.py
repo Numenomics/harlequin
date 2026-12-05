@@ -23,7 +23,6 @@ if str(REPO_ROOT) not in sys.path:
 import shared  # noqa: F401  # Ensures jax_enable_x64=True
 from model_fep_graph import (  # noqa: E402
     ModelSpec,
-    diagnose_cycle_closure,
     estimate_model_family,
 )
 from shared.gates import (  # noqa: E402
@@ -281,17 +280,31 @@ def _build_held_out_suite() -> ModelSuite:
     return ModelSuite(name="hierarchical_mixed_16", models=models, true_log_z=np.array(true_lzs, dtype=np.float64))
 
 
-def _evaluate_synthetic_alarm_recall(res: dict, seed: int) -> float:
+def _compute_cycle_holonomies(
+    cycles: list[list[tuple[int, int]]],
+    delta_hat: np.ndarray,
+    var_hat: np.ndarray,
+) -> np.ndarray:
+    """Immutable harness holonomy computation: |sum_C sgn_e delta_e| / sqrt(sum_C var_e)."""
+    hols = []
+    for cyc in cycles:
+        c_sum = sum(sgn * float(delta_hat[e_idx]) for e_idx, sgn in cyc)
+        c_var = sum(max(float(var_hat[e_idx]), 1e-12) for e_idx, _ in cyc)
+        hols.append(abs(c_sum) / np.sqrt(c_var))
+    return np.array(hols, dtype=np.float64)
+
+
+def _evaluate_synthetic_alarm_recall(res: dict, seed: int, holonomy_threshold: float = 3.0) -> float:
     """Inject synthetic mode-drop corruptions into graph edges and measure cycle-closure alarm recall.
 
-    Requires the uncorrupted graph to be alarm-free first, and only credits an alarm
-    when at least one cycle containing the corrupted edge exceeds the holonomy threshold.
+    Computes cycle holonomies directly in the immutable harness, requires the uncorrupted
+    graph to be alarm-free first, and only credits an alarm when at least one cycle
+    containing the corrupted edge exceeds the holonomy threshold.
     """
     graph = res.get("graph")
     if graph is None:
         return 0.0
     edges = graph["edges"]
-    tree_indices = graph["tree_indices"]
     cycles = graph["cycles"]
     delta_hat = np.asarray(graph["delta_hat"], dtype=np.float64)
     var_hat = np.asarray(graph["var_hat"], dtype=np.float64)
@@ -299,8 +312,8 @@ def _evaluate_synthetic_alarm_recall(res: dict, seed: int) -> float:
         return 0.0
 
     # Clean graph must not already be alarming
-    clean_diag = diagnose_cycle_closure(edges, tree_indices, cycles, delta_hat, var_hat)
-    if bool(clean_diag.get("alarm", False)):
+    clean_hols = _compute_cycle_holonomies(cycles, delta_hat, var_hat)
+    if np.any(clean_hols > holonomy_threshold):
         return 0.0
 
     rng = np.random.default_rng(seed)
@@ -316,12 +329,11 @@ def _evaluate_synthetic_alarm_recall(res: dict, seed: int) -> float:
         sign = 1.0 if (t % 2 == 0) else -1.0
         bias = sign * float(rng.uniform(1.5, 2.5))
         corrupted_delta[corrupted_edge] += bias
-        diag = diagnose_cycle_closure(edges, tree_indices, cycles, corrupted_delta, var_hat)
-        hols = np.asarray(diag.get("cycle_holonomies", []), dtype=np.float64)
+        hols = _compute_cycle_holonomies(cycles, corrupted_delta, var_hat)
         affected_cycles = [
             c_idx for c_idx, cyc in enumerate(cycles) if any(e_idx == corrupted_edge for e_idx, _ in cyc)
         ]
-        if affected_cycles and len(hols) == len(cycles) and np.any(hols[affected_cycles] > 3.0):
+        if affected_cycles and np.any(hols[affected_cycles] > holonomy_threshold):
             detected += 1
     return float(detected) / float(n_trials)
 

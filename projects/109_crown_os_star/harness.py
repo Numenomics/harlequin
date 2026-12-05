@@ -411,10 +411,14 @@ def evaluate_split(split: str) -> dict[str, float | bool]:
                     f"{dt.target.name}: expected {(N_DRAWS, dt.target.dim)}, got {draws.shape}"
                 )
 
-            prop_viol = int(res.get("envelope_violations", 0))
-            if prop_viol > 0:
+            if "envelope_violations" not in res:
                 gates_ok = False
-                total_violations += prop_viol
+                total_violations += 1
+            else:
+                prop_viol = int(res["envelope_violations"])
+                if prop_viol != 0:
+                    gates_ok = False
+                    total_violations += max(prop_viol, 1)
 
             if s == 0:
                 sound_ok, viol = _verify_envelope_soundness(dt, res, seed=900 + t_idx)

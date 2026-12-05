@@ -226,8 +226,10 @@ def make_crown_bounder(o_fn: Callable[[jax.Array], jax.Array], dim: int):
     consts = closed.consts
     assert len(jaxpr.invars) == 1 and len(jaxpr.outvars) == 1
 
-    if _is_literal(jaxpr.outvars[0]):
-        const_val = float(jaxpr.outvars[0].val)
+    const_map = dict(zip(jaxpr.constvars, consts))
+    if _is_literal(jaxpr.outvars[0]) or jaxpr.outvars[0] in const_map:
+        raw_val = jaxpr.outvars[0].val if _is_literal(jaxpr.outvars[0]) else const_map[jaxpr.outvars[0]]
+        const_val = float(jnp.asarray(raw_val, dtype=jnp.float64))
 
         @jax.jit
         def _const_bound(
@@ -338,15 +340,27 @@ def make_crown_bounder(o_fn: Callable[[jax.Array], jax.Array], dim: int):
                     add_lam(eqn.invars[idx], g_in)
                 continue
 
-            # Bilinear multiplication: z1 * z2
+            # Bilinear multiplication: z1 * z2 (handle numpy/JAX broadcasting)
             if prim == "mul" and len(var_indices) == 2:
                 v1, v2 = eqn.invars[0], eqn.invars[1]
                 l1, u1 = env_l[v1], env_u[v1]
                 l2, u2 = env_l[v2], env_u[v2]
                 m1, r1 = 0.5 * (l1 + u1), 0.5 * (u1 - l1)
                 m2, r2 = 0.5 * (l2 + u2), 0.5 * (u2 - l2)
-                add_lam(v1, lam_out * m2)
-                add_lam(v2, lam_out * m1)
+
+                def _unbroadcast(arr: jax.Array, target_shape: tuple[int, ...]) -> jax.Array:
+                    while arr.ndim > len(target_shape):
+                        arr = jnp.sum(arr, axis=0)
+                    reduce_axes = tuple(
+                        ax for ax, (s_cur, s_tgt) in enumerate(zip(arr.shape, target_shape))
+                        if s_tgt == 1 and s_cur != 1
+                    )
+                    if reduce_axes:
+                        arr = jnp.sum(arr, axis=reduce_axes, keepdims=True)
+                    return arr
+
+                add_lam(v1, _unbroadcast(lam_out * m2, l1.shape))
+                add_lam(v2, _unbroadcast(lam_out * m1, l2.shape))
                 c_term = jnp.sum(-lam_out * (m1 * m2) + jnp.abs(lam_out) * (r1 * r2))
                 c_acc = c_acc + c_term + SOUND_EPS * (1.0 + jnp.abs(c_term))
                 continue
@@ -677,7 +691,7 @@ def sample_crown_os_star(
             )
             lp = float(counted_target.log_prob(jnp.asarray(x)))
             if lp > log_env + 1e-10:
-                envelope_violations += 1
+                raise ValueError(f"Exterior envelope soundness violation: lp={lp:.6f} > log_env={log_env:.6f}")
             if np.log(rng.uniform(0.0, 1.0)) <= lp - log_env:
                 draws.append(x)
             continue
@@ -701,7 +715,7 @@ def sample_crown_os_star(
             grad_lp_j = None
 
         if lp > log_env + 1e-10:
-            envelope_violations += 1
+            raise ValueError(f"Box envelope soundness violation: lp={lp:.6f} > log_env={log_env:.6f}")
 
         if np.log(rng.uniform(0.0, 1.0)) <= lp - log_env:
             draws.append(x)
