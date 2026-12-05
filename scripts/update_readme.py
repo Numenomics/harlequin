@@ -273,7 +273,15 @@ def build_readme(total_manifest: int, projects: list[ProjectSummary]) -> str:
             f"| {pid_str} | {proj_link} | {harness_tier} | {base_str} | {best_str} | {wall_str} | {status_str} |"
         )
 
-    lines.append("")
+    lines.extend(
+        [
+            "",
+            "## License",
+            "",
+            "Licensed under the [Apache License, Version 2.0](LICENSE).",
+            "",
+        ]
+    )
     return "\n".join(lines)
 
 

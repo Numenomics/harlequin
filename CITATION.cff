@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+title: bayes-autoresearch
+message: "If you use this software, please cite it using the metadata from this file."
+type: software
+authors:
+  - given-names: Maximilian
+    family-names: Scholz
+repository-code: "https://github.com/Numenomics/harlequin"
+abstract: "Autonomous Bayesian inference research monorepo using JAX, BlackJAX, and uv."
+keywords:
+  - bayesian-inference
+  - mcmc
+  - variational-inference
+  - jax
+  - blackjax
+license: Apache-2.0
+version: "0.1.0"
+date-released: "2026-12-05"

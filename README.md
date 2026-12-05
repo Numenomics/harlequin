@@ -166,3 +166,7 @@ uv run python scripts/update_readme.py
 | #106 | [106_progressive_stream](projects/106_progressive_stream/) | `weighted_particles` / `T2` | -1.254 / -2.062 | -0.569 / -1.963 | 18.61 | PoC ✅ |
 | #107 | [107_async_straggler_pool](projects/107_async_straggler_pool/) | `weighted_particles` / `T2` | -4.007 / -0.998 | -3.320 / -1.368 | 6.17 | PoC ✅ |
 | #108 | [108_bayes_afl](projects/108_bayes_afl/) | `certified_audit` / `T1` | 1.098 / 1.110 | 2.488 / 1.507 | 48.56 | PoC ✅ |
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).
