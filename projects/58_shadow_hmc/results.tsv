@@ -1,7 +1,8 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T11:00:00+00:00	d80ef7b	baseline	0.603118	4.356717	True	7.86	wave4 baseline | hi_ess1k=1.080 hi_swd=0.9537 ho_ess1k=5.288 ho_swd=1.8629
-2026-12-04T11:26:02+00:00	ad23bc4	keep	12.500304	28.178289	True	11.47	iter1 cached-lp giant-step shadow-compensated leapfrog h0.16 L16 | hi_ess1k=12.998 hi_swd=0.9952 ho_ess1k=29.077 ho_swd=1.7977
-2026-12-04T11:26:29+00:00	ad23bc4	keep	15.410828	30.863122	True	10.10	iter2 h0.18 L16 | hi_ess1k=15.955 hi_swd=1.0893 ho_ess1k=31.761 ho_swd=1.7955
-2026-12-04T11:26:52+00:00	ad23bc4	keep	17.915743	22.507274	True	10.60	iter3 h0.20 L16 | hi_ess1k=18.624 hi_swd=1.4166 ho_ess1k=23.414 ho_swd=1.8129
+2026-12-04T11:26:02+00:00	ad23bc4	discard	12.500304	28.178289	True	11.47	iter1 cached-lp giant-step leapfrog h0.16 L16 (plain 2nd-order leapfrog + old 4x vmap undercount) | hi_ess1k=12.998 hi_swd=0.9952 ho_ess1k=29.077 ho_swd=1.7977
+2026-12-04T11:26:29+00:00	ad23bc4	discard	15.410828	30.863122	True	10.10	iter2 h0.18 L16 (plain 2nd-order leapfrog + old 4x vmap undercount) | hi_ess1k=15.955 hi_swd=1.0893 ho_ess1k=31.761 ho_swd=1.7955
+2026-12-04T11:26:52+00:00	ad23bc4	discard	17.915743	22.507274	True	10.60	iter3 h0.20 L16 (plain 2nd-order leapfrog + old 4x vmap undercount) | hi_ess1k=18.624 hi_swd=1.4166 ho_ess1k=23.414 ho_swd=1.8129
 2026-12-04T11:28:42+00:00	ad23bc4	discard	14.932112	1.488490	True	10.39	iter4 step dither 5pct at h0.18 L16 | hi_ess1k=15.413 hi_swd=0.9616 ho_ess1k=2.536 ho_swd=2.0952
-2026-12-04T11:29:17+00:00	ad23bc4	keep	15.410828	30.863122	True	10.34	iter5 final restored best h0.18 L16 (dither discarded) | hi_ess1k=15.955 hi_swd=1.0893 ho_ess1k=31.761 ho_swd=1.7955
+2026-12-04T11:29:17+00:00	ad23bc4	discard	15.410828	30.863122	True	10.34	iter5 final restored best h0.18 L16 (plain 2nd-order leapfrog + old 4x vmap undercount) | hi_ess1k=15.955 hi_swd=1.0893 ho_ess1k=31.761 ho_swd=1.7955
+2026-12-05T02:01:36+00:00	e540467	keep	9.645181	7.785404	True	10.19	4th-order VEFRL symplectic HMC (N_MACRO_STEPS=2, target_accept=0.72) with warmup diagonal mass matrix and dual averaging | hi_ess1k=10.146 hi_swd=1.0016 ho_ess1k=8.676 ho_swd=1.7818

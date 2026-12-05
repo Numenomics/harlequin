@@ -1,3 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T11:00:04+00:00	d80ef7b	baseline	-0.871340	-2.785422	True	2.61	wave4 baseline | hi_swd=0.6024 hi_aux=0.2690 ho_swd=2.2149 ho_aux=0.5705
-2026-12-04T11:04:11+00:00	6a2601d	keep	-0.741657	-2.664187	True	4.59	WFR selective nrep4 every10, bw=sqrt(h/2), reset teleported Adam | hi_swd=0.4942 hi_aux=0.2474 ho_swd=2.1369 ho_aux=0.5273
+2026-12-04T11:04:11+00:00	6a2601d	discard	-0.741657	-2.664187	True	4.59	WFR selective nrep4 every10, bw=sqrt(h/2), reset teleported Adam (fixed-4 kill heuristic violates zero-rate equilibrium) | hi_swd=0.4942 hi_aux=0.2474 ho_swd=2.1369 ho_aux=0.5273
+2026-12-05T01:58:23+00:00	e540467	keep	-0.601464	-2.648295	True	8.11	probabilistic Fisher-Rao birth-death (Lu-Lu-Nolen) with diagonal-scaled LOO KDE, dt_fr=0.05 every 10 steps | hi_swd=0.4371 hi_aux=0.1644 ho_swd=2.1207 ho_aux=0.5276

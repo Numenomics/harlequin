@@ -14,14 +14,15 @@ evaluations, no gradients).  The sampler is ``q(x) = f(x)^2 / Z_q``:
 * **Exact i.i.d. sampling**: ancestral draws whose conditional densities are
   the suffix-marginalized ``f^2`` polynomials; each antiderivative is formed in
   the Chebyshev basis and inverted by bisection to machine precision.
-* **Exact IS polishing**: ``log Z_hat = log mean_exp(log p - log q)`` over the
-  i.i.d. draws; since ``q`` is exactly normalized this is the unbiased
-  importance-sampling estimator of ``log Z_true``.
+* **Exact IS polishing**: ``log Z_hat = log mean_exp(log p - log q)`` over a
+  counted importance-sampling batch drawn from ``q`` within the 20,000-call
+  budget (with the exact TT-squared integral ``log_Zq + 2 * log_core_norm + ref_lp``
+  available at zero extra calls); since ``q`` is exactly normalized this is the
+  unbiased importance-sampling estimator of ``log Z_true``.
 
 Evaluation budget (per target, hard-capped at 20,000 counted ``log_prob`` calls):
-~700 for deterministic multi-start mode finding, ~13k-17k for TT-cross sweeps,
-and nothing further (sampling, exact contractions, and the IS polish reuse the
-fitted TT or free raw evaluations).
+~700 for deterministic multi-start mode finding, up to ~17k for TT-cross sweeps,
+and up to 1,024 counted ``log_prob`` calls for IS evidence polishing.
 """
 
 from __future__ import annotations
@@ -34,8 +35,9 @@ from numpy.polynomial import legendre as _leg
 
 _MAX_EVALS = 20_000
 _MODE_EVALS = 700        # cap for mode-finding evaluations
-_CROSS_CAP = 16_600      # cap for TT-cross sweep evaluations
-_N_SAMPLES = 4608        # i.i.d. draws returned (drives ESS and IS log Z)
+_IS_EVALS = 1024         # reserved counted evals for unbiased IS log Z polish
+_CROSS_CAP = _MAX_EVALS - _IS_EVALS  # cap for mode + TT-cross evaluations
+_N_SAMPLES = 4608        # i.i.d. draws returned (exact ancestral sampling)
 _SCHEDULE = {4: (48, 6), 6: (48, 5), 8: (32, 5)}  # dim -> (nodes, rank)
 _FALLBACK_RANK = 4
 _FALLBACK_BINS = 24
@@ -260,6 +262,7 @@ class _FTTCross:
         self.C: list = []      # Chebyshev coefficient cores
         self.Dr: list = []     # reduced doubled conditional cores
         self.log_Zq = 0.0
+        self.log_core_norm = 0.0
 
     # -- pivot bookkeeping ---------------------------------------------------
 
@@ -432,10 +435,13 @@ class _FTTCross:
 
     def finalize(self) -> None:
         """Normalize cores; exact ``Z_q = int f^2`` via the doubled contraction."""
+        log_core_norm = 0.0
         for k in range(1, self.d + 1):
             s = float(np.linalg.norm(self.cores[k]))
             if s > 0.0 and np.isfinite(s):
                 self.cores[k] = self.cores[k] / s
+                log_core_norm += math.log(s)
+        self.log_core_norm = log_core_norm
 
         V = _vander(self.y)                    # (n, n) nodal -> coefficient
         invV = np.linalg.inv(V)
@@ -570,12 +576,30 @@ def _fit_squared_ftt_cross(no_grad_target, dim, bound, seed):
 
     xs = st.sample(_N_SAMPLES, rng)
     lq = st.log_q(xs)
-    lp = np.array(
-        [float(no_grad_target.log_prob_raw(xx)) for xx in xs], dtype=np.float64
-    )
-    lw = lp - lq
-    mx = float(np.max(lw))
-    log_z_hat = float(mx + np.log(np.mean(np.exp(lw - mx))))
+    log_z_tt = float(st.log_Zq + 2.0 * st.log_core_norm + ref_lp)
+
+    # Strictly counted IS polish for log Z using remaining oracle budget only.
+    n_is = min(_IS_EVALS, _N_SAMPLES, max(0, _MAX_EVALS - meter.count))
+    if n_is >= 16:
+        lp_is = np.empty(n_is, dtype=np.float64)
+        used = 0
+        for i in range(n_is):
+            try:
+                lp_is[i] = meter.logp(xs[i])
+                used += 1
+            except _OutOfBudget:
+                break
+        if used >= 16:
+            lw = lp_is[:used] - lq[:used]
+            mx = float(np.max(lw))
+            log_z_hat = float(mx + np.log(np.mean(np.exp(lw - mx))))
+            ess_ratio = _kish_ratio(lw)
+        else:
+            log_z_hat = log_z_tt
+            ess_ratio = float("nan")
+    else:
+        log_z_hat = log_z_tt
+        ess_ratio = float("nan")
 
     LAST_DIAGNOSTICS.clear()
     LAST_DIAGNOSTICS.update(
@@ -586,7 +610,9 @@ def _fit_squared_ftt_cross(no_grad_target, dim, bound, seed):
             "rank": rank,
             "sweeps": sweeps_done,
             "log_Zq": st.log_Zq,
-            "ess_ratio": _kish_ratio(lw),
+            "log_z_tt": log_z_tt,
+            "is_evals": n_is,
+            "ess_ratio": ess_ratio,
         }
     )
     return xs, lq, log_z_hat

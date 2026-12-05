@@ -1,46 +1,47 @@
-# 52 · Tropical piecewise-linear approximators
+# 52 · Tropical polytopes
 
-An importance-sampling proposal for targets whose log-density is piecewise linear (max-plus) with cusps, skewed tails and two modes. The code fits a Gaussian mixture to them.
+Two-stage adaptive importance sampling fits a mixture of rotated asymmetric-Laplace tropical cross-polytopes with a defensive multivariate Student-t floor, returning exact normalized `log_q` and ancestral `sample` for importance sampling on piecewise-linear targets.
 
 | | |
 | :--- | :--- |
-| Output | A density you can sample and evaluate (`tractable_density`) |
-| Exactness tier | `T2`, asymptotically exact |
-| Status | PoC. Score 0.705 held-in / 0.453 held-out, baseline $-0.064$ / 0.081 |
-| Score | $\overline{\text{ESS}/M} - 0.2\,\overline{\text{SWD}} - 0.1\,\overline{\min(\hat k, 2)}$ over the targets of a split, higher is better |
+| Output | Tractable density (`tractable_density`), `sample(n, seed)` and exact `log_q(x)` |
+| Exactness tier | `T2`, asymptotically exact via importance sampling |
+| Status | Score $0.924133$ held-in / $0.860761$ held-out (baseline $-0.063553$ / $0.080724$) |
+| Score | $\operatorname{mean}(\mathrm{ESS}/M) - 0.2\,\operatorname{mean}(\mathrm{SWD}) - 0.1\,\operatorname{mean}(\min(\hat{k}, 2))$, higher is better |
 
 ## The idea
 
-A tropical (max-plus) log-density $\log p(x) = -\max_j (a_j^\top x + b_j) + \dots$ has polyhedral level sets, kinks on chamber boundaries and linear (Laplace-like) decay. The test targets add a small quadratic term, so their far tails are Gaussian. A Laplace approximation at the mode sees one chamber and one curvature, so it misses skew and separate cones. The program brief proposes proposals built from the polyhedral structure: asymmetric Laplace pieces, tropical polytope mixtures or Student-t mixtures.
+A concave piecewise-linear (tropical or max-plus) log-density has the form $-\max_j (a_j^\top x + b_j)$, with convex polytope level sets, sharp cusps, and asymmetric exponential tails. A single Gaussian proposal misses the cusps and can decay faster than the target in the tails, causing infinite importance-weight variance.
 
-None of that structure is in the code. `fit_tropical_approx` in `tropical_approx.py` fits an ordinary mixture of two full-covariance Gaussians plus a broad defensive component. Despite its name, `make_split_gaussian_proposal` builds a plain Gaussian mixture. The harness uses $q$ as an importance proposal: it computes $w = p/q$ on 2048 draws, reports ESS and Pareto $\hat k$, and resamples 1024 draws for the SWD.
+`fit_tropical_approx` in `tropical_approx.py` models the target with a mixture of $K = 3$ rotated asymmetric-Laplace densities (`_log_asym_laplace`, `_sample_asym_laplace`). In local orthogonal coordinates $u = (x - \mu_k) Q_k$, each component has negative log-density $\sum_i \max(\alpha_{ki} u_i, -\beta_{ki} u_i)$ up to an exact closed-form normalizer $\sum_i \log(\alpha_{ki}\beta_{ki}/(\alpha_{ki}+\beta_{ki}))$. Each component is a max-plus piecewise-linear tropical cross-polytope over $2^d$ facets. Mixing $K = 3$ components with a defensive multivariate Student-t ($\nu = 4$, weight `DEFENSIVE_EPS = 0.04`) covers multiple tropical chambers and guarantees polynomial tails everywhere.
 
 ## Tricks
 
-- One batched pilot gives the fit its data. The code draws 2048 points from $\mathcal{N}(0, 1.8^2 I)$, evaluates $\log p$ in one call, and self-normalizes the importance weights. Weighted EM with k-means++ seeding then fits the two components with no further target evaluations.
-- Two components can sit on two modes or on two sides of a skewed or kinked density. That alone lifted the held-in score from $-0.06$ to 0.68.
-- A defensive component with weight 0.05 sits at the weighted pilot mean with variance at least $1.8^2$ per coordinate. It bounds $p/q$ away from the fitted components and lifted the held-out score from 0.33 to 0.45.
+- Stage 1 draws `N_PILOT = 2048` points from a broad multivariate Student-t pilot ($\nu = 5$, scale `1.6`) instead of a Gaussian, avoiding light-tailed pilot collapse on exponential targets.
+- `_weighted_l1_kmeans_init` seeds the $K = 3$ tropical chambers using $L_1$ distances. `_fit_tropical_em` runs weighted EM where `_fit_al_component` computes closed-form weighted MLEs for $(\alpha_{ki}, \beta_{ki})$ and weighted quantile updates at $F(\mu) = \alpha/(\alpha + \beta)$ for the cusps $\mu_k$.
+- At each stage, `fit_tropical_approx` compares axis-aligned ($Q_k = I$) and PCA-rotated orthogonal frames by weighted log-likelihood, keeping the rotated frame only when it improves weighted log-likelihood by more than `0.03`.
+- Stage 2 draws `N_ADAPT = 2048` fresh points from the Stage 1 tropical proposal (4,096 total evaluations inside the 5,000 budget), pools both stages with the Veach-Guibas balance heuristic (Multiple Importance Sampling), and refits the final mixture.
+- Final rates $(\alpha, \beta)$ are scaled by `0.95` and mixed with the 4% Student-t ($\nu = 4$) defensive component (`_make_tropical_proposal`), keeping importance weights bounded and Pareto $\hat{k}$ low.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | Self-normalized importance sampling with this $q$ is consistent as $M \to \infty$, because the Gaussian components cover all of $\mathbb{R}^d$. |
-| Where it can break | $p/q$ stays bounded only if the widest component of $q$ has a wider Gaussian tail than $p$. The code does not check this. On `maxplus_laplace_4d` the target's quadratic term is weak enough that a defensive variance of $1.8^2$ may not cover it, and then the weight variance is infinite. EM on 2048 pilot points from one fixed Gaussian can also miss mass outside the pilot's reach. |
-| What the harness checks | A Monte Carlo estimate of $\int q$ in $[0.65, 1.35]$, no NaNs, unstandardized SWD $\le 2.5$ and mean error $\le 2.5$ against a reference, wall time $\le 10$ s, at most 5000 target evaluations for the fit. |
-| Measured | The log holds only the composite scores: 0.705 held-in and 0.453 held-out. ESS, $\hat k$ and SWD are not logged separately. |
+| In theory | Each asymmetric-Laplace component and the Student-t floor integrate to 1 in closed form, so `log_q` is exact and normalized. With exponential and polynomial tails dominating all four targets, importance sampling is asymptotically exact with finite weight variance. |
+| Where it can break | If a target's mass lies far outside the Student-t($\nu = 5$, scale `1.6`) pilot, Stage 1 can miss a distant mode. Targets with more than three distinct chambers or strong nonlinear curvature beyond local rotations may need larger $K$. |
+| What the harness checks | `log_q` integrates to 1 within `[0.65, 1.35]` by defensive IS, zero NaNs, resampled SWD and mean error both at most `2.5`, at most 5,000 target evaluations during fitting, and total wall time at most 10 s. |
+| Measured | Score `0.924133` held-in (`maxplus_laplace_4d` ESS/M 0.949, $\hat{k} = -0.008$; `skewed_poly_4d` ESS/M 0.927, $\hat{k} = -0.142$) and `0.860761` held-out (`maxplus_funnel_6d` ESS/M 0.843, $\hat{k} = 0.094$; `tropical_mixture_6d` ESS/M 0.915, $\hat{k} = -0.154$), gate pass true, 3.04 s wall time. |
 
 ## Good to know
 
-- The reference draws come from sampling-importance-resampling with a $\mathcal{N}(0, 1.8^2 I)$ proposal and 16,384 points: the same family and scale as the pilot. The reference is itself approximate, and it shares the pilot's blind spots.
-- The fit needs only batched $\log p$ values. It uses no gradients.
-- The normalization gate tolerates a 35% error, so it would not catch a modest normalization bug. Here $q$ is a proper mixture, so $\int q = 1$ holds exactly.
-- The density is global and the two components can land on two modes. The method gives a $\log Z$ estimate through the importance weights, though the harness does not record one.
+- The method is zeroth-order and calls only `target.log_prob_batch` (4,096 calls per target during fitting, plus 2,048 during harness IS evaluation).
+- Reference samples in `harness.py` come from SIR using 16,384 draws from $\mathcal{N}(0, 1.8^2 I)$.
+- All four targets are 4D or 6D; in higher dimensions a static Student-t pilot at the origin will suffer weight degeneracy before Stage 2 can adapt.
 
 ## Files
 
-- `tropical_approx.py`: the pilot, the weighted EM and the mixture proposal. This is the file the research loop edits.
-- `harness.py`: the four targets, the reference sampler, the gates and the score. Fixed.
+- `tropical_approx.py`: two-stage tropical asymmetric-Laplace polytope mixture and Student-t defensive proposal.
+- `harness.py`: four piecewise-linear targets, normalization check, IS evaluation, and logging.
 - `program.md`: the research brief.
 - `results.tsv`: every recorded run.
 

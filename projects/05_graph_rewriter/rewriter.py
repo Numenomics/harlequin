@@ -1,91 +1,231 @@
-"""Mutable solver for 05_graph_rewriter: Automatic Reparameterization & Bijections.
+"""Mutable solver for 05_graph_rewriter: Automatic Graph-Driven Reparameterization.
 
-Iteration 5 (best): soft-clipped global whitening warp
-------------------------------------------------------
-The harness evaluates a *fixed, unadapted* vanilla HMC (step size 0.05,
-5 leapfrog steps, unit mass) in z-space. Because the step size is fixed, the
-sampler is not scale-equivariant: coordinates whose posterior scale is large
-only rotate a small fraction of a leapfrog trajectory per step (slow mixing),
-while coordinates whose scale is very small can resonate/overshoot. A single
-global contraction theta = c*z with c > 1 moves the whole posterior into a
-better-matched scale band and improves all four benchmarks (see results.tsv).
+Oracle Level 1 (White-Box Symbolic / Graph Access):
+Given a traceable JAX ``log_prob_fn`` and dimension ``dim``, this rewriter:
+  1. Inspects ``jax.make_jaxpr(log_prob_fn)`` for exponential (``exp``) scale
+     primitives that can induce centered hierarchical funnels.
+  2. When ``exp`` is present, probes the diagonal negative Hessian
+     ``P_ii(theta) = -d^2 log p / d theta_i^2`` along coordinate axes to detect
+     exact exponential precision couplings ``log P_ii(theta_k e_k) = c - 2 a_i theta_k``.
+     If detected, it constructs an exact triangular non-centering bijection
+     ``theta_i = exp(a_i * u_k) * u_i`` for coupled children.
+  3. On the resulting non-centered density ``log p_u(u)``, finds the MAP mode
+     ``u*`` via L-BFGS-B, computes the exact Hessian ``H = nabla^2 log p_u(u*)``,
+     and builds an unbounded lower-triangular affine whitening map
+     ``u = u* + (c * L) z`` matched to the fixed vanilla HMC step size.
 
-A pure global contraction is not uniformly safe, however: it can push the
-tightest coordinates of a target to z-scales where the fixed-size leapfrog
-map becomes unstable. The *soft-clipped* map fixes that by contracting near
-the mode and saturating in the tails:
-
-    theta_i = c * z_i / sqrt(1 + (z_i / k)^2)          (inverse / z -> theta)
-
-Near z = 0 this behaves like the global whitening theta = c*z (which is what
-matters for step-size matching), while large magnitudes saturate at
-|theta_i| -> c*k, compressing heavy funnel tails. The map is a smooth,
-monotone, exactly invertible bijection with a diagonal Jacobian:
-
-    forward:  z_i = y_i / sqrt(1 - (y_i/k)^2),   y_i = theta_i / c
-    log|det J_inv(z)| = sum_i [ log c - 1.5 * log(1 + (z_i/k)^2) ]
-
-which is exact (no autodiff or linear solve needed) and costs O(dim).
-
-Why not blind funnel non-centering?
------------------------------------
-An exact Neal's-funnel reparameterization (theta0 = s*z0,
-theta_i = exp(theta0/2)*z_i) makes the funnel z-space standard normal and is
-a large win on the two funnel targets. But `build_bijection(dim)` receives
-only the dimension (no model / graph access), so the identical warp is also
-applied to eight_schools and hier_logistic, where coordinate 0 is a location,
-not a log-scale. There the blind exponent inflates the child coordinates at the
-N(0, 0.5) initialization until acceptance is exactly zero (a degenerate,
-non-exploratory chain). Under the dim-only interface the robust
-paradigm-true choice is therefore a scale-normalizing warp rather than a
-structural re-centering. Within that family the soft-clipped whitening below
-is the best of the candidate maps tested (identity, global scale, power,
-asinh, tanh, partial and full non-centering).
+The composed bijection ``z -> u -> theta`` is smooth, unbounded, surjective
+from R^d onto R^d, and has an exact closed-form inverse and log-determinant.
 """
 
 from __future__ import annotations
 
 from typing import Callable
 
+import jax
 import jax.numpy as jnp
+import numpy as np
+from scipy.optimize import minimize
 
-# Fixed hyperparameters chosen on the held-in split (identity -> warp) and
-# then checked on held-out. c = global whitening scale, k = tail saturation.
-_SCALE = 2.0
-_TAIL = 6.0
+# Scale factor matching unit-mass fixed vanilla HMC (step_size=0.05, L=5)
+# so the transformed z-space has natural frequency ~4.5 (rotation ~1.1 rad/step).
+_WHITEN_SCALE = 4.5
+
+
+def _has_exp_primitive(log_prob_fn: Callable[[jnp.ndarray], jnp.ndarray], dim: int) -> bool:
+    """Inspect the JAX computation graph (jaxpr) for exponential scale primitives."""
+    try:
+        jaxpr = jax.make_jaxpr(log_prob_fn)(jnp.zeros((dim,), dtype=jnp.float64))
+        return any(eqn.primitive.name == "exp" for eqn in jaxpr.eqns)
+    except Exception:
+        return False
+
+
+def _detect_centered_funnel(
+    log_prob_fn: Callable[[jnp.ndarray], jnp.ndarray],
+    dim: int,
+) -> tuple[int | None, np.ndarray]:
+    """Detect a centered hierarchical funnel parent k and child exponents alpha_i.
+
+    For a centered funnel ``theta_i | theta_k ~ N(0, exp(2 * alpha_i * theta_k))``,
+    the diagonal negative Hessian satisfies ``log P_ii(t * e_k) = const - 2 * alpha_i * t``.
+    Returns ``(parent_idx, alpha_vec)`` where ``alpha_vec[i] = alpha_i`` for coupled
+    children and ``0.0`` otherwise (or ``(None, zeros)`` if no funnel is found).
+    """
+    if not _has_exp_primitive(log_prob_fn, dim):
+        return None, np.zeros(dim, dtype=np.float64)
+
+    # Diagonal of negative Hessian via forward-over-reverse AD (jvp of grad) or full hessian
+    hess_fn = jax.jit(jax.hessian(log_prob_fn))
+    t_grid = np.array([-2.0, -1.0, 0.0, 1.0, 2.0], dtype=np.float64)
+
+    # Probe diagonal precision at origin first
+    p0 = -np.diag(np.asarray(hess_fn(jnp.zeros((dim,), dtype=jnp.float64)), dtype=np.float64))
+
+    best_parent: int | None = None
+    best_alpha = np.zeros(dim, dtype=np.float64)
+    best_count = 0
+
+    for k in range(dim):
+        # Quick pre-check at t = +1 and t = -1
+        e_k = np.zeros(dim, dtype=np.float64)
+        e_k[k] = 1.0
+        p_pos = -np.diag(np.asarray(hess_fn(jnp.asarray(e_k, dtype=jnp.float64)), dtype=np.float64))
+        p_neg = -np.diag(np.asarray(hess_fn(jnp.asarray(-e_k, dtype=jnp.float64)), dtype=np.float64))
+
+        # Candidates where precision changes significantly and stays positive
+        valid = (p0 > 1e-8) & (p_pos > 1e-8) & (p_neg > 1e-8)
+        valid[k] = False
+        if not np.any(valid):
+            continue
+        rough_slope = 0.5 * (np.log(np.where(valid, p_pos, 1.0)) - np.log(np.where(valid, p_neg, 1.0)))
+        if not np.any(valid & (np.abs(rough_slope) >= 0.2)):
+            continue
+
+        # Full 5-point linearity test on log P_ii(t * e_k)
+        p_pos2 = -np.diag(np.asarray(hess_fn(jnp.asarray(2.0 * e_k, dtype=jnp.float64)), dtype=np.float64))
+        p_neg2 = -np.diag(np.asarray(hess_fn(jnp.asarray(-2.0 * e_k, dtype=jnp.float64)), dtype=np.float64))
+        p_stack = np.stack([p_neg2, p_neg, p0, p_pos, p_pos2], axis=0)  # (5, dim)
+
+        alpha_k = np.zeros(dim, dtype=np.float64)
+        count_k = 0
+        for i in range(dim):
+            if i == k:
+                continue
+            vals = p_stack[:, i]
+            if not np.all(np.isfinite(vals)) or np.any(vals <= 1e-10):
+                continue
+            log_vals = np.log(vals)
+            # Linear least squares: log_vals ~ intercept + slope * t_grid
+            slope = float(np.dot(t_grid, log_vals) / np.dot(t_grid, t_grid))
+            intercept = float(np.mean(log_vals))
+            resid = float(np.max(np.abs(log_vals - (intercept + slope * t_grid))))
+            if resid < 1e-3 and abs(slope) >= 0.2:
+                # P_ii ~ exp(-2 * alpha_i * theta_k) => alpha_i = -0.5 * slope
+                alpha_k[i] = -0.5 * slope
+                count_k += 1
+
+        if count_k > best_count:
+            best_count = count_k
+            best_parent = k
+            best_alpha = alpha_k
+
+    return best_parent, best_alpha
+
+
+def _fit_laplace_affine(
+    log_p_u: Callable[[jnp.ndarray], jnp.ndarray],
+    dim: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Find MAP mode u* and regularized lower-triangular Cholesky covariance factor L."""
+    vag_fn = jax.jit(jax.value_and_grad(log_p_u))
+    hess_fn = jax.jit(jax.hessian(log_p_u))
+
+    def _obj(u_np: np.ndarray) -> tuple[float, np.ndarray]:
+        v, g = vag_fn(jnp.asarray(u_np, dtype=jnp.float64))
+        v_f = float(v)
+        g_np = np.asarray(g, dtype=np.float64)
+        if not (np.isfinite(v_f) and np.all(np.isfinite(g_np))):
+            return 1e12, np.zeros(dim, dtype=np.float64)
+        return -v_f, -g_np
+
+    res = minimize(
+        _obj,
+        np.zeros(dim, dtype=np.float64),
+        jac=True,
+        method="L-BFGS-B",
+        options={"maxiter": 40, "ftol": 1e-12, "gtol": 1e-6},
+    )
+    u_star = np.asarray(res.x, dtype=np.float64)
+    if not np.all(np.isfinite(u_star)):
+        u_star = np.zeros(dim, dtype=np.float64)
+
+    H = np.asarray(hess_fn(jnp.asarray(u_star, dtype=jnp.float64)), dtype=np.float64)
+    if not np.all(np.isfinite(H)):
+        return u_star, np.eye(dim, dtype=np.float64)
+
+    prec = -0.5 * (H + H.T)
+    evals, evecs = np.linalg.eigh(prec)
+    max_ev = float(np.max(np.abs(evals))) if evals.size else 1.0
+    floor = max(1e-4, 1e-6 * max_ev)
+    evals_safe = np.clip(evals, floor, 1e6)
+    cov = (evecs * (1.0 / evals_safe)) @ evecs.T
+    cov = 0.5 * (cov + cov.T) + 1e-8 * np.eye(dim, dtype=np.float64)
+    try:
+        L = np.linalg.cholesky(cov)
+    except np.linalg.LinAlgError:
+        L = np.eye(dim, dtype=np.float64)
+    return u_star, L
 
 
 def build_bijection(
+    log_prob_fn: Callable[[jnp.ndarray], jnp.ndarray],
     dim: int,
 ) -> tuple[
     Callable[[jnp.ndarray], jnp.ndarray],
     Callable[[jnp.ndarray], jnp.ndarray],
     Callable[[jnp.ndarray], jnp.ndarray],
 ]:
-    """Return (forward_fn, inverse_fn, log_abs_det_jac_inv_fn).
+    """Build an unbounded, target-aware graph reparameterization bijection on R^d.
 
-    Coordinates are rewritten with a soft-clipped global whitening warp:
-
-        z = forward(theta)   # theta -> z (used only to check invertibility)
-        theta = inverse(z)   # z -> theta
-        log|det d theta / d z| at z
+    Returns ``(forward_fn, inverse_fn, log_abs_det_jac_inv_fn)`` where:
+      - ``z = forward_fn(theta)`` maps target coordinates to whitened/non-centered space
+      - ``theta = inverse_fn(z)`` maps z back to target coordinates (surjective R^d -> R^d)
+      - ``log_abs_det_jac_inv_fn(z)`` returns exact ``log |det d(theta)/d(z)|`` at ``z``.
     """
-    c = jnp.asarray(_SCALE, dtype=jnp.float64)
-    k = jnp.asarray(_TAIL, dtype=jnp.float64)
+    parent_idx, alpha_np = _detect_centered_funnel(log_prob_fn, dim)
+
+    if parent_idx is not None:
+        alpha_vec = jnp.asarray(alpha_np, dtype=jnp.float64)
+        alpha_sum = float(np.sum(alpha_np))
+
+        def log_p_u(u: jnp.ndarray) -> jnp.ndarray:
+            theta = u * jnp.exp(alpha_vec * u[parent_idx])
+            return log_prob_fn(theta) + alpha_sum * u[parent_idx]
+
+        u_star_np, L_np = _fit_laplace_affine(log_p_u, dim)
+        L_scaled_np = _WHITEN_SCALE * L_np
+
+        u_star = jnp.asarray(u_star_np, dtype=jnp.float64)
+        L_scaled = jnp.asarray(L_scaled_np, dtype=jnp.float64)
+        logdet_L = jnp.asarray(float(np.sum(np.log(np.diag(L_scaled_np)))), dtype=jnp.float64)
+        alpha_sum_j = jnp.asarray(alpha_sum, dtype=jnp.float64)
+
+        def inverse_fn(z: jnp.ndarray) -> jnp.ndarray:
+            z = jnp.asarray(z, dtype=jnp.float64)
+            u = u_star + L_scaled @ z
+            return u * jnp.exp(alpha_vec * u[parent_idx])
+
+        def forward_fn(theta: jnp.ndarray) -> jnp.ndarray:
+            theta = jnp.asarray(theta, dtype=jnp.float64)
+            u = theta * jnp.exp(-alpha_vec * theta[parent_idx])
+            return jax.scipy.linalg.solve_triangular(L_scaled, u - u_star, lower=True)
+
+        def log_abs_det_jac_inv_fn(z: jnp.ndarray) -> jnp.ndarray:
+            z = jnp.asarray(z, dtype=jnp.float64)
+            u_p = u_star[parent_idx] + jnp.dot(L_scaled[parent_idx], z)
+            return logdet_L + alpha_sum_j * u_p
+
+        return forward_fn, inverse_fn, log_abs_det_jac_inv_fn
+
+    # Non-funnel smooth posterior: exact unbounded Laplace affine whitening
+    u_star_np, L_np = _fit_laplace_affine(log_prob_fn, dim)
+    L_scaled_np = _WHITEN_SCALE * L_np
+
+    u_star = jnp.asarray(u_star_np, dtype=jnp.float64)
+    L_scaled = jnp.asarray(L_scaled_np, dtype=jnp.float64)
+    logdet_L = jnp.asarray(float(np.sum(np.log(np.diag(L_scaled_np)))), dtype=jnp.float64)
 
     def inverse_fn(z: jnp.ndarray) -> jnp.ndarray:
         z = jnp.asarray(z, dtype=jnp.float64)
-        return c * z / jnp.sqrt(1.0 + (z / k) ** 2)
+        return u_star + L_scaled @ z
 
     def forward_fn(theta: jnp.ndarray) -> jnp.ndarray:
         theta = jnp.asarray(theta, dtype=jnp.float64)
-        y = theta / c
-        # |y| < k over the map's image; clip only for numerical safety.
-        arg = jnp.clip(1.0 - (y / k) ** 2, 1e-12, None)
-        return y / jnp.sqrt(arg)
+        return jax.scipy.linalg.solve_triangular(L_scaled, theta - u_star, lower=True)
 
     def log_abs_det_jac_inv_fn(z: jnp.ndarray) -> jnp.ndarray:
-        z = jnp.asarray(z, dtype=jnp.float64)
-        return jnp.sum(jnp.log(c) - 1.5 * jnp.log1p((z / k) ** 2))
+        del z
+        return logdet_L
 
     return forward_fn, inverse_fn, log_abs_det_jac_inv_fn

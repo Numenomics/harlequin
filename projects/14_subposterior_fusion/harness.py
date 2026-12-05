@@ -19,7 +19,12 @@ if str(REPO_ROOT) not in sys.path:
 
 from fusion import fuse_subposteriors  # noqa: E402
 from shared import get_cache_dir  # noqa: E402
-from shared.gates import TimeoutError, check_no_nans, run_with_timeout  # noqa: E402
+from shared.gates import (  # noqa: E402
+    TimeoutError,
+    check_no_nans,
+    gate_t4_projection_generalization,
+    run_with_timeout,
+)
 from shared.metrics import sliced_wasserstein_distance  # noqa: E402
 
 RESULTS_FILE = Path(__file__).resolve().parent / "results.tsv"
@@ -75,6 +80,8 @@ def _evaluate_split(entries: list[dict], cache_dir: Path) -> dict[str, float]:
                 f"Expected fused shape {(N_OUT, dim)}, got {fused.shape} on {entry['file']}"
             )
         check_no_nans(fused, name=f"fused({entry['file']})")
+        if np.any(np.std(fused, axis=0) < 1e-6):
+            raise ValueError(f"Collapsed covariance in fused draws on {entry['file']}")
 
         swd = sliced_wasserstein_distance(fused, full_samples, n_projections=128, seed=42)
         tail_err = _tail_quantile_error_5_95(fused, full_samples)
@@ -152,7 +159,10 @@ def main() -> None:
         wall = time.perf_counter() - t0
         hi = res["held_in"]  # type: ignore[index]
         ho = res["held_out"]  # type: ignore[index]
-        gate_pass = wall <= MAX_WALL_SEC
+        t4_gate = gate_t4_projection_generalization(
+            float(hi["composite"]), float(ho["composite"]), min_held_out=-0.50
+        )
+        gate_pass = bool(wall <= MAX_WALL_SEC and t4_gate.passed)
         summary = (
             f"hi_swd={hi['swd']:.4f} hi_tail={hi['tail_q05_95']:.4f} "
             f"ho_swd={ho['swd']:.4f} ho_tail={ho['tail_q05_95']:.4f}"

@@ -1,3 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:19:39+00:00	f3c6076	baseline	0.750850	0.164070	True	7.83	wave7 baseline | hi_ess1k=1.117 hi_swd=0.7320 ho_ess1k=1.189 ho_swd=2.0492
-2026-12-04T20:05:14+00:00	9e7e1b6	ok	1.692338	3.257005	True	18.12	iter4: surrogate-DA MALA (local linear) + AM covariance + DE; pooled cov, zero-grad | hi_ess1k=2.095 hi_swd=0.8044 ho_ess1k=4.232 ho_swd=1.9501
+2026-12-04T20:05:14+00:00	9e7e1b6	discard	1.692338	3.257005	True	18.12	iter4: surrogate-DA MALA (local linear) + AM covariance + DE; pooled cov, zero-grad | hi_ess1k=2.095 hi_swd=0.8044 ho_ess1k=4.232 ho_swd=1.9501
+2026-12-05T01:42:41+00:00	e540467	ok	1.692538	1.090401	True	10.60	frozen post-burn-in surrogate DA-MALA + AM + exact red-black DE-MC | hi_ess1k=2.090 hi_swd=0.7950 ho_ess1k=2.071 ho_swd=1.9607

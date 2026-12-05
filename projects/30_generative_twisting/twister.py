@@ -1,8 +1,21 @@
-"""Generative Twisting / TDS-style SMC solver (Project 30).
+"""Generative Twisting / Twisted Diffusion Sampler (TDS) SMC solver (Project 30).
 
-Twisted Diffusion Sampler with moment-matched Gaussian likelihood projections
-and Feynman-Kac incremental weights. Uses the analytical GMM prior to compute
-exact p(x0|x_t) moments for the twisting potential.
+Implements Twisted Diffusion Sampling (Wu et al., NeurIPS 2023) using strictly
+the pretrained score/Tweedie oracle (target.prior_score_and_tweedie) and the
+observation model (target.A, target.y, target.sigma_y, target.log_likelihood):
+
+- Score-only Tweedie denoiser m_t = E[x_0 | x_t] with PiGDM variance proxy
+  v_t = sigma_t^2 (for VP-SDE where alpha_t^2 + sigma_t^2 = 1).
+- Twisting potential:
+    log psi_t(x_t) = log N(y; A m_t, sigma_y^2 I + v_t A A^T).
+- Exact gradient nabla_{x_t} log psi_t(x_t) via symmetric Tweedie Jacobian
+  directional derivative (no access to prior mixture parameters).
+- Exact Feynman-Kac / TDS importance weights:
+    log w_0 = log psi_0(x_0)
+    log w_inc = [log p_rev(x' | x) - log q_tilde(x' | x)]
+                + [log psi_next(x') - log psi_t(x)]
+  with Gaussian transition noise on every step (including the final step to t=0)
+  so the Radon-Nikodym ratio log p_rev - log q_tilde is well-defined and exact.
 """
 
 from __future__ import annotations
@@ -11,86 +24,62 @@ import numpy as np
 from scipy.special import logsumexp
 
 
-def _x0_posterior_moments(target, x_t: np.ndarray, alpha_t: float, sigma_t: float):
-    """Exact per-particle mean and isotropic variance of p(x0 | x_t) for the GMM prior.
-
-    Returns:
-        m: (B, D) posterior mean E[x0 | x_t]
-        v: (B,) isotropic variance scalar (trace/dim) of Cov[x0 | x_t]
-        resp: (B, K) component responsibilities
-        v_k: (K,) per-component posterior variance
-    """
-    x_t = np.asarray(x_t, dtype=np.float64)
-    mu = target.prior_means  # (K, D)
-    s2 = target.prior_stds ** 2  # (K,)
-    log_w_prior = np.log(target.prior_weights)  # (K,)
-
-    alpha2 = alpha_t * alpha_t
-    sigma2 = max(sigma_t * sigma_t, 1e-12)
-    # p(x_t | k) = N(x_t; alpha_t * mu_k, (alpha_t^2 * s_k^2 + sigma_t^2) I)
-    var_xt_k = alpha2 * s2 + sigma2  # (K,)
-    diff = x_t[:, None, :] - alpha_t * mu[None, :, :]  # (B, K, D)
-    log_norm = -0.5 * target.dim * np.log(2.0 * np.pi * var_xt_k)
-    comp_lp = (
-        -0.5 * np.sum((diff ** 2) / var_xt_k[None, :, None], axis=-1)
-        + log_norm[None, :]
-        + log_w_prior[None, :]
-    )
-    lse = logsumexp(comp_lp, axis=-1, keepdims=True)
-    resp = np.exp(comp_lp - lse)  # (B, K)
-
-    # p(x0 | x_t, k) posterior moments
-    v_k = 1.0 / (1.0 / s2 + alpha2 / sigma2)  # (K,)
-    m_k = v_k[None, :, None] * (
-        mu[None, :, :] / s2[None, :, None] + (alpha_t / sigma2) * x_t[:, None, :]
-    )  # (B, K, D)
-
-    m = np.sum(resp[:, :, None] * m_k, axis=1)  # (B, D)
-    sq = np.sum((m_k - m[:, None, :]) ** 2, axis=-1)  # (B, K)
-    v = np.sum(resp * (v_k[None, :] + sq / target.dim), axis=-1)  # (B,)
-    v = np.maximum(v, 1e-8)
-    return m, v, resp, v_k
+def _get_aat_eig(target) -> tuple[np.ndarray, np.ndarray]:
+    if not hasattr(target, "_tds_aat_eig"):
+        aat = target.A @ target.A.T
+        eigvals, eigvecs = np.linalg.eigh(aat)
+        target._tds_aat_eig = (eigvals, eigvecs)
+    return target._tds_aat_eig
 
 
-def _log_projected_likelihood(target, m: np.ndarray, v: np.ndarray) -> np.ndarray:
-    """log N(y; A m, sigma_y^2 I + v * A A^T) for each particle (scalar v per particle)."""
+def _log_psi_and_grad_m(
+    target,
+    m: np.ndarray,
+    v_t: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute log N(y; A m, sigma_y^2 I + v_t A A^T) and its gradient w.r.t. m."""
     A = target.A
     y = target.y
     obs_dim = target.obs_dim
     sigma2 = target.sigma_y ** 2
 
-    pred = (A @ m.T).T  # (B, obs_dim)
+    pred = m @ A.T  # (B, obs_dim)
     resid = y[None, :] - pred  # (B, obs_dim)
-
-    if not hasattr(target, "_AAT_eig"):
-        AAT = A @ A.T
-        d, Q = np.linalg.eigh(AAT)
-        target._AAT_eig = (d, Q)
-    d, Q = target._AAT_eig  # d: (obs_dim,), Q: (obs_dim, obs_dim)
+    d, Q = _get_aat_eig(target)
 
     z = resid @ Q  # (B, obs_dim)
-    evals = sigma2 + v[:, None] * d[None, :]  # (B, obs_dim)
-    evals = np.maximum(evals, 1e-10)
-    maha = np.sum((z ** 2) / evals, axis=-1)
-    logdet = np.sum(np.log(evals), axis=-1)
-    return -0.5 * (obs_dim * np.log(2.0 * np.pi) + logdet + maha)
+    evals = np.maximum(sigma2 + v_t * d, 1e-10)  # (obs_dim,)
+    maha = np.sum((z ** 2) / evals[None, :], axis=-1)
+    logdet = float(np.sum(np.log(evals)))
+    log_psi = -0.5 * (obs_dim * np.log(2.0 * np.pi) + logdet + maha)
+
+    grad_m = ((z / evals[None, :]) @ Q.T) @ A  # (B, D)
+    return log_psi, grad_m
 
 
-def _grad_log_projected_likelihood_wrt_m(target, m: np.ndarray, v: np.ndarray) -> np.ndarray:
-    """Gradient of log projected likelihood w.r.t. m (B, D), holding v fixed."""
-    A = target.A
-    y = target.y
-    sigma2 = target.sigma_y ** 2
+def _grad_log_psi_wrt_x(
+    target,
+    x_t: np.ndarray,
+    alpha_t: float,
+    sigma_t: float,
+    grad_m: np.ndarray,
+    fd_eps: float = 1e-4,
+) -> np.ndarray:
+    """Compute (dm_t/dx_t)^T grad_m using symmetry of the Tweedie Jacobian dm_t/dx_t.
 
-    pred = (A @ m.T).T
-    resid = y[None, :] - pred  # (B, obs_dim)
+    Since m_t(x) = (x + sigma_t^2 grad log p_t(x)) / alpha_t, its Jacobian
+    dm_t/dx = (I + sigma_t^2 Hessian log p_t(x)) / alpha_t is symmetric.
+    Thus (dm_t/dx)^T g = (dm_t/dx) g, approximated by central finite difference
+    strictly through target.prior_score_and_tweedie.
+    """
+    norms = np.linalg.norm(grad_m, axis=-1, keepdims=True)
+    safe_norms = np.maximum(norms, 1e-12)
+    direction = grad_m / safe_norms
 
-    d, Q = target._AAT_eig
-    z = resid @ Q  # (B, obs_dim)
-    evals = sigma2 + v[:, None] * d[None, :]
-    evals = np.maximum(evals, 1e-10)
-    Qz_scaled = (z / evals) @ Q.T  # (B, obs_dim)
-    return Qz_scaled @ A  # (B, D)
+    _, m_plus = target.prior_score_and_tweedie(x_t + fd_eps * direction, alpha_t, sigma_t)
+    _, m_minus = target.prior_score_and_tweedie(x_t - fd_eps * direction, alpha_t, sigma_t)
+    jvp = (m_plus - m_minus) / (2.0 * fd_eps)
+    return jvp * norms
 
 
 def _systematic_resample(rng: np.random.Generator, weights: np.ndarray) -> np.ndarray:
@@ -103,79 +92,85 @@ def _systematic_resample(rng: np.random.Generator, weights: np.ndarray) -> np.nd
     return np.clip(idx, 0, n - 1)
 
 
+def _vp_alpha_sigma(t: float, beta: float) -> tuple[float, float]:
+    alpha_t = float(np.exp(-0.5 * beta * t))
+    sigma_t = float(np.sqrt(max(1.0 - alpha_t * alpha_t, 1e-8)))
+    return alpha_t, sigma_t
+
+
 def run_twisted_smc(
     target,
     dim: int,
     n_particles: int = 32,
-    n_steps: int = 40,
+    n_steps: int = 96,
     seed: int = 0,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Run 32-particle Twisted-SMC from t=1 (prior noise) to t=0 (posterior).
-
-    Uses moment-matched Gaussian twisting potentials and Feynman-Kac
-    incremental weights with systematic resampling.
-    """
+    """Run 32-particle Twisted Diffusion Sampler (TDS) with exact Feynman-Kac weights."""
     rng = np.random.default_rng(seed)
-    x = rng.normal(0.0, 1.0, size=(n_particles, dim))
-    log_w = np.zeros(n_particles, dtype=np.float64)
-
-    ts = np.linspace(1.0, 0.01, n_steps)
     beta = 3.0  # VP-SDE constant rate
+    # Time grid from t=1.0 down to t=0.0 (n_steps transitions)
+    ts = np.linspace(1.0, 0.0, n_steps + 1)
 
-    # Initial potential
-    alpha_0 = float(np.exp(-0.5 * beta * ts[0]))
-    sigma_0 = float(np.sqrt(max(1.0 - alpha_0 ** 2, 1e-6)))
-    m0, v0, _, _ = _x0_posterior_moments(target, x, alpha_0, sigma_0)
-    log_psi_prev = _log_projected_likelihood(target, m0, v0)
+    # Initial particles at t = 1.0
+    x = rng.normal(0.0, 1.0, size=(n_particles, dim))
 
-    for step_idx, t in enumerate(ts):
-        dt = float(ts[step_idx] - ts[step_idx + 1]) if step_idx < n_steps - 1 else float(ts[step_idx] * 0.5)
-        dt = max(dt, 1e-4)
-        alpha_t = float(np.exp(-0.5 * beta * t))
-        sigma_t = float(np.sqrt(max(1.0 - alpha_t ** 2, 1e-6)))
-        sigma2 = max(sigma_t * sigma_t, 1e-12)
+    # Initial twisting potential psi_0(x_0) and initial FK weight log_w = log_psi_0
+    alpha_0, sigma_0 = _vp_alpha_sigma(float(ts[0]), beta)
+    score_curr, m_curr = target.prior_score_and_tweedie(x, alpha_0, sigma_0)
+    v_curr = sigma_0 * sigma_0
+    log_psi_curr, grad_m_curr = _log_psi_and_grad_m(target, m_curr, v_curr)
+    log_w = log_psi_curr.copy()
 
-        # Prior score and exact x0|x_t moments
-        score_prior, _ = target.prior_score_and_tweedie(x, alpha_t, sigma_t)
-        m_t, v_t, resp, v_k = _x0_posterior_moments(target, x, alpha_t, sigma_t)
-        log_psi_t = _log_projected_likelihood(target, m_t, v_t)
+    # Exact Gaussian likelihood normalizing constant so terminal potential matches log N(y; Ax, sigma_y^2 I)
+    ll_const = -0.5 * target.obs_dim * np.log(2.0 * np.pi * (target.sigma_y ** 2))
 
-        # Jacobian factor for dm/dx_t (linearized GMM mean, ignoring d(resp)/dx_t term)
-        jac_scalar = np.sum(resp * (v_k[None, :] * (alpha_t / sigma2)), axis=-1)  # (B,)
-        jac_scalar = np.clip(jac_scalar, 0.0, 2.0 / max(alpha_t, 1e-3))
+    for step_idx in range(n_steps):
+        t = float(ts[step_idx])
+        t_next = float(ts[step_idx + 1])
+        dt = max(t - t_next, 1e-5)
+        alpha_t, sigma_t = _vp_alpha_sigma(t, beta)
 
-        grad_m = _grad_log_projected_likelihood_wrt_m(target, m_t, v_t)  # (B,D)
-        grad_twist = grad_m * jac_scalar[:, None]
+        # Compute exact score-only twisting gradient nabla_{x_t} log psi_t(x_t)
+        grad_twist = _grad_log_psi_wrt_x(target, x, alpha_t, sigma_t, grad_m_curr)
+        # Clip extreme twisting gradients for numerical stability (proposal-only; exact weight corrects it)
+        g_norm = np.linalg.norm(grad_twist, axis=-1, keepdims=True)
+        max_g = 15.0
+        grad_twist = np.where(g_norm > max_g, grad_twist * (max_g / np.maximum(g_norm, 1e-12)), grad_twist)
 
-        # Guidance tempering: ramp up as t -> 0
-        lam = float(np.clip(1.0 - t + 0.05, 0.1, 1.0))
+        # Untwisted reverse VP-SDE kernel p_rev(x_next | x) = N(mean_p, var_step I)
+        var_step = beta * dt
+        std_step = float(np.sqrt(var_step))
+        mean_p = x + (0.5 * beta * x + beta * score_curr) * dt
 
-        # Reverse VP-SDE drift with twisted score
-        total_score = score_prior + lam * grad_twist
-        drift = -0.5 * beta * x - beta * total_score
+        # Guided proposal kernel q_tilde(x_next | x) = N(mean_q, var_step I)
+        mean_q = mean_p + (beta * dt) * grad_twist
 
-        noise = rng.normal(size=x.shape) if step_idx < n_steps - 1 else 0.0
-        x_new = x - drift * dt + np.sqrt(beta * max(dt, 0.0)) * noise
-        x_new = np.where(np.isfinite(x_new), x_new, x)
+        # Draw from guided proposal with Gaussian noise on EVERY step (including final step)
+        x_new = mean_q + std_step * rng.normal(size=x.shape)
 
-        # Feynman-Kac incremental weight
+        # Exact Radon-Nikodym transition density ratio: log p_rev(x_new | x) - log q_tilde(x_new | x)
+        inv_2var = 0.5 / var_step
+        log_p_rev = -inv_2var * np.sum((x_new - mean_p) ** 2, axis=-1)
+        log_q_tilde = -inv_2var * np.sum((x_new - mean_q) ** 2, axis=-1)
+        log_rn = log_p_rev - log_q_tilde
+
+        # Next twisting potential psi_{k+1}(x_new)
         if step_idx < n_steps - 1:
-            t_next = float(ts[step_idx + 1])
-            alpha_n = float(np.exp(-0.5 * beta * t_next))
-            sigma_n = float(np.sqrt(max(1.0 - alpha_n ** 2, 1e-6)))
-            m_n, v_n, _, _ = _x0_posterior_moments(target, x_new, alpha_n, sigma_n)
-            log_psi_next = _log_projected_likelihood(target, m_n, v_n)
-            w_inc = (log_psi_next - log_psi_t)
+            alpha_n, sigma_n = _vp_alpha_sigma(t_next, beta)
+            score_next, m_next = target.prior_score_and_tweedie(x_new, alpha_n, sigma_n)
+            v_next = sigma_n * sigma_n
+            log_psi_next, grad_m_next = _log_psi_and_grad_m(target, m_next, v_next)
         else:
-            # Final: exact likelihood potential at t~0
-            ll_final = target.log_likelihood(x_new)
-            log_psi_next = ll_final
-            w_inc = (log_psi_next - log_psi_t)
+            # Terminal potential at t = 0: exact likelihood p(y | x_0)
+            score_next = None
+            grad_m_next = None
+            log_psi_next = target.log_likelihood(x_new) + ll_const
 
-        log_w = log_w + w_inc
+        # Exact Feynman-Kac incremental weight
+        log_w = log_w + log_rn + (log_psi_next - log_psi_curr)
         log_w = np.where(np.isfinite(log_w), log_w, -1e30)
 
-        # Systematic resampling when ESS drops below N/2
+        # Systematic resampling when ESS drops below N/2 (not after final step)
         lw_norm = log_w - logsumexp(log_w)
         ess = 1.0 / float(np.sum(np.exp(2.0 * lw_norm)))
         if ess < 0.5 * n_particles and step_idx < n_steps - 1:
@@ -183,15 +178,15 @@ def run_twisted_smc(
             probs = probs / np.sum(probs)
             idx = _systematic_resample(rng, probs)
             x_new = x_new[idx]
+            score_next = score_next[idx]
+            grad_m_next = grad_m_next[idx]
             log_psi_next = log_psi_next[idx]
             log_w = np.zeros(n_particles, dtype=np.float64)
 
         x = x_new
-        log_psi_prev = log_psi_next
+        score_curr = score_next
+        grad_m_curr = grad_m_next
+        log_psi_curr = log_psi_next
 
-    # Small final correction: replace projected potential with exact likelihood
-    ll_final = target.log_likelihood(x)
-    log_w = log_w + (ll_final - log_psi_prev)
-    log_w = np.where(np.isfinite(log_w), log_w, -1e30)
     log_weights = log_w - logsumexp(log_w)
     return x, log_weights

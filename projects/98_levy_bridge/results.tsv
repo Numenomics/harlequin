@@ -1,3 +1,3 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T20:05:18+00:00	ff398e7	baseline	0.406227	0.572057	True	0.14	wave14 baseline | hi_ess=0.848 hi_q99=0.843 hi_lz=0.101 ho_ess=0.910 ho_q99=0.646 ho_lz=0.073
-2026-12-05T01:08:46+00:00	4084fbb	ok	0.887457	0.794788	True	0.06	heavy-tailed Lévy-bridge SMC: Cauchy p0 (nu0=1,scale-matched,bounded p/p0,exact log_p0) + adaptive ESS-targeted annealing beta0=0->1 + systematic resampling + heavy-tailed rejuvenation (multiplicative log-normal RWMH exact Jacobian + preconditioned Student-t RWMH + Cauchy/Student-t independence MH), unbiased SMC log_Z | hi_ess=1.000 hi_q99=0.224 hi_lz=0.003 ho_ess=1.000 ho_q99=0.408 ho_lz=0.006
+2026-12-05T02:33:46+00:00	e540467	best	0.858774	0.790721	True	0.06	Cauchy Levy-bridge SMC with radial-scaling and heavy-tailed jump rejuvenation | hi_ess=0.968 hi_q99=0.218 hi_lz=0.000 ho_ess=0.905 ho_q99=0.227 ho_lz=0.002

@@ -1,47 +1,47 @@
-# 42 · Fractional Langevin and Lévy-flight samplers
+# 42 · Fractional Langevin and Levy-flight samplers
 
-An independence Metropolis-Hastings sampler whose proposal is a heavy-tailed Student-t (or a Student-t mixture over found modes), fitted from a short MALA pilot.
+An exact independence Metropolis-Hastings sampler using a pilot-fitted elliptical multivariate Student-$t$ mixture with heavy power-law tails, replacing Gaussian-proposal MALA on heavy-tailed and multimodal targets.
 
 | | |
 | :--- | :--- |
-| Output | Correlated draws (`mcmc_stream`) |
+| Output | Correlated sample stream (`mcmc_stream`) |
 | Exactness tier | `T2`, asymptotically exact |
-| Status | PoC. Score 202 held-in / 272 held-out, baseline 5.8 / 1.2 |
-| Score | Min-ESS per 1000 density evaluations $- 0.5 \cdot$ SWD, higher is better |
+| Status | PoC. Score 210.96 held-in / 228.17 held-out, baseline 5.84 / 1.18 |
+| Score | $\text{min\_ess\_per\_1k} - 0.5 \cdot \text{SWD}$, higher is better |
 
 ## The idea
 
-Gaussian-increment MALA (the baseline) rarely proposes a tail excursion on a heavy-tailed target and rarely crosses between separated modes. The brief points at Lévy-flight and fractional Langevin proposals. The code uses the simplest member of that family: global jumps from a Student-t, which has polynomial tails, with an exact MH correction.
+Gaussian-proposal MALA struggles on heavy-tailed targets because light-tailed increments rarely propose tail excursions, causing the chain to collapse into the bulk. `run_levy_sampler` runs a discarded MALA pilot (`_pilot`) to estimate the target's location, covariance, and modes, freezes a heavy-tailed elliptical multivariate Student-$t$ mixture `_StudentTMixture`, and runs four exact independence MH chains (`_independence_chains`) using `target.log_prob`.
 
-`run_levy_sampler` runs 8 short MALA chains (150 steps, first 50 dropped) to learn the shape of the target. If the chain endpoints are spread more than 4 times the within-chain scale, it polishes each endpoint by gradient ascent, merges modes closer than 2.0, and builds a mixture. One mode gives a single $t_{2.5}$ proposal centered at the pilot mean, with scale matrix $13 \cdot \frac{\nu - 2}{\nu}$ times the pilot covariance. Two or more modes give an equal-weight mixture of $t_{16}$ components at the modes, plus a broad $t_{2.5}$ defensive component with weight about 0.05. The 4 main chains then run independence MH with this frozen proposal.
+For unimodal targets, `_unimodal_proposal` builds a two-component elliptical Student-$t$ mixture: 65% weight on a bulk component whose degrees of freedom $\hat{\nu} \in [2.5, 12.0]$ is estimated from pilot Mardia kurtosis (`_estimate_tail_nu`), and 35% weight on a defensive heavy-tailed component with $\nu = 2.0$ (infinite variance) at $1.5\times$ larger scale. When pilot endpoints spread beyond $4\times$ the within-chain standard deviation, `_discover_modes` polishes modes by normalized gradient ascent, merges duplicates within distance 2.0, and `_multimodal_proposal` constructs a uniform-weight elliptical $t_{16}$ mixture across modes plus a 5% defensive heavy-tailed component.
 
 ## Tricks
 
-- The proposal is fitted only from the pilot and is frozen before the main chains start. The returned chains are a plain independence sampler with a fixed proposal, so adaptation does not break invariance.
-- The pilot underestimates the scale of a heavy-tailed target. The factor 13 on the covariance makes up for that, so the proposal tails dominate the target tails.
-- The mixture components get equal weight, whatever the target weights are. The MH ratio corrects the weights, and equal weights make jumps to light modes frequent.
-- The defensive $t_{2.5}$ component keeps the proposal density positive and heavy-tailed everywhere, including near any mode the pilot missed.
+- `_StudentTMixture.sample` draws a Gaussian vector $g \sim \mathcal{N}(0, I)$ and a shared $\chi^2_\nu$ scale $u$ to return $\mu_k + L_k g / \sqrt{u / \nu}$, matching the exact elliptical multivariate Student-$t$ density evaluated by `_StudentTMixture.log_prob`.
+- The 35% defensive $\nu = 2.0$ component keeps the importance ratio $p(x) / q(x)$ bounded on heavy-tailed targets (including targets with $\nu \ge 2$) even when the Gaussian MALA pilot underestimates tail kurtosis.
+- `_independence_chains` calls `target.log_prob` instead of `target.log_prob_and_grad` since independence MH does not need gradients.
+- `_mala_step` includes the exact `1 / (step * step)` variance factor in the forward and reverse Gaussian proposal log-densities.
+- Uniform mixture weights across discovered modes maximize cross-mode jump acceptance while the MH ratio restores exact target mode weights.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | Independence MH leaves the target invariant for any proposal with full support. If $p/q$ is bounded the chain is uniformly ergodic. |
-| Where it can break | A mode the pilot missed is reached only through the defensive component, with weight about 0.05, so the chain can under-weight it for a long time without any signal. A proposal with lighter tails than the target makes $p/q$ unbounded and the chain sticks in the tails. |
-| What the harness checks | No NaNs, chain shape, at most 50,000 density evaluations per target, SWD $\le 2.5$ and mean error (norm over $\sqrt d$) $\le 2.5$ (`gate_asymptotic_exact`), wall time $\le 10$ s. |
-| Measured | Held-in: 202 min-ESS per 1000 evaluations, SWD 0.53. Held-out: 272 min-ESS per 1000 evaluations, SWD 0.12. 4 chains of 500 draws, against 2048 cached reference draws. |
+| In theory | The proposal `_StudentTMixture` is frozen before the main chains start, and `sample` matches `log_prob` identically. Independence MH satisfies exact detailed balance for the target, and a bounded $p / q$ ratio gives uniform geometric ergodicity. |
+| Where it can break | In high dimensions, a poorly conditioned empirical pilot covariance can lower independence MH acceptance. If `_pilot` misses a separated mode, the multimodal proposal will not jump to it except through the 5% defensive component. |
+| What the harness checks | No NaNs, chain shape $(4, 500, d)$, evaluation count $\le 50{,}000$ per target, `gate_asymptotic_exact` with SWD $\le 2.5$ and normalized mean error $\le 2.5$ against 2048 reference draws, wall time $\le 10$ s. |
+| Measured | Held-in (`student_t_10d`): 211.19 min-ESS per 1000 evals, SWD 0.463. Held-out (`gmm_4mode_10d`): 228.25 min-ESS per 1000 evals, SWD 0.154. Wall time 2.12 s. |
 
 ## Good to know
 
-- The held-in target `student_t_10d` is itself a $t_{2.5}$ with a Toeplitz scale matrix, so the unimodal proposal comes from the same family as the target. That is the best case for an independence sampler.
-- The held-out target `gmm_4mode_10d` has 4 Gaussian modes. Its score depends on all 4 modes being found by the 8 pilot chains.
-- SWD is in raw target units. On a $t_{2.5}$ target it is dominated by a few tail draws, and min-ESS is unstable because the fourth moment is infinite.
-- The ESS rate counts every evaluation, including the pilot and the mode search. It needs gradients for the pilot and the mode search only. It gives no $\log Z$.
+- This code implements heavy-tailed elliptical Student-$t$ independence MH rather than a fractional Langevin SDE discretization.
+- Earlier runs in `results.tsv` had a bug where `_StudentTMixture.sample` drew independent 1D Student-$t$ coordinates while `log_prob` evaluated an elliptical multivariate $t$, breaking detailed balance. Those rows are marked `discard`.
+- The pilot needs gradients (`log_prob_and_grad`); the main chains use only `log_prob`. It does not estimate $\log Z$.
 
 ## Files
 
-- `levy_sampler.py`: the pilot, the proposal fit and the independence chains (`run_levy_sampler`). This is the file the research loop edits.
-- `harness.py`: the targets, the gates and the score. Fixed.
+- `levy_sampler.py`: MALA pilot, mode discovery, elliptical Student-$t$ mixture, and independence MH (`run_levy_sampler`).
+- `harness.py`: the `student_t_10d` and `gmm_4mode_10d` targets, gates, and score.
 - `program.md`: the research brief.
 - `results.tsv`: every recorded run.
 

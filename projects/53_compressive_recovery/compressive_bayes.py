@@ -177,13 +177,32 @@ def fit_compressive_bayes(target, seed: int = 0) -> dict:
             diag_mask[1 + dim + k] = True
     full_mask = np.ones(p, dtype=bool)
 
-    # OMP sparse mask (from train)
-    full_cap = p
-    omp_coeffs, omp_sel = _omp(Phi_tmp, ytr, max_terms=full_cap, ridge=1e-3)
-    omp_mask = np.zeros(p, dtype=bool)
-    omp_mask[omp_sel] = True
-    if not np.any(omp_mask):
-        omp_mask = diag_mask.copy()
+    # OMP sparse recovery: sweep sparsity level k along the OMP path using holdout BIC
+    _, omp_order = _omp(Phi_tmp, ytr, max_terms=p, ridge=1e-3)
+    k_min = min(2 * dim + 1, len(omp_order))
+    k_max = max(k_min, min(len(omp_order), max(2 * dim + 2, (3 * p) // 4)))
+    n_va = len(yva)
+
+    def _val_mse_and_bic(mask: np.ndarray) -> tuple[float, float]:
+        mu_t, _, Prec_t, _, _ = _fit_subset(xtr, ytr, dim, mask)
+        lq_va = _gaussian_logpdf(xva, mu_t, Prec_t, 0.0)
+        off = float(np.mean(yva - lq_va))
+        mse = float(np.mean((yva - (lq_va + off)) ** 2))
+        k_terms = int(np.sum(mask))
+        bic = n_va * float(np.log(max(mse, 1e-12))) + k_terms * float(np.log(n_va))
+        return mse, bic
+
+    best_omp_bic = np.inf
+    omp_mask = diag_mask.copy()
+    best_k_omp = int(np.sum(diag_mask))
+    for k in range(k_min, k_max + 1):
+        cand_mask = np.zeros(p, dtype=bool)
+        cand_mask[omp_order[:k]] = True
+        _, bic_k = _val_mse_and_bic(cand_mask)
+        if bic_k < best_omp_bic:
+            best_omp_bic = bic_k
+            omp_mask = cand_mask
+            best_k_omp = k
 
     candidates = [
         ("diag", diag_mask),
@@ -191,23 +210,30 @@ def fit_compressive_bayes(target, seed: int = 0) -> dict:
         ("full", full_mask),
     ]
 
-    # Score candidates; prefer diagonal unless a richer model gives strong evidence
+    # Score candidates by holdout MSE & BIC; prefer sparser model unless improvement is strong
     scored = []
     for name_c, mask in candidates:
-        mu_t, cov_t, Prec_t, log_norm_t, sel_t = _fit_subset(xtr, ytr, dim, mask)
-        lq_va = _gaussian_logpdf(xva, mu_t, Prec_t, 0.0)
-        off = np.mean(yva - lq_va)
-        mse = float(np.mean((yva - (lq_va + off)) ** 2))
-        scored.append((name_c, mse, mask, sel_t))
+        mse, bic = _val_mse_and_bic(mask)
+        scored.append((name_c, mse, bic, mask))
 
     diag_mse = [m for n, m, _, _ in scored if n == "diag"][0]
-    best_name, best_mse, best_mask, _ = min(scored, key=lambda t: t[1])
-    # Compressive/sparse preference: keep diagonal unless improvement is substantial
+    best_name, best_mse, _, best_mask = min(scored, key=lambda t: t[2])
     if best_name != "diag" and best_mse > 0.75 * diag_mse:
         best_name, best_mse, best_mask = "diag", diag_mse, diag_mask
 
     # Refit on full data with chosen structure
     mu, cov, Prec, log_norm, selected = _fit_subset(x_pts, y_lp, dim, best_mask)
+    max_terms_local = min(p, max(2 * dim + 1, best_k_omp))
+
+    def _design_ess(lq_vals: np.ndarray) -> float:
+        lw = y_lp - lq_vals
+        lw = lw - float(np.max(lw))
+        w = np.exp(lw)
+        s = float(np.sum(w))
+        if s <= 0.0:
+            return 0.0
+        w /= s
+        return float(1.0 / np.sum(w * w))
 
     # --- Try to detect bimodality using design residuals (no extra evals) ---
     use_mixture = False
@@ -215,85 +241,77 @@ def fit_compressive_bayes(target, seed: int = 0) -> dict:
     w2 = 0.0
 
     lq1 = _gaussian_logpdf(x_pts, mu, Prec, log_norm)
+    base_ess = _design_ess(lq1)
     resid = y_lp - lq1
 
-    # look for a cluster of high-logp points far from mu that are underpredicted
+    def _try_second_mode(center_pt: np.ndarray, w_clip: tuple[float, float]) -> None:
+        nonlocal use_mixture, mu2, cov2, Prec2, log_norm2, w2
+        dlocal = np.sum((x_pts - center_pt[None, :]) ** 2, axis=-1)
+        local_mask = dlocal < np.quantile(dlocal, 0.35)
+        if np.sum(local_mask) < max(20, 2 * dim + 5):
+            return
+        xl = x_pts[local_mask]
+        yl = y_lp[local_mask]
+        try:
+            c_mu2, c_cov2, c_Prec2, c_ln2, _ = _fit_gaussian_omp(
+                xl, yl, dim, max_terms=max_terms_local
+            )
+            sep = float(np.sqrt(np.sum(((c_mu2 - mu) @ Prec) * (c_mu2 - mu))))
+            if sep <= 1.0:
+                return
+            # Weight by evaluating the two modes (2 extra evals)
+            lp1 = float(target.log_prob_batch(mu.reshape(1, -1))[0])
+            lp2 = float(target.log_prob_batch(c_mu2.reshape(1, -1))[0])
+            _, ld1 = np.linalg.slogdet(cov)
+            _, ld2 = np.linalg.slogdet(c_cov2)
+            logw1 = lp1 + 0.5 * ld1
+            logw2 = lp2 + 0.5 * ld2
+            m = max(logw1, logw2)
+            ww1 = np.exp(logw1 - m)
+            ww2 = np.exp(logw2 - m)
+            c_w2 = float(np.clip(ww2 / (ww1 + ww2), w_clip[0], w_clip[1]))
+            lq2_all = _gaussian_logpdf(x_pts, c_mu2, c_Prec2, c_ln2)
+            a = np.log1p(-c_w2) + lq1
+            b = np.log(c_w2) + lq2_all
+            mm = np.maximum(a, b)
+            lq_mix = mm + np.log(np.exp(a - mm) + np.exp(b - mm))
+            if _design_ess(lq_mix) > 1.05 * base_ess:
+                mu2, cov2, Prec2, log_norm2, w2 = c_mu2, c_cov2, c_Prec2, c_ln2, c_w2
+                use_mixture = True
+        except np.linalg.LinAlgError:
+            use_mixture = False
+
+    # Look for a cluster of high-logp points far from mu that are underpredicted
     dmah = np.sum(((x_pts - mu[None, :]) @ np.linalg.cholesky(Prec)) ** 2, axis=-1)
     far = dmah > 2.0
     if np.any(far):
         idx_far = np.where(far)[0]
-        # candidate: far point with highest y_lp
         cand = idx_far[np.argmax(y_lp[idx_far])]
         if resid[cand] > 1.0 and y_lp[cand] > np.max(y_lp) - 3.0:
-            # local fit around candidate
-            dlocal = np.sum((x_pts - x_pts[cand][None, :]) ** 2, axis=-1)
-            local_mask = dlocal < np.quantile(dlocal, 0.35)
-            if np.sum(local_mask) >= max(20, 2 * dim + 5):
-                xl = x_pts[local_mask]
-                yl = y_lp[local_mask]
-                try:
-                    mu2, cov2, Prec2, log_norm2, _ = _fit_gaussian_omp(xl, yl, dim, max_terms=max_terms)
-                    sep = float(np.sqrt(np.sum(((mu2 - mu) @ Prec) * (mu2 - mu))))
-                    if sep > 1.0:
-                        # weight by evaluating the two modes (2 extra evals)
-                        lp1 = float(target.log_prob_batch(mu.reshape(1, -1))[0])
-                        lp2 = float(target.log_prob_batch(mu2.reshape(1, -1))[0])
-                        s1, ld1 = np.linalg.slogdet(cov)
-                        s2, ld2 = np.linalg.slogdet(cov2)
-                        logw1 = lp1 + 0.5 * ld1
-                        logw2 = lp2 + 0.5 * ld2
-                        m = max(logw1, logw2)
-                        ww1 = np.exp(logw1 - m)
-                        ww2 = np.exp(logw2 - m)
-                        w2 = float(np.clip(ww2 / (ww1 + ww2), 0.1, 0.9))
-                        use_mixture = True
-                except Exception:
-                    use_mixture = False
+            _try_second_mode(x_pts[cand], (0.1, 0.9))
 
-    # Extra refinement: if no mixture, try a 1D axis bimodality probe on x0-like direction
-    # using residual structure. Skip if budget tight; we used 768 (+2 maybe).
-    # Instead, do a cheap second-mode search by reflecting mu along principal residual direction.
+    # Fallback: probe principal positive residual mass
     if not use_mixture:
-        # find direction of largest positive residual mass
         pos = resid > np.quantile(resid, 0.85)
         if np.sum(pos) >= dim + 2:
             rpts = x_pts[pos]
             rmean = np.average(rpts, axis=0, weights=np.maximum(resid[pos], 1e-6))
             sep = float(np.sqrt(np.sum(((rmean - mu) @ Prec) * (rmean - mu))))
             if sep > 1.2:
-                # try local fit
-                dlocal = np.sum((x_pts - rmean[None, :]) ** 2, axis=-1)
-                local_mask = dlocal < np.quantile(dlocal, 0.35)
-                if np.sum(local_mask) >= max(20, 2 * dim + 5):
-                    xl = x_pts[local_mask]
-                    yl = y_lp[local_mask]
-                    try:
-                        mu2, cov2, Prec2, log_norm2, _ = _fit_gaussian_omp(xl, yl, dim, max_terms=max_terms)
-                        sep2 = float(np.sqrt(np.sum(((mu2 - mu) @ Prec) * (mu2 - mu))))
-                        if sep2 > 1.0:
-                            lp1 = float(target.log_prob_batch(mu.reshape(1, -1))[0])
-                            lp2 = float(target.log_prob_batch(mu2.reshape(1, -1))[0])
-                            s1, ld1 = np.linalg.slogdet(cov)
-                            s2, ld2 = np.linalg.slogdet(cov2)
-                            logw1 = lp1 + 0.5 * ld1
-                            logw2 = lp2 + 0.5 * ld2
-                            m = max(logw1, logw2)
-                            ww1 = np.exp(logw1 - m)
-                            ww2 = np.exp(logw2 - m)
-                            w2 = float(np.clip(ww2 / (ww1 + ww2), 0.15, 0.85))
-                            use_mixture = True
-                    except Exception:
-                        use_mixture = False
+                _try_second_mode(rmean, (0.15, 0.85))
 
     def sample(n: int, s: int = 0) -> np.ndarray:
         r = np.random.default_rng(s)
         if not use_mixture or w2 <= 0.0 or w2 >= 1.0:
             return _sample_gaussian(r, mu, cov, n)
-        n2 = int(np.round(w2 * n))
+        n2 = int(r.binomial(n, w2))
         n1 = n - n2
-        s1 = _sample_gaussian(r, mu, cov, n1)
-        s2 = _sample_gaussian(r, mu2, cov2, n2)
-        out = np.vstack([s1, s2])
+        parts = []
+        if n1 > 0:
+            parts.append(_sample_gaussian(r, mu, cov, n1))
+        if n2 > 0:
+            parts.append(_sample_gaussian(r, mu2, cov2, n2))
+        out = np.vstack(parts)
         r.shuffle(out)
         return out
 

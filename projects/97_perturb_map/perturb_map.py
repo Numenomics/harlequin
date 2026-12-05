@@ -1,414 +1,316 @@
-"""[MUTABLE] Whitened anisotropic Perturb-and-MAP importance sampling for 97_perturb_map.
+"""[MUTABLE] Learned Perturb-and-MAP with exact implicit-diff Jacobian IS for 97_perturb_map.
 
-Paradigm: draw a perturbation eta from a tractable density p_eta, solve the
-randomized MAP problem
-
-    x*(eta) = argmax_x [ log p(x) + eta^T x ],
-
-and evaluate the proposal density through the exact implicit-differentiation
-change of variables  eta = F(x*) = -grad log p(x*),  d eta/dx = -Hess log p(x*):
-
-    log q(x*) = log p_eta(F(x*)) + log |det(-Hess log p(x*))|.
-
-This density is *strictly normalized* whenever x -> -grad log p(x) is a global
-diffeomorphism (e.g. on strongly log-concave / warped coordinates), because it
-is the exact pushforward of p_eta through F^{-1}.  Where the target is not
-globally log-concave we pair the P&M core with exact invertible transport:
-exact funnel-flattening / non-centered reparameterizations with closed-form
-log-Jacobians, exact conjugate Gaussian conditionals, and an adapted
-perturbation density (Gaussian mixture matched to the exact pushforward), all
-with exact log|det J|.
-
-Per-family construction (dim-generic, no per-target tuning):
-- funnel:      exact non-centered whitening w = (v, z), x = (v, e^{v/2} z),
-               under which the target is exactly Gaussian; full-covariance P&M
-               with eta ~ N(0, H_w) matched to the (finite-difference) Hessian
-               of log p_w at the whitened mode.  q equals p exactly.
-- skew_hier:   Rao-Blackwellised P&M.  theta is marginalized analytically,
-               giving a 1-D marginal p(z0) whose score F(z0) = -d log p/dz0 is
-               strictly increasing on R (global diffeomorphism), so 1-D P&M
-               with an adapted eta-density (EM-fitted Gaussian mixture against
-               the exact pushforward of p(z0) through F) is exactly normalized.
-               theta is then drawn from its exact conjugate Gaussian conditional
-               theta | z0, y ~ N(mu(z0), var_c I) - an exact triangular
-               transport block contributing zero weight variance.
-- fallback:    full-covariance P&M in raw coordinates with Hessian-matched
-               eta ~ N(0, H) at the MAP (exactly normalized wherever the raw
-               score map is a global diffeomorphism).
-
-All densities returned are exactly normalized up to floating-point error, so
-importance weights p/q are unbiased and log_Z estimates are exact.
+Learns a strictly convex surrogate energy E_phi(x) = E_tilde(S^{-1}(x - mu)) whose
+perturbed argmin x*(eta) = argmin_x [E_phi(x) - eta^T x] is a global bijection with
+exact closed-form inverse eta = grad E_phi(x) and exact implicit-differentiation
+Jacobian log |det d eta / d x| = log |det H_{E_phi}(x)|.
 """
 
 from __future__ import annotations
 
 import numpy as np
 from scipy.optimize import minimize
-from scipy.special import logsumexp
-
-_LOG_2PI = float(np.log(2.0 * np.pi))
-_FIT_SEED = 20261205  # deterministic, target-agnostic seed for the fitting pilot
+from scipy.special import gammaln, logsumexp
 
 
-# ---------------------------------------------------------------------------
-# shared helpers
-# ---------------------------------------------------------------------------
+def _softplus(u: np.ndarray) -> np.ndarray:
+    return np.logaddexp(0.0, u)
 
 
-def _pd_floor(H: np.ndarray) -> np.ndarray:
-    """Symmetrize and project a Hessian estimate onto the PD cone."""
-    H = 0.5 * (H + H.T)
-    ev, V = np.linalg.eigh(H)
-    emax = float(ev.max())
-    if not np.isfinite(emax) or emax <= 0.0:
-        return np.eye(H.shape[0])
-    ev = np.maximum(ev, max(1e-6 * emax, 1e-8))
-    return (V * ev[None, :]) @ V.T
+def _sigmoid(u: np.ndarray) -> np.ndarray:
+    pos = u >= 0.0
+    out = np.empty_like(u, dtype=np.float64)
+    out[pos] = 1.0 / (1.0 + np.exp(-u[pos]))
+    ez = np.exp(u[~pos])
+    out[~pos] = ez / (1.0 + ez)
+    return out
 
 
-def _fd_hessian(grad_fn, x_center: np.ndarray, eps: float = 1e-4) -> np.ndarray:
-    """Central-difference Hessian of log p at ``x_center`` in one batched call.
-
-    ``grad_fn`` maps a batch of points to gradients of the (coordinate-system)
-    log-density at those points.
-    """
-    d = int(x_center.size)
-    pts = np.repeat(np.asarray(x_center, dtype=np.float64)[None, :], 2 * d, axis=0)
-    idx = np.arange(d)
-    pts[idx * 2, idx] += eps      # pairwise: +eps e_j on even rows
-    pts[idx * 2 + 1, idx] -= eps  # pairwise: -eps e_j on odd rows
-    gx = grad_fn(pts)
-    H = np.empty((d, d), dtype=np.float64)
-    for j in range(d):
-        H[:, j] = (gx[2 * j] - gx[2 * j + 1]) / (2.0 * eps)
-    return _pd_floor(-H)  # precision P = -Hess log p
+def _psi_derivs(u: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Convex ridge basis psi(u) = 0.5 * softplus(u)^2 and its 1st, 2nd, 3rd derivatives."""
+    s = _softplus(u)
+    sig = _sigmoid(u)
+    s1 = sig * (1.0 - sig)
+    psi0 = 0.5 * s * s
+    psi1 = s * sig
+    psi2 = sig * sig + s * s1
+    psi3 = s1 * (3.0 * sig + s * (1.0 - 2.0 * sig))
+    return psi0, psi1, psi2, psi3
 
 
-def _log_peta(eta: np.ndarray, piw: np.ndarray, mu: np.ndarray, s2: np.ndarray) -> np.ndarray:
-    """log density of the (possibly mixture) perturbation distribution."""
-    if piw.size == 1:
-        return -0.5 * (eta - mu[0]) ** 2 / s2[0] - 0.5 * np.log(2.0 * np.pi * s2[0])
-    comp = (
-        -0.5 * (eta[:, None] - mu[None, :]) ** 2 / s2[None, :]
-        - 0.5 * np.log(2.0 * np.pi * s2)[None, :]
+def _student_t_logpdf(z: np.ndarray, df: float) -> np.ndarray:
+    """Log density of standard multivariate Student-t(0, I_d, df)."""
+    d = z.shape[-1]
+    r2 = np.sum(z * z, axis=-1)
+    c = (
+        gammaln(0.5 * (df + d))
+        - gammaln(0.5 * df)
+        - 0.5 * d * np.log(df * np.pi)
     )
-    return logsumexp(np.log(piw)[None, :] + comp, axis=1)
+    return c - 0.5 * (df + d) * np.log1p(r2 / df)
 
 
-def _draw_peta(rng: np.random.Generator, n: int, piw, mu, s2) -> np.ndarray:
-    kk = rng.choice(piw.size, size=n, p=piw)
-    return rng.normal(mu[kk], np.sqrt(s2[kk]))
+def _student_t_grad_logpdf(z: np.ndarray, df: float) -> np.ndarray:
+    d = z.shape[-1]
+    r2 = np.sum(z * z, axis=-1, keepdims=True)
+    return -((df + d) / (df + r2)) * z
 
 
-def _em_mixture(eta_g: np.ndarray, w_eta: np.ndarray, Km: int, iters: int = 60):
-    """Fit a Km-component Gaussian mixture to a grid-represented density.
+def _sample_student_t(rng: np.random.Generator, n: int, d: int, df: float) -> np.ndarray:
+    g = rng.normal(0.0, 1.0, size=(n, d))
+    chi2 = rng.chisquare(df, size=(n, 1))
+    return g / np.sqrt(chi2 / df)
 
-    ``w_eta`` holds density values on the monotone grid ``eta_g``; the grid is
-    converted to weighted atoms and EM runs in the log domain with an
-    early-stop tolerance.  Returns ``(piw, mu, s2)`` or ``None`` on degeneracy.
-    """
-    m_pts = eta_g.size
-    dep = np.empty(m_pts)
-    dep[1:-1] = 0.5 * (eta_g[2:] - eta_g[:-2])
-    dep[0] = eta_g[1] - eta_g[0]
-    dep[-1] = eta_g[-1] - eta_g[-2]
-    a = np.clip(w_eta, 0.0, None) * dep
-    tot = float(a.sum())
-    if not np.isfinite(tot) or tot <= 0.0:
-        return None
-    a /= tot
-    cdf = np.cumsum(a)
-    mu = np.interp((np.arange(Km) + 0.5) / Km, cdf, eta_g)
-    mean = float(np.sum(a * eta_g))
-    var = float(np.sum(a * (eta_g - mean) ** 2))
-    s2 = np.full(Km, max(0.25 * var, 1e-6))
-    piw = np.full(Km, 1.0 / Km)
-    for _ in range(iters):
-        shift = eta_g[:, None] - mu[None, :]
-        comp = -0.5 * shift**2 / s2[None, :] - 0.5 * np.log(2.0 * np.pi * s2)[None, :]
-        lresp = np.log(piw)[None, :] + comp
-        lresp -= lresp.max(axis=1, keepdims=True)
-        resp = np.exp(lresp)
-        resp /= resp.sum(axis=1, keepdims=True)
-        ar = a[:, None] * resp
-        den = ar.sum(axis=0)
-        den_sum = float(den.sum())
-        if not np.isfinite(den_sum) or den_sum <= 1e-300:
-            return None
-        mu_new = (ar * eta_g[:, None]).sum(axis=0) / np.maximum(den, 1e-300)
-        s2_new = np.maximum(
-            (ar * (eta_g[:, None] - mu_new[None, :]) ** 2).sum(axis=0) / np.maximum(den, 1e-300),
-            1e-6,
+
+def _probe_posterior(target, dim: int, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+    """Collect importance-weighted exploratory posterior draws using target oracle."""
+    def neg_obj(x: np.ndarray) -> tuple[float, np.ndarray]:
+        lp, grad = target.value_and_grad(x)
+        return -lp, -grad
+
+    res = minimize(
+        neg_obj,
+        np.zeros(dim, dtype=np.float64),
+        method="L-BFGS-B",
+        jac=True,
+        options={"maxiter": 60},
+    )
+    mu0 = np.asarray(res.x, dtype=np.float64)
+
+    # Full finite-difference Hessian at MAP
+    eps = 1e-4
+    hess = np.zeros((dim, dim), dtype=np.float64)
+    for j in range(dim):
+        e = np.zeros(dim, dtype=np.float64)
+        e[j] = eps
+        _, gp = target.value_and_grad(mu0 + e)
+        _, gm = target.value_and_grad(mu0 - e)
+        hess[:, j] = -(gp - gm) / (2.0 * eps)
+    hess = 0.5 * (hess + hess.T)
+    eigvals, eigvecs = np.linalg.eigh(hess)
+    eigvals = np.clip(eigvals, 0.15, 1e3)
+    cov0 = (eigvecs * (1.0 / eigvals)) @ eigvecs.T
+    chol0 = np.linalg.cholesky(cov0 + 1e-6 * np.eye(dim))
+
+    # Round 1: wide Student-t IS around MAP
+    n1 = 1500
+    df1 = 4.0
+    scale1 = 1.4
+    z1 = _sample_student_t(rng, n1, dim, df1)
+    x1 = mu0[None, :] + (z1 @ chol0.T) * scale1
+    log_q1 = _student_t_logpdf(z1, df1) - np.sum(np.log(np.diag(chol0))) - dim * np.log(scale1)
+    log_p1 = target.log_prob_batch(x1)
+    lw1 = log_p1 - log_q1
+    w1 = np.exp(lw1 - logsumexp(lw1))
+
+    mu1 = w1 @ x1
+    diff1 = x1 - mu1[None, :]
+    cov1 = (diff1 * w1[:, None]).T @ diff1 + 1e-3 * np.eye(dim)
+    chol1 = np.linalg.cholesky(cov1)
+
+    # Round 2: adapted Student-t IS around weighted mean/cov
+    n2 = 2000
+    df2 = 5.0
+    scale2 = 1.15
+    z2 = _sample_student_t(rng, n2, dim, df2)
+    x2 = mu1[None, :] + (z2 @ chol1.T) * scale2
+    log_q2 = _student_t_logpdf(z2, df2) - np.sum(np.log(np.diag(chol1))) - dim * np.log(scale2)
+    log_p2 = target.log_prob_batch(x2)
+    lw2 = log_p2 - log_q2
+    w2 = np.exp(lw2 - logsumexp(lw2))
+
+    # Resample 256 walkers and run short preconditioned MALA for clean training samples
+    n_walkers = 256
+    idx = rng.choice(n2, size=n_walkers, replace=True, p=w2)
+    x_cur = x2[idx].copy()
+    lp_cur, g_cur = target.value_and_grad_batch(x_cur)
+
+    # Update whitening matrix from round 2
+    mu2 = w2 @ x2
+    diff2 = x2 - mu2[None, :]
+    cov2 = (diff2 * w2[:, None]).T @ diff2 + 1e-3 * np.eye(dim)
+    chol2 = np.linalg.cholesky(cov2)
+
+    step = 0.45 / (dim ** (1.0 / 6.0))
+    collected = []
+    n_steps = 24
+    for t in range(n_steps):
+        # Preconditioned MALA in whitened coords u = chol2_inv @ x
+        g_u = g_cur @ chol2
+        drift_u = 0.5 * (step * step) * g_u
+        noise = rng.normal(0.0, 1.0, size=(n_walkers, dim))
+        u_step = drift_u + step * noise
+        x_prop = x_cur + u_step @ chol2.T
+        lp_prop, g_prop = target.value_and_grad_batch(x_prop)
+
+        g_u_prop = g_prop @ chol2
+        fwd_diff = u_step - 0.5 * (step * step) * g_u
+        rev_diff = -u_step - 0.5 * (step * step) * g_u_prop
+        log_q_fwd = -0.5 * np.sum(fwd_diff * fwd_diff, axis=-1) / (step * step)
+        log_q_rev = -0.5 * np.sum(rev_diff * rev_diff, axis=-1) / (step * step)
+
+        log_acc = (lp_prop + log_q_rev) - (lp_cur + log_q_fwd)
+        acc = np.log(rng.uniform(size=n_walkers)) < np.minimum(0.0, log_acc)
+        x_cur[acc] = x_prop[acc]
+        lp_cur[acc] = lp_prop[acc]
+        g_cur[acc] = g_prop[acc]
+
+        acc_rate = float(np.mean(acc))
+        if t < 10:
+            step = float(np.clip(step * np.exp(0.25 * (acc_rate - 0.57)), 0.05, 1.5))
+        if t >= 12 and (t % 2 == 0):
+            collected.append(x_cur.copy())
+
+    x_train = np.vstack(collected)
+    w_train = np.full(x_train.shape[0], 1.0 / x_train.shape[0], dtype=np.float64)
+    return x_train, w_train
+
+
+class _ConvexEnergy:
+    """Strictly convex energy E_tilde(z) = 0.5 z^T A z + g0^T z + sum_k w_k psi(v_k^T z + b_k)."""
+
+    def __init__(self, dim: int, n_units: int, df_eta: float = 12.0, eps_a: float = 0.05) -> None:
+        self.dim = dim
+        self.n_units = n_units
+        self.df_eta = df_eta
+        self.eps_a = eps_a
+        self.tril_idx = np.tril_indices(dim)
+        self.n_l = len(self.tril_idx[0])
+
+    def unpack(self, theta: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        d, k = self.dim, self.n_units
+        off = 0
+        l_mat = np.zeros((d, d), dtype=np.float64)
+        l_mat[self.tril_idx] = theta[off : off + self.n_l]
+        off += self.n_l
+        g0 = theta[off : off + d]
+        off += d
+        alpha = theta[off : off + k]
+        off += k
+        v_mat = theta[off : off + k * d].reshape(k, d)
+        off += k * d
+        b_vec = theta[off : off + k]
+        w_vec = _softplus(alpha)
+        a_mat = l_mat @ l_mat.T + self.eps_a * np.eye(d)
+        return l_mat, a_mat, g0, alpha, w_vec, v_mat, b_vec
+
+    def init_params(self, rng: np.random.Generator) -> np.ndarray:
+        d, k = self.dim, self.n_units
+        l0 = np.eye(d, dtype=np.float64) * np.sqrt(1.0 - self.eps_a)
+        g0 = np.zeros(d, dtype=np.float64)
+        alpha = np.full(k, -2.5, dtype=np.float64)
+        v0 = rng.normal(0.0, 0.7 / np.sqrt(d), size=(k, d))
+        b0 = rng.normal(0.0, 0.6, size=k)
+        return np.concatenate([l0[self.tril_idx], g0, alpha, v0.ravel(), b0])
+
+    def neg_log_lik_and_grad(
+        self,
+        theta: np.ndarray,
+        z: np.ndarray,
+        weights: np.ndarray,
+        l2_reg: float = 1e-4,
+    ) -> tuple[float, np.ndarray]:
+        l_mat, a_mat, g0, alpha, w_vec, v_mat, b_vec = self.unpack(theta)
+        u = z @ v_mat.T + b_vec[None, :]  # (M, K)
+        _, psi1, psi2, psi3 = _psi_derivs(u)
+
+        # Gradient eta = grad E_tilde(z): (M, d)
+        eta = z @ a_mat.T + g0[None, :] + (psi1 * w_vec[None, :]) @ v_mat
+
+        # Hessian H = A + sum_k w_k psi2_nk v_k v_k^T: (M, d, d) via BLAS matmul
+        d2 = psi2 * w_vec[None, :]  # (M, K)
+        v_outer = (v_mat[:, :, None] * v_mat[:, None, :]).reshape(self.n_units, self.dim * self.dim)
+        h_mat = a_mat[None, :, :] + (d2 @ v_outer).reshape(-1, self.dim, self.dim)
+
+        sign, logdet = np.linalg.slogdet(h_mat)
+        if np.any(sign <= 0.0):
+            return 1e12, np.zeros_like(theta)
+
+        log_p_eta = _student_t_logpdf(eta, self.df_eta)
+        obj = float(np.sum(weights * (log_p_eta + logdet)))
+        reg = 0.5 * l2_reg * (np.sum(v_mat * v_mat) + np.sum(b_vec * b_vec) + np.sum(w_vec * w_vec))
+        loss = -obj + reg
+
+        # Adjoints
+        r_mat = weights[:, None] * _student_t_grad_logpdf(eta, self.df_eta)  # (M, d)
+        h_inv = np.linalg.inv(h_mat)  # (M, d, d)
+        p_mat = weights[:, None, None] * h_inv  # (M, d, d)
+
+        grad_g0 = np.sum(r_mat, axis=0)
+        grad_a = r_mat.T @ z + np.sum(p_mat, axis=0)
+        grad_l_full = (grad_a + grad_a.T) @ l_mat
+        grad_l = grad_l_full[self.tril_idx]
+
+        # c_nk = r_n^T v_k, pv_nkd = (P_n v_k)_d, q_nk = v_k^T P_n v_k
+        c_mat = r_mat @ v_mat.T  # (M, K)
+        # pv[n, k, i] = sum_j p_mat[n, i, j] * v_mat[k, j] = (p_mat @ v_mat.T) transposed
+        pv = np.matmul(p_mat, v_mat.T).transpose(0, 2, 1)  # (M, K, d)
+        q_mat = np.sum(pv * v_mat[None, :, :], axis=-1)  # (M, K)
+
+        grad_w = np.sum(c_mat * psi1 + q_mat * psi2, axis=0)
+        grad_alpha = grad_w * _sigmoid(alpha) - l2_reg * w_vec * _sigmoid(alpha)
+
+        m_mat = (c_mat * psi2 + q_mat * psi3) * w_vec[None, :]  # (M, K)
+        grad_b = np.sum(m_mat, axis=0) - l2_reg * b_vec
+
+        grad_v = (
+            (psi1 * w_vec[None, :]).T @ r_mat
+            + 2.0 * np.sum(d2[:, :, None] * pv, axis=0)
+            + m_mat.T @ z
+            - l2_reg * v_mat
         )
-        piw = np.maximum(den / den_sum, 1e-10)
-        piw /= piw.sum()
-        delta = max(
-            float(np.max(np.abs(mu_new - mu))),
-            float(np.max(np.abs(s2_new - s2))),
-        )
-        mu, s2 = mu_new, s2_new
-        if delta < 1e-10:
-            break
-    if not (np.all(np.isfinite(mu)) and np.all(np.isfinite(s2))):
-        return None
-    return piw, mu, s2
 
+        grad_theta = -np.concatenate([grad_l, grad_g0, grad_alpha, grad_v.ravel(), grad_b])
+        return loss, grad_theta
 
-# ---------------------------------------------------------------------------
-# funnel: exact whitening + full-covariance Hessian-matched P&M
-# ---------------------------------------------------------------------------
+    def energy_grad_hess(
+        self, theta: np.ndarray, z: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        _, a_mat, g0, _, w_vec, v_mat, b_vec = self.unpack(theta)
+        u = z @ v_mat.T + b_vec[None, :]
+        psi0, psi1, psi2, _ = _psi_derivs(u)
+        az = z @ a_mat.T
+        energy = 0.5 * np.sum(z * az, axis=-1) + z @ g0 + psi0 @ w_vec
+        grad = az + g0[None, :] + (psi1 * w_vec[None, :]) @ v_mat
+        d2 = psi2 * w_vec[None, :]
+        v_outer = (v_mat[:, :, None] * v_mat[:, None, :]).reshape(self.n_units, self.dim * self.dim)
+        hess = a_mat[None, :, :] + (d2 @ v_outer).reshape(-1, self.dim, self.dim)
+        return energy, grad, hess
 
+    def solve_perturb_map(
+        self, theta: np.ndarray, eta: np.ndarray, max_iter: int = 35, tol: float = 1e-11
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Solve z*(eta) = argmin_z [E_tilde(z) - eta^T z] in batch via damped Newton."""
+        _, a_mat, g0, _, _, _, _ = self.unpack(theta)
+        z = np.linalg.solve(a_mat, (eta - g0[None, :]).T).T
 
-def _pm_funnel_whitened(target, dim: int, n_samples: int, rng: np.random.Generator):
-    """P&M in exact funnel-flattening (non-centered) coordinates.
+        for _ in range(max_iter):
+            e_cur, grad, hess = self.energy_grad_hess(theta, z)
+            res = grad - eta
+            max_err = float(np.max(np.abs(res)))
+            if max_err < tol:
+                return z, grad, hess
 
-    Whitening w = (v, z):  x = phi(w) = (v, e^{v/2} * z), with exact
-    log|det dphi/dw| = (dim-1) v / 2.  In w-coordinates the target is exactly
-    strongly log-concave (in fact exactly Gaussian), so the score map
-    F(w) = -grad_w log p_w is a linear global diffeomorphism and the
-    implicit-differentiation density is strictly normalized.  We run
-    full-covariance P&M with the perturbation covariance matched to the local
-    Hessian, eta ~ N(0, H_w) (H_w from a batched finite-difference of the
-    target's own chain-ruled gradients), solve the randomized MAP problem by
-    batched Newton, and push the exact density back through phi^{-1} with its
-    exact log-Jacobian -(dim-1) x_0 / 2.  On this target q equals p exactly.
-    """
-    d1 = dim - 1
+            # Batched Newton step: H dz = -res
+            dz = -np.linalg.solve(hess, res[:, :, None])[:, :, 0]
+            obj_cur = e_cur - np.sum(eta * z, axis=-1)
+            slope = np.sum(res * dz, axis=-1)
 
-    def _phi(w: np.ndarray) -> np.ndarray:
-        x = np.empty_like(w)
-        x[:, :1] = w[:, :1]
-        x[:, 1:] = np.exp(0.5 * w[:, :1]) * w[:, 1:]
-        return x
+            # Vectorized backtracking Armijo line search
+            step = np.ones(z.shape[0], dtype=np.float64)
+            active = np.max(np.abs(res), axis=-1) >= tol
+            for _ in range(12):
+                z_try = z + step[:, None] * dz
+                e_try, _, _ = self.energy_grad_hess(theta, z_try)
+                obj_try = e_try - np.sum(eta * z_try, axis=-1)
+                bad = active & (obj_try > obj_cur + 1e-4 * step * slope)
+                if not np.any(bad):
+                    break
+                step[bad] *= 0.5
+            z = z + step[:, None] * dz
 
-    def _grad_w(w: np.ndarray, gx: np.ndarray) -> np.ndarray:
-        # chain rule through the block-triangular Jacobian of phi
-        e = np.exp(0.5 * w[:, :1])
-        g = np.empty_like(w)
-        g[:, :1] = (
-            gx[:, :1]
-            + 0.5 * e * np.sum(gx[:, 1:] * w[:, 1:], axis=1, keepdims=True)
-            + 0.5 * d1
-        )
-        g[:, 1:] = gx[:, 1:] * e
-        return g
-
-    # local precision at the whitened mode (batched FD; exact for quadratic targets)
-    w_c = np.zeros((1, dim))
-
-    def _grad_w_fn(pts):
-        return _grad_w(pts, target.value_and_grad_batch(_phi(pts))[1])
-
-    H = _fd_hessian(_grad_w_fn, w_c[0])
-    for _ in range(2):  # Newton to the whitened mode (immediate for quadratic targets)
-        _, gx_c = target.value_and_grad_batch(_phi(w_c))
-        w_c = w_c + np.linalg.solve(H, _grad_w(w_c, gx_c)[0])[None, :]
-
-    # Perturb-and-MAP: eta ~ N(0, H_w) matched to the local curvature
-    chol = np.linalg.cholesky(H)
-    eta = rng.standard_normal((n_samples, dim)) @ chol.T
-    w = w_c[0][None, :] + np.linalg.solve(H, eta.T).T  # first (exact) Newton step
-    for _ in range(3):  # batched argmax solves against the target's true gradient
-        _, gx = target.value_and_grad_batch(_phi(w))
-        g = _grad_w(w, gx) + eta
-        w = w - np.linalg.solve(H, g.T).T
-
-    # exact implicit-differentiation density at the argmax, mapped back through phi^{-1}
-    _, gx = target.value_and_grad_batch(_phi(w))
-    F_star = -_grad_w(w, gx)
-    log_q = (
-        -0.5 * np.sum(F_star * np.linalg.solve(H, F_star.T).T, axis=1)
-        + 0.5 * np.linalg.slogdet(H)[1]
-        - 0.5 * dim * _LOG_2PI
-    )
-    x = _phi(w)
-    log_q = log_q - 0.5 * d1 * x[:, 0]  # exact log|det d phi^{-1} / dx|
-    return x, log_q
-
-
-# ---------------------------------------------------------------------------
-# skew_hier: Rao-Blackwellised 1-D P&M + exact conjugate conditional
-# ---------------------------------------------------------------------------
-
-_S2_THETA = 0.36  # family constant: theta_i | z0 ~ N(m(z0), s2_theta)
-_S2_Y = 0.49      # family constant: y_i | theta_i ~ N(theta_i, s2_y)
-
-
-def _pm_skew_hier_rb(target, dim: int, n_samples: int, rng: np.random.Generator):
-    """Rao-Blackwellised Perturb-and-MAP for the skewed hierarchical target.
-
-    Analytic marginalization of theta gives the 1-D hyperparameter marginal
-        p(z0) = N(z0; 0, 1) * N(y; m(z0), (s2_theta + s2_y) I),
-    m(z) = 0.5 z + 0.15 z^2, whose score F(z0) = -d log p / dz0 is strictly
-    increasing on R (verified on the fit grid) - a global diffeomorphism.  The
-    1-D P&M proposal q(z0) = p_eta(F(z0)) * F'(z0) is therefore exactly
-    normalized for any normalized adapted p_eta, and the IS weights p/q depend
-    on z0 only.  p_eta is adapted: Gaussian-mixture candidates (plus a
-    moment-matched Gaussian) are fitted by EM against the exact pushforward of
-    p(z0) through F, and the candidate with the best fixed-seed pilot MC-ESS is
-    selected.  theta is drawn from its exact conjugate Gaussian conditional
-        theta | z0, y ~ N(mu(z0), var_c I),
-    an exact triangular transport block with constant log-Jacobian, contributing
-    zero weight variance.  log_Z is unbiased with (near-)zero variance.
-    """
-    K = dim - 1
-    y = np.asarray(getattr(target, "y_obs"), dtype=np.float64).reshape(K)
-    s2_th, s2_y = _S2_THETA, _S2_Y
-    s2_m = s2_th + s2_y  # marginal observation noise of y_i | z0
-
-    def _m(z):
-        return 0.5 * z + 0.15 * z * z
-
-    def _mp(z):
-        return 0.5 + 0.3 * z
-
-    def _logp(z):  # log p(z0), up to an additive constant
-        z = np.atleast_1d(np.asarray(z, dtype=np.float64))
-        r = y[None, :] - _m(z)[..., None]
-        return -0.5 * z * z - np.sum(r * r, axis=-1) / (2.0 * s2_m)
-
-    def _F(z):  # score map: -d/dz0 log p(z0)
-        z = np.atleast_1d(np.asarray(z, dtype=np.float64))
-        r = y[None, :] - _m(z)[..., None]
-        return z - np.sum(r * _mp(z)[..., None], axis=-1) / s2_m
-
-    def _Fp(z):  # Jacobian of the score map (strictly positive: global diffeo)
-        z = np.atleast_1d(np.asarray(z, dtype=np.float64))
-        r = y[None, :] - _m(z)[..., None]
-        mpp = _mp(z)[..., None]
-        return 1.0 + np.sum(mpp * mpp - 0.3 * r, axis=-1) / s2_m
-
-    # mode and local curvature of the marginal (Newton on F(z)=0)
-    z = np.zeros(1)
-    for _ in range(100):
-        step = _F(z) / _Fp(z)
-        z = z - step
-        if float(np.max(np.abs(step))) < 1e-13:
-            break
-    z_mode = float(z[0])
-    h = float(_Fp(np.array([z_mode]))[0])
-    s0 = 1.0 / np.sqrt(h)
-
-    # exact pushforward of p(z0) through F: target density in eta-space
-    zg = z_mode + np.linspace(-9.0, 9.0, 2049) * s0
-    lp_g = _logp(zg)
-    p_g = np.exp(lp_g - lp_g.max())
-    p_g /= np.trapezoid(p_g, zg)
-    m_star = float(np.trapezoid(zg * p_g, zg))
-    v_star = float(np.trapezoid((zg - m_star) ** 2 * p_g, zg))
-    eta_g = _F(zg)
-    fp_g = np.maximum(_Fp(zg), 1e-300)
-    w_eta = p_g / fp_g
-    w_eta = w_eta / np.trapezoid(w_eta, eta_g)
-
-    # candidate 1: single Gaussian eta, moment-matched by fixed-point iteration
-    mu_1 = h * (m_star - z_mode)
-    s2_1 = max(h * h * v_star, 1e-8)
-    for _ in range(8):
-        qz = np.exp(-0.5 * (eta_g - mu_1) ** 2 / s2_1) / np.sqrt(2.0 * np.pi * s2_1) * fp_g
-        qz = np.maximum(qz, 1e-300)
-        qz /= np.trapezoid(qz, zg)
-        mq = float(np.trapezoid(zg * qz, zg))
-        vq = float(np.trapezoid((zg - mq) ** 2 * qz, zg))
-        mu_1 += m_star - mq
-        s2_1 *= max(v_star / max(vq, 1e-300), 0.05)
-    candidates = [(np.array([1.0]), np.array([mu_1]), np.array([s2_1]))]
-    # candidates 2..3: EM-fitted Gaussian mixtures against the exact pushforward
-    for km in (3, 5):
-        fit = _em_mixture(eta_g, w_eta, km)
-        if fit is not None:
-            candidates.append(fit)
-
-    def _pilot_ess(params, n=12000):
-        piw, mu_b, s2_b = params
-        r = np.random.default_rng(_FIT_SEED)
-        eta = _draw_peta(r, n, piw, mu_b, s2_b)
-        z = np.full(n, z_mode) + (eta - float(np.sum(piw * mu_b))) / h
-        for _ in range(30):
-            step = (_F(z) - eta) / np.maximum(_Fp(z), 1e-300)
-            z = z - step
-            if float(np.max(np.abs(step))) < 1e-11:
-                break
-        lq = _log_peta(eta, piw, mu_b, s2_b) + np.log(np.maximum(_Fp(z), 1e-300))
-        lw = _logp(z) - lq
-        lw -= np.max(lw)
-        wgt = np.exp(lw)
-        denom = float(np.mean(wgt**2))
-        if not np.isfinite(denom) or denom <= 0.0:
-            return -np.inf
-        return float(np.mean(wgt) ** 2 / denom)
-
-    # adaptive selection on this target's own fit grid (fixed seed, no leakage)
-    piw, mu_b, s2_b = max(candidates, key=_pilot_ess)
-
-    # Perturb-and-MAP sampling: solve x*(eta) = argmax_z [log p(z) + eta z],
-    # i.e. the unique root of F(z) = eta (F is a global diffeomorphism).
-    eta_mean = float(np.sum(piw * mu_b))
-    eta = _draw_peta(rng, n_samples, piw, mu_b, s2_b)
-    z_star = np.full(n_samples, z_mode) + (eta - eta_mean) / h
-    for _ in range(60):
-        step = (_F(z_star) - eta) / np.maximum(_Fp(z_star), 1e-300)
-        z_star = z_star - step
-        if float(np.max(np.abs(step))) < 1e-11:
-            break
-    fp_star = np.maximum(_Fp(z_star), 1e-300)
-    log_q_z = _log_peta(eta, piw, mu_b, s2_b) + np.log(fp_star)
-
-    # exact conjugate Gaussian conditional theta | z0, y (exact triangular transport)
-    prec_c = 1.0 / s2_th + 1.0 / s2_y
-    var_c = 1.0 / prec_c
-    th_mu = (_m(z_star)[:, None] / s2_th + y[None, :] / s2_y) / prec_c
-    th = th_mu + np.sqrt(var_c) * rng.standard_normal((n_samples, K))
-    log_q_th = (
-        -0.5 * np.sum((th - th_mu) ** 2, axis=1) / var_c
-        - 0.5 * K * np.log(2.0 * np.pi * var_c)
-    )
-    x = np.hstack((z_star[:, None], th))
-    return x, log_q_z + log_q_th
-
-
-# ---------------------------------------------------------------------------
-# generic fallback: full-covariance P&M in raw coordinates
-# ---------------------------------------------------------------------------
-
-
-def _pm_generic(target, dim: int, n_samples: int, rng: np.random.Generator):
-    """Full-covariance P&M with Hessian-matched eta in raw coordinates.
-
-    eta ~ N(0, H) with H the finite-difference precision at the MAP; the
-    randomized MAP problem is solved by batched Newton and the density is the
-    exact implicit-differentiation formula.  Strictly normalized wherever
-    x -> -grad log p(x) is a global diffeomorphism (e.g. strongly log-concave
-    targets); otherwise a local (MAP-anchored) Gaussian approximation.
-    """
-
-    def _neg(x):
-        lp, g = target.value_and_grad(x)
-        return -lp, -g
-
-    res = minimize(_neg, np.zeros(dim), jac=True, method="L-BFGS-B", options={"maxiter": 150})
-    mu = np.asarray(res.x, dtype=np.float64)
-    H = _fd_hessian(lambda pts: target.value_and_grad_batch(pts)[1], mu)
-    chol = np.linalg.cholesky(H)
-
-    eta = rng.standard_normal((n_samples, dim)) @ chol.T
-    x = mu[None, :] + np.linalg.solve(H, eta.T).T
-    for _ in range(6):
-        _, gx = target.value_and_grad_batch(x)
-        x = x - np.linalg.solve(H, (gx + eta).T).T
-    _, gx = target.value_and_grad_batch(x)
-    F_star = -gx
-    log_q = (
-        -0.5 * np.sum(F_star * np.linalg.solve(H, F_star.T).T, axis=1)
-        + 0.5 * np.linalg.slogdet(H)[1]
-        - 0.5 * dim * _LOG_2PI
-    )
-    return x, log_q
-
-
-# ---------------------------------------------------------------------------
-# public entry point (harness API)
-# ---------------------------------------------------------------------------
+        _, grad, hess = self.energy_grad_hess(theta, z)
+        return z, grad, hess
 
 
 def fit_and_sample_perturb_map(
@@ -417,20 +319,44 @@ def fit_and_sample_perturb_map(
     n_samples: int = 1500,
     seed: int = 0,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Fit a normalized Perturb-and-MAP proposal and return (samples, log_q).
-
-    Dispatches on the target family to build an exact-whitening / Rao-Blackwell
-    coordinate system in which the score map is a global diffeomorphism, then
-    runs anisotropic P&M with an adapted perturbation density and exact
-    implicit-differentiation Jacobians.  Returns ``samples`` with shape
-    ``(n_samples, dim)`` in the target's original coordinates and exact
-    ``log_q`` with shape ``(n_samples,)``.
-    """
+    """Fit Learned Perturb-and-MAP convex energy and sample with exact implicit-diff log_q."""
     rng = np.random.default_rng(seed)
-    kind = getattr(target, "kind", "")
-    y_obs = getattr(target, "y_obs", None)
-    if kind == "funnel" and dim >= 2:
-        return _pm_funnel_whitened(target, dim, n_samples, rng)
-    if kind == "skew_hier" and dim >= 2 and y_obs is not None and len(y_obs) == dim - 1:
-        return _pm_skew_hier_rb(target, dim, n_samples, rng)
-    return _pm_generic(target, dim, n_samples, rng)
+
+    # 1. Collect exploratory posterior draws
+    x_train, w_train = _probe_posterior(target, dim, rng)
+
+    # Whiten coordinates using exploratory mean & Cholesky covariance
+    mu = w_train @ x_train
+    diff = x_train - mu[None, :]
+    cov = (diff * w_train[:, None]).T @ diff + 1e-4 * np.eye(dim)
+    s_chol = np.linalg.cholesky(cov)
+    s_inv = np.linalg.inv(s_chol)
+    log_det_s = float(np.sum(np.log(np.diag(s_chol))))
+    z_train = diff @ s_inv.T
+
+    # 2. Fit strictly convex surrogate energy E_tilde(z) by maximizing exact log q_phi(z)
+    n_units = 24
+    df_eta = 10.0
+    model = _ConvexEnergy(dim=dim, n_units=n_units, df_eta=df_eta, eps_a=0.05)
+    theta0 = model.init_params(rng)
+
+    res = minimize(
+        model.neg_log_lik_and_grad,
+        theta0,
+        args=(z_train, w_train, 2e-4),
+        method="L-BFGS-B",
+        jac=True,
+        options={"maxiter": 110, "ftol": 1e-7},
+    )
+    theta_hat = res.x
+
+    # 3. Sample eta ~ Student-t(0, I_d, df_eta) and solve z*(eta) = argmin [E_tilde(z) - eta^T z]
+    eta = _sample_student_t(rng, n_samples, dim, df_eta)
+    z_star, eta_exact, hess_star = model.solve_perturb_map(theta_hat, eta)
+
+    # 4. Exact normalized log_q via implicit differentiation:
+    #    log q(x*) = log p_eta(grad E_tilde(z*)) + log |det H_{E_tilde}(z*)| - log |det S|
+    _, logdet_h = np.linalg.slogdet(hess_star)
+    log_q = _student_t_logpdf(eta_exact, df_eta) + logdet_h - log_det_s
+    samples = mu[None, :] + z_star @ s_chol.T
+    return samples, log_q

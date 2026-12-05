@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Block committing any staged file larger than 200 KB (204,800 bytes).
+MAX_BYTES=204800
+status=0
+
+while IFS= read -r -d '' file; do
+    if [ ! -f "$file" ]; then
+        continue
+    fi
+    # Check size of staged blob in the git index
+    blob_size=$(git cat-file -s ":$file" 2>/dev/null || wc -c < "$file")
+    if [ "$blob_size" -gt "$MAX_BYTES" ]; then
+        kb=$(awk "BEGIN { printf \"%.1f\", $blob_size / 1024.0 }")
+        echo "ERROR: '$file' is ${kb} KB (${blob_size} bytes), exceeding the 200 KB pre-commit limit." >&2
+        echo "       Cache generated fixtures under .cache/ (gitignored) instead of committing binary blobs." >&2
+        status=1
+    fi
+done < <(git diff --cached --name-only --diff-filter=ACM -z)
+
+exit "$status"

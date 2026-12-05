@@ -136,6 +136,17 @@ def test_gates_counted_target_eager_and_jit():
     with pytest.raises(BudgetExceededError):
         ct.log_prob(theta)
 
+    # Verify vmap counts batch_size evaluations rather than 1
+    ct_vmap = CountedTarget(t, max_evals=10)
+    batch = jnp.zeros((4, t.dim))
+    vals = jax.jit(jax.vmap(ct_vmap.log_prob))(batch)
+    assert vals.shape == (4,)
+    assert ct_vmap.eval_count == 4
+    grads = jax.jit(jax.vmap(ct_vmap.grad_log_prob))(batch)
+    assert grads.shape == (4, t.dim)
+    assert ct_vmap.grad_count == 4
+    assert ct_vmap.total_calls == 8
+
 
 def test_gates_timeout_and_validators():
     def fast():

@@ -203,9 +203,9 @@ class MeteredTarget:
 class CountedTarget:
     """Wraps a Target's log_prob and grad/value_and_grad with strict evaluation counting.
 
-    Safe under both eager execution and ``jax.jit`` tracing via
-    ``jax.experimental.io_callback`` so JIT compilation cannot bypass or elide
-    evaluation accounting.
+    Safe under eager execution, ``jax.jit``, ``jax.vmap``, and ``jax.lax.scan``
+    via ``custom_vmap`` + ``jax.experimental.io_callback(..., ordered=True)``
+    so JIT compilation and batching cannot bypass or undercount evaluations.
     """
 
     def __init__(self, target: Target, max_evals: int | None = None) -> None:
@@ -216,6 +216,65 @@ class CountedTarget:
         self._lock = threading.Lock()
         self._value_and_grad_fn = jax.jit(jax.value_and_grad(target.log_prob))
         self._log_prob_fn = jax.jit(target.log_prob)
+
+        raw_log_prob = target.log_prob
+        raw_val_and_grad = jax.value_and_grad(raw_log_prob)
+        raw_grad = jax.grad(raw_log_prob)
+
+        @custom_batching.custom_vmap
+        def _eval_tick(theta: jax.Array) -> jax.Array:
+            tok = io_callback(
+                lambda: self._record_eval(1),
+                jax.ShapeDtypeStruct((), jnp.int64),
+                ordered=True,
+            )
+            return 0.0 * tok
+
+        @_eval_tick.def_vmap
+        def _eval_tick_vmap(axis_size: int, in_batched: Any, theta: jax.Array) -> tuple[jax.Array, bool]:
+            tok = io_callback(
+                lambda: self._record_eval(axis_size),
+                jax.ShapeDtypeStruct((), jnp.int64),
+                ordered=True,
+            )
+            return jnp.zeros((axis_size,), dtype=jnp.float64) + 0.0 * tok, True
+
+        @custom_batching.custom_vmap
+        def _grad_tick(theta: jax.Array) -> jax.Array:
+            tok = io_callback(
+                lambda: self._record_grad(1),
+                jax.ShapeDtypeStruct((), jnp.int64),
+                ordered=True,
+            )
+            return 0.0 * tok
+
+        @_grad_tick.def_vmap
+        def _grad_tick_vmap(axis_size: int, in_batched: Any, theta: jax.Array) -> tuple[jax.Array, bool]:
+            tok = io_callback(
+                lambda: self._record_grad(axis_size),
+                jax.ShapeDtypeStruct((), jnp.int64),
+                ordered=True,
+            )
+            return jnp.zeros((axis_size,), dtype=jnp.float64) + 0.0 * tok, True
+
+        @jax.custom_vjp
+        def _counted_lp(theta: jax.Array) -> jax.Array:
+            return raw_log_prob(theta) + _eval_tick(theta)
+
+        def _lp_fwd(theta: jax.Array) -> tuple[jax.Array, jax.Array]:
+            return raw_log_prob(theta) + _grad_tick(theta), theta
+
+        def _lp_bwd(res: jax.Array, g: jax.Array) -> tuple[jax.Array]:
+            return (g * raw_grad(res),)
+
+        _counted_lp.defvjp(_lp_fwd, _lp_bwd)
+
+        def _counted_vag(theta: jax.Array) -> tuple[jax.Array, jax.Array]:
+            val, grad = raw_val_and_grad(theta)
+            return val + _grad_tick(theta), grad
+
+        self._counted_lp = _counted_lp
+        self._counted_vag = _counted_vag
 
     @property
     def total_calls(self) -> int:
@@ -249,26 +308,14 @@ class CountedTarget:
     def log_prob(self, theta: jax.Array) -> jax.Array:
         """Evaluate log_prob(theta) and increment eval_count."""
         if isinstance(theta, jax.core.Tracer):
-            token = jax.experimental.io_callback(
-                lambda: self._record_eval(1),
-                jax.ShapeDtypeStruct((), jnp.int64),
-                ordered=True,
-            )
-            val = self.target.log_prob(theta)
-            return val + 0.0 * token
+            return self._counted_lp(theta)
         self._record_eval(1)
         return self._log_prob_fn(theta)
 
     def value_and_grad(self, theta: jax.Array) -> tuple[jax.Array, jax.Array]:
         """Evaluate (log_prob, grad_log_prob) and increment grad_count."""
         if isinstance(theta, jax.core.Tracer):
-            token = jax.experimental.io_callback(
-                lambda: self._record_grad(1),
-                jax.ShapeDtypeStruct((), jnp.int64),
-                ordered=True,
-            )
-            val, grad = jax.value_and_grad(self.target.log_prob)(theta)
-            return val + 0.0 * token, grad
+            return self._counted_vag(theta)
         self._record_grad(1)
         return self._value_and_grad_fn(theta)
 

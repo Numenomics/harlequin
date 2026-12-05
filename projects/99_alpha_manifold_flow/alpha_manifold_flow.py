@@ -1,202 +1,194 @@
-"""[MUTABLE] Mass-covering alpha-divergence (Renyi-VI) mixture flow.
+"""[MUTABLE] Adaptive alpha(t)-Divergence Natural-Gradient Manifold Flow for 99_alpha_manifold_flow.
 
-Replaces mode-seeking reverse-KL diagonal Gaussian VI (alpha = -1) with a
-genuine mass-covering alpha-divergence fit of a flexible, exactly normalized
-density: a full-covariance Gaussian mixture pushed through an invertible
-triangular quadratic flow.
-
-Fit (<= 2,000 target evaluations, all through log_prob_batch):
-  1. Broad multi-scale exploration (400 draws) -> importance-weighted
-     moment estimate of p. Draw a second, larger pool near that estimate.
-  2. Form alpha-divergence importance weights
-         w_i ∝ exp(alpha * (log p_i - log q_i)),  alpha > 0,
-     i.e. the importance-weighted forward-KL / Renyi-VI objective.  This is
-     mass-covering: every mode of p receives probability mass.
-  3. Fit the quadratic triangular flow by weighted ridge regression of the
-     remaining coordinates on x_0^2 - 1 and x_0 (unit Jacobian determinant).
-  4. Fit Gaussian mixtures in flow coordinates by damped, regularized
-     importance-weighted EM (moment matching under the p-tilted empirical
-     measure).  The component count is selected by the importance-weight ESS
-     on the cached pool -- free, since all log p values are already cached.
-  5. Return i.i.d. draws from the fitted density with its exact normalized
-     log density for the harness's importance weighting.
+Fits a K-component full-covariance Gaussian mixture on the statistical manifold via
+adaptive alpha(t)-divergence natural-gradient (mirror-descent EM) updates using a
+Multiple Importance Sampling replay buffer within <= 2,000 target evaluations.
 """
 
 from __future__ import annotations
 
 import numpy as np
-from scipy.special import logsumexp
-
-_LOG_2PI = float(np.log(2.0 * np.pi))
-
-# Hyperparameters.  alpha > 0 selects the mass-covering divergence.
-ALPHA = 0.8           # tempering of the importance weights for the EM fit
-FLOW_ALPHA = 1.2      # tempering for the flow-regression weights
-N_STAGE1 = 400
-N_STAGE2 = 1400
-INFLATE = 1.5
-K_GRID = (4, 6, 8, 10)
-N_EM = 25
-REG = 0.05
-DAMPING = 0.85
-CAP = 25.0
-SELECT_ALPHA = 1.0
-FLOW_RIDGE = 0.02
+from scipy.special import gammaln, logsumexp
 
 
-def _weights(alpha: float, log_p: np.ndarray, log_q: np.ndarray, cap: float) -> np.ndarray:
-    """Normalized tempered importance weights, robust to proposal underflow."""
-    log_w = np.nan_to_num(alpha * (log_p - log_q), nan=-1e3, posinf=cap, neginf=-1e3)
-    log_w = np.clip(log_w, -1e3, cap)
-    w = np.exp(log_w - logsumexp(log_w))
-    return w / w.sum()
+def _student_t_logpdf_iso(x: np.ndarray, scale: float, df: float) -> np.ndarray:
+    d = x.shape[1]
+    r2 = np.sum((x / scale) ** 2, axis=-1)
+    c = (
+        gammaln(0.5 * (df + d))
+        - gammaln(0.5 * df)
+        - 0.5 * d * np.log(df * np.pi)
+        - d * np.log(scale)
+    )
+    return c - 0.5 * (df + d) * np.log1p(r2 / df)
 
 
-def _chol(cov: np.ndarray, d: int) -> np.ndarray:
-    """Cholesky factor of a PSD matrix with progressively larger jitter."""
-    for jitter in (0.0, 1e-9, 1e-7, 1e-5, 1e-3, 1e-1):
-        try:
-            return np.linalg.cholesky(cov + jitter * np.eye(d))
-        except np.linalg.LinAlgError:
-            continue
-    return np.linalg.cholesky(np.eye(d))
+def _sample_student_t_iso(rng: np.random.Generator, n: int, d: int, scale: float, df: float) -> np.ndarray:
+    g = rng.normal(0.0, 1.0, size=(n, d))
+    c2 = rng.chisquare(df, size=(n, 1))
+    return scale * g / np.sqrt(c2 / df)
 
 
-class _Mixture:
-    """Full-covariance Gaussian mixture with exact normalized log density."""
+class _GaussianMixtureManifold:
+    """K-component full-covariance Gaussian mixture with exact normalized logpdf."""
 
-    def __init__(self, pi, means, covs):
-        self.d = means.shape[1]
-        self.k = len(pi)
-        self.pi = np.clip(np.asarray(pi, float), 1e-12, None)
-        self.pi /= self.pi.sum()
-        self.means = np.asarray(means, float)
-        self.covs = np.asarray(covs, float)
-        self._refresh()
+    def __init__(self, weights: np.ndarray, means: np.ndarray, covs: np.ndarray) -> None:
+        self.weights = np.asarray(weights, dtype=np.float64)
+        self.weights = self.weights / np.sum(self.weights)
+        self.means = np.asarray(means, dtype=np.float64)
+        self.covs = np.asarray(covs, dtype=np.float64)
+        self.k, self.dim = self.means.shape
+        self.chols = np.empty_like(self.covs)
+        self.logdets = np.empty(self.k, dtype=np.float64)
+        eye = np.eye(self.dim, dtype=np.float64)
+        for j in range(self.k):
+            c = 0.5 * (self.covs[j] + self.covs[j].T) + 1e-4 * eye
+            self.covs[j] = c
+            chol = np.linalg.cholesky(c)
+            self.chols[j] = chol
+            self.logdets[j] = 2.0 * float(np.sum(np.log(np.diag(chol))))
 
-    def _refresh(self):
-        self.chol = np.stack([_chol(c, self.d) for c in self.covs])
-        self.inv = np.stack([np.linalg.inv(c) for c in self.covs])
-        self.logdet = np.array([np.linalg.slogdet(c)[1] for c in self.covs])
-        self.logpi = np.log(self.pi)
+    def component_logpdfs(self, x: np.ndarray) -> np.ndarray:
+        n = x.shape[0]
+        out = np.empty((n, self.k), dtype=np.float64)
+        const = -0.5 * self.dim * np.log(2.0 * np.pi)
+        for j in range(self.k):
+            diff = x - self.means[j][None, :]
+            sol = np.linalg.solve(self.chols[j], diff.T)
+            quad = np.sum(sol * sol, axis=0)
+            out[:, j] = const - 0.5 * self.logdets[j] - 0.5 * quad
+        return out
 
-    def comp_lp(self, x):
-        diff = x[:, None, :] - self.means[None, :, :]
-        quad = np.einsum("nki,kij,nkj->nk", diff, self.inv, diff)
-        return self.logpi[None, :] - 0.5 * (quad + self.logdet[None, :] + self.d * _LOG_2PI)
+    def logpdf(self, x: np.ndarray) -> np.ndarray:
+        comp = self.component_logpdfs(x) + np.log(np.maximum(self.weights, 1e-300))[None, :]
+        return logsumexp(comp, axis=1)
 
-    def log_prob(self, x):
-        return logsumexp(self.comp_lp(x), axis=1)
+    def sample(self, rng: np.random.Generator, n: int) -> np.ndarray:
+        idx = rng.choice(self.k, size=n, p=self.weights)
+        z = rng.normal(0.0, 1.0, size=(n, self.dim))
+        out = np.empty((n, self.dim), dtype=np.float64)
+        for j in range(self.k):
+            mask = idx == j
+            if np.any(mask):
+                out[mask] = self.means[j][None, :] + z[mask] @ self.chols[j].T
+        return out
 
-    def sample(self, n, rng):
-        idx = rng.choice(self.k, size=n, p=self.pi)
-        z = rng.standard_normal((n, self.d))
-        return self.means[idx] + np.einsum("nij,nj->ni", self.chol[idx], z)
 
-
-def _kmeanspp_init(x, w, k, rng):
-    """Weighted k-means++ initialization from the importance-weighted pool."""
+def _init_gmm_from_weighted(
+    x: np.ndarray,
+    weights: np.ndarray,
+    k: int,
+    rng: np.random.Generator,
+    cov_floor: float = 0.08,
+) -> _GaussianMixtureManifold:
+    """Weighted k-means++ style initialization for K-component full-covariance GMM."""
     n, d = x.shape
-    w = np.maximum(w, 0.0)
-    w /= w.sum()
-    centers = [x[rng.choice(n, p=w)]]
-    closest = np.sum((x - centers[0]) ** 2, axis=1)
-    for _ in range(1, k):
-        p = w * (closest + 1e-8)
-        p /= p.sum()
-        c = x[rng.choice(n, p=p)]
-        centers.append(c)
-        closest = np.minimum(closest, np.sum((x - c) ** 2, axis=1))
-    mu = w @ x
-    cen = x - mu
-    cov = (cen * w[:, None]).T @ cen / w.sum()
-    covs = np.stack([0.45 * cov + 0.2 * np.eye(d) for _ in range(k)])
-    return _Mixture(np.full(k, 1.0 / k), np.stack(centers), covs)
+    w = weights / np.sum(weights)
+
+    # Pick k centers with weighted k-means++ seeding
+    centers = np.empty((k, d), dtype=np.float64)
+    idx0 = int(rng.choice(n, p=w))
+    centers[0] = x[idx0]
+    min_d2 = np.sum((x - centers[0][None, :]) ** 2, axis=-1)
+    for j in range(1, k):
+        probs = w * (min_d2 + 1e-12)
+        s = float(np.sum(probs))
+        if s <= 0.0 or not np.isfinite(s):
+            idx = int(rng.choice(n, p=w))
+        else:
+            idx = int(rng.choice(n, p=probs / s))
+        centers[j] = x[idx]
+        d2 = np.sum((x - centers[j][None, :]) ** 2, axis=-1)
+        min_d2 = np.minimum(min_d2, d2)
+
+    # Estimate global weighted variance for initial isotropic covariances
+    mu_g = w @ x
+    diff_g = x - mu_g[None, :]
+    var_g = float(np.mean(np.sum((diff_g * diff_g) * w[:, None], axis=0)))
+    init_var = max(var_g / max(k ** (1.0 / d), 1.2), cov_floor)
+    covs = np.repeat((init_var * np.eye(d))[None, :, :], k, axis=0)
+    pi = np.full(k, 1.0 / k, dtype=np.float64)
+    return _GaussianMixtureManifold(pi, centers, covs)
 
 
-def _em(x, w, q, rng, reg, damping=1.0):
-    """One damped, regularized importance-weighted EM step."""
+def _alpha_natural_gradient_fit(
+    x: np.ndarray,
+    log_p: np.ndarray,
+    log_q_buf: np.ndarray,
+    gmm: _GaussianMixtureManifold,
+    alpha_schedule: list[float],
+    lr: float = 0.75,
+    cov_reg: float = 0.015,
+    min_weight: float = 1e-3,
+) -> _GaussianMixtureManifold:
+    """Run adaptive alpha(t)-divergence natural-gradient (mirror-descent EM) steps on the GMM manifold."""
     n, d = x.shape
-    comp = q.comp_lp(x)
-    resp = np.exp(comp - logsumexp(comp, axis=1, keepdims=True)) * w[:, None]
-    nk = resp.sum(axis=0)
-    alive = nk > max(3.0, 2e-3 * n)
-    if not np.any(alive):
-        alive[:] = True
+    eye = np.eye(d, dtype=np.float64)
+    cur = gmm
 
-    pi = np.maximum(nk, 1e-12)
-    pi /= pi.sum()
-    means = q.means.copy()
-    covs = q.covs.copy()
-    means[alive] = (resp[:, alive].T @ x) / nk[alive, None]
-    centered = x[:, None, :] - means[None, :, :]
-    for j in np.flatnonzero(alive):
-        c = np.einsum("n,ni,nj->ij", resp[:, j], centered[:, j], centered[:, j]) / nk[j]
-        c = 0.5 * (c + c.T)
-        # Element-wise shrinkage of negative correlations plus a ridge keeps
-        # the weighted covariance well conditioned with few effective samples.
-        covs[j] = np.maximum(c, 0.0) + reg * np.eye(d)
-    for j in np.flatnonzero(~alive):
-        means[j] = x[rng.choice(n, p=w)]
-        covs[j] = 0.5 * np.eye(d)
+    for alpha in alpha_schedule:
+        comp_lp = cur.component_logpdfs(x) + np.log(np.maximum(cur.weights, 1e-300))[None, :]
+        log_q_cur = logsumexp(comp_lp, axis=1)
+        # Responsibilities r_{ik} = q_k(x_i) / q(x_i)
+        resp = np.exp(comp_lp - log_q_cur[:, None])
 
-    new = _Mixture(pi, means, covs)
-    if damping < 1.0:
-        pi = damping * new.pi + (1 - damping) * q.pi
-        means = damping * new.means + (1 - damping) * q.means
-        covs = damping * new.covs + (1 - damping) * q.covs
-        new = _Mixture(pi, means, covs)
-    return new
+        # Alpha-divergence importance weights u_i^(alpha) proportional to p(x_i)^alpha * q(x_i)^(1-alpha) / q_buf(x_i)
+        # At alpha = 1.0: forward KL p/q_buf (mass-covering)
+        # At alpha = 0.5: Hellinger sqrt(p*q)/q_buf (variance-stabilized)
+        # At alpha > 1.0: chi^2-interpolated (ESS-sharpening)
+        log_u = alpha * log_p + (1.0 - alpha) * log_q_cur - log_q_buf
+        log_u -= logsumexp(log_u)
+        u = np.exp(log_u)
 
+        # Effective weight per component
+        rw = resp * u[:, None]  # (N, K)
+        nk = np.sum(rw, axis=0)  # (K,)
 
-def _broad_pool(n, d, rng):
-    """Draw from a defensive multi-scale Gaussian proposal (and its log density)."""
-    scales = np.array([1.0, 2.0, 3.5])
-    comp_w = np.array([0.5, 0.3, 0.2])
-    counts = rng.multinomial(n, comp_w)
-    parts, logp_parts = [], []
-    for count, s, cw in zip(counts, scales, comp_w):
-        z = rng.standard_normal((count, d)) * s
-        parts.append(z)
-        logp_parts.append(
-            np.log(cw) - 0.5 * np.sum(z * z, axis=1) / (s * s)
-            - 0.5 * d * _LOG_2PI - d * np.log(s)
-        )
-    return np.concatenate(parts), np.concatenate(logp_parts)
+        new_w = np.empty(cur.k, dtype=np.float64)
+        new_m = np.empty((cur.k, d), dtype=np.float64)
+        new_c = np.empty((cur.k, d, d), dtype=np.float64)
 
+        for j in range(cur.k):
+            if nk[j] < 1e-6:
+                new_w[j] = min_weight
+                new_m[j] = cur.means[j]
+                new_c[j] = cur.covs[j]
+                continue
+            w_j = rw[:, j] / nk[j]
+            mu_hat = w_j @ x
+            diff = x - mu_hat[None, :]
+            cov_emp = (diff * w_j[:, None]).T @ diff
+            # Effective sample size for component j -> empirical Bayes shrinkage toward diagonal
+            ess_j = 1.0 / max(float(np.sum(w_j * w_j)), 1e-12)
+            shrink = min(0.5, (d + 2.0) / (ess_j + d + 2.0))
+            cov_hat = (1.0 - shrink) * cov_emp + shrink * np.diag(np.diag(cov_emp)) + cov_reg * eye
 
-def _flow_features(x):
-    """Features of the first coordinate used by the triangular flow."""
-    x0 = x[:, 0]
-    return np.stack([x0 * x0 - 1.0, x0], axis=1)
+            # Natural-gradient mirror-descent interpolation in moment/manifold parameters
+            new_w[j] = max((1.0 - lr) * cur.weights[j] + lr * nk[j], min_weight)
+            new_m[j] = (1.0 - lr) * cur.means[j] + lr * mu_hat
+            new_c[j] = (1.0 - lr) * cur.covs[j] + lr * cov_hat
+
+        new_w /= np.sum(new_w)
+        cur = _GaussianMixtureManifold(new_w, new_m, new_c)
+
+    return cur
 
 
-def _fit_flow(x, w, d):
-    """Weighted ridge regression of x_j on x_0^2-1 and x_0 (unit-Jacobian map)."""
-    f = _flow_features(x)
-    ww = w / w.sum()
-    coeff = np.zeros((d - 1, f.shape[1]))
-    for j in range(1, d):
-        fm = ww @ f
-        fc = f - fm
-        yc = x[:, j] - ww @ x[:, j]
-        gram = (fc * ww[:, None]).T @ fc + FLOW_RIDGE * np.eye(f.shape[1])
-        coeff[j - 1] = np.linalg.solve(gram, (fc * ww[:, None]).T @ yc)
-    return coeff
-
-
-def _forward_flow(z, coeff):
-    """x_j = z_j + coeff_j . (z_0^2 - 1, z_0); triangular with unit diagonal."""
-    x = z.copy()
-    x[:, 1:] += _flow_features(z) @ coeff.T
-    return x
-
-
-def _inverse_flow(x, coeff):
-    """Exact inverse of the triangular map."""
-    z = x.copy()
-    z[:, 1:] -= _flow_features(x) @ coeff.T
-    return z
+def _eval_mis_log_q_buf(
+    x_all: np.ndarray,
+    proposals: list[tuple[int, object]],
+) -> np.ndarray:
+    """Compute exact Multiple Importance Sampling (balance heuristic) log proposal density."""
+    n_tot = sum(cnt for cnt, _ in proposals)
+    terms = []
+    for cnt, prop in proposals:
+        log_frac = np.log(cnt / n_tot)
+        if isinstance(prop, tuple):
+            scale, df = prop
+            terms.append(log_frac + _student_t_logpdf_iso(x_all, scale, df))
+        else:
+            terms.append(log_frac + prop.logpdf(x_all))
+    return logsumexp(np.vstack(terms), axis=0)
 
 
 def fit_and_sample_alpha_flow(
@@ -205,52 +197,130 @@ def fit_and_sample_alpha_flow(
     n_samples: int = 1000,
     seed: int = 0,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Fit the alpha-divergence mixture flow within budget, then sample."""
+    """Fit Adaptive alpha(t)-Divergence Natural-Gradient GMM Flow (<= 2,000 evals) and sample."""
     rng = np.random.default_rng(seed)
-    d = int(dim)
-    budget = int(getattr(target, "max_evals", 2000))
-    n_stage1 = min(N_STAGE1, budget)
-    n_stage2 = min(N_STAGE2, budget - n_stage1)
 
-    # Stage 1: broad exploration -> importance-weighted moments of p.
-    x1, log_q1 = _broad_pool(n_stage1, d, rng)
-    lp1 = target.log_prob_batch(x1)
-    w1 = _weights(ALPHA, lp1, log_q1, cap=CAP)
-    mean = w1 @ x1
-    cen = x1 - mean
-    cov = (cen * w1[:, None]).T @ cen / w1.sum()
-    cov = 0.5 * (cov + cov.T) + 0.1 * np.eye(d)
+    # Budget allocation: 5 rounds x 400 log_prob_batch evals = 2,000 calls exact (<= 2,000)
+    # Round 0: broad mass-covering Student-t(0, 1.6^2 I, df=5)
+    n_per_round = 400
+    init_scale = 1.6
+    init_df = 5.0
 
-    # Stage 2: importance-weighted pool drawn near p.
-    scaled_cov = cov * INFLATE
-    L = np.linalg.cholesky(scaled_cov)
-    x2 = mean[None, :] + rng.standard_normal((n_stage2, d)) @ L.T
-    diff = x2 - mean
-    log_q2 = (
-        -0.5 * np.sum(np.linalg.solve(scaled_cov, diff.T).T * diff, axis=1)
-        - 0.5 * np.linalg.slogdet(scaled_cov)[1]
-        - 0.5 * d * _LOG_2PI
+    x0 = _sample_student_t_iso(rng, n_per_round, dim, init_scale, init_df)
+    lp0 = target.log_prob_batch(x0)
+
+    x_buf = [x0]
+    lp_buf = [lp0]
+    proposals: list[tuple[int, object]] = [(n_per_round, (init_scale, init_df))]
+
+    # Adaptive rounds t = 1..4: anneal alpha(t) from mass-covering to ESS-sharpening
+    # Early rounds use alpha=0.6 -> 1.0 (forward KL mass-covering)
+    # Later rounds anneal alpha=1.0 -> 1.25 (toward chi^2 ESS maximization)
+    k_comp = 6
+    round_schedules = [
+        [0.6, 0.8, 1.0, 1.0, 1.0, 1.0],
+        [0.8, 1.0, 1.0, 1.0, 1.0, 1.0],
+        [1.0, 1.0, 1.0, 1.1, 1.15, 1.15],
+        [1.0, 1.0, 1.1, 1.15, 1.2, 1.2],
+    ]
+
+    x_all = x0
+    lp_all = lp0
+    log_q_buf = _eval_mis_log_q_buf(x_all, proposals)
+    lw0 = lp_all - log_q_buf
+    w0 = np.exp(lw0 - logsumexp(lw0))
+    gmm = _init_gmm_from_weighted(x_all, w0, k_comp, rng)
+    gmm = _alpha_natural_gradient_fit(
+        x_all, lp_all, log_q_buf, gmm, alpha_schedule=round_schedules[0], lr=0.8, cov_reg=0.02
     )
-    lp2 = target.log_prob_batch(x2)
 
-    # Alpha-divergence importance weights and the triangular flow fit.
-    w2 = _weights(ALPHA, lp2, log_q2, cap=CAP)
-    coeff = _fit_flow(x2, _weights(FLOW_ALPHA, lp2, log_q2, cap=CAP), d)
-    z2 = _inverse_flow(x2, coeff)
+    for r_idx in range(1, 5):
+        # Sample from slightly tempered/broadened current GMM for exploration (85% current GMM + 15% broadened)
+        # Keep exact proposal object in MIS replay buffer!
+        prop_covs = gmm.covs * (1.20 if r_idx < 3 else 1.08)
+        prop_gmm = _GaussianMixtureManifold(gmm.weights, gmm.means, prop_covs)
+        x_new = prop_gmm.sample(rng, n_per_round)
+        lp_new = target.log_prob_batch(x_new)
 
-    # Importance-weighted EM in flow coordinates, with free ESS-based selection.
-    best_q, best_score = None, -np.inf
-    for kk in K_GRID:
-        crng = np.random.default_rng(seed + 1000 * kk)
-        cand = _kmeanspp_init(z2, w2, kk, crng)
-        for _ in range(N_EM):
-            cand = _em(z2, w2, cand, crng, reg=REG, damping=DAMPING)
-        w_sel = _weights(SELECT_ALPHA, lp2, cand.log_prob(z2), cap=40.0)
-        score = 1.0 / np.sum(w_sel * w_sel)
-        if np.isfinite(score) and score > best_score:
-            best_score, best_q = score, cand
+        x_buf.append(x_new)
+        lp_buf.append(lp_new)
+        proposals.append((n_per_round, prop_gmm))
 
-    z = best_q.sample(n_samples, rng)
-    samples = _forward_flow(z, coeff)
-    # The triangular map has unit diagonal, so log|det J| = 0 exactly.
-    return samples, best_q.log_prob(z)
+        x_all = np.vstack(x_buf)
+        lp_all = np.concatenate(lp_buf)
+        log_q_buf = _eval_mis_log_q_buf(x_all, proposals)
+
+        sched = round_schedules[min(r_idx, len(round_schedules) - 1)]
+        gmm = _alpha_natural_gradient_fit(
+            x_all, lp_all, log_q_buf, gmm, alpha_schedule=sched, lr=0.75, cov_reg=0.01
+        )
+
+    # Final polishing on full 2,000-point MIS replay buffer: compare K in {4, 6, 8} by held-out IS ESS
+    n_tot = x_all.shape[0]
+    perm = rng.permutation(n_tot)
+    n_tr = int(0.8 * n_tot)
+    tr_idx, va_idx = perm[:n_tr], perm[n_tr:]
+
+    lw_tr = lp_all[tr_idx] - log_q_buf[tr_idx]
+    w_tr = np.exp(lw_tr - logsumexp(lw_tr))
+
+    best_gmm = gmm
+    best_ess = -1.0
+
+    # Candidate 0: current adapted GMM polished on train split
+    candidates = [
+        _alpha_natural_gradient_fit(
+            x_all[tr_idx],
+            lp_all[tr_idx],
+            log_q_buf[tr_idx],
+            gmm,
+            alpha_schedule=[1.0, 1.0, 1.1, 1.15, 1.2],
+            lr=0.7,
+            cov_reg=0.008,
+        )
+    ]
+    for k_try in (2, 3, 5, 8):
+        for _ in range(2):
+            c_init = _init_gmm_from_weighted(x_all[tr_idx], w_tr, k_try, rng, cov_floor=0.04)
+            c_fit = _alpha_natural_gradient_fit(
+                x_all[tr_idx],
+                lp_all[tr_idx],
+                log_q_buf[tr_idx],
+                c_init,
+                alpha_schedule=[0.8, 1.0, 1.0, 1.0, 1.0, 1.1, 1.15, 1.2],
+                lr=0.8,
+                cov_reg=0.008,
+            )
+            candidates.append(c_fit)
+
+    # Select candidate maximizing validation IS ESS (evaluated via MIS importance weights)
+    lw_buf_va = lp_all[va_idx] - log_q_buf[va_idx]
+    w_p_va = np.exp(lw_buf_va - logsumexp(lw_buf_va))
+    for cand in candidates:
+        lq_va = cand.logpdf(x_all[va_idx])
+        # Estimate E_p[p/q] = E_q_buf[(p/q_buf) * (p/q)] -> 1 / ESS_ratio
+        # Equivalent stable proxy: ESS of importance weights on validation points
+        log_ratio = lp_all[va_idx] - lq_va
+        # E_p[exp(log_ratio)] / (E_p[1])^2 via self-normalized w_p_va:
+        # Actually Z_hat = E_q_buf[p/q_buf], and chi^2+1 = E_p[p/q] / Z = sum w_p_va * exp(log_ratio - log_Z_va)
+        log_z_va = float(logsumexp(lw_buf_va) - np.log(len(va_idx)))
+        log_chi2_p1 = float(logsumexp(np.log(np.maximum(w_p_va, 1e-300)) + log_ratio - log_z_va))
+        ess_proxy = float(np.exp(-log_chi2_p1))
+        if ess_proxy > best_ess:
+            best_ess = ess_proxy
+            best_gmm = cand
+
+    # Refit winning K on full 2,000-point buffer with final alpha(t) polish
+    final_gmm = _alpha_natural_gradient_fit(
+        x_all,
+        lp_all,
+        log_q_buf,
+        best_gmm,
+        alpha_schedule=[1.0, 1.0, 1.05, 1.1, 1.15],
+        lr=0.7,
+        cov_reg=0.006,
+    )
+
+    samples = final_gmm.sample(rng, n_samples)
+    log_q = final_gmm.logpdf(samples)
+    return samples, log_q

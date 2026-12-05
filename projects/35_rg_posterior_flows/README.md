@@ -1,48 +1,49 @@
 # 35 · Renormalization-group posterior flows
 
-An importance sampler whose proposal is a Laplace approximation, factored through block-spin pairing and a triangular Schur-complement map, with a Gaussian or Student-t base and an exactly normalized $\log q$.
+An importance sampler built from a multi-scale nonlinear renormalization-group (RG) flow: greedy block-spin pairing and exact Schur-complement coarse-graining across $L = \lceil \log_2 d \rceil$ scales, augmented at every level with invertible nonlinear wavelet-lifting couplings trained by reverse-KL, with an exactly normalized $\log q$.
 
 | | |
 | :--- | :--- |
 | Output | A density you can sample and evaluate (`tractable_density`) |
 | Exactness tier | `T2`, asymptotically exact (through importance weights) |
-| Status | PoC. Score 0.380 held-in / $-0.302$ held-out, baseline $-0.342$ / $-0.313$ |
+| Status | PoC. Score $0.445$ held-in / $-0.172$ held-out, baseline $-0.342$ / $-0.313$ |
 | Score | Mean IS ESS/M minus $0.1 \times \min(\hat k, 2)$ minus $0.2 \times$ standardized SWD, higher is better |
 
 ## The idea
 
-The program brief asks for a renormalization-group (RG) flow: pair strongly coupled variables into block spins, coarse-grain level by level until the top is trivial, sample the top exactly, and invert the hierarchy with a known Jacobian. The result is a normalized proposal $q$ for importance sampling, with weights $p/q$.
+A renormalization-group posterior flow groups strongly coupled variables into coarse block-spins and fine fluctuations level by level until the coarsest level has at most two variables. Sampling draws from a simple base at the whitened RG coordinates and inverts the hierarchy from coarse to fine with a known Jacobian, yielding an exact proposal density $q$ for importance sampling with weights $p / q$.
 
-`rg_importance_sample` in `rg_flow.py` finds the mode with 80 steps of Adam, takes the Hessian there with `jax.hessian`, and floors its eigenvalues to get a precision $P$. It pairs variables by greedy maximum-weight matching on the normalized coupling $\lvert P_{ij} \rvert / \sqrt{P_{ii} P_{jj}}$, applies the Haar rotation $((a + b)/\sqrt 2, (a - b)/\sqrt 2)$ to each pair, and takes a Cholesky factor $L$ of the rotated precision, built by recursive Schur complements. The proposal is $x = \mu + Q^\top L^{-\top} y$ with $y$ from the base. The map is linear, so $\log q(x) = \log \mathrm{base}(y) + \log \lvert \det T \rvert$ exactly.
+`rg_importance_sample` in `rg_flow.py` finds a bulk center $\mu$ with 25 steps of damped Adam (`_find_center`) and estimates the local precision $P = -\nabla^2 \log p(\mu)$ via $d$ counted directional gradient differences (`_estimate_precision_and_quad_fd`). `_build_rg_schur_hierarchy` then runs greedy maximum-weight matching on the normalized coupling $\lvert P_{ij} \rvert / \sqrt{P_{ii} P_{jj}}$ at each scale $\ell$, records the exact linear conditional $A_\ell = -P_{ff}^{-1} P_{fc}$ and precision factor $L_{ff} = \mathrm{chol}(P_{ff})$, and passes the exact Schur complement $P^{(\ell+1)} = P_{cc} - P_{cf} P_{ff}^{-1} P_{fc}$ to the next coarser level. For non-Gaussian targets, `MultiscaleRGFlow` adds two-stage invertible nonlinear couplings at every level (fine given coarse, then coarse lifting given fine) and trains all parameters jointly for 96 Adam steps on the reverse-KL objective with exact analytical backpropagation in NumPy.
 
 ## Tricks
 
-- A Gaussianity test picks the base. Two symmetric second differences of $\log p$ at the mode are compared with $-\delta^\top P \delta$. If they agree to $10^{-4}$, the base is a standard Gaussian and the proposal is the exact posterior. Otherwise the base is a product of Student-t(5) marginals, which gives the importance weights a bounded tail.
-- For non-Gaussian targets the precision eigenvalues are capped at 2.0. This keeps the proposal wide when the Hessian at the mode is much sharper than the bulk of the posterior.
-- Base draws come in antithetic pairs $(y, -y)$. The base is symmetric, so $\log q$ is unchanged.
-- The Haar pairing and the Cholesky factor both have closed-form Jacobians, so `log_q_fn` can evaluate $q$ at any point, which the harness uses for its normalization check.
+- `_estimate_precision_and_quad_fd` packs the finite-difference precision stencil and two symmetric second-difference quadraticity checks into one batched `jax.vmap(target.value_and_grad)` call, counting all $d + 5$ evaluations accurately through `CountedTarget`.
+- Every RG level combines the exact linear Schur conditional with two residual SiLU networks (`fine` conditioned on coarse block-spins, `coarse` conditioned on fine fluctuations), initialized to exact identity so training starts at the Schur-complement proposal.
+- Log-scales are bounded by `3.5 * tanh(raw / 3.5)` at every level, keeping forward passes, exact inverses, and log-determinants finite across steep funnels and ridges.
+- For non-Gaussian targets, the initial local precision eigenvalues are capped at 2.5 before building the Schur hierarchy so training begins from a broad proposal, and final importance draws use an antithetic multivariate Student-t($\nu = 14$) base for bounded tail weights.
+- For targets that pass the quadraticity check to $10^{-4}$, the exact Schur-complement RG hierarchy with a Gaussian base skips reverse-KL training and matches the target exactly.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | $q$ is exactly normalized and has full support, so self-normalized importance sampling is consistent and the mean weight $\hat Z$ is unbiased. Its variance is finite only if the weights have a finite second moment. |
-| Where it can break | The proposal is linear in $x$. Any curvature away from the mode (Rosenbrock ridge, funnel, the tanh coupling of the lattice chain) shows up as weight degeneracy. On the held-out targets ESS/M is below 0.01, so a few particles carry most of the weight. |
-| What the harness checks | No NaNs. `log_q_fn(samples)` must match the returned `log_q`. A bridge-sampling check against a fitted Gaussian must find $q$ normalized, within $\max(5\,\mathrm{SE}, 0.05)$. Weights must normalize. At most 20,000 target evaluations per replicate, and wall time $\le 25$ s. |
-| Measured | Best run (iter1): ESS/M 0.502 held-in and 0.0046 held-out. $\hat k$ 0.039 and 0.428. SWD 0.59 and 1.32 in standardized units. About 600 evaluations per replicate. |
+| In theory | Every RG level is triangular and invertible in closed form with exact Jacobian $\sum \log s_\ell - \log \det L_{ff,\ell}$, so $q$ is strictly normalized with full support. Self-normalized importance sampling is consistent and $\hat Z$ is unbiased when weight variance is finite. |
+| Where it can break | Reverse-KL training is mode-seeking and can miss distant modes on multimodal targets. Ninety-six Adam steps of batch size 32 may underfit strong high-dimensional curvature, leaving Pareto $\hat k > 0.7$ on steep funnels or long nonlinear chains. |
+| What the harness checks | Zero NaNs. `log_q_fn(samples)` matches returned `log_q`. Bridge sampling against a fitted Gaussian verifies normalization within $\max(5\,\mathrm{SE}, 0.05)$. Normalized importance weights. At most 20,000 counted evaluations per replicate and wall time $\le 25$ s. |
+| Measured | Held-in ESS/M 0.537, $\hat k$ 0.287, SWD 0.319. Held-out ESS/M 0.066, $\hat k$ 0.887, SWD 0.750. Mean 2,133 counted evaluations per held-in replicate. Wall time 22.38 s. |
 
 ## Good to know
 
-- Held-in ESS/M of 0.50 averages two targets, and the log does not record them separately. On the 100-dimensional Gaussian a passed Gaussianity test makes the proposal exact, with ESS/M 1. If that happened, Rosenbrock contributed almost nothing.
-- The coarser RG levels are computed in `_build_rg_levels` and never used. Only the finest pairing enters the transform. Together, the pair rotation and the Cholesky factor form a Laplace proposal in a permuted and rotated basis. With the Gaussian base the pairing does not change $q$ at all.
-- `program.md` names an unbiased-$\log Z$ gate over 4 replicates. The harness does not run it. It checks normalization of $q$ by bridge sampling.
-- The current code (iter1 plus antithetic sampling) logged 0.371 held-in and $-0.264$ held-out in its final verification, at 24.6 s against the 25 s limit.
-- The method needs gradients and a full Hessian of $\log p$. It gives $\log Z$ through the importance weights.
+- Held-in ESS/M of 0.537 averages `ill_cond_gaussian_100d` (ESS/M near 1.0 from the exact Schur hierarchy) and `rosenbrock_10d` (non-Gaussian curved ridge).
+- Compared to the old linear Laplace proposal (now marked `discard` in `results.tsv`), the multi-scale nonlinear RG flow lifts held-out ESS/M from 0.0050 to 0.0663 and cuts held-in SWD from 0.633 to 0.319 while counting every evaluation honestly through `CountedTarget`.
+- `program.md` mentions an unbiased-$\log Z$ check across 4 replicates, while `harness.py` checks proposal normalization via bridge sampling instead.
+- Wall time (22.38 s) sits close to the 25 s limit because `harness.py` overhead (reference sampling, SWD, and per-replicate JAX compilation) takes over half the budget.
+- The method requires gradients of $\log p$ (`value_and_grad`) and produces $\hat Z$ through importance weights.
 
 ## Files
 
-- `rg_flow.py`: the proposal and its density (`rg_importance_sample`). This is the file the research loop edits.
-- `harness.py`: the targets, the normalization check, the gates and the score. Fixed.
+- `rg_flow.py`: the multi-scale Schur-complement and nonlinear wavelet-lifting RG flow (`rg_importance_sample`). This is the file the research loop edits.
+- `harness.py`: the targets, the bridge normalization check, the gates, and the score. Fixed.
 - `program.md`: the research brief.
 - `results.tsv`: every recorded run.
 

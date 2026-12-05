@@ -1,3 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:19:01+00:00	f3c6076	baseline	-22.455947	-20.448312	True	2.72	wave7 baseline | hi_tau=128.8 hi_rmse=35.1807 ho_tau=153.2 ho_rmse=30.8195
-2026-12-04T20:05:54+00:00	cf2ef50	ok	-4.375176	-2.025231	True	10.44	whitened reflection coupling: preconditioned stationary-init coupled MALA + pair rescue | hi_tau=54.0 hi_rmse=0.7357 ho_tau=6.0 ho_rmse=0.1586
+2026-12-04T20:05:54+00:00	cf2ef50	discard	-4.375176	-2.025231	True	10.44	[invalid: 5 T0 bugs in coupling.py] whitened reflection coupling: preconditioned stationary-init coupled MALA + pair rescue | hi_tau=54.0 hi_rmse=0.7357 ho_tau=6.0 ho_rmse=0.1586
+2026-12-05T01:32:23+00:00	e540467	keep	-14.872399	-3.522757	True	14.08	exact coupled HMC + two-scale reflection MALA, untruncated Glynn-Rhee, hardened all-coord + 5D Gaussian T0 gate | hi_tau=72.5 hi_rmse=21.1502 ho_tau=17.5 ho_rmse=1.2100

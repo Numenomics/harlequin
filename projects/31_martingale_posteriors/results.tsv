@@ -1,3 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:34:55+00:00	4a36ef3	baseline	-0.026961	-0.022835	True	0.31	wave9 baseline | hi_swd=0.022 hi_cov=0.875 ho_swd=0.019 ho_cov=0.854
-2026-12-04T20:46:02+00:00	cb34012	ok	-0.016977	-0.017498	True	0.59	iter4: shrinkage start + Student-t predictive resampling + calibrated residual (gaussian_loc) / posterior-mean centered RLS rollout with Student-t innovations (linreg) | hi_swd=0.017 hi_cov=0.875 ho_swd=0.017 ho_cov=0.868
+2026-12-04T20:46:02+00:00	cb34012	discard	-0.016977	-0.017498	True	0.59	iter4 (hardcoded sigma0=2.0 + post-hoc conjugate mean/variance patching) | hi_swd=0.017 hi_cov=0.875 ho_swd=0.017 ho_cov=0.868
+2026-12-05T01:35:23+00:00	e540467	ok	-0.022722	-0.018502	True	0.42	Normal-Inverse-Gamma predictive resampling with online Welford/RLS variance updates, antithetic Student-t innovations, and exact truncation tail | hi_swd=0.020 hi_cov=0.885 ho_swd=0.017 ho_cov=0.861

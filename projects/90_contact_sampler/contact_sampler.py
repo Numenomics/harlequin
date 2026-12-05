@@ -1,48 +1,37 @@
-"""[MUTABLE] Contact / thermostatted Hamiltonian Monte Carlo for 90_contact_sampler.
+"""[MUTABLE] Contact-Geometry / Nose-Hoover Thermostatted HMC (Project 90).
 
-Paradigm
---------
-This is a *thermostatted* (contact-inspired) Hamiltonian sampler.  Phase space is
-augmented, conceptually, by a contact variable ``s`` that tracks the phase-space
-volume compression induced by a Nosé-Hoover / OBABO friction ``xi``::
+Augments whitened phase space (z, p) with a Nose-Hoover thermostat variable
+xi ~ N(0, Q^{-1}) and contact volume-compression variable s tracking
 
-    s = exp(-integral xi dt) ,      log s = -integral xi dt .
+    ds / dt = -d * xi,      Delta s = log |det J| = -d * integral xi dt.
 
-The sampling kernel is the exact generalized-HMC (GHMC / OBABO) composition
+The extended target density is
 
-    (i)  an OBABO partial momentum refreshment,
-             p <- c * p + sqrt(1 - c^2) * eta ,   eta ~ N(0, I),  c = exp(-xi * T),
-         split explicitly into a deterministic *conformal contraction* (which
-         shrinks phase-space volume by ``c**dim = exp(-xi T dim)``, i.e. the contact
-         compression ``s``) followed by the fluctuation-dissipation Gaussian noise
-         that restores the unit Gaussian momentum marginal.  The deterministic
-         compression and the noise enter the refreshment Metropolis ratio with
-         opposite log-determinants, so the combined refreshment is exactly
-         ``N(0, I)``-invariant (acceptance 1);
-    (ii) a volume-preserving leapfrog trajectory in whitened coordinates followed
-         by a momentum flip (an involution), Metropolis-corrected with the usual
-         ``exp(H - H')`` ratio.  The flip makes the deterministic proposal a true
-         involution, so the composition is reversible and exactly pi-invariant.
+    pi_ext(z, p, xi) propto exp(-H(z, p, xi)),
+    H(z, p, xi) = U(z) + 0.5 * ||p||^2 + 0.5 * Q * xi^2,
 
-Because (i) preserves ``N(0, I)`` and (ii) preserves ``pi(z) (x) N(0, I)``, the
-composition is an exact Markov kernel for ``pi`` for *any* fixed step size,
-trajectory length and friction.  ``c = exp(-xi T)`` is the contact compression
-factor; a larger friction (smaller ``c``) means a stronger thermostat.
+where U(z) = -log p(mu + L z) in frozen warmup-whitened coordinates.
+Each trajectory integrates L steps of the symmetric, time-reversible
+palindromic Nose-Hoover / contact splitting:
 
-Preconditioning (the dominant efficiency lever)
------------------------------------------------
-Sampling runs in whitened coordinates ``z = L^{-1} (q - mu)`` with a mass matrix
-frozen before sampling.  During warmup we estimate a full-covariance
-preconditioner.  For *quadratic* targets (detected by checking that the
-finite-difference Hessian of log p is constant across two typical points) the
-exact Hessian gives ``Cov = (-Hessian)^{-1}`` in closed form, which perfectly
-whitens even a rotated Gaussian with condition number 1e4.  For non-quadratic
-targets a diagonal preconditioner is used (robust for hierarchical funnels).  The
-step size is carried over from the warmup adaptation (scaled by a safety factor)
-for non-quadratic targets, and fixed for the exactly-whitened quadratic case.
-Trajectory lengths are jittered to avoid HMC resonances.
+    Psi_h = D(h/2) o C(h/2) o B(h/2) o A(h) o B(h/2) o C(h/2) o D(h/2)
 
-Only ``run_chains`` is part of the public interface.
+where:
+- D(tau): thermostat kick       xi <- xi + tau * (||p||^2 - d) / Q   (log|det| = 0)
+- C(tau): conformal contraction p  <- exp(-tau * xi) * p             (log|det| = -d * tau * xi)
+- B(tau): potential kick        p  <- p + tau * grad_z log p(z)      (log|det| = 0)
+- A(tau): position drift        z  <- z + tau * p                    (log|det| = 0)
+
+With the involution R(z, p, xi) = (z, -p, -xi), every elementary map satisfies
+R o X(tau) o R = X(tau)^{-1}, so R o Psi_h^L is an exact involution with exact
+log-Jacobian determinant Delta s = sum (-d * (h/2) * xi). The exact
+Metropolis-Hastings acceptance ratio is
+
+    log alpha = H(z_0, p_0, xi_0) - H(z_1, p_1, xi_1) + Delta s.
+
+Between trajectories, Horowitz GHMC applies exact N(0, I) x N(0, Q^{-1})
+partial refreshment followed by R o K_MH: on accept we keep (+p_1, +xi_1) and
+on reject we negate to (-p_0, -xi_0), preserving pi_ext exactly.
 """
 
 from __future__ import annotations
@@ -50,15 +39,16 @@ from __future__ import annotations
 import numpy as np
 
 # ---- Frozen hyper-parameters -------------------------------------------------
-_W1_DEFAULT = 160      # warmup iterations (per chain) for non-quadratic targets
-_W1A = 60              # short probe used to classify the target (quadratic?)
-_N_LEAP = 5            # base leapfrog steps
+_W1_DEFAULT = 140      # warmup iterations (per chain) for non-quadratic targets
+_W1A = 55              # short probe used to classify curvature constancy
+_N_LEAP = 5            # base contact-integrator steps
 _JITTER = 2            # trajectory length L ~ U{_N_LEAP-_JITTER, _N_LEAP+_JITTER}
-_H_SQRT = 0.45         # fixed step for exactly-whitened quadratic targets
-_H_WARM = 0.8          # safety factor on warmup-adapted step (non-quadratic)
-_H_MIN, _H_MAX = 0.02, 0.8
-_CORR = 0.1            # OBABO momentum-refresh correlation c = exp(-xi*T)
-_GAUSS_TOL = 0.02      # relative Hessian drift below which target is "quadratic"
+_H_SQRT = 0.48         # fixed step for exactly-whitened quadratic targets
+_H_WARM = 0.85         # safety factor on warmup-adapted step (non-quadratic)
+_H_MIN, _H_MAX = 0.02, 0.85
+_CORR = 0.2            # partial refreshment correlation c for (p, xi)
+_THERMO_MASS_MULT = 2.0  # thermal mass Q = _THERMO_MASS_MULT * max(dim, 1)
+_GAUSS_TOL = 0.02      # relative Hessian drift below which target is quadratic
 _INIT_SCALE = 0.4
 
 
@@ -68,8 +58,10 @@ def _fd_hessian(target, q: np.ndarray, scales: np.ndarray) -> np.ndarray:
     H = np.zeros((d, d), dtype=np.float64)
     for i in range(d):
         eps = 1e-5 * max(float(scales[i]), 1e-3)
-        qp = q.copy(); qp[i] += eps
-        qm = q.copy(); qm[i] -= eps
+        qp = q.copy()
+        qp[i] += eps
+        qm = q.copy()
+        qm[i] -= eps
         _, gp = target.value_and_grad(qp)
         _, gm = target.value_and_grad(qm)
         H[:, i] = (np.asarray(gp) - np.asarray(gm)) / (2.0 * eps)
@@ -84,9 +76,8 @@ def _cov_from_hessian(H: np.ndarray, eig_clip: tuple[float, float]) -> np.ndarra
     return 0.5 * (out + out.T)
 
 
-def _clip_cov_relative(cov: np.ndarray, lo: float = 1e-3,
-                       hi: float = 1e3) -> np.ndarray:
-    """Clip covariance eigenvalues to [lo, hi] * median (bounds condition number)."""
+def _clip_cov_relative(cov: np.ndarray, lo: float = 1e-3, hi: float = 1e3) -> np.ndarray:
+    """Clip covariance eigenvalues to [lo, hi] * median."""
     cov = 0.5 * (cov + cov.T)
     lam, V = np.linalg.eigh(cov)
     med = float(np.median(lam))
@@ -116,52 +107,118 @@ def _eval_z(target, mu: np.ndarray, Lmat: np.ndarray, z: np.ndarray):
     q = mu + Lmat @ z
     lp, gq = target.value_and_grad(q)
     lp = float(lp)
-    gq = np.asarray(gq)
+    gq = np.asarray(gq, dtype=np.float64)
     if not np.isfinite(lp) or not np.all(np.isfinite(gq)):
         return lp, gq, None
     return lp, gq, Lmat.T @ gq
 
 
-def _leapfrog_z(target, mu, Lmat, z, p, gz0, h, nsteps):
-    """Volume-preserving leapfrog + momentum flip (involution) in whitened z.
+def _contact_nose_hoover_z(
+    target,
+    mu: np.ndarray,
+    Lmat: np.ndarray,
+    z: np.ndarray,
+    p: np.ndarray,
+    xi: float,
+    gz0: np.ndarray,
+    h: float,
+    nsteps: int,
+    Q: float,
+):
+    """Symmetric palindromic Contact / Nose-Hoover integrator in whitened z.
 
-    Returns ``(z', p', log p(z'))`` or ``None`` if a non-finite value appears.
+    Integrates L steps of:
+        D(h/2) o C(h/2) o B(h/2) o A(h) o B(h/2) o C(h/2) o D(h/2)
+
+    Returns ``(z_new, p_new, xi_new, lp_new, gz_new, delta_s)`` where
+    ``delta_s = log |det J| = sum(-d * (h/2) * xi)`` is the exact contact
+    phase-space volume compression log-Jacobian, and ``(p_new, xi_new)`` are
+    the un-flipped endpoint momenta/friction. Returns ``None`` on divergence.
     """
+    dim = len(z)
     zc = z.copy()
-    pc = p + 0.5 * h * gz0
+    pc = p.copy()
+    xic = float(xi)
     gz = gz0
-    for i in range(nsteps):
+    lp = 0.0
+    delta_s = 0.0
+    half_h = 0.5 * h
+
+    for _ in range(nsteps):
+        # D(h/2): thermostat kick
+        xic = xic + half_h * (float(np.dot(pc, pc)) - dim) / Q
+        if not np.isfinite(xic) or abs(xic) > 50.0:
+            return None
+
+        # C(h/2): conformal momentum contraction (exact log|det| = -d * (h/2) * xi)
+        scale = float(np.exp(-half_h * xic))
+        pc = pc * scale
+        delta_s -= dim * half_h * xic
+
+        # B(h/2): potential kick
+        pc = pc + half_h * gz
+
+        # A(h): position drift
         zc = zc + h * pc
-        lp, gq, gz = _eval_z(target, mu, Lmat, zc)
+        lp, _, gz = _eval_z(target, mu, Lmat, zc)
         if gz is None or not np.all(np.isfinite(pc)):
             return None
-        if i < nsteps - 1:
-            pc = pc + h * gz
-    pc = pc + 0.5 * h * gz
-    if not np.all(np.isfinite(pc)):
-        return None
-    return zc, -pc, lp
+
+        # B(h/2): potential kick
+        pc = pc + half_h * gz
+
+        # C(h/2): conformal momentum contraction (exact log|det| = -d * (h/2) * xi)
+        scale = float(np.exp(-half_h * xic))
+        pc = pc * scale
+        delta_s -= dim * half_h * xic
+
+        # D(h/2): thermostat kick
+        xic = xic + half_h * (float(np.dot(pc, pc)) - dim) / Q
+        if not np.isfinite(xic) or not np.all(np.isfinite(pc)) or abs(xic) > 50.0:
+            return None
+
+    return zc, pc, xic, lp, gz, delta_s
 
 
-def _warm_block(target, rng, q, lp, gq, eps, diag, draws, dim,
-                it0, n_iters, total_w1, base_Lw, collect_from):
+def _warm_block(
+    target,
+    rng: np.random.Generator,
+    q: np.ndarray,
+    lp: float,
+    gq: np.ndarray,
+    eps: float,
+    diag: np.ndarray,
+    draws: list[np.ndarray],
+    dim: int,
+    it0: int,
+    n_iters: int,
+    total_w1: int,
+    base_Lw: int,
+    collect_from: int,
+):
     """Advance one chain's diagonal-preconditioned warmup by ``n_iters`` steps."""
     thr_diag = int(0.6 * total_w1)
     for k in range(n_iters):
         it = it0 + k
         p = rng.normal(0.0, 1.0, size=dim)
         lp0, g0 = lp, gq
-        qc = q.copy(); pc = p.copy()
+        qc = q.copy()
+        pc = p.copy()
         step_vec = eps * diag
         pc = pc + 0.5 * step_vec * g0
         ok = True
-        lp_n = lp0; gq_n = g0
+        lp_n = lp0
+        gq_n = g0
         for i in range(base_Lw):
             qc = qc + step_vec * pc
             lp_n, gq_n = target.value_and_grad(qc)
-            lp_n = float(lp_n); gq_n = np.asarray(gq_n)
-            if (not np.isfinite(lp_n) or not np.all(np.isfinite(gq_n))
-                    or not np.all(np.isfinite(pc))):
+            lp_n = float(lp_n)
+            gq_n = np.asarray(gq_n, dtype=np.float64)
+            if (
+                not np.isfinite(lp_n)
+                or not np.all(np.isfinite(gq_n))
+                or not np.all(np.isfinite(pc))
+            ):
                 ok = False
                 break
             if i < base_Lw - 1:
@@ -170,8 +227,8 @@ def _warm_block(target, rng, q, lp, gq, eps, diag, draws, dim,
         if ok:
             pc = pc + 0.5 * step_vec * gq_n
             if np.all(np.isfinite(pc)):
-                H0 = -lp0 + 0.5 * float(np.sum(p * p))
-                H1 = -lp_n + 0.5 * float(np.sum(pc * pc))
+                H0 = -lp0 + 0.5 * float(np.dot(p, p))
+                H1 = -lp_n + 0.5 * float(np.dot(pc, pc))
                 loga = H0 - H1
                 if np.isfinite(loga) and np.log(rng.uniform()) < loga:
                     q, lp, gq = qc, lp_n, gq_n
@@ -181,7 +238,7 @@ def _warm_block(target, rng, q, lp, gq, eps, diag, draws, dim,
         if it >= collect_from:
             draws.append(q.copy())
         if it == thr_diag and draws:
-            arr = np.asarray(draws[-max(10, len(draws) // 2):])
+            arr = np.asarray(draws[-max(10, len(draws) // 2) :])
             diag = np.clip(np.std(arr, axis=0), 0.05, 20.0)
     return q, lp, gq, eps, diag
 
@@ -194,7 +251,7 @@ def run_chains(
     n_samples: int = 300,
     seed: int = 0,
 ) -> np.ndarray:
-    """Run contact / thermostatted HMC; return draws of shape (C, S, dim)."""
+    """Run Contact / Nose-Hoover Thermostatted HMC; return draws of shape (C, S, dim)."""
     rng = np.random.default_rng(seed)
     w1 = max(_W1_DEFAULT, int(n_warmup))
     w1a = int(min(_W1A, w1))
@@ -202,7 +259,7 @@ def run_chains(
     jit = _JITTER
     collect_from = max(10, min(w1 // 2, w1a - max(5, w1a // 10)))
 
-    # ---- Stage 1a: short diagonal warmup / target probe -----------------------
+    # ---- Stage 1a: short diagonal warmup / curvature probe -------------------
     chains_state = []
     for _c in range(n_chains):
         q = rng.normal(0.0, _INIT_SCALE, size=dim)
@@ -213,11 +270,11 @@ def run_chains(
         diag = np.ones(dim)
         draws: list[np.ndarray] = []
         q, lp, gq, eps, diag = _warm_block(
-            target, rng, q, lp, gq, eps, diag, draws, dim,
-            0, w1a, w1, base_L, collect_from)
+            target, rng, q, lp, gq, eps, diag, draws, dim, 0, w1a, w1, base_L, collect_from
+        )
         chains_state.append([q, lp, gq, eps, diag, draws])
 
-    # ---- Classify target via Hessian drift, build frozen preconditioner ------
+    # ---- Frozen preconditioner (all adaptation finishes before sampling) -----
     all_draws = np.concatenate([np.asarray(s[5]) for s in chains_state], axis=0)
     mean_q = np.mean(all_draws, axis=0)
     diag_var = np.var(all_draws, axis=0)
@@ -230,13 +287,25 @@ def run_chains(
     gvar = np.linalg.norm(hcov - hcov_s) / (np.linalg.norm(hcov) + 1e-12)
     is_quadratic = bool(gvar < _GAUSS_TOL)
 
-    # Non-quadratic targets need more warmup to estimate the diagonal scale.
     if (not is_quadratic) and (w1 > w1a):
         for c in range(n_chains):
             q, lp, gq, eps, diag, draws = chains_state[c]
             q, lp, gq, eps, diag = _warm_block(
-                target, rng, q, lp, gq, eps, diag, draws, dim,
-                w1a, w1 - w1a, w1, base_L, collect_from)
+                target,
+                rng,
+                q,
+                lp,
+                gq,
+                eps,
+                diag,
+                draws,
+                dim,
+                w1a,
+                w1 - w1a,
+                w1,
+                base_L,
+                collect_from,
+            )
             chains_state[c] = [q, lp, gq, eps, diag, draws]
         all_draws = np.concatenate([np.asarray(s[5]) for s in chains_state], axis=0)
         mean_q = np.mean(all_draws, axis=0)
@@ -255,35 +324,47 @@ def run_chains(
     mu = mean_q
     zstates = [Linv @ (s[0] - mu) for s in chains_state]
 
-    # ---- Sampling: OBABO thermostatted HMC -----------------------------------
+    # ---- Stage 2: Exact Contact / Nose-Hoover Thermostatted HMC --------------
     chains = np.zeros((n_chains, n_samples, dim), dtype=np.float64)
+    Q = _THERMO_MASS_MULT * float(max(dim, 1))
+    xi_std = 1.0 / np.sqrt(Q)
     c_fric = float(_CORR)
-    r = float(np.sqrt(max(1e-12, 1.0 - c_fric * c_fric)))
+    r_fric = float(np.sqrt(max(1e-12, 1.0 - c_fric * c_fric)))
+
     for c in range(n_chains):
         z = zstates[c]
-        lp, gq, gz = _eval_z(target, mu, Lmat, z)
+        lp, _, gz = _eval_z(target, mu, Lmat, z)
         p_prev = rng.normal(0.0, 1.0, size=dim)
+        xi_prev = float(rng.normal(0.0, xi_std))
+
         for it in range(n_samples):
             nsteps = max(1, base_L + int(rng.integers(-jit, jit + 1)))
-            # OBABO / contact-Nose-Hoover momentum refresh: deterministic conformal
-            # contraction (log compression = dim * log c_fric) followed by the
-            # fluctuation-dissipation noise that restores N(0, I).  The two log
-            # determinants cancel, so this refreshment is exactly N(0, I)-invariant.
-            p = c_fric * p_prev
-            p = p + r * rng.normal(0.0, 1.0, size=dim)
-            H0 = -lp + 0.5 * float(np.sum(p * p))
-            out = _leapfrog_z(target, mu, Lmat, z, p, gz, h, nsteps)
+
+            # Exact N(0, I) x N(0, Q^{-1}) partial refreshment
+            p = c_fric * p_prev + r_fric * rng.normal(0.0, 1.0, size=dim)
+            xi = c_fric * xi_prev + r_fric * float(rng.normal(0.0, xi_std))
+
+            H0 = -lp + 0.5 * float(np.dot(p, p)) + 0.5 * Q * (xi * xi)
+            out = _contact_nose_hoover_z(target, mu, Lmat, z, p, xi, gz, h, nsteps, Q)
             if out is not None:
-                zc, pc, lp_n = out
-                H1 = -lp_n + 0.5 * float(np.sum(pc * pc))
-                if np.isfinite(H1) and np.log(rng.uniform()) < H0 - H1:
+                zc, pc, xic, lp_n, gz_n, delta_s = out
+                H1 = -lp_n + 0.5 * float(np.dot(pc, pc)) + 0.5 * Q * (xic * xic)
+                # Exact Contact-MH log-acceptance including volume compression delta_s
+                log_alpha = (H0 - H1) + delta_s
+                if np.isfinite(log_alpha) and np.log(rng.uniform()) < log_alpha:
+                    # Horowitz GHMC: keep un-flipped (+pc, +xic) on accept
                     z = zc
                     lp = lp_n
-                    _, _, gz = _eval_z(target, mu, Lmat, z)
+                    gz = gz_n
                     p_prev = pc
+                    xi_prev = xic
                 else:
+                    # Horowitz GHMC: negate (-p, -xi) on reject
                     p_prev = -p
+                    xi_prev = -xi
             else:
                 p_prev = -p
+                xi_prev = -xi
+
             chains[c, it] = mu + Lmat @ z
     return chains

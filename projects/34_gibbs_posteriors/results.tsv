@@ -1,3 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:34:57+00:00	4a36ef3	baseline	-2.030962	-1.814569	True	0.42	wave9 baseline | hi_cov=0.859 hi_w=0.426 hi_nll=1.502 ho_cov=0.865 ho_w=0.376 ho_nll=1.362
-2026-12-04T20:58:46+00:00	9dca4b4	ok	-2.015078	-1.795890	True	1.01	iter3_huber_gibbs_eta_cv+sandwich_calibrated | hi_cov=0.875 hi_w=0.502 hi_nll=1.489 ho_cov=0.885 ho_w=0.432 ho_nll=1.364
+2026-12-04T20:58:46+00:00	9dca4b4	discard	-2.015078	-1.795890	True	1.01	iter3_huber_gibbs_eta_cv+sandwich_calibrated (IRLS weights in sandwich Hessian + missing 1/sigma_model**2) | hi_cov=0.875 hi_w=0.502 hi_nll=1.489 ho_cov=0.885 ho_w=0.432 ho_nll=1.364
+2026-12-05T01:33:22+00:00	e540467	ok	-1.987327	-1.787863	True	1.78	exact Huber Hessian sandwich + 5-fold CV + consistent 1/sigma_model**2 | hi_cov=0.906 hi_w=0.499 hi_nll=1.488 ho_cov=0.906 ho_w=0.426 ho_nll=1.362

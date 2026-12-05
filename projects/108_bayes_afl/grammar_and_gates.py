@@ -90,6 +90,11 @@ class MixBase:
         log_w = jnp.log(jnp.asarray(self.weights, dtype=jnp.float64))
         return jax.scipy.special.logsumexp(log_w + self._component_log_prob(z))
 
+    def responsibilities(self, z: jax.Array) -> jax.Array:
+        """Exact posterior component membership probabilities of shape (K,)."""
+        log_w = jnp.log(jnp.asarray(self.weights, dtype=jnp.float64))
+        return jax.nn.softmax(log_w + self._component_log_prob(z))
+
     def sample_exact(self, key: jax.Array, n: int) -> jax.Array:
         k_comp, k_noise, k_chi = jax.random.split(key, 3)
         probs = jnp.asarray(self.weights, dtype=jnp.float64)
@@ -248,6 +253,7 @@ class PushforwardProgram:
     base: MixBase
     warps: tuple[Warp, ...] = ()
     name: str = "fuzz_target"
+    hidden_log_z: float = 0.0
 
     @property
     def dim(self) -> int:
@@ -279,7 +285,7 @@ class PushforwardProgram:
 
     def log_prob(self, x: jax.Array) -> jax.Array:
         z, ld_fwd = self.inverse_and_log_det_fwd(x)
-        return self.base.log_prob(z) - ld_fwd
+        return self.base.log_prob(z) - ld_fwd + self.hidden_log_z
 
     def sample_exact(self, key: jax.Array, n: int) -> jax.Array:
         z = self.base.sample_exact(key, n)
@@ -292,7 +298,13 @@ class PushforwardProgram:
         signs = np.sign(np.diag(r))
         signs[signs == 0] = 1.0
         q = q * signs[None, :]
-        return replace(self, warps=self.warps + (OrthogonalMix(matrix=q),))
+        shift = rng.standard_normal(self.dim) * 1.5
+        hidden_c = float(rng.uniform(-15.0, 15.0))
+        return replace(
+            self,
+            warps=self.warps + (OrthogonalMix(matrix=q, shift=shift),),
+            hidden_log_z=hidden_c,
+        )
 
     def to_target(self, split: str = "fuzz") -> Target:
         return Target(name=self.name, dim=self.dim, split=split, log_prob=self.log_prob)
@@ -355,12 +367,12 @@ def evaluate_against_exact(
     if program.base.n_components == 1:
         tvd = 0.0
     else:
-        z_eval = jax.vmap(program.inverse)(jnp.asarray(draws_eval, dtype=jnp.float64))
-        comp_lps = jax.vmap(program.base._component_log_prob)(z_eval)
-        log_prior = jnp.log(jnp.asarray(program.base.weights, dtype=jnp.float64))[None, :]
-        assigned = np.asarray(jnp.argmax(log_prior + comp_lps, axis=-1), dtype=np.int64)
-        counts = np.bincount(assigned, minlength=program.base.n_components).astype(np.float64)
-        w_hat = counts / max(1.0, float(np.sum(counts)))
+        z_hat = jax.vmap(program.inverse)(jnp.asarray(draws_arr, dtype=jnp.float64))
+        resp = np.asarray(jax.vmap(program.base.responsibilities)(z_hat), dtype=np.float64)
+        lw_norm = lw_arr - logsumexp(lw_arr)
+        w = np.exp(lw_norm)
+        w /= np.sum(w)
+        w_hat = np.sum(w[:, None] * resp, axis=0)
         tvd = 0.5 * float(np.sum(np.abs(w_hat - program.base.weights)))
 
     e_true = float(max(ned, nqe, tvd))

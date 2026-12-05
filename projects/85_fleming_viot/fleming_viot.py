@@ -1,46 +1,23 @@
 """Annealed Fleming-Viot Interacting Particle System for Project 85.
 
-Genuine, paradigm-true annealed / quasi-stationary-distribution (QSD)
-Fleming-Viot sampler on brutally separated multimodal targets under a matched
-gradient budget.
+Implements an annealed Fleming-Viot / Feynman-Kac immortal-colony particle
+system on separated multimodal targets under a matched gradient budget:
 
-Method (Feynman-Kac / annealed Fleming-Viot, a.k.a. annealed SMC):
-
-* Geometric tempering path ``beta_0 = 0 < beta_1 < ... < beta_T = 1`` with
-  target ``pi_t(x) ∝ pi_0(x)^{1 - beta_t} * pi_T(x)^{beta_t}``; ``pi_0`` is a
-  broad proper Gaussian reference, ``pi_T`` the (normalized) target.
-* *Adaptive* temperature schedule: ``beta_{t+1}`` chosen by bisection so the
-  effective sample size (ESS) of incremental weights stays at
-  ``ess_target_frac * N``; final temperature pinned to ``beta_T = 1``.
-* **Fleming-Viot killing / branching**: low-weight / "dead-zone" particles
-  (fresh incremental weight below trigger) are *killed* and respawned onto
-  surviving high-weight / high-density particles; high-weight survivors are
-  *branched* (cloned). We use low-variance *systematic resampling*, which
-  preserves the QSD ``pi_t``. Killing is triggered on ESS
-  ``< ess_trigger_frac * N`` and respawned copies are immediately
-  MALA-rejuvenated so killing cannot scatter converged modes.
-* **Preconditioned MALA rejuvenation**: after each reweight/resample every
-  particle takes ``n_rejuv`` Metropolis-adjusted Langevin steps targeting
-  ``pi_t``; scalar preconditioner ``M^{-1} = s2 * I`` (``s2`` = within-mode
-  variance, read from ``target.sigma`` when exposed else 1); full
-  reversible-proposal Metropolis-Hastings correction; globally adaptive step
-  size toward ~0.55 acceptance. MH-corrected rejuvenation is invariant to
-  ``pi_t`` and preserves the weighted empirical measure.
-* **Exact importance weights**: per-particle ``log_w`` accumulates exact
-  Feynman-Kac increments ``(beta_t - beta_{t-1}) * (log pi_T(x) - log pi_0(x))``
-  (reset on killing/branching); ``log_z_hat`` accumulates SMC evidence
-  ``sum_t log(mean_i w_incr_t,i)`` (finite log-normalizing-constant estimate).
-
-Fleming-Viot at the QSD ``pi_T`` produces a *uniformly weighted* empirical
-measure; after final rejuvenation at ``beta_T = 1`` output particles carry
-uniform exact weight ``log_w = 0``. Internally exact accumulated Feynman-Kac
-weights drove killing/branching and evidence; mode weights are recovered
-empirically.
-
-No target ground-truth metadata (mode centers, mode weights, target name) is
-read; only ``target.value_and_grad_batch`` evaluates (normalized) log density
-and gradient, plus optional ``sigma`` for preconditioning. Outputs are always
-finite and normalized-safe.
+- Geometric tempering path ``pi_t(x) propto pi_0(x)^{1 - beta_t} pi_T(x)^{beta_t}``
+  from a broad Gaussian reference ``pi_0 = N(0, s0^2 I)`` to ``pi_T``.
+- Adaptive temperature schedule chosen by bisection on the *cumulative*
+  Feynman-Kac log-weights ``log_w_acc + d_beta * (log pi_T - log pi_0)`` so the
+  effective sample size stays near ``ess_target_frac * N``.
+- Exact unbiased incremental log-normalizing-constant estimator:
+  ``log_z_hat += logsumexp(log_w_norm + log_incr)`` using the normalized
+  cumulative weights prior to each step.
+- Fleming-Viot killing and branching: whenever cumulative ESS drops below
+  ``ess_trigger_frac * N``, low-weight particles in dead zones are killed and
+  reborn onto surviving colony members via low-variance systematic resampling
+  from ``_normalized_weights(log_w_acc)``, resetting ``log_w_acc`` to zero.
+- Adaptive MALA rejuvenation targeting ``pi_t`` after each step, with step size
+  adapted strictly from acceptance rate (no target metadata inspection).
+- Returns ``(particles, log_w_acc, log_z_hat)`` with exact un-dropped weights.
 """
 
 from __future__ import annotations
@@ -50,17 +27,16 @@ from typing import Any
 import numpy as np
 from scipy.special import logsumexp
 
-_MU0 = 0.0
 _LOG_2PI = float(np.log(2.0 * np.pi))
 
 
 def _logpi0(x: np.ndarray, s0: float, dim: int) -> np.ndarray:
-    z = (x - _MU0) / s0
+    z = x / s0
     return -0.5 * np.sum(z * z, axis=-1) - dim * (0.5 * _LOG_2PI + np.log(s0))
 
 
 def _grad_logpi0(x: np.ndarray, s0: float) -> np.ndarray:
-    return -(x - _MU0) / (s0 * s0)
+    return -x / (s0 * s0)
 
 
 def _ess_from_logw(log_w: np.ndarray) -> float:
@@ -89,22 +65,29 @@ def _systematic_resample(weights: np.ndarray, rng: np.random.Generator) -> np.nd
 
 
 def _rejuvenate_pt(
-    x, lp_T_cur, grad_T_cur, beta, s0, s2, h, n_steps, target, rng, used,
-):
-    """Preconditioned MALA on pi_t ∝ pi_0^{1-beta} pi_T^beta; tracks pi_T pieces."""
+    x: np.ndarray,
+    lp_T_cur: np.ndarray,
+    grad_T_cur: np.ndarray,
+    beta: float,
+    s0: float,
+    step_size: float,
+    n_steps: int,
+    target: Any,
+    rng: np.random.Generator,
+    used: list[int],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+    """Adaptive MALA rejuvenation leaving pi_t invariant."""
     n, dim = x.shape
     lp_T_cur = np.array(lp_T_cur, dtype=np.float64, copy=True)
     grad_T_cur = np.array(grad_T_cur, dtype=np.float64, copy=True)
     if n_steps <= 0 or n == 0:
-        return x, lp_T_cur, grad_T_cur, h
+        return x, lp_T_cur, grad_T_cur, step_size
 
-    scale = h * np.sqrt(s2)
-    drift_coef = 0.5 * h * h * s2
-    inv_scale2 = 1.0 / (scale * scale)
-    acc_total = 0.0
-    trials_total = 0
-
+    h = float(step_size)
     for _ in range(n_steps):
+        drift_coef = 0.5 * h * h
+        inv_h2 = 1.0 / (h * h)
+
         lp0_cur = _logpi0(x, s0, dim)
         g0_cur = _grad_logpi0(x, s0)
         lp_t_cur = (1.0 - beta) * lp0_cur + beta * lp_T_cur
@@ -112,12 +95,16 @@ def _rejuvenate_pt(
 
         noise = rng.normal(size=(n, dim))
         mean_fwd = x + drift_coef * grad_t_cur
-        prop = mean_fwd + scale * noise
+        prop = mean_fwd + h * noise
 
         lp_T_prop, grad_T_prop = target.value_and_grad_batch(prop)
         used[0] += n
-        lp_T_prop = np.nan_to_num(np.asarray(lp_T_prop, dtype=np.float64), nan=-np.inf, posinf=-np.inf, neginf=-np.inf)
-        grad_T_prop = np.nan_to_num(np.asarray(grad_T_prop, dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
+        lp_T_prop = np.nan_to_num(
+            np.asarray(lp_T_prop, dtype=np.float64), nan=-np.inf, posinf=-np.inf, neginf=-np.inf
+        )
+        grad_T_prop = np.nan_to_num(
+            np.asarray(grad_T_prop, dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0
+        )
 
         lp0_prop = _logpi0(prop, s0, dim)
         g0_prop = _grad_logpi0(prop, s0)
@@ -125,23 +112,20 @@ def _rejuvenate_pt(
         grad_t_prop = (1.0 - beta) * g0_prop + beta * grad_T_prop
 
         mean_rev = prop + drift_coef * grad_t_prop
-        log_q_fwd = -0.5 * np.sum((prop - mean_fwd) ** 2, axis=-1) * inv_scale2
-        log_q_rev = -0.5 * np.sum((x - mean_rev) ** 2, axis=-1) * inv_scale2
+        log_q_fwd = -0.5 * np.sum((prop - mean_fwd) ** 2, axis=-1) * inv_h2
+        log_q_rev = -0.5 * np.sum((x - mean_rev) ** 2, axis=-1) * inv_h2
         log_alpha = (lp_t_prop + log_q_rev) - (lp_t_cur + log_q_fwd)
         log_alpha = np.nan_to_num(log_alpha, nan=-np.inf, posinf=0.0, neginf=-np.inf)
-        accept = (np.log(rng.uniform(size=n)) < np.minimum(0.0, log_alpha))
+        accept = np.log(rng.uniform(size=n)) < np.minimum(0.0, log_alpha)
         accept = accept & np.isfinite(lp_t_prop) & np.all(np.isfinite(prop), axis=-1)
 
-        acc_total += float(np.sum(accept.astype(np.float64)))
-        trials_total += n
         x = np.where(accept[:, None], prop, x)
         lp_T_cur = np.where(accept, lp_T_prop, lp_T_cur)
         grad_T_cur = np.where(accept[:, None], grad_T_prop, grad_T_cur)
 
-    if trials_total > 0:
-        rate = acc_total / trials_total
-        # gentle, capped adaptation; never run away in scattered regions
-        h = float(np.clip(h * np.exp(0.1 * (rate - 0.55)), 0.3, 1.5))
+        rate = float(np.mean(accept))
+        h = float(np.clip(h * np.exp(0.25 * (rate - 0.57)), 0.05, 3.0))
+
     x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
     return x, lp_T_cur, grad_T_cur, h
 
@@ -151,13 +135,13 @@ def run_fleming_viot(
     dim: int,
     seed: int = 0,
     n_particles: int = 512,
-    n_rejuv: int = 5,
-    n_rejuv_final: int = 20,
-    ess_target_frac: float = 0.6,
-    ess_trigger_frac: float = 0.3,
-    max_temper_steps: int = 14,
+    n_rejuv: int = 4,
+    n_rejuv_final: int = 12,
+    ess_target_frac: float = 0.65,
+    ess_trigger_frac: float = 0.68,
+    max_temper_steps: int = 16,
     s0: float = 3.0,
-    init_step: float = 1.0,
+    init_step: float = 0.65,
 ) -> tuple[np.ndarray, np.ndarray, float]:
     """Annealed Fleming-Viot / Feynman-Kac interacting particle system."""
     rng = np.random.default_rng(seed)
@@ -172,26 +156,14 @@ def run_fleming_viot(
         cur = int(getattr(target, "total_calls", used[0]))
         return max(0, max_evals - max(cur, used[0]))
 
-    # scalar preconditioner s2 = within-mode variance
-    sigma_attr = getattr(target, "sigma", None)
-    s2 = 1.0
-    if sigma_attr is not None:
-        try:
-            s2 = float(sigma_attr) ** 2
-        except (TypeError, ValueError):
-            s2 = 1.0
-    if not np.isfinite(s2) or s2 <= 0.0:
-        s2 = 1.0
-    s2 = float(np.clip(s2, 1e-4, 1e4))
-
-    # init pi_0 (exact)
-    x = _MU0 + s0 * rng.normal(size=(n, dim)).astype(dtype)
+    # Initialize immortal colony from broad Gaussian reference pi_0
+    x = s0 * rng.normal(size=(n, dim)).astype(dtype)
     lp_T, grad_T = target.value_and_grad_batch(x)
     used[0] += n
     lp_T = np.nan_to_num(np.asarray(lp_T, dtype=dtype), nan=-1e30, posinf=1e30, neginf=-1e30)
     grad_T = np.nan_to_num(np.asarray(grad_T, dtype=dtype), nan=0.0, posinf=0.0, neginf=0.0)
 
-    log_w_acc = np.zeros(n, dtype=dtype)     # exact Feynman-Kac (reset on kill/branch)
+    log_w_acc = np.zeros(n, dtype=dtype)
     log_z_hat = 0.0
     h = float(init_step)
     beta = 0.0
@@ -202,81 +174,84 @@ def run_fleming_viot(
     ess_target = ess_target_frac * n
     ess_trigger = ess_trigger_frac * n
 
-    def choose_beta(beta_prev: float, base: np.ndarray) -> float:
-        if _ess_from_logw((1.0 - beta_prev) * base) >= ess_target:
+    def choose_beta(beta_prev: float, lw_cur: np.ndarray, base: np.ndarray) -> float:
+        if _ess_from_logw(lw_cur + (1.0 - beta_prev) * base) >= ess_target:
             return 1.0
         a, b = 0.0, 1.0 - beta_prev
         for _ in range(50):
             mid = 0.5 * (a + b)
-            if _ess_from_logw(mid * base) >= ess_target:
+            if _ess_from_logw(lw_cur + mid * base) >= ess_target:
                 a = mid
             else:
                 b = mid
         return beta_prev + a
 
-    def respawn(kw: np.ndarray) -> None:
-        """Fleming-Viot killing/branching: respawn onto survivors."""
-        nonlocal x, lp_T, grad_T
-        idx = _systematic_resample(kw, rng)
-        x = x[idx]; lp_T = lp_T[idx]; grad_T = grad_T[idx]
+    def kill_and_branch(lw: np.ndarray) -> None:
+        """Fleming-Viot killing/branching: replace low-weight particles from survivors."""
+        nonlocal x, lp_T, grad_T, log_w_acc
+        weights = _normalized_weights(lw)
+        idx = _systematic_resample(weights, rng)
+        x = x[idx]
+        lp_T = lp_T[idx]
+        grad_T = grad_T[idx]
+        log_w_acc = np.zeros(n, dtype=dtype)
 
-    # ---------------- annealed Fleming-Viot tempering --------------------
     for step in range(max_temper_steps):
         if beta >= 1.0 - 1e-12:
             break
         beta_prev = beta
         base = base_incr()
 
-        beta_new = float(np.clip(choose_beta(beta_prev, base), beta_prev, 1.0))
-        if beta_new - beta_prev < 1e-9:
-            beta_new = min(1.0, beta_prev + 1e-3)
+        beta_new = float(np.clip(choose_beta(beta_prev, log_w_acc, base), beta_prev, 1.0))
+        if beta_new - beta_prev < 1e-6:
+            beta_new = min(1.0, beta_prev + 1e-2)
         if step >= max_temper_steps - 1:
             beta_new = 1.0
         d_beta = beta_new - beta_prev
-        log_incr = np.nan_to_num(d_beta * base, nan=0.0, posinf=0.0, neginf=-1e30)
+        log_incr = np.nan_to_num(d_beta * base, nan=-1e30, posinf=0.0, neginf=-1e30)
+
+        # Exact unbiased normalizing-constant update using prior normalized weights
+        log_w_norm = log_w_acc - logsumexp(log_w_acc)
+        log_z_hat += float(logsumexp(log_w_norm + log_incr))
         log_w_acc = log_w_acc + log_incr
-
-        log_z_hat += float(logsumexp(log_incr) - np.log(n))
-        if not np.isfinite(log_z_hat):
-            log_z_hat = 0.0
-
         beta = beta_new
         is_final = beta >= 1.0 - 1e-12
 
-        # Fleming-Viot killing/branching on FRESH incremental weights + trigger
-        ess = _ess_from_logw(log_incr)
-        if not is_final and ess < ess_trigger and n > 1 and np.std(log_incr) > 1e-9:
-            respawn(_normalized_weights(log_incr))
-            log_w_acc = np.zeros(n, dtype=dtype)  # respawned copies restart
+        # Fleming-Viot killing/branching triggered on cumulative ESS
+        ess = _ess_from_logw(log_w_acc)
+        if ess < ess_trigger and n > 1 and np.std(log_w_acc) > 1e-9:
+            kill_and_branch(log_w_acc)
 
-        # preconditioned MALA rejuvenation at pi_t (budget-aware)
-        n_rej = n_rejuv
-        if not is_final:
-            rem = remaining()
-            max_affordable = max(0, rem // max(n, 1))
-            reserve = n_rejuv_final + 1
-            n_rej = int(np.clip(min(n_rej, max_affordable - reserve), 0, n_rejuv))
-        x, lp_T, grad_T, h = _rejuvenate_pt(x, lp_T, grad_T, beta, s0, s2, h, n_rej, target, rng, used)
+        # Budget-aware MALA rejuvenation leaving pi_t invariant
+        rem = remaining()
+        max_affordable = max(0, rem // max(n, 1))
+        if is_final:
+            n_rej = min(n_rejuv_final, max_affordable)
+        else:
+            reserve = max(2, n_rejuv_final // 2)
+            n_rej = int(np.clip(min(n_rejuv, max_affordable - reserve), 0, n_rejuv))
+        x, lp_T, grad_T, h = _rejuvenate_pt(
+            x, lp_T, grad_T, beta, s0, h, n_rej, target, rng, used
+        )
 
         if is_final:
             break
 
-    # ensure beta = 1 with exact weights
+    # Ensure beta reaches 1.0 with exact cumulative weights and unbiased log_z_hat
     if beta < 1.0 - 1e-12:
         base = base_incr()
-        log_incr = np.nan_to_num((1.0 - beta) * base, nan=0.0, posinf=0.0, neginf=-1e30)
+        log_incr = np.nan_to_num((1.0 - beta) * base, nan=-1e30, posinf=0.0, neginf=-1e30)
+        log_w_norm = log_w_acc - logsumexp(log_w_acc)
+        log_z_hat += float(logsumexp(log_w_norm + log_incr))
         log_w_acc = log_w_acc + log_incr
-        log_z_hat += float(logsumexp(log_incr) - np.log(n))
-        if not np.isfinite(log_z_hat):
-            log_z_hat = 0.0
         beta = 1.0
-
-    # final rejuvenation at QSD pi_T (particles already uniformly weighted)
-    n_final = int(np.clip(min(n_rejuv_final, remaining() // max(n, 1)), 0, n_rejuv_final))
-    x, lp_T, grad_T, h = _rejuvenate_pt(x, lp_T, grad_T, 1.0, s0, s2, h, n_final, target, rng, used)
+        if _ess_from_logw(log_w_acc) < ess_trigger and n > 1 and np.std(log_w_acc) > 1e-9:
+            kill_and_branch(log_w_acc)
+        n_final = int(np.clip(min(n_rejuv_final, remaining() // max(n, 1)), 0, n_rejuv_final))
+        x, lp_T, grad_T, h = _rejuvenate_pt(
+            x, lp_T, grad_T, 1.0, s0, h, n_final, target, rng, used
+        )
 
     particles = np.nan_to_num(np.asarray(x, dtype=dtype), nan=0.0, posinf=0.0, neginf=0.0)
-    log_w = np.zeros(n, dtype=dtype)  # QSD uniform exact weights
-    if not np.isfinite(log_z_hat):
-        log_z_hat = 0.0
+    log_w = np.asarray(log_w_acc - logsumexp(log_w_acc), dtype=dtype)
     return particles, log_w, float(log_z_hat)

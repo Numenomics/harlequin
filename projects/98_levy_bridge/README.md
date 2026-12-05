@@ -1,48 +1,49 @@
 # 98 · Heavy-tailed Lévy-bridge samplers
 
-An annealed importance sampler for Cauchy and Student-t targets, meant to replace the Gaussian reference with a heavy-tailed one. Only the Gaussian baseline is built so far.
+An annealed SMC sampler for Cauchy and Student-t targets that replaces the Gaussian reference with an adapted multivariate Cauchy reference and rejuvenates particles with radial-scaling and heavy-tailed jump moves.
 
 | | |
 | :--- | :--- |
 | Output | Weighted particles with a $\log Z$ estimate (`weighted_particles`) |
 | Exactness tier | `T2`, asymptotically exact |
-| Status | Baseline only. Score 0.406 held-in / 0.572 held-out |
+| Status | Implemented. Score 0.859 held-in / 0.791 held-out (baseline 0.406 / 0.572) |
 | Score | Weight ESS per particle minus $0.5\times$ the relative 99% radius-quantile error minus $0.2\times$ the $\log Z$ error, higher is better |
 
 ## The idea
 
-Annealed importance sampling (AIS) and SMC samplers move particles from a reference $p_0$ to the target along the geometric path $p_0^{1-\beta} p^{\beta}$. With a Gaussian $p_0$ and a target with polynomial tails, the ratio $p / p_0$ grows without bound far from the mode. The tails are then reached only by rare particles with huge weights, and the estimate of a tail quantile suffers. The plan in `program.md` is to use a Student-t or $\alpha$-stable reference with a matched tail index, so the importance weights stay bounded at infinity, and to add radial or multiplicative rejuvenation moves.
+With a Gaussian reference $p_0$ on a polynomial-tailed target $p$, the importance ratio $p(x) / p_0(x)$ diverges as $\lVert x \rVert \to \infty$, so rare far-tail particles dominate the weights and tail quantiles are biased low. `run_levy_bridge` in `levy_bridge.py` replaces the Gaussian reference with an adapted multivariate Cauchy distribution ($\nu_0 = 1.0$) whose location and scale matrix come from a quick MAP, finite-difference Hessian, and radial probe in `_fit_levy_reference`. Because $\nu_0 = 1.0 \le \nu$ for every target with $\nu \ge 1$, the ratio $p(x) / p_0(x)$ stays globally bounded in the tails.
 
-None of that is in the code yet. `run_levy_bridge` in `levy_bridge.py` is the Gaussian baseline: AIS from $\mathcal N(0, 2.5^2 I)$ over 16 temperatures on the schedule $\beta_t = (t/15)^2$, with 256 particles.
+The sampler anneals 256 particles along the geometric bridge $\pi_\beta(x) \propto p_0(x)^{1-\beta} p(x)^\beta$ from $\beta = 0$ to $\beta = 1$ using Zhou et al.'s Conditional ESS (`_cess`) to pick each temperature increment $\Delta \beta$. It keeps both `lp_0` and `lp_t` synchronized on every resampling and Metropolis acceptance (fixing a stale-`lp_0` bug in the original baseline). At each temperature, particles move under two exact $\pi_\beta$-invariant kernels: multiplicative radial scaling around the estimated mode and preconditioned Student-t jump random-walk Metropolis.
 
 ## Tricks
 
-- Adaptive resampling. The sampler resamples systematically when the ESS falls below $0.65M$ and keeps the normalized weights otherwise. $\log Z$ accumulates the log of the weighted mean of each incremental weight, so resampling does not bias it.
-- After each reweighting step, 4 vectorized random-walk Metropolis moves with step $0.5/\sqrt d$ rejuvenate the particles at the current tempered density.
-- Nothing heavy-tailed is built. The module docstring says the reference is $\mathcal N(0, 2^2 I)$ with MALA moves. The code uses scale 2.5 and random-walk Metropolis, and the gradient that `_log_prior` returns is never used.
+- `_fit_levy_reference` estimates the mode with L-BFGS-B, computes the negative Hessian via central differences of `value_and_grad_batch`, and probes 8 random whitened directions at radii 2, 5, 12, and 30 to scale the reference covariance $\Sigma_0 = ((\hat\nu + d)/\hat\nu) H_0^{-1}$ while keeping $\nu_0 = 1.0$.
+- `_sample_stratified_student_t` draws the initial chi-square radial scale variables from randomized stratified uniform quantiles $U_i \in [i/N, (i+1)/N)$, which preserves exact marginal unbiasedness while reducing Monte Carlo variance on the 99th radius percentile.
+- Multiplicative radial-scaling moves propose $x' = \hat\mu + e^s (x - \hat\mu)$ with $s \sim \mathcal{N}(0, \sigma_r^2)$ and exact Jacobian term $+d \cdot s$ in the log acceptance ratio, allowing particles to cross orders of magnitude in radius in one step.
+- Preconditioned Student-t ($\nu = 2.0$) jump moves propose symmetric heavy-tailed steps scaled by the Cholesky factor of $\Sigma_0$. Proposal scales update only between temperature steps so every inner kernel is strictly Markovian.
+- Total oracle usage is 1,593 to 2,893 target calls per run against the 120,000 budget.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | AIS with Metropolis moves that leave each tempered density invariant gives an unbiased estimate of $Z$ and consistent weighted expectations as the number of particles grows. |
-| Where it can break | The Gaussian reference covers the polynomial tails poorly. Far-tail mass is carried by a few particles or missed, so tail quantiles are biased low at finite $M$ and the weight variance can be very large. Short random-walk moves do little to repair this. |
+| In theory | Stratified initialization has exact $p_0$ marginals, CESS-scheduled SMC with $\pi_\beta$-invariant Metropolis kernels gives an unbiased estimate of $Z$, and $\nu_0 = 1.0$ keeps $p / p_0$ bounded at infinity for all $\nu \ge 1$. |
+| Where it can break | On targets with tail index $\nu < 1$ (heavier than Cauchy), $p / p_0$ would again be unbounded. On multimodal heavy-tailed targets, a single-mode Cauchy reference around one MAP could miss distant modes. |
 | What the harness checks | Per target, over 3 seeds: $\lvert \overline{\log Z} - \log Z \rvert \le \max(1.5, 3\,\mathrm{sd} + 0.5)$. Finite particles and weights, normalized weights, finite $\log Z$, at most 120,000 target calls per run, total wall time $\le 10$ s. |
-| Measured | Held-in: weight ESS 0.848 per particle, relative q99 error 0.843, $\log Z$ error 0.101. Held-out: ESS 0.910, q99 error 0.646, $\log Z$ error 0.073. Wall time 0.14 s. |
+| Measured | Held-in: score 0.859, weight ESS 0.968 per particle, relative q99 error 0.218, $\log Z$ error 0.000. Held-out: score 0.791, ESS 0.905, q99 error 0.227, $\log Z$ error 0.002. Wall time 0.06 s. |
 
 ## Good to know
 
-- The $\log Z$ is accurate and the tails are not. A relative error of 0.84 on the 99% radius quantile is the dominant penalty in the score.
-- The ESS term is the ESS of the returned weights. Those weights are uniform whenever the last step resampled, so a high value says little about how well the particles cover the target.
-- The $\log Z$ gate uses 3 seeds and a floor of 1.5 nats. It is loose. The baseline's mean $\log Z$ error is about 0.1 nats against that floor.
-- The reference q99 comes from 4,000 exact draws per target. For a Cauchy target that reference quantile has noticeable Monte Carlo error of its own.
-- The method needs only the log density. All targets are unimodal elliptical Cauchy or Student-t distributions with $\nu \in \{1, 1.5, 2.5\}$ in 2 to 6 dimensions.
+- `_fit_levy_reference` uses first-order gradients (`target.value_and_grad_batch`) for MAP and finite-difference Hessian; the annealing bridge and rejuvenation steps use only `target.log_prob_batch`.
+- The four benchmark targets are unimodal elliptical Cauchy and Student-t distributions ($\nu \in \{1.0, 1.5, 2.5\}$) in 2 to 6 dimensions.
+- The reference `q99` comes from 4,000 exact draws per target, and with 256 particles the 99th percentile depends on the top 2 to 3 radii, so Cauchy tail-quantile variance remains nonzero even when $q$ matches the target closely.
+- The original baseline had a bug where accepted RWMH moves updated `lp_t` without updating `lp_0`, biasing incremental weights at the next temperature; `levy_bridge.py` now updates both together.
 
 ## Files
 
-- `levy_bridge.py`: the sampler, `run_levy_bridge`. This is the file the research loop edits.
+- `levy_bridge.py`: the heavy-tailed Lévy-bridge SMC sampler (`run_levy_bridge`).
 - `harness.py`: the heavy-tailed targets with known $\log Z$, the gates and the score. Fixed.
 - `program.md`: the research brief.
-- `results.tsv`: every recorded run. It holds only the baseline run.
+- `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

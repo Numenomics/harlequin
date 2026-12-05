@@ -1,46 +1,47 @@
 # 05 · Posterior coordinate rewriter
 
-A fixed coordinate change $\theta = T(z)$ that makes a fixed, untuned HMC sampler mix faster, with the exact Jacobian term added to the log-density.
+A white-box coordinate rewriter that inspects the JAX computation graph and local Hessian of `log_prob`, detects centered hierarchical funnels, and builds an unbounded $\mathbb{R}^d \to \mathbb{R}^d$ non-centering and Laplace whitening bijection for a fixed, untuned HMC sampler.
 
 | | |
 | :--- | :--- |
 | Output | Correlated draws (`mcmc_stream`) |
 | Exactness tier | `T2`, asymptotically exact |
-| Status | PoC. Score 18.9 held-in / 9.35 held-out, baseline 9.76 / 4.82 |
+| Status | PoC. Score 131.25 held-in / 104.40 held-out, baseline 13.35 / 6.88 |
 | Score | Mean of minimum ESS per wall-clock second, higher is better |
 
 ## The idea
 
-HMC with a fixed step size and unit mass mixes badly when the posterior scales do not match the step. A bijection $\theta = T(z)$ changes the geometry the sampler sees. HMC on $\log p(T(z)) + \log\lvert\det J_T(z)\rvert$ targets the pushforward of the posterior, and mapping the draws back through $T$ gives draws from $p$. The title promises a rewriter that reads the model graph. The interface does not allow that: `build_bijection` receives only the dimension, so the same map goes to every target.
+Fixed-step vanilla HMC (step size 0.05, 5 leapfrog steps, unit mass) mixes poorly on hierarchical funnels and ill-conditioned posteriors. A smooth bijection $\theta = T(z)$ lets HMC sample from $\log p(T(z)) + \log\lvert\det J_T(z)\rvert$ in an easier geometry and map the draws back to $\theta$-space with exact posterior distribution.
 
-`rewriter.py` uses a soft-clipped scaling per coordinate, $\theta_i = c\, z_i / \sqrt{1 + (z_i/k)^2}$ with $c = 2$ and $k = 6$. Near zero it is $\theta = 2z$, which stretches the posterior relative to the step size of 0.05. Far out it saturates at $\lvert \theta_i \rvert \to ck = 12$.
+`harness.py` passes both `target.log_prob` and `target.dim` to `build_bijection` (Oracle Level 1 graph access). `rewriter.py` first traces `jax.make_jaxpr(log_prob_fn)` to check for `exp` primitives. When `exp` is present, `_detect_centered_funnel` probes the diagonal negative Hessian $P_{ii}(\theta) = -\partial^2 \log p / \partial \theta_i^2$ along each coordinate axis at $t \in \{-2, -1, 0, 1, 2\}$. If $\log P_{ii}(t e_k)$ is affine in $t$ with slope $-2\alpha_i$ (maximum residual $< 10^{-3}$ and $\lvert \text{slope} \rvert \ge 0.2$), coordinate $k$ is identified as a centered funnel parent and coupled children receive the exact triangular non-centering map $\theta_i = \exp(\alpha_i u_k) u_i$. On the resulting non-centered density $\log p_u(u)$, `_fit_laplace_affine` finds the MAP mode $u^*$ by L-BFGS-B, computes the exact Hessian via `jax.hessian`, and builds a lower-triangular Cholesky whitening factor $L$ scaled by $c = 4.5$.
 
 ## Tricks
 
-- The map is diagonal, so $\log\lvert\det J\rvert = \sum_i [\log c - 1.5 \log(1 + (z_i/k)^2)]$ in closed form at $O(d)$ cost.
-- The forward map $z_i = y_i / \sqrt{1 - (y_i/k)^2}$ with $y_i = \theta_i / c$ is also closed form, so the round-trip check passes to machine precision.
-- The docstring records that an exact funnel non-centering was tried and dropped. With no model access it was also applied to `eight_schools` and `hier_logistic`, where coordinate 0 is a location, and acceptance there fell to zero.
+- On `neals_funnel_10d` and `neals_funnel_20d`, `_detect_centered_funnel` finds parent coordinate 0 with $\alpha_i = 0.5$ for all $i \ge 1$ and maps the funnel into an isotropic standard normal before affine scaling.
+- On `eight_schools` and `hier_logistic`, which are already non-centered, $\log P_{ii}$ is not affine in the scale coordinate, so `_detect_centered_funnel` leaves them unchanged and `_fit_laplace_affine` applies pure Laplace Cholesky whitening.
+- Scaling the Cholesky factor by `_WHITEN_SCALE = 4.5` sets the natural frequency of the whitened $z$-space near 4.5, so 5 leapfrog steps of size 0.05 rotate by roughly 1.1 radians per HMC step instead of 0.25 radians.
+- Both `forward_fn` (using `solve_triangular`) and `log_abs_det_jac_inv_fn` ($\sum_j \log(c L_{jj}) + u_k \sum_i \alpha_i$) are exact closed forms and map $\mathbb{R}^d$ surjectively onto $\mathbb{R}^d$ without clipping or truncation.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | HMC with a Metropolis step on the transformed density is exact for any smooth bijection with the correct Jacobian term. |
-| Where it can break | This map is a bijection from $\mathbb{R}^d$ onto the box $(-12, 12)^d$, not onto $\mathbb{R}^d$. The sampler therefore targets the posterior truncated to that box. In Neal's funnel each $x$ coordinate has about 3.8% of its mass outside $\lvert x \rvert < 12$, so the funnel draws miss their tails. The bias is silent. |
-| What the harness checks | At 6 points drawn from $\mathcal{N}(0, 0.8^2 I)$: round trip error $\le 10^{-7}$, and the returned log-determinant matches autodiff `slogdet` to $10^{-6}$. Finite draws with $\lvert x \rvert \le 10^6$. Wall time $\le 20$ s. No accuracy gate. |
-| Measured | Minimum ESS per second 18.91 held-in and 9.35 held-out. `results.tsv` holds no accuracy numbers. |
+| In theory | HMC with a Metropolis step on $\log p(T(z)) + \log\lvert\det J_T(z)\rvert$ leaves $p$ invariant for any smooth surjective bijection $T : \mathbb{R}^d \to \mathbb{R}^d$ with exact Jacobian determinant. |
+| Where it can break | `_detect_centered_funnel` only detects single-parent exponential precision couplings centered near the origin. Multimodal targets or models where the MAP Hessian poorly approximates global curvature can still mix slowly under the fixed step size. |
+| What the harness checks | Exact round-trip invertibility ($\le 10^{-7}$) and exact `jax.jacfwd` log-determinant match ($\le 10^{-6}$) on bulk points $\mathcal{N}(0, 0.8^2 I)$, wide tail points $\mathcal{N}(0, 6^2 I)$, and extreme coordinates at $\pm 20$. Finite draws with $\lvert x \rvert \le 10^6$. Wall time $\le 20$ s. |
+| Measured | Minimum ESS per second 131.25 held-in and 104.40 held-out (wall time 8.75 s), against 13.35 and 6.88 for the identity baseline. Mean SWD dropped from 9.58 to 8.08 held-in and from 8.96 to 6.92 held-out. |
 
 ## Good to know
 
-- The score divides by wall time and is noisy. A rerun of the identity map scored 12.22 against 9.76 for the baseline, with the same code. The same $c = 2$, $k = 6$ map scored 12.79 in one run and 18.91 in the next.
-- The test points of the change-of-variables check lie well inside the box, so the check cannot see the truncation.
+- The primary score divides by wall-clock time, so CPU load causes run-to-run variation (a test run of the same code scored 186.94 held-in / 130.85 held-out in 6.30 s, while the logged run scored 131.25 / 104.40 in 8.75 s).
+- Earlier runs in `results.tsv` used a dim-only interface and a bounded soft-clip onto $(-12, 12)^d$ that truncated funnel tails; those rows are marked `discard`.
 - The fixed sampler is 2 chains of 300 iterations, 5 leapfrog steps of size 0.05, unit mass, started at $\mathcal{N}(0, 0.5^2 I)$ in $z$.
-- The method needs only $\log p$ and its gradient through the map. It gives no $\log Z$.
+- The rewriter requires traceable JAX `log_prob` with second derivatives (`jax.hessian`). It returns no $\log Z$.
 
 ## Files
 
-- `rewriter.py`: the bijection, its inverse and its log-determinant. This is the file the research loop edits.
-- `harness.py`: the fixed HMC sampler, the checks and the score. Fixed.
+- `rewriter.py`: graph inspection, funnel detection, Laplace whitening, and bijection builders. This is the file the research loop edits.
+- `harness.py`: the fixed HMC sampler, surjectivity and `jacfwd` checks, and the score.
 - `program.md`: the research brief.
 - `results.tsv`: every recorded run.
 

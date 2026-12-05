@@ -1,47 +1,50 @@
 # 55 · Lasserre moment-SOS hierarchy posteriors
 
-Interval bounds on the first and second moments of densities on $[-1, 1]^D$, computed from Gauss-Legendre quadrature with an error radius from order-to-order discrepancy and integration-by-parts residuals. No SOS or SDP problem is solved.
+Certified Tier-1 interval bounds on first and second moments of polynomial exponential-family densities on $[-1, 1]^D$, solved via a primal-dual Lasserre Moment-SOS semidefinite program with vanishing-boundary Stein constraints and verified dual SOS certificates.
 
 | | |
 | :--- | :--- |
 | Output | Certified bounds (`certified_audit`) |
 | Exactness tier | `T1`, certified containment |
-| Status | PoC. Score $-0.0$ held-in / $-0.0$ held-out (width below $5 \times 10^{-7}$), baseline $-0.30$ / $-0.30$ |
-| Score | Minus the mean interval width over $\mathbb{E}[x_i]$ and $\mathbb{E}[x_i^2]$, higher is better |
+| Status | PoC. Score -0.002450 held-in / -0.000636 held-out, baseline -0.300 / -0.300 |
+| Score | Minus the mean interval width over $\mathbb{E}[x_i]$ and $\mathbb{E}[x_i^2]$. Higher is better, 0 is exact |
 
 ## The idea
 
-The Lasserre hierarchy bounds a moment $\mathbb{E}_p[f]$ over a compact set by a sequence of semidefinite programs. The unknowns are the moments $m_\alpha$, the constraints are PSD moment and localizing matrices plus linear identities that $p$ imposes, and the bounds tighten with the degree. The program brief asks for that.
+For a density $p(x) \propto \exp(V(x))$ on $[-1, 1]^D$ with polynomial log-density $V(x)$, any test polynomial of the form $(1 - x_i^2) x^\beta$ vanishes on the faces $x_i = \pm 1$. Integration by parts (Stokes' theorem) therefore eliminates all boundary integrals and yields exact linear equations on the moments $m_\alpha = \mathbb{E}_p[x^\alpha]$:
+$$\mathbb{E}_p\big[\partial_i((1 - x_i^2) x^\beta) + (1 - x_i^2) x^\beta \partial_i V(x)\big] = 0.$$
+Combining these linear identities with the Lasserre positive semidefinite (PSD) moment matrix $M_r(m) \succeq 0$ and box-support localizing matrices $M_{r-1}((1 - x_i^2) m) \succeq 0$ defines a semidefinite program (SDP) whose minimum and maximum over $m_{e_i}$ and $m_{2e_i}$ enclose the true moments.
 
-`solve_moment_bounds` in `lasserre_bayes.py` does something simpler. It evaluates $\log p$ on tensor Gauss-Legendre grids of three increasing orders (for $D = 2$: 12, 24 and 32 points per axis) and takes the moments from the finest grid. The radius of each interval is $8\times$ the change in that moment between the last two orders, plus $4\times$ the residual of an integration-by-parts identity, plus twice the residual of a polynomial fit to $\log p$, plus $3 \times 10^{-12}$. A degree-2 moment matrix $M_2[\beta, \gamma] = m_{\beta + \gamma}$ is assembled from the quadrature moments, projected to the PSD cone and rescaled to $M[0,0] = 1$.
+`solve_moment_bounds` in `lasserre_bayes.py` fits $V(x)$ up to total degree 4 on a $5^D$ Chebyshev-Lobatto grid (plus $20 + 8D$ random validation points), decomposes $V(x)$ into independent variable blocks via its correlative sparsity graph (`_connected_components`), and solves the resulting Lasserre Moment-SOS SDP on each block (`_solve_component_lasserre_sdp`) using a primal-dual log-det barrier Newton solver. Every lower and upper bound is certified from an explicit dual SOS decomposition $c - \gamma e_0 - A^\top \lambda = \sum_\ell \mathcal{M}_\ell^*(Q_\ell) + r$ with verified PSD matrices $Q_\ell \succeq 0$.
 
 ## Tricks
 
-- For analytic integrands, Gauss-Legendre error falls geometrically with the order. The change between the last two orders then overestimates the error in the finer one. The factor 8 adds margin.
-- The integration-by-parts (Stein) identity on the box, $k\,m_{(k-1)e_i} + \mathbb{E}[x_i^k \partial_i V] = (F_i^+ - (-1)^k F_i^-)/Z$ with face masses $F_i^\pm$, is checked for $k = 1, 2$. $\partial_i V$ comes from a Legendre least-squares fit of $\log p$ of per-axis degree 4 or higher. The residual is a second, independent check on the quadrature moments.
-- Intervals are clipped to the trivial bounds $[-1, 1]$ for means and $[0, 1]$ for second moments.
+- `_fit_polynomial_log_density` fits $V(x)$ in the multivariate Legendre basis on $5^D$ Chebyshev-Lobatto nodes and converts the coefficients to the monomial basis. It checks the fit residual $\delta_V$ on all grid and validation points, using 61 evaluations in 2D, 169 in 3D, and 677 in 4D.
+- `_connected_components` applies Lasserre's correlative sparsity theorem: variables that share no monomial in $V(x)$ belong to independent additive blocks, so the joint density factors and each block solves its own smaller exact SDP (relaxation order $r = 6$ for 1D blocks, $r = 4$ for 2D blocks, $r = 3$ for 3D, $r = 2$ for 4D).
+- An SVD reduces the equality constraints $m_0 = 1$ and $A m = 0$ to the nullspace $m = m_{\text{part}} + Z y$. A Phase-I barrier Newton step finds a strictly feasible interior center $y_{\text{center}}$ with all moment and localizing matrices strictly positive definite.
+- At the end of the primal log-det barrier path ($\mu = 10^{-1}$ down to $10^{-8}$), the dual SOS matrices $Q_\ell = \mu X_\ell^{-1}$ are eigendecomposed and clipped to the PSD cone, and $(\gamma, \lambda)$ are recovered by least squares. Because $|x^\alpha| \le 1$ on $[-1, 1]^D$, the bound $\gamma - \|r\|_1 - 2\delta_V$ is a valid lower bound on $\mathbb{E}_p[c^\top \mathbf{v}(x)]$ regardless of solver tolerance.
+- The returned $(D+1) \times (D+1)$ degree-1 moment matrix $M_1$ is assembled directly from the strictly SDP-feasible interior center $m_{\text{center}}$ of each block (with $M_1[i+1, j+1] = m_{e_i} m_{e_j}$ across independent blocks), so $M_1 \succ 0$ without post-hoc projection and every diagonal and first-row moment lies inside `[lower, upper]`.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | A true Lasserre relaxation gives valid bounds at every degree. This code gives a posteriori error estimates. They hold when the quadrature error at the finest order is below $8\times$ the last order-to-order change, which is likely for these smooth targets but not proven. |
-| Where it can break | A density that is not analytic, or one whose features the coarse grids miss, can show a small discrepancy and a large error. The intervals would then be too narrow with no warning. |
-| What the harness checks | Every interval contains the true moment, the moment matrix is at least $(D+1) \times (D+1)$ with minimum eigenvalue $\ge -10^{-8}$ and $M[0,0] = 1$, no NaNs, wall time $\le 10$ s, at most 20,000 evaluations per target. |
-| Measured | Widths round to zero at six decimals on both splits, with full containment. The log records no other numbers. |
+| In theory | When $V(x)$ is a polynomial of degree $\le 4$ on $[-1, 1]^D$, the vanishing-boundary Stein identities are exact and every verified dual SOS certificate $(\gamma, \lambda, Q_\ell \succeq 0)$ proves $\gamma - \|r\|_1 \le \mathbb{E}_p[c^\top \mathbf{v}(x)]$. |
+| Where it can break | If $V(x)$ is non-polynomial or has degree $> 4$, the empirical residual $\delta_V$ on finitely many validation points is not a proven global sup-norm bound on $|V - \hat{V}|$. High-dimensional fully coupled polynomials ($d \ge 4$ in one block) have larger nullspaces and looser bounds at low relaxation order $r = 2$. |
+| What the harness checks | Every interval contains the true moment (`gate_t1_certified_bounds`), the moment matrix is at least $(D+1) \times (D+1)$ with minimum eigenvalue $\ge -10^{-8}$ and $M[0, 0] = 1$, zero NaNs, at most 20,000 target evaluations per target, and wall time $\le 10$ s. |
+| Measured | Held-in score is -0.002450 (mean widths `8.08e-4` on `tilted_poly_2d`, `4.09e-3` on `exp_quartic_2d`) and held-out score is -0.000636 (`4.03e-6` on `coupled_poly_3d`, `1.27e-3` on `exp_family_4d`), with 100% containment, `M_eig >= 0.216`, and 1.14 s wall time. |
 
 ## Good to know
 
-- The true moments in the harness also come from Gauss-Legendre quadrature, with 24 points per axis on 1D or 2D blocks. For the 2D targets the solver uses 32 points per axis, a finer rule than the reference. Containment then depends on the reference being accurate to within the radius, which can be as small as $3 \times 10^{-12}$.
-- The score cannot improve further, since the widths are already near machine precision.
-- The PSD and $M[0,0]$ gate is met by construction, since the code projects $M_2$ to the PSD cone and normalizes it.
-- All four targets factor into independent blocks of one or two coordinates, and `coupled_poly_3d` is fully independent. The solver does not use this: it builds the full tensor grid, which costs $n^D$ evaluations.
-- The method needs only batched $\log p$ values on a bounded box.
+- Earlier runs in `results.tsv` used tensor Gauss-Legendre quadrature with heuristic error bars and solved no SDP; those rows are marked `discard`.
+- The solver uses only batched `log_prob_batch` evaluations (61 to 677 per target, under 4% of the 20,000 budget) and requires no gradients.
+- Bounds are certified for first and second marginal moments on $[-1, 1]^D$; the method does not output posterior samples or $\log Z$.
+- Reference moments in `harness.py` are computed via 24-point Gauss-Legendre quadrature on 1D or 2D blocks.
 
 ## Files
 
-- `lasserre_bayes.py`: quadrature, error radii and moment matrix. This is the file the research loop edits.
-- `harness.py`: the four targets, the quadrature ground truth, the gates and the score. Fixed.
+- `lasserre_bayes.py`: polynomial identification, correlative sparsity decomposition, and primal-dual Lasserre Moment-SOS SDP solver.
+- `harness.py`: the four targets, reference moments, gates, and scoring.
 - `program.md`: the research brief.
 - `results.tsv`: every recorded run.
 

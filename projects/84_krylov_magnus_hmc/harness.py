@@ -21,7 +21,7 @@ from krylov_magnus_hmc import run_chains  # noqa: E402
 from shared import get_cache_dir  # noqa: E402
 from shared.gates import (  # noqa: E402
     BudgetExceededError,
-    CountedTarget,
+    MeteredTarget,
     TimeoutError,
     check_no_nans,
     gate_asymptotic_exact,
@@ -109,7 +109,7 @@ def evaluate_split(target_names: list[str]) -> dict[str, float | bool]:
     for idx, name in enumerate(target_names):
         target = get_target(name)
         ref = np.load(get_cache_dir() / "targets" / f"{name}.npz")["samples"]
-        ct = CountedTarget(target, max_evals=MAX_EVALS_PER_TARGET)
+        ct = MeteredTarget(target, max_evals=MAX_EVALS_PER_TARGET)
 
         chains = run_chains(
             ct,

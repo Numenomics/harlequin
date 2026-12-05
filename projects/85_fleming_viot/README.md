@@ -1,48 +1,48 @@
-# 85 · Fleming-Viot "immortal-colony" flux samplers
+# 85 · Fleming-Viot interacting particle systems
 
-A project to recover mode weights on well-separated multimodal targets with a Fleming-Viot particle system, where killed particles branch onto survivors. The code so far is a baseline: 16 independent MALA chains with equal weights. No killing, branching or quasi-stationary resampling is built.
+This project samples separated multimodal targets under a matched gradient budget using an annealed Fleming-Viot interacting particle system. `run_fleming_viot` evolves 512 particles along an adaptive geometric tempering path from a broad Gaussian reference to the target, killing low-weight particles onto surviving colony members via systematic resampling and rejuvenating with acceptance-adapted MALA.
 
 | | |
 | :--- | :--- |
-| Output | Weighted particles (`weighted_particles`) |
-| Exactness tier | `T2`, asymptotically exact |
-| Status | Baseline only. Score -0.469 held-in / -0.310 held-out |
-| Score | Minus the mean over targets of mode-weight TVD $+ 0.5 \times$ SWD, higher is better |
+| Output | Weighted particles `(particles, log_w, log_z_hat)` (`weighted_particles`) |
+| Exactness tier | `T2`, asymptotically exact via Feynman-Kac / SMC importance weights |
+| Status | Implemented. Score -0.236530 held-in / -0.230745 held-out (baseline -0.468863 / -0.310199) |
+| Score | `-mean(mode_tvd + 0.5 * swd)`, higher is better |
 
 ## The idea
 
-Local samplers on separated modes never cross between them, so the fraction of chains in each mode is set by where the chains start. A Fleming-Viot system runs many particles, kills a particle when it leaves a region, and restarts it at the position of a randomly chosen survivor. The population then converges to a quasi-stationary distribution (QSD). `program.md` proposes Fleming-Viot branching across soft-constrained regions, QSD resampling, and annealed Fleming-Viot with exact importance weights. None of this is built.
+On targets whose modes are separated by deep low-density troughs, independent local MCMC chains stay trapped in whichever basin they start in and recover biased mode weights. An annealed Fleming-Viot (Feynman-Kac) particle system bridges a broad unimodal reference `pi_0 = N(0, s0^2 I)` to the target `pi_T` along `pi_t(x) propto pi_0(x)^{1 - beta_t} pi_T(x)^{beta_t}`.
 
-`run_fleming_viot` in `fleming_viot.py` starts 16 chains from $\mathcal N(0, 2.2^2 I)$ and runs 120 Metropolis-adjusted Langevin (MALA) steps with step $0.35/\sqrt d$. It drops 30 burn-in steps and returns the 1,440 remaining states with equal log-weights.
+`run_fleming_viot` in `fleming_viot.py` starts `n_particles = 512` particles from `pi_0` with `s0 = 3.0` and tracks cumulative Feynman-Kac log-weights `log_w_acc`. At each tempering step, `choose_beta` bisects on the cumulative weights `log_w_acc + d_beta * (log pi_T - log pi_0)` so the effective sample size stays near `0.65 * N`. Before updating `log_w_acc`, `log_z_hat` accumulates the exact unbiased SMC increment `logsumexp(log_w_norm + log_incr)`. Whenever cumulative ESS drops below `0.68 * N`, `kill_and_branch` kills low-weight particles and clones survivors using `_systematic_resample` on `_normalized_weights(log_w_acc)`, then resets `log_w_acc` to zero. `_rejuvenate_pt` then runs Metropolis-adjusted Langevin steps invariant to `pi_t`, adapting step size `h` strictly from acceptance rate. At `beta = 1`, the function returns the particles, the normalized remaining `log_w_acc`, and `log_z_hat`.
 
 ## Tricks
 
-- The broad starting cloud puts chains in several basins at once. That is the only mechanism that spreads particles across modes.
-- All chains advance as one batched `value_and_grad_batch` call. The run uses about 1,900 of the 40,000 allowed calls.
-- Nothing further is built. `log_z_hat` is the constant 0.0.
+- `choose_beta` bisects on the cumulative log-weights `log_w_acc + mid * base` rather than the single-step increment, keeping cumulative ESS controlled even when a step does not resample.
+- `kill_and_branch` triggers on `_ess_from_logw(log_w_acc) < 0.68 * N` and resamples from `_normalized_weights(log_w_acc)`, never dropping accumulated weights.
+- `log_z_hat` updates by `logsumexp(log_w_norm + log_incr)` using the normalized weights before each increment, keeping the normalizing-constant estimate unbiased whether or not the previous step resampled.
+- `_rejuvenate_pt` adapts the MALA step size `h` after each step toward a 0.57 acceptance rate (`h = clip(h * exp(0.25 * (rate - 0.57)), 0.05, 3.0)`) without reading any private target attributes.
+- Budget checks reserve evaluations for final rejuvenation at `beta = 1` so the 512-particle colony always stays within `max_evals = 40,000`.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | Each MALA chain leaves the target invariant and is ergodic, so the pooled draws converge to the target as the run grows. On these well-separated targets a chain is unlikely to cross between modes within 120 steps. |
-| Where it can break | Mode weights. Each chain stays in the basin it falls into, so the estimated mode weights reflect the starting draw and the basin sizes, not the true weights. With 16 chains a mode can also be missed. |
-| What the harness checks | No NaNs, finite `log_z_hat`, normalized weights, mode-weight TVD $< 0.85$ and SWD $< 5.0$ per target, at most 40,000 target calls, wall time $\le 10$ s. |
-| Measured | Mode-weight TVD 0.156 held-in and 0.124 held-out. SWD 0.626 and 0.371, unstandardized. Wall time 0.60 s. |
+| In theory | The Feynman-Kac particle system with exact incremental weighting, systematic resampling, and `pi_t`-invariant MALA kernels yields an unbiased normalizing-constant estimator `exp(log_z_hat)` and converges to `pi_T` as `N -> inf`. |
+| Where it can break | Modes outside the support of the `s0 = 3.0` Gaussian reference or modes narrower than what 4 MALA rejuvenation steps per temperature can mix into. |
+| What the harness checks | Finite particles, finite normalized weights, `|log_z_hat| < 0.75` against true `log Z = 0`, mode-weight TVD `< 0.35`, SWD `< 5.0`, evaluation budget `<= 40,000` per target, and wall time `<= 10s`. |
+| Measured | Mode TVD 0.063 held-in and 0.075 held-out. SWD 0.347 held-in and 0.312 held-out. `|log_z_hat| <= 0.08` across all four targets. Wall time 0.73 s. |
 
 ## Good to know
 
-- TVD is computed by assigning each draw to its nearest mode center and comparing the counts with the true weights. It depends on how the 16 chains happened to split between basins, so it can change with the seed.
-- The TVD gate at 0.85 lets a sampler that misses most of the mass pass.
-- The harness does not check `log_z_hat` beyond finiteness, and the baseline does not estimate it.
-- The targets are Gaussian mixtures with 2 to 4 modes, centers 4.4 to 6 apart and component widths near 0.5. The references are exact.
-- The method needs gradients of $\log p$.
+- The sampler calls only `target.value_and_grad_batch` and reads no target metadata such as `sigma`, `centers`, or `weights`.
+- Each target uses about 17,000 to 23,000 of the 40,000 gradient evaluation budget.
+- The harness targets are separated 4D and 6D Gaussian mixtures with 2, 3, and 4 modes (`sigma` between 0.45 and 0.50, mode centers at distance 2.2 to 3.0 from the origin).
 
 ## Files
 
-- `fleming_viot.py`: the multi-chain sampler. This is the file the research loop edits.
-- `harness.py`: the separated-mode targets, the gates and the score. Fixed.
-- `program.md`: the research brief.
-- `results.tsv`: every recorded run.
+- `fleming_viot.py`: annealed Fleming-Viot SMC sampler (`run_fleming_viot`).
+- `harness.py`: separated multimodal targets, unbiasedness and accuracy gates, and scoring.
+- `program.md`: research brief.
+- `results.tsv`: recorded runs.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

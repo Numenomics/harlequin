@@ -1,39 +1,28 @@
-"""[MUTABLE] Krylov-Magnus exponential symplectic HMC.
+"""[MUTABLE] Matrix-free Krylov-Magnus Exponential Symplectic HMC (Project 84).
 
-Paradigm
---------
-The Hamiltonian ``H(q, p) = -log p(q) + 0.5 |p|^2`` is split into a *stiff local
-linear* part and a *nonlinear residual*::
+Splits the whitened Hamiltonian H(z, p) = U_tilde(z) + 0.5 |p|^2 (where
+q = mu + D z, D = diag(ims)) into a rank-m Krylov harmonic part plus a
+nonlinear residual:
 
-    U(q) = U_ref(q) + R(q),
-    U_ref(q) = 0.5 (q - mu)^T A (q - mu) + const,
-    R(q)     = U(q) - U_ref(q),
+    U_tilde(z) = U_krylov(z) + R(z),
+    U_krylov(z) = 0.5 * sum_{j=1}^m w_j^2 (v_j^T z)^2 + 0.5 * w_perp^2 |z_perp|^2,
+    R(z) = U_tilde(z) - U_krylov(z),
 
-where ``A = -Hess log p(mu)`` is a symmetric positive-definite curvature matrix
-(assembled from Hessian-vector products / Ritz modes of the target) and ``mu``
-is a mode estimate.  The exact flow of ``U_ref`` is the linear Hamiltonian flow
+where (V_m, w_m^2) are the top-m Ritz pairs of the whitened negative Hessian
+A_z v = -D (Hess log p(mu)) (D v), computed matrix-free in O(m d) using
+exactly m = min(d, 12) metered Hessian-vector products via symmetric Lanczos
+iteration with full reorthogonalization (``jax.jvp(grad_log_prob, ...)``).
 
-    (q, p) -> (mu + Q[cos(t sqrt(L)) Q^T (q-mu) + sin(t sqrt(L))/sqrt(L) Q^T p],
-               Q[-sqrt(L) sin(t sqrt(L)) Q^T (q-mu) + cos(t sqrt(L)) Q^T p])
+The linear flow exp(dt * J_krylov) is integrated analytically in O(m d) using
+exact harmonic cos/sin rotations on the m-dimensional Krylov subspace and the
+orthogonal complement z_perp = z - V_m (V_m^T z). Only the nonlinear residual
+R(z) is stepped explicitly via symmetric Strang half-kicks:
 
-with ``A = Q diag(L) Q^T`` -- i.e. ``exp(t J)`` applied to the state through the
-cos/sin of the Ritz modes.  Only the residual ``R`` is stepped explicitly, with
-symmetric half-kicks (Strang splitting)::
+    p += 0.5 * dt * F_R(z);  (z, p) <- exp(dt * J_krylov)(z, p);  p += 0.5 * dt * F_R(z).
 
-    p += dt/2 * grad R(q);  (q,p) <- exp(dt J)(q,p);  p += dt/2 * grad R(q).
-
-Each piece is an exact Hamiltonian flow, so the composition is symplectic,
-volume preserving and time reversible; a standard Metropolis-Hastings
-accept/reject therefore gives exact detailed balance.
-
-The trajectory length is randomized (a mixture of reversible kernels) and split
-into a few substeps, which decorrelates modes with very different frequencies.
-A short warm-up probe checks whether the reference quadratic captures the local
-dynamics (large stable substep with near-unit acceptance).  If it does, the
-exponential kernel is used and the (expensive) long warm-up is skipped; if not,
-the sampler extends warm-up and falls back to the robust diagonal-mass
-leapfrog kernel.  All adaptation happens in warm-up; the sampling kernel itself
-is fixed and exact.
+Per-substep i.i.d. uniform step-size jitter yields an exact involutive mixture
+of symplectic, volume-preserving, time-reversible kernels; standard
+Metropolis-Hastings acceptance gives exact detailed balance on all targets.
 """
 
 from __future__ import annotations
@@ -42,29 +31,18 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from shared.gates import CountedTarget
-
-INIT_STEP_SIZE = 0.08
-N_LEAPFROG = 8
-TARGET_ACCEPT = 0.70
-
-# Exponential kernel configuration
-N_SUB = 2                     # quadratic/residual substeps per HMC proposal
-EPS_CAP = 8.0                 # largest per-substep time
-PILOT_STEPS = 30              # warm-up probe length
-EXP_ACCEPT_MIN = 0.95         # use exponential kernel only if locally quadratic
-EXP_EPS_MIN = 0.5             # ... and the stable substep is genuinely large
-PILOT_GAIN = 0.30             # Robbins-Monro gain in log-step during the probe
-PROBE_EPS0 = 1.0              # initial probe substep time
-COV_WINDOW = 150
-EXTEND_FACTOR = 2             # leapfrog fallback warm-up = EXTEND_FACTOR * n_warmup
-LEAP_EPS_JITTER = 0.3         # relative uniform jitter of leapfrog step size
-INIT_FRAC = 0.1               # initial warm-up = INIT_FRAC * n_warmup
-EXTEND_WARMUP = True          # leapfrog fallback gets an extra warm-up round
+INIT_STEP_SIZE = 0.12
+N_LEAPFROG_WARM = 5
+N_SUB_EXP = 6
+KRYLOV_MAX_RANK = 12
+TARGET_ACCEPT_WARM = 0.70
+TARGET_ACCEPT_EXP = 0.75
+EPS_JITTER = 0.35
+MAX_EXP_EPS = 1.50
 
 
-def _mh_accept(q, lp, g, h0, q2, lp2, g2, p2, h1, k_acc):
-    """Metropolis-Hastings accept/reject for an exact, reversible proposal."""
+def _mh_accept(q, lp, g, h0, q2, lp2, g2, h1, k_acc):
+    """Exact Metropolis-Hastings accept/reject for a reversible symplectic proposal."""
     log_acc = h0 - h1
     valid = jnp.isfinite(log_acc) & jnp.all(jnp.isfinite(q2))
     acc_prob = jnp.where(
@@ -74,316 +52,276 @@ def _mh_accept(q, lp, g, h0, q2, lp2, g2, p2, h1, k_acc):
     qn = jnp.where(accept, q2, q)
     lpn = jnp.where(accept, lp2, lp)
     gn = jnp.where(accept, g2, g)
-    return (qn, lpn, gn), acc_prob, log_acc
+    return (qn, lpn, gn), acc_prob
 
 
-def _warmup_scan(counted_target, dim, n_leapfrog, n_steps, carry, keys):
-    """Diagonal-mass leapfrog warm-up with dual averaging and online variance."""
+def _build_lanczos_subspace(counted_target, mu, ims, dim, rank, key):
+    """Matrix-free symmetric Lanczos via m metered HVPs in whitened z-space.
 
-    def leapfrog_diag(q, p, lp, g, eps, ims):
-        def body(_, state):
-            q_s, p_s, g_s, lp_s = state
-            p_half = p_s + 0.5 * eps * g_s
-            q_next = q_s + eps * (ims * ims) * p_half
-            lp_next, g_next = counted_target.value_and_grad(q_next)
-            p_next = p_half + 0.5 * eps * g_next
-            return q_next, p_next, g_next, lp_next
-        return jax.lax.fori_loop(0, n_leapfrog, body, (q, p, g, lp))
+    Computes rank-m orthonormal Krylov basis V_m (d x m) and positive Ritz
+    curvatures lam (m,) using exactly ``min(dim, rank)`` metered HVPs.
+    """
+    m = int(min(dim, rank))
 
-    def warmup_step(carry, k):
-        q, lp, g, eps, log_eps_avg, h_bar, step_idx, mean_q, m2_q, ims = carry
-        k_mom, k_acc = jax.random.split(k)
-        p0 = (1.0 / ims) * jax.random.normal(k_mom, (dim,), dtype=jnp.float64)
-        h0 = -lp + 0.5 * jnp.sum((ims * p0) ** 2)
-        q_prop, p_prop, g_prop, lp_prop = leapfrog_diag(q, p0, lp, g, eps, ims)
-        h_prop = -lp_prop + 0.5 * jnp.sum((ims * p_prop) ** 2)
-        log_acc = h0 - h_prop
-        valid = jnp.isfinite(log_acc) & jnp.all(jnp.isfinite(q_prop))
-        acc_prob = jnp.where(
-            valid, jnp.minimum(1.0, jnp.exp(jnp.clip(log_acc, -30.0, 0.0))), 0.0
-        )
-        accept = valid & (jnp.log(jax.random.uniform(k_acc)) < log_acc)
-        q_next = jnp.where(accept, q_prop, q)
-        lp_next = jnp.where(accept, lp_prop, lp)
-        g_next = jnp.where(accept, g_prop, g)
-        t = step_idx + 1.0
-        w = 1.0 / (t + 10.0)
-        h_bar_next = (1.0 - w) * h_bar + w * (TARGET_ACCEPT - acc_prob)
-        log_eps = jnp.log(INIT_STEP_SIZE) - (jnp.sqrt(t) / 0.05) * h_bar_next
-        log_eps = jnp.clip(log_eps, jnp.log(1e-4), jnp.log(1.0))
-        m_t = t ** (-0.75)
-        log_eps_avg_next = m_t * log_eps + (1.0 - m_t) * log_eps_avg
-        delta = q_next - mean_q
-        mean_q_next = mean_q + delta / t
-        m2_q_next = m2_q + delta * (q_next - mean_q_next)
-        var_est = jnp.clip(m2_q_next / jnp.maximum(t - 1.0, 1.0), 1e-3, 100.0)
-        ims_next = jnp.where(t > 25.0, jnp.sqrt(var_est), ims)
-        return (
-            q_next, lp_next, g_next, jnp.exp(log_eps), log_eps_avg_next,
-            h_bar_next, t, mean_q_next, m2_q_next, ims_next,
-        ), q_next
+    def matvec(v):
+        _, hv = jax.jvp(counted_target.grad_log_prob, (mu,), (ims * v,))
+        return -ims * hv
 
-    return jax.lax.scan(warmup_step, carry, keys), leapfrog_diag
+    v0 = jax.random.normal(key, (dim,), dtype=jnp.float64)
+    v0 = v0 / jnp.maximum(jnp.linalg.norm(v0), 1e-12)
 
+    Q = jnp.zeros((dim, m), dtype=jnp.float64)
+    alphas = jnp.zeros((m,), dtype=jnp.float64)
+    betas = jnp.zeros((max(m - 1, 1),), dtype=jnp.float64)
 
-def _init_carry(dim, q0, lp0, g0):
-    return (
-        q0, lp0, g0, jnp.float64(INIT_STEP_SIZE),
-        jnp.float64(jnp.log(INIT_STEP_SIZE)), jnp.float64(0.0), jnp.float64(0.0),
-        jnp.zeros((dim,), dtype=jnp.float64), jnp.ones((dim,), dtype=jnp.float64),
-        jnp.ones((dim,), dtype=jnp.float64),
+    def body(i, carry):
+        Q_c, al_c, be_c, q_cur, q_prev, beta_prev = carry
+        Q_c = Q_c.at[:, i].set(q_cur)
+        w = matvec(q_cur)
+        w = jnp.where(jnp.isfinite(w), w, 0.0)
+        w = w - jnp.where(i > 0, beta_prev * q_prev, 0.0)
+        alpha = jnp.dot(q_cur, w)
+        w = w - alpha * q_cur
+        # Full modified Gram-Schmidt reorthogonalization against stored Krylov basis
+        w = w - Q_c @ (Q_c.T @ w)
+        beta = jnp.linalg.norm(w)
+        safe_beta = jnp.where(beta > 1e-10, beta, 1.0)
+        q_next = jnp.where(beta > 1e-10, w / safe_beta, jnp.zeros_like(q_cur))
+        al_c = al_c.at[i].set(alpha)
+        be_c = jnp.where(i < m - 1, be_c.at[jnp.minimum(i, max(m - 2, 0))].set(beta), be_c)
+        return (Q_c, al_c, be_c, q_next, q_cur, beta)
+
+    Q, alphas, betas, _, _, _ = jax.lax.fori_loop(
+        0,
+        m,
+        body,
+        (Q, alphas, betas, v0, jnp.zeros((dim,), dtype=jnp.float64), jnp.float64(0.0)),
     )
 
+    T = jnp.diag(alphas)
+    if m > 1:
+        off = betas[: m - 1]
+        T = T + jnp.diag(off, k=1) + jnp.diag(off, k=-1)
+    T = 0.5 * (T + T.T)
+    evals, evecs = jnp.linalg.eigh(T)
 
-# ---------------------------------------------------------------------------
-# Phase 1: short warm-up, stiff-reference construction, quadraticity probe.
-# ---------------------------------------------------------------------------
-def _warm_and_pilot(counted_target, dim, n_warmup, n_chains, seed):
-    n_leapfrog = N_LEAPFROG
+    V_m = Q @ evecs
+    norms = jnp.linalg.norm(V_m, axis=0)
+    valid_vec = norms > 0.5
+    V_m = jnp.where(valid_vec[None, :], V_m / jnp.maximum(norms[None, :], 1e-12), 0.0)
+    lam = jnp.where(valid_vec, jnp.clip(evals, 0.0, 1e4), 0.0)
+
+    pos_lam = jnp.where(lam > 1e-4, lam, 1.0)
+    lam_perp = jnp.clip(jnp.median(pos_lam), 0.0, 1.0)
+    lam_perp = jnp.where(dim > m, lam_perp, 0.0)
+    return V_m, lam, lam_perp
+
+
+def _make_krylov_flow(mu, ims, V_m, lam, lam_perp):
+    """Build O(m d) exact exponential flow exp(dt * J_krylov) and residual force."""
+    w = jnp.sqrt(lam)
+    w_perp = jnp.sqrt(lam_perp)
+
+    def exp_flow(z, p, dt):
+        c = V_m.T @ z
+        b = V_m.T @ p
+        z_perp = z - V_m @ c
+        p_perp = p - V_m @ b
+
+        wt = dt * w
+        cw = jnp.cos(wt)
+        sw = jnp.sin(wt)
+        sinc_dt = jnp.where(w > 1e-6, sw / jnp.maximum(w, 1e-6), dt)
+        c_new = cw * c + sinc_dt * b
+        b_new = -w * sw * c + cw * b
+
+        wtp = dt * w_perp
+        cwp = jnp.cos(wtp)
+        swp = jnp.sin(wtp)
+        sinc_p = jnp.where(w_perp > 1e-6, swp / jnp.maximum(w_perp, 1e-6), dt)
+        z_perp_new = cwp * z_perp + sinc_p * p_perp
+        p_perp_new = -w_perp * swp * z_perp + cwp * p_perp
+
+        return V_m @ c_new + z_perp_new, V_m @ b_new + p_perp_new
+
+    def residual_force(z, g_q):
+        c = V_m.T @ z
+        z_perp = z - V_m @ c
+        grad_u_krylov = V_m @ (lam * c) + lam_perp * z_perp
+        return ims * g_q + grad_u_krylov
+
+    return exp_flow, residual_force
+
+
+def _stage1_warmup(counted_target, dim, n_steps, n_chains, seed):
+    """Short diagonal-mass leapfrog warm-up to locate typical set and diagonal scale."""
 
     def one_chain(key, q0):
         lp0, g0 = counted_target.value_and_grad(q0)
-        k_probe = jax.random.split(key, 2)[1]
-        init_warm = max(1, int(INIT_FRAC * n_warmup))
-        total_warm = int(EXTEND_FACTOR * n_warmup)
-        warm_keys = jax.random.split(key, total_warm + 1)
-        k_samp = warm_keys[-1]
-        k_ext = warm_keys[init_warm:total_warm]
-        carry0 = _init_carry(dim, q0, lp0, g0)
-        (warm_end, warm_qs), leapfrog_diag = _warmup_scan(
-            counted_target, dim, n_leapfrog, init_warm, carry0, warm_keys[:init_warm],
-        )
-        q_w, lp_w, g_w, _, log_eps_avg, _, _, _, _, ims = warm_end
 
-        # ---- stiff linear reference A = -Hess log p(mu) -------------------
-        def curvature(q):
-            hess = jax.hessian(counted_target.log_prob)(q)
-            a = -0.5 * (hess + hess.T)
-            evals, evecs = jnp.linalg.eigh(a)
-            emax = jnp.maximum(jnp.max(jnp.abs(evals)), 1e-8)
-            evals = jnp.clip(evals, 1e-4 * emax, 1e4 * emax)
-            return evecs, evals
-
-        window = min(COV_WINDOW, init_warm)
-        qs = warm_qs[-window:]
-        mu = jnp.mean(qs, axis=0)
-        q_scale = jnp.sqrt(
-            jnp.mean(jnp.diag((qs - mu).T @ (qs - mu)) / max(window - 1, 1)) + 1e-8
-        )
-        evecs, evals = curvature(mu)
-        for _ in range(2):
-            g_mu = counted_target.grad_log_prob(mu)
-            step = evecs @ ((evecs.T @ g_mu) / evals)
-            nrm = jnp.sqrt(jnp.sum(step ** 2) + 1e-30)
-            step = step * jnp.minimum(1.0, (50.0 * q_scale) / nrm)
-            mu_cand = mu + step
-            g_cand = counted_target.grad_log_prob(mu_cand)
-            improved = jnp.sqrt(jnp.sum(g_cand ** 2)) <= jnp.sqrt(jnp.sum(g_mu ** 2))
-            mu = jnp.where(improved, mu_cand, mu)
-            evecs, evals = curvature(mu)
-        prec = evals
-        sq_prec = jnp.sqrt(prec)
-
-        def quad_flow(q, p, t):
-            z = evecs.T @ (q - mu)
-            w = evecs.T @ p
-            ce = jnp.cos(t * sq_prec)
-            se = jnp.sin(t * sq_prec)
-            q_new = mu + evecs @ (ce * z + (se / sq_prec) * w)
-            p_new = evecs @ (-sq_prec * se * z + ce * w)
-            return q_new, p_new
-
-        def residual_force(q, g):
-            # grad U - grad U_ref = g + A (q - mu)  (with g = grad log p)
-            return g + evecs @ (prec * (evecs.T @ (q - mu)))
-
-        def exp_proposal(q, lp, g, eps, k):
-            k_mom, k_acc, k_time = jax.random.split(k, 3)
-            p0 = jax.random.normal(k_mom, (dim,), dtype=jnp.float64)
-            h0 = -lp + 0.5 * jnp.sum(p0 ** 2)
-            times = eps * jax.random.uniform(k_time, (N_SUB,)) * 2.0
-
-            def body(i, state):
-                q_s, lp_s, g_s, p_s = state
-                dt = times[i]
-                p_s = p_s + 0.5 * dt * residual_force(q_s, g_s)
-                q_s, p_s = quad_flow(q_s, p_s, dt)
-                lp_s, g_s = counted_target.value_and_grad(q_s)
-                p_s = p_s + 0.5 * dt * residual_force(q_s, g_s)
-                return q_s, lp_s, g_s, p_s
-
-            q2, lp2, g2, p2 = jax.lax.fori_loop(0, N_SUB, body, (q, lp, g, p0))
-            h1 = -lp2 + 0.5 * jnp.sum(p2 ** 2)
-            return _mh_accept(q, lp, g, h0, q2, lp2, g2, p2, h1, k_acc)
-
-        # ---- quadraticity probe ------------------------------------------
-        def probe_body(carry, k):
-            q_s, lp_s, g_s, eps, acc_avg, t = carry
-            (qn, lpn, gn), acc, _ = exp_proposal(q_s, lp_s, g_s, eps, k)
-            tt = t + 1.0
-            eps_next = jnp.clip(
-                eps * jnp.exp(PILOT_GAIN * (acc - TARGET_ACCEPT)), 1e-6, EPS_CAP
-            )
-            acc_next = (acc_avg * t + acc) / tt
-            return (qn, lpn, gn, eps_next, acc_next, tt), None
-
-        probe_out, _ = jax.lax.scan(
-            probe_body,
-            (q_w, lp_w, g_w, jnp.float64(PROBE_EPS0), jnp.float64(0.0), jnp.float64(0.0)),
-            jax.random.split(k_probe, PILOT_STEPS),
-        )
-        _, _, _, eps_exp, acc_exp, _ = probe_out
-        use_exp = (acc_exp >= EXP_ACCEPT_MIN) & (eps_exp >= EXP_EPS_MIN)
-
-        return (
-            warm_end, q_w, lp_w, g_w, ims, jnp.clip(jnp.exp(log_eps_avg), 1e-4, 1.0),
-            eps_exp, use_exp, acc_exp, mu, evecs, prec,
-            k_ext, k_samp,
-        )
-
-    master_key = jax.random.PRNGKey(seed)
-    k_init, k_chains = jax.random.split(master_key)
-    q_init = 0.25 * jax.random.normal(k_init, (n_chains, dim), dtype=jnp.float64)
-    chain_keys = jax.random.split(k_chains, n_chains)
-    out = jax.jit(jax.vmap(one_chain))(chain_keys, q_init)
-    carry_np = tuple(np.asarray(y) for y in out[0])
-    rest_np = tuple(np.asarray(x) for x in out[1:])
-    return (carry_np,) + rest_np
-
-
-# ---------------------------------------------------------------------------
-# Optional warm-up extension for the leapfrog fallback.
-# ---------------------------------------------------------------------------
-def _extend_warmup(counted_target, dim, warm, n_warmup):
-    warm_end, k_ext = warm[0], warm[12]
-    n_leapfrog = N_LEAPFROG
-
-    def one_chain(keys, carry):
-        n_ext = keys.shape[0]
-        (new_carry, _), _ = _warmup_scan(
-            counted_target, dim, n_leapfrog, n_ext, carry, keys,
-        )
-        return new_carry
-
-    keys = jnp.asarray(k_ext)
-    # warm_end is a tuple of per-chain leaves; rebuild a batched carry.
-    carry = tuple(jnp.asarray(x) for x in warm_end)
-    out = jax.jit(jax.vmap(one_chain))(keys, carry)
-    return tuple(np.asarray(x) for x in out)
-
-
-# ---------------------------------------------------------------------------
-# Phase 2: main sampling with the selected kernel.
-# ---------------------------------------------------------------------------
-def _sample(counted_target, dim, mode, warm, n_samples):
-    (_, q_w, lp_w, g_w, ims, eps_lf, eps_exp, _, _, mu, evecs, prec,
-     _, k_samp) = warm
-    q0 = jnp.asarray(q_w, dtype=jnp.float64)
-    lp0 = jnp.asarray(lp_w, dtype=jnp.float64)
-    g0 = jnp.asarray(g_w, dtype=jnp.float64)
-    eps = jnp.asarray(eps_exp if mode == "exp" else eps_lf, dtype=jnp.float64)
-    ims = jnp.asarray(ims, dtype=jnp.float64)
-    mu = jnp.asarray(mu, dtype=jnp.float64)
-    evecs = jnp.asarray(evecs, dtype=jnp.float64)
-    prec = jnp.asarray(prec, dtype=jnp.float64)
-    chain_keys = jnp.asarray(k_samp)
-
-    def one_chain(key, q_i, lp_i, g_i, eps_i, ims_i, evecs_i, mu_i, prec_i):
-        sq_i = jnp.sqrt(prec_i)
-
-        def quad_flow(q, p, t):
-            z = evecs_i.T @ (q - mu_i)
-            w = evecs_i.T @ p
-            ce = jnp.cos(t * sq_i)
-            se = jnp.sin(t * sq_i)
-            return (
-                mu_i + evecs_i @ (ce * z + (se / sq_i) * w),
-                evecs_i @ (-sq_i * se * z + ce * w),
-            )
-
-        def residual_force(q, g):
-            return g + evecs_i @ (prec_i * (evecs_i.T @ (q - mu_i)))
-
-        def leapfrog_diag_jit(q, p, lp, g, eps_t):
+        def leapfrog(q, p, lp, g, eps, ims):
             def body(_, state):
                 q_s, p_s, g_s, lp_s = state
-                p_half = p_s + 0.5 * eps_t * g_s
-                q_next = q_s + eps_t * (ims_i * ims_i) * p_half
+                p_half = p_s + 0.5 * eps * g_s
+                q_next = q_s + eps * (ims * ims) * p_half
                 lp_next, g_next = counted_target.value_and_grad(q_next)
-                p_next = p_half + 0.5 * eps_t * g_next
+                p_next = p_half + 0.5 * eps * g_next
                 return q_next, p_next, g_next, lp_next
-            return jax.lax.fori_loop(0, N_LEAPFROG, body, (q, p, g, lp))
 
-        def exp_proposal(q, lp, g, k):
-            k_mom, k_acc, k_time = jax.random.split(k, 3)
-            p0 = jax.random.normal(k_mom, (dim,), dtype=jnp.float64)
-            h0 = -lp + 0.5 * jnp.sum(p0 ** 2)
-            times = eps_i * jax.random.uniform(k_time, (N_SUB,)) * 2.0
-
-            def body(i, state):
-                q_s, lp_s, g_s, p_s = state
-                dt = times[i]
-                p_s = p_s + 0.5 * dt * residual_force(q_s, g_s)
-                q_s, p_s = quad_flow(q_s, p_s, dt)
-                lp_s, g_s = counted_target.value_and_grad(q_s)
-                p_s = p_s + 0.5 * dt * residual_force(q_s, g_s)
-                return q_s, lp_s, g_s, p_s
-
-            q2, lp2, g2, p2 = jax.lax.fori_loop(0, N_SUB, body, (q, lp, g, p0))
-            h1 = -lp2 + 0.5 * jnp.sum(p2 ** 2)
-            return _mh_accept(q, lp, g, h0, q2, lp2, g2, p2, h1, k_acc)
-
-        def leap_proposal(q, lp, g, k):
-            k_mom, k_acc, k_eps = jax.random.split(k, 3)
-            p0 = (1.0 / ims_i) * jax.random.normal(k_mom, (dim,), dtype=jnp.float64)
-            h0 = -lp + 0.5 * jnp.sum((ims_i * p0) ** 2)
-            eps_t = eps_i * (1.0 + LEAP_EPS_JITTER * (2.0 * jax.random.uniform(k_eps) - 1.0))
-            q2, p2, g2, lp2 = leapfrog_diag_jit(q, p0, lp, g, eps_t)
-            h1 = -lp2 + 0.5 * jnp.sum((ims_i * p2) ** 2)
-            return _mh_accept(q, lp, g, h0, q2, lp2, g2, p2, h1, k_acc)
-
-        proposal = exp_proposal if mode == "exp" else leap_proposal
+            return jax.lax.fori_loop(0, N_LEAPFROG_WARM, body, (q, p, g, lp))
 
         def step(carry, k):
+            q, lp, g, eps, log_eps_avg, h_bar, step_idx, mean_q, m2_q, ims = carry
+            k_mom, k_acc = jax.random.split(k)
+            p0 = (1.0 / ims) * jax.random.normal(k_mom, (dim,), dtype=jnp.float64)
+            h0 = -lp + 0.5 * jnp.sum((ims * p0) ** 2)
+            q_p, p_p, g_p, lp_p = leapfrog(q, p0, lp, g, eps, ims)
+            h1 = -lp_p + 0.5 * jnp.sum((ims * p_p) ** 2)
+            (qn, lpn, gn), acc = _mh_accept(q, lp, g, h0, q_p, lp_p, g_p, h1, k_acc)
+
+            t = step_idx + 1.0
+            w = 1.0 / (t + 10.0)
+            h_bar_n = (1.0 - w) * h_bar + w * (TARGET_ACCEPT_WARM - acc)
+            log_eps = jnp.clip(
+                jnp.log(INIT_STEP_SIZE) - (jnp.sqrt(t) / 0.05) * h_bar_n,
+                jnp.log(1e-4),
+                jnp.log(1.5),
+            )
+            m_t = t ** (-0.75)
+            log_eps_avg_n = m_t * log_eps + (1.0 - m_t) * log_eps_avg
+            delta = qn - mean_q
+            mean_q_n = mean_q + delta / t
+            m2_q_n = m2_q + delta * (qn - mean_q_n)
+            var_est = jnp.clip(m2_q_n / jnp.maximum(t - 1.0, 1.0), 1e-3, 100.0)
+            ims_n = jnp.where(t > 20.0, jnp.sqrt(var_est), ims)
+            return (qn, lpn, gn, jnp.exp(log_eps), log_eps_avg_n, h_bar_n, t, mean_q_n, m2_q_n, ims_n), qn
+
+        carry0 = (
+            q0, lp0, g0, jnp.float64(INIT_STEP_SIZE),
+            jnp.float64(jnp.log(INIT_STEP_SIZE)), jnp.float64(0.0), jnp.float64(0.0),
+            jnp.zeros((dim,), dtype=jnp.float64), jnp.ones((dim,), dtype=jnp.float64),
+            jnp.ones((dim,), dtype=jnp.float64),
+        )
+        end, qs = jax.lax.scan(step, carry0, jax.random.split(key, n_steps))
+        return end[0], end[1], end[2], qs
+
+    master = jax.random.PRNGKey(seed)
+    k_init, k_chains, k_lanczos, k_stage2, k_samp = jax.random.split(master, 5)
+    q_init = 0.25 * jax.random.normal(k_init, (n_chains, dim), dtype=jnp.float64)
+    chain_keys = jax.random.split(k_chains, n_chains)
+    q_w, lp_w, g_w, qs = jax.jit(jax.vmap(one_chain))(chain_keys, q_init)
+
+    tail = qs[:, max(n_steps // 2, 1) :, :].reshape(-1, dim)
+    mu = jnp.mean(tail, axis=0)
+    ims = jnp.sqrt(jnp.clip(jnp.var(tail, axis=0), 1e-3, 100.0))
+    return q_w, lp_w, g_w, mu, ims, k_lanczos, k_stage2, k_samp
+
+
+def _stage2_and_sample(
+    counted_target, dim, q_w, lp_w, g_w, mu, ims, V_m, lam, lam_perp,
+    n_adapt, n_samples, k_stage2, k_samp,
+):
+    """Adapt Krylov-Magnus exponential step size, then draw exact MH samples."""
+    exp_flow, residual_force = _make_krylov_flow(mu, ims, V_m, lam, lam_perp)
+
+    def exp_proposal(q, lp, g, eps, k):
+        k_mom, k_acc, k_jit = jax.random.split(k, 3)
+        z0 = (q - mu) / ims
+        p0 = jax.random.normal(k_mom, (dim,), dtype=jnp.float64)
+        h0 = -lp + 0.5 * jnp.sum(p0 * p0)
+        # Per-substep i.i.d. uniform jitter: exact involutive mixture kernel
+        dts = eps * (1.0 + EPS_JITTER * (2.0 * jax.random.uniform(k_jit, (N_SUB_EXP,)) - 1.0))
+
+        def body(i, state):
+            z_s, lp_s, g_s, p_s = state
+            dt = dts[i]
+            p_half = p_s + 0.5 * dt * residual_force(z_s, g_s)
+            z_next, p_rot = exp_flow(z_s, p_half, dt)
+            q_next = mu + ims * z_next
+            lp_next, g_next = counted_target.value_and_grad(q_next)
+            p_next = p_rot + 0.5 * dt * residual_force(z_next, g_next)
+            return z_next, lp_next, g_next, p_next
+
+        z2, lp2, g2, p2 = jax.lax.fori_loop(0, N_SUB_EXP, body, (z0, lp, g, p0))
+        q2 = mu + ims * z2
+        h1 = -lp2 + 0.5 * jnp.sum(p2 * p2)
+        return _mh_accept(q, lp, g, h0, q2, lp2, g2, h1, k_acc)
+
+    def one_chain(q_i, lp_i, g_i, k_ad, k_sp):
+        eps0 = jnp.float64(0.30)
+
+        def adapt_step(carry, k):
+            q, lp, g, eps, log_eps_avg, h_bar, step_idx = carry
+            (qn, lpn, gn), acc = exp_proposal(q, lp, g, eps, k)
+            t = step_idx + 1.0
+            w = 1.0 / (t + 10.0)
+            h_bar_n = (1.0 - w) * h_bar + w * (TARGET_ACCEPT_EXP - acc)
+            log_eps = jnp.clip(
+                jnp.log(eps0) - (jnp.sqrt(t) / 0.05) * h_bar_n,
+                jnp.log(1e-3),
+                jnp.log(MAX_EXP_EPS),
+            )
+            m_t = t ** (-0.75)
+            log_eps_avg_n = m_t * log_eps + (1.0 - m_t) * log_eps_avg
+            return (qn, lpn, gn, jnp.exp(log_eps), log_eps_avg_n, h_bar_n, t), None
+
+        ad_carry0 = (
+            q_i, lp_i, g_i, eps0, jnp.log(eps0), jnp.float64(0.0), jnp.float64(0.0)
+        )
+        ad_end, _ = jax.lax.scan(adapt_step, ad_carry0, jax.random.split(k_ad, n_adapt))
+        q_s, lp_s, g_s, _, log_eps_final, _, _ = ad_end
+        eps_fixed = jnp.clip(jnp.exp(log_eps_final), 1e-3, MAX_EXP_EPS)
+
+        def sample_step(carry, k):
             q, lp, g = carry
-            (qn, lpn, gn), _, _ = proposal(q, lp, g, k)
+            (qn, lpn, gn), _ = exp_proposal(q, lp, g, eps_fixed, k)
             return (qn, lpn, gn), qn
 
-        _, traj = jax.lax.scan(step, (q_i, lp_i, g_i), jax.random.split(key, n_samples))
+        _, traj = jax.lax.scan(sample_step, (q_s, lp_s, g_s), jax.random.split(k_sp, n_samples))
         return traj
 
-    def run_all(keys, q_i, lp_i, g_i, eps_i, ims_i, evecs_i, mu_i, prec_i):
-        return jax.vmap(one_chain)(
-            keys, q_i, lp_i, g_i, eps_i, ims_i, evecs_i, mu_i, prec_i
-        )
-
-    return np.asarray(
-        jax.jit(run_all)(chain_keys, q0, lp0, g0, eps, ims, evecs, mu, prec),
-        dtype=np.float64,
-    )
+    n_chains = q_w.shape[0]
+    ad_keys = jax.random.split(k_stage2, n_chains)
+    sp_keys = jax.random.split(k_samp, n_chains)
+    chains = jax.jit(jax.vmap(one_chain))(q_w, lp_w, g_w, ad_keys, sp_keys)
+    return np.asarray(chains, dtype=np.float64)
 
 
 def run_chains(
-    counted_target: CountedTarget,
+    counted_target,
     dim: int,
     n_chains: int = 4,
     n_warmup: int = 250,
     n_samples: int = 400,
     seed: int = 0,
 ) -> np.ndarray:
-    """Run the Krylov-Magnus exponential symplectic HMC sampler."""
-    warm = _warm_and_pilot(counted_target, dim, n_warmup, n_chains, seed)
-    use_exp = np.asarray(warm[7], dtype=bool)
-    mode = "exp" if use_exp.mean() >= 0.5 else "leap"
+    """Run matrix-free Krylov-Magnus exponential symplectic HMC across all targets."""
+    n_w1 = max(40, int(0.40 * n_warmup))
+    n_w2 = max(30, int(0.40 * n_warmup))
 
-    if mode == "leap" and EXTEND_WARMUP:
-        new_carry = _extend_warmup(counted_target, dim, warm, n_warmup)
-        q_e, lp_e, g_e, _, log_eps_avg_e, _, _, _, _, ims = new_carry
-        eps_lf = jnp.clip(jnp.exp(log_eps_avg_e), 1e-4, 1.0)
-        warm = list(warm)
-        warm[0] = new_carry
-        warm[1], warm[2], warm[3] = q_e, lp_e, g_e
-        warm[4], warm[5] = ims, eps_lf
-        warm = tuple(warm)
+    q_w, lp_w, g_w, mu, ims, k_lanczos, k_stage2, k_samp = _stage1_warmup(
+        counted_target, dim, n_w1, n_chains, seed
+    )
 
-    return _sample(counted_target, dim, mode, warm, n_samples)
+    V_m, lam, lam_perp = jax.jit(
+        lambda m_u, i_ms, k: _build_lanczos_subspace(
+            counted_target, m_u, i_ms, dim, KRYLOV_MAX_RANK, k
+        )
+    )(mu, ims, k_lanczos)
+
+    return _stage2_and_sample(
+        counted_target,
+        dim,
+        q_w,
+        lp_w,
+        g_w,
+        mu,
+        ims,
+        V_m,
+        lam,
+        lam_perp,
+        n_w2,
+        n_samples,
+        k_stage2,
+        k_samp,
+    )

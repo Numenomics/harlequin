@@ -244,6 +244,7 @@ def evaluate_split(split: str) -> dict[str, Any]:
             "stage1": ExecToken(f"{item.name}:stage1"),
             "stage2": ExecToken(f"{item.name}:stage2"),
             "stage3": ExecToken(f"{item.name}:stage3"),
+            "exec": ExecToken(f"{item.name}:exec"),
         }
         key = jax.random.PRNGKey(1000 * (1 if split == "held_in" else 2) + idx)
 
@@ -253,6 +254,8 @@ def evaluate_split(split: str) -> dict[str, Any]:
 
         if not tokens["stage1"].consumed:
             raise PhaseViolationError(f"{item.name}: stage1 ExecToken was not consumed.")
+        if not tokens["exec"].consumed:
+            raise PhaseViolationError(f"{item.name}: terminal exec ExecToken was not consumed.")
 
         draws = np.asarray(out["draws"], dtype=np.float64)
         log_w = np.asarray(out["log_w"], dtype=np.float64)

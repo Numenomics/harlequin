@@ -154,7 +154,7 @@ def log_result(status: str, held_in_score: float | str, held_out_score: float | 
 
 
 def evaluate_split(target_names: list[str]) -> dict[str, float | bool]:
-    ess_ratios, swds = [], []
+    ess_ratios, swds, logz_errs = [], [], []
     all_ok = True
     for idx, name in enumerate(target_names):
         target = FusionTarget(name, MAX_EVALS_PER_TARGET)
@@ -171,6 +171,11 @@ def evaluate_split(target_names: list[str]) -> dict[str, float | bool]:
             raise ValueError(f"Expected (M, {target.dim}), got {particles.shape}")
         if target.eval_count > MAX_EVALS_PER_TARGET:
             raise BudgetExceededError(f"Eval budget exceeded: {target.eval_count} > {MAX_EVALS_PER_TARGET}")
+
+        # Both normalized targets have exact log Z = 0.0; reject biased IS denominators
+        logz_err = abs(float(log_z_hat))
+        if logz_err > 0.25:
+            all_ok = False
 
         log_w_norm = log_weights - logsumexp(log_weights)
         w = np.exp(log_w_norm)
@@ -193,6 +198,7 @@ def evaluate_split(target_names: list[str]) -> dict[str, float | bool]:
 
         ess_ratios.append(ess_ratio)
         swds.append(swd)
+        logz_errs.append(logz_err)
 
     mean_ess_r = float(np.mean(ess_ratios))
     mean_swd = float(np.mean(swds))
@@ -200,6 +206,7 @@ def evaluate_split(target_names: list[str]) -> dict[str, float | bool]:
         "score": mean_ess_r - 0.5 * mean_swd,
         "mean_ess_ratio": mean_ess_r,
         "mean_swd": mean_swd,
+        "max_logz_err": float(np.max(logz_errs)),
         "gate_pass": bool(all_ok),
     }
 
@@ -224,8 +231,8 @@ def main() -> None:
         hi, ho = res["held_in"], res["held_out"]
         gate_pass = bool(hi["gate_pass"] and ho["gate_pass"] and wall <= MAX_WALL_SEC)
         summary = (
-            f"hi_ess={hi['mean_ess_ratio']:.3f} hi_swd={hi['mean_swd']:.3f} "
-            f"ho_ess={ho['mean_ess_ratio']:.3f} ho_swd={ho['mean_swd']:.3f}"
+            f"hi_ess={hi['mean_ess_ratio']:.3f} hi_swd={hi['mean_swd']:.3f} hi_lz={hi['max_logz_err']:.4f} "
+            f"ho_ess={ho['mean_ess_ratio']:.3f} ho_swd={ho['mean_swd']:.3f} ho_lz={ho['max_logz_err']:.4f}"
         )
         notes = f"{args.notes} | {summary}".strip(" |")
         if not args.no_log:

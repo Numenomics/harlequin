@@ -1,8 +1,9 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T12:32:48+00:00	bfcf05e	baseline	-14.829947	-10.120651	True	11.35	wave5 baseline | hi_evals=19206 hi_swd=0.333 ho_evals=12804 ho_swd=0.118
-2026-12-04T12:37:14+00:00	1da8026	keep	-5.410847	-4.709893	True	12.42	iter1: PSIS + warm HMC bridge + dim-lift, vectorised population | hi_evals=487 hi_swd=0.189 ho_evals=485 ho_swd=0.233
-2026-12-04T12:38:29+00:00	1da8026	keep	-5.148823	-3.053579	True	10.23	iter2: shorter HMC (28/8/12 steps x4), 240 particles | hi_evals=265 hi_swd=0.266 ho_evals=197 ho_swd=0.310
-2026-12-04T12:39:43+00:00	cd4a7a3	keep	-4.719696	-3.755313	True	10.57	iter3: preconditioned MALA transport (1 grad/step) replacing HMC | hi_evals=107 hi_swd=0.607 ho_evals=92 ho_swd=0.595
-2026-12-04T12:42:19+00:00	cd4a7a3	gate_fail	-3.905348	-3.120614	False	9.03	iter4: PSIS-first for all same-dim edits, eager vmapped logprob, HMC init/lift | hi_evals=199 hi_swd=0.267 ho_evals=164 ho_swd=1.246
-2026-12-04T12:43:18+00:00	cd4a7a3	keep	-5.098049	-4.507109	True	11.64	iter5: eager MALA bridge + eager PSIS logprob, jit HMC init/lift | hi_evals=205 hi_swd=0.263 ho_evals=177 ho_swd=0.702
-2026-12-04T12:44:35+00:00	cd4a7a3	keep	-1.542418	-1.655969	True	5.08	iter6: single target-dispatched jit kernel per session (switch+cond) | hi_evals=265 hi_swd=0.266 ho_evals=197 ho_swd=0.279
+2026-12-04T12:37:14+00:00	1da8026	discard	-5.410847	-4.709893	True	12.42	iter1 (invalid: chained PSIS bug + shared MH uniform + 240x vmap undercounting) | hi_evals=487 hi_swd=0.189 ho_evals=485 ho_swd=0.233
+2026-12-04T12:38:29+00:00	1da8026	discard	-5.148823	-3.053579	True	10.23	iter2 (invalid: chained PSIS bug + shared MH uniform + 240x vmap undercounting) | hi_evals=265 hi_swd=0.266 ho_evals=197 ho_swd=0.310
+2026-12-04T12:39:43+00:00	cd4a7a3	discard	-4.719696	-3.755313	True	10.57	iter3 (invalid: chained PSIS bug + shared MH uniform + 240x vmap undercounting) | hi_evals=107 hi_swd=0.607 ho_evals=92 ho_swd=0.595
+2026-12-04T12:42:19+00:00	cd4a7a3	gate_fail	-3.905348	-3.120614	False	9.03	iter4: PSIS-first for all same-dim edits | hi_evals=199 hi_swd=0.267 ho_evals=164 ho_swd=1.246
+2026-12-04T12:43:18+00:00	cd4a7a3	discard	-5.098049	-4.507109	True	11.64	iter5 (invalid: chained PSIS bug + shared MH uniform + 240x vmap undercounting) | hi_evals=205 hi_swd=0.263 ho_evals=177 ho_swd=0.702
+2026-12-04T12:44:35+00:00	cd4a7a3	discard	-1.542418	-1.655969	True	5.08	iter6 (invalid: chained PSIS bug + shared MH uniform + 240x vmap undercounting) | hi_evals=265 hi_swd=0.266 ho_evals=197 ho_swd=0.279
+2026-12-05T02:44:31+00:00	e540467	keep	-7.843112	-7.200441	True	7.12	exact chained PSIS log_w tracking + per-chain MH uniforms + pre-lift resampling under vmap-accurate CountedTarget | hi_evals=11664 hi_swd=0.361 ho_evals=8640 ho_swd=0.456

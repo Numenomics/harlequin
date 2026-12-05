@@ -1,20 +1,23 @@
 """[MUTABLE] Query-driven lazy inference solver for 103_query_planner.
 
-Paradigm-true Query-Driven Lazy Inference:
+Paradigm-true Query-Driven Lazy Inference (asymptotically exact, T2):
 
-  Estimate E_p[g(theta)] for a downstream query functional g, with strict
-  unbiasedness and minimal MSE per target evaluation.
+  Estimate E_p[g(theta)] for a downstream query functional g, with minimal
+  MSE per target evaluation and zero in-sample control-variate bias.
 
-Core machinery (all provably unbiased):
-  * **Query inspection** of g(theta) (free; query_fn costs no target budget)
-    via JAX grad/hessian + free probes to detect structure.
-  * **Laplace proposal** q = N(theta_MAP, scale * Sigma_hat) with exact
-    importance de-tilting p(theta)/q(theta)  =>  E_p[X] = E_q[w X].
-  * **Stein control variates** CV = L_p phi with phi = Sigma_hat * grad g,
-    L_p phi = div phi + grad_log_p . phi.  E_p[CV] = 0 always, and for
-    affine g on Gaussian p, g + CV = E_p[g] exactly (zero variance).
-  * **Empirical control-variate coefficient** c* = -Cov_w(g,CV)/Var_w(CV);
-    E_p[CV]=0 keeps g + c* CV unbiased.
+Core machinery:
+  * Query inspection of g(theta) (free; query_fn costs no target budget)
+    via JAX grad/hessian + free probes to detect affine and tail-indicator
+    structure.
+  * Heavy-tailed whitened product Student-t Laplace proposal
+    theta = proposal_center + L z, z_j ~ t(df) i.i.d. (scaled to match
+    Sigma_prop) with exact importance de-tilting p(theta)/q(theta), ensuring
+    finite importance weight variance even on heavy-tailed Student-t targets.
+  * Query-tilted boundary shift for tail indicators 1{a^T theta > c}.
+  * Stein control variates CV = L_p phi with phi = Sigma_hat @ grad g,
+    L_p phi = div phi + grad_log_p . phi (E_p[CV] = 0).
+  * 2-fold cross-fitted control-variate coefficient c_stein (fit on half B,
+    applied to half A, and vice versa) to eliminate O(1/n) in-sample bias.
 """
 
 from __future__ import annotations
@@ -25,9 +28,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from scipy.optimize import minimize
-from scipy.special import logsumexp
+from scipy.special import gammaln, logsumexp
 
-from shared.gates import CountedTarget
+from shared.gates import CountedTarget, MeteredTarget
 
 Array = jax.Array
 
@@ -106,7 +109,7 @@ def _detect_tail(
 
 
 def _laplace_proposal(
-    counted_target: CountedTarget,
+    counted_target: MeteredTarget | CountedTarget,
     dim: int,
     max_evals: int,
     n_opt_steps: int,
@@ -131,7 +134,7 @@ def _laplace_proposal(
     _, g0_j = counted_target.value_and_grad(theta_j)
     g0_np = np.asarray(g0_j, dtype=np.float64)
 
-    eps_fd = 1e-3
+    eps_fd = 1e-5
     eye = np.eye(dim, dtype=np.float64)
     grad_batch_fn = jax.jit(jax.vmap(lambda x: counted_target.value_and_grad(x)[1]))
     perturbed = jnp.asarray(theta[None, :] + eps_fd * eye)
@@ -151,13 +154,13 @@ def _laplace_proposal(
 
 
 def estimate_query(
-    counted_target: CountedTarget,
+    counted_target: MeteredTarget | CountedTarget,
     dim: int,
     query_fn: Callable[[Array], Array],
     max_evals: int = 5000,
     seed: int = 0,
 ) -> float:
-    """Estimate E_p[g(theta)] within max_evals target evaluations (unbiased)."""
+    """Estimate E_p[g(theta)] within max_evals target evaluations (T2 exact)."""
     rng = np.random.default_rng(seed)
     max_evals = int(max_evals)
 
@@ -189,22 +192,38 @@ def estimate_query(
         if v_dir > 1e-12:
             proposal_center = proposal_center + ((c_thresh - cur) / v_dir) * (Sigma_prop @ a_dir)
 
-    # ---- Sample from proposal q = N(proposal_center, scale * Sigma_hat) ----
+    # ---- Sample from heavy-tailed whitened product Student-t proposal ----
+    # theta = proposal_center + L @ (s_df * t_df), where each coordinate is
+    # independent 1D Student-t(df=7) scaled to unit variance. Per-coordinate
+    # polynomial tails |z_j|^{-(df+1)} dominate both Gaussian and Student-t(8)
+    # targets, ensuring finite importance-weight variance everywhere.
     cov_chol = np.linalg.cholesky(Sigma_prop + 1e-9 * np.eye(dim))
     log_det_chol = float(np.sum(np.log(np.diag(cov_chol))))
 
     remaining = max_evals - counted_target.total_calls
-    n_samples = int(max(64, remaining))
-    # Keep headroom; we use exactly one value_and_grad per sample.
-    # Cap samples: variance is slashed by Stein CV, fewer samples suffice.
-    n_samples = int(max(64, min(remaining - 1, 550)))
+    n_samples = int(max(64, min(remaining - 1, 600)))
+    # Ensure even sample size for balanced 2-fold cross-fitting
+    n_samples = max(64, n_samples - (n_samples % 2))
 
-    z_samples = rng.standard_normal((n_samples, dim))
+    df_prop = 7.0
+    scale_t = float(np.sqrt((df_prop - 2.0) / df_prop))
+    z_raw = rng.standard_t(df_prop, size=(n_samples, dim))
+    z_samples = z_raw * scale_t
     thetas = proposal_center[None, :] + z_samples @ cov_chol.T
 
-    # log q(theta) for Gaussian proposal.
-    diff_q = (thetas - proposal_center[None, :]) @ np.linalg.inv(cov_chol).T
-    log_q = -0.5 * np.sum(diff_q**2, axis=1) - log_det_chol - 0.5 * dim * np.log(2.0 * np.pi)
+    # Exact log q(theta) for whitened product Student-t proposal:
+    # z_raw = (L^{-1}(theta - center)) / scale_t
+    log_t_const = float(
+        gammaln(0.5 * (df_prop + 1.0))
+        - gammaln(0.5 * df_prop)
+        - 0.5 * np.log(df_prop * np.pi)
+        - np.log(scale_t)
+    )
+    log_q = (
+        dim * log_t_const
+        - log_det_chol
+        - 0.5 * (df_prop + 1.0) * np.sum(np.log1p((z_raw**2) / df_prop), axis=1)
+    )
 
     thetas_j = jnp.asarray(thetas)
 
@@ -247,25 +266,28 @@ def estimate_query(
     div_phi = np.einsum("ij,nij->n", Sigma, hess_g)  # tr(Sigma hess g)
     cv_stein = np.einsum("ni,ni->n", grad_log_p, phi) + div_phi  # (n,)
 
-    # ---- Empirical coefficient c* = -Cov_w(g, CV) / Var_w(CV) ----
-    def _fit_coef(g: np.ndarray, cv: np.ndarray, w: np.ndarray) -> float:
-        sw = np.sum(w)
-        mean_g = np.sum(w * g) / sw
-        mean_cv = np.sum(w * cv) / sw
-        cov = np.sum(w * (g - mean_g) * (cv - mean_cv)) / sw
-        var = np.sum(w * (cv - mean_cv) ** 2) / sw
+    # ---- 2-fold cross-fitted Stein CV coefficient (eliminates O(1/n) bias) ----
+    def _fit_coef(g: np.ndarray, cv: np.ndarray, w_fold: np.ndarray) -> float:
+        sw = np.sum(w_fold)
+        if sw <= 0.0:
+            return 0.0
+        mean_g = np.sum(w_fold * g) / sw
+        mean_cv = np.sum(w_fold * cv) / sw
+        cov = np.sum(w_fold * (g - mean_g) * (cv - mean_cv)) / sw
+        var = np.sum(w_fold * (cv - mean_cv) ** 2) / sw
         if not np.isfinite(var) or var < 1e-12:
             return 0.0
         c = -cov / var
-        # Clip to avoid pathological amplification.
         return float(np.clip(c, -10.0, 10.0))
 
-    c_stein = _fit_coef(g_vals, cv_stein, w)
-    # Stein CV has exactly E_p[CV]=0; use coefficient c_stein (defaults safe).
-    adjusted = g_vals + c_stein * cv_stein
+    half = n_samples // 2
+    c_for_a = _fit_coef(g_vals[half:], cv_stein[half:], w[half:])
+    c_for_b = _fit_coef(g_vals[:half], cv_stein[:half], w[:half])
+    adjusted = np.empty_like(g_vals)
+    adjusted[:half] = g_vals[:half] + c_for_a * cv_stein[:half]
+    adjusted[half:] = g_vals[half:] + c_for_b * cv_stein[half:]
 
     est = float(np.sum(w * adjusted) / np.sum(w))
     if not np.isfinite(est):
-        # Fallback: plain self-normalized IS.
         est = float(np.sum(w * g_vals) / np.sum(w))
     return est

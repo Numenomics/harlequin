@@ -9,7 +9,7 @@ what lets a single fixed calibration transfer across unseen targets.
 Passive layer (500 draws, each costing one ``value_and_grad`` call):
 
 * ``z_stlog``   -- Stein identity with the bounded radial test function
-                  ``phi(x) = x log(1 + (r/r_med)^2)`` (mass/tail balance).
+                  ``phi(x) = (x - med) log(1 + (r/r_med)^2)`` (mass/tail balance).
 * ``ksd_max``   -- multi-scale RBF kernel Stein discrepancy U-statistic z-score,
                   after robust per-coordinate IQR scaling.
 * ``shell_max`` -- maximum over a grid of soft radial shells of the shell Stein
@@ -48,17 +48,17 @@ from shared.gates import CountedTarget
 # Order: intercept, then _FEATURE_NAMES in order.
 _WEIGHTS = np.array(
     [
-        -7.410839,
-        0.012948,
-        1.571104,
-        2.946495,
-        1.438720,
-        1.486398,
-        2.473155,
-        0.075331,
-        0.517638,
-        -0.903513,
-        -0.345008,
+        -6.299812,
+        0.834525,
+        1.606618,
+        2.321464,
+        1.437490,
+        1.834197,
+        2.350994,
+        0.492138,
+        0.966805,
+        -0.899644,
+        -0.652107,
     ],
     dtype=np.float64,
 )
@@ -250,7 +250,7 @@ def _compute_features(
     rn = r / r_med
     g = np.log1p(rn * rn)
     gp = 2.0 * rn / (1.0 + rn * rn) / r_med
-    z_stlog = _zscore(dim * g + r * gp + g * np.sum(x * scores, axis=1))
+    z_stlog = _zscore(dim * g + r * gp + g * np.sum(rv * scores, axis=1))
 
     # 2. multi-scale KSD on robustly scaled inputs
     ksd = _ksd_max(z, scores * scale)

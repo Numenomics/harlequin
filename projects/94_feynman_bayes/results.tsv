@@ -1,3 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T20:05:12+00:00	ff398e7	baseline	-0.322837	-0.588402	True	0.01	wave14 baseline | hi_lz=0.1608 hi_m=0.0983 hi_v=0.0637 ho_lz=0.3975 ho_m=0.0997 ho_v=0.0912
 2026-12-04T23:06:20+00:00	98d111f	ok	-0.098224	-0.103527	True	0.05	2-loop Feynman: figure-eight+sunset+dumbbell logZ, tadpole mean, Dyson 1PI self-energy var (whitened directional 4th-order contraction) | hi_lz=0.0344 hi_m=0.0460 hi_v=0.0178 ho_lz=0.0255 ho_m=0.0514 ho_v=0.0267
+2026-12-05T02:13:32+00:00	e540467	ok	-0.017914	-0.030962	True	0.21	2-loop 2PI Feynman Bayes: Dyson-Schwinger tadpole/figure-eight resummation, extensive per-mode sunset logZ, full 1PI sunset+tadpole self-energy var | hi_lz=0.0052 hi_m=0.0056 hi_v=0.0071 ho_lz=0.0165 ho_m=0.0058 ho_v=0.0086

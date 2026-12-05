@@ -1,7 +1,7 @@
 """[IMMUTABLE] Evaluation harness for 92_lanczos_pm_mcmc (T2, MCMC Stream).
 
 Evaluates exact Cholesky and pseudo-marginal / Stochastic Lanczos Quadrature
-MCMC samplers on tractable spatial GP hyperparameter posteriors.
+MCMC samplers on spatial GP hyperparameter posteriors (n_obs = 96..128).
 Hard Gate: Strictly unbiased / bounded SWD & moment error vs exact GP posterior,
 zero NaNs, wall <= 10s.
 Metric: min_ess_per_1k_matvecs - 0.5 * swd.
@@ -19,7 +19,8 @@ from pathlib import Path
 
 import numpy as np
 from scipy.linalg import cho_factor, cho_solve
-from scipy.special import logsumexp
+from scipy.optimize import minimize
+from scipy.special import gammaln, logsumexp
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
@@ -39,14 +40,14 @@ from shared.metrics import min_ess, sliced_wasserstein_distance  # noqa: E402
 RESULTS_FILE = Path(__file__).resolve().parent / "results.tsv"
 DEFAULT_TIMEOUT_SEC = 45.0
 MAX_WALL_SEC = 10.0
-MAX_MATVECS_PER_TARGET = 250_000
+MAX_MATVECS_PER_TARGET = 400_000
 
 N_CHAINS = 4
 N_WARMUP = 150
 N_SAMPLES = 250
 
-HELD_IN_TARGETS = ["gp_spatial_24", "gp_spatial_32"]
-HELD_OUT_TARGETS = ["gp_spatial_3p_28"]
+HELD_IN_TARGETS = ["gp_spatial_96", "gp_spatial_128"]
+HELD_OUT_TARGETS = ["gp_spatial_3p_112"]
 
 FIELDNAMES = [
     "timestamp",
@@ -61,23 +62,27 @@ FIELDNAMES = [
 
 
 class SpatialGPTarget:
-    """Tractable spatial GP hyperparameter posterior with matvec + exact Cholesky."""
+    """Spatial GP hyperparameter posterior with metered matvec + exact Cholesky."""
 
     def __init__(self, name: str, max_matvecs: int = MAX_MATVECS_PER_TARGET) -> None:
         self.name = name
         self.max_matvecs = max_matvecs
         self.matvec_count = 0
+        self.matvec_calls = 0
+        self.exact_eval_count = 0
         self.eval_count = 0
+        self._cached_theta_bytes: bytes | None = None
+        self._cached_k: np.ndarray | None = None
 
-        if name == "gp_spatial_24":
-            self.n_obs, self.dim, seed_t = 24, 2, 9201
-            true_theta = np.array([-0.2, 0.3, -1.6])
-        elif name == "gp_spatial_32":
-            self.n_obs, self.dim, seed_t = 32, 2, 9202
-            true_theta = np.array([0.1, 0.2, -1.5])
-        elif name == "gp_spatial_3p_28":
-            self.n_obs, self.dim, seed_t = 28, 3, 9203
-            true_theta = np.array([0.0, 0.25, -1.4])
+        if name == "gp_spatial_96":
+            self.n_obs, self.dim, seed_t = 96, 2, 9201
+            true_theta = np.array([-0.2, 0.3, -1.1])
+        elif name == "gp_spatial_128":
+            self.n_obs, self.dim, seed_t = 128, 2, 9202
+            true_theta = np.array([0.1, 0.2, -1.1])
+        elif name == "gp_spatial_3p_112":
+            self.n_obs, self.dim, seed_t = 112, 3, 9203
+            true_theta = np.array([0.0, 0.25, -1.0])
         else:
             raise ValueError(f"Unknown target: {name}")
 
@@ -100,9 +105,17 @@ class SpatialGPTarget:
         sn2 = np.exp(2.0 * np.clip(log_sn, -5.0, 2.0)) + 1e-4
         return sf2 * np.exp(-0.5 * self.sq_dist / (ell**2)) + sn2 * np.eye(self.n_obs)
 
+    def _get_kernel(self, theta: np.ndarray) -> np.ndarray:
+        t_arr = np.ascontiguousarray(theta, dtype=np.float64)
+        key = t_arr.tobytes()
+        if self._cached_theta_bytes != key:
+            self._cached_k = self._kernel_matrix(t_arr)
+            self._cached_theta_bytes = key
+        return self._cached_k  # type: ignore[return-value]
+
     def _exact_log_post(self, theta: np.ndarray) -> float:
         lp_prior = -0.5 * float(np.sum((theta / self.prior_std) ** 2))
-        k_mat = self._kernel_matrix(theta)
+        k_mat = self._get_kernel(theta)
         c_fac, low = cho_factor(k_mat, lower=True, check_finite=False)
         alpha = cho_solve((c_fac, low), self.y, check_finite=False)
         logdet = 2.0 * float(np.sum(np.log(np.diag(c_fac))))
@@ -110,13 +123,60 @@ class SpatialGPTarget:
         return lp_prior + ll
 
     def _sample_exact_posterior(self, n: int, seed: int) -> np.ndarray:
+        """Exact posterior reference draws via Laplace-Student-t importance sampling."""
         rng = np.random.default_rng(seed)
-        cand = rng.normal(0.0, self.prior_std, size=(6000, self.dim))
+        res = minimize(
+            lambda x: -self._exact_log_post(x),
+            np.zeros(self.dim, dtype=np.float64),
+            method="BFGS",
+            options={"maxiter": 60},
+        )
+        mu = np.asarray(res.x, dtype=np.float64)
+        # Finite-difference Hessian at MAP
+        eps = 1e-3
+        h_mat = np.zeros((self.dim, self.dim), dtype=np.float64)
+        f0 = self._exact_log_post(mu)
+        for i in range(self.dim):
+            ei = np.zeros(self.dim)
+            ei[i] = eps
+            fp = self._exact_log_post(mu + ei)
+            fm = self._exact_log_post(mu - ei)
+            h_mat[i, i] = -(fp - 2.0 * f0 + fm) / (eps * eps)
+            for j in range(i + 1, self.dim):
+                ej = np.zeros(self.dim)
+                ej[j] = eps
+                fpp = self._exact_log_post(mu + ei + ej)
+                fpm = self._exact_log_post(mu + ei - ej)
+                fmp = self._exact_log_post(mu - ei + ej)
+                fmm = self._exact_log_post(mu - ei - ej)
+                val = -(fpp - fpm - fmp + fmm) / (4.0 * eps * eps)
+                h_mat[i, j] = h_mat[j, i] = val
+        evals, evecs = np.linalg.eigh(0.5 * (h_mat + h_mat.T))
+        evals = np.maximum(evals, 0.25)
+        cov = evecs @ np.diag(2.25 / evals) @ evecs.T
+        chol = np.linalg.cholesky(cov)
+        inv_cov = evecs @ np.diag(evals / 2.25) @ evecs.T
+        _, logdet_cov = np.linalg.slogdet(cov)
+
+        df = 5.0
+        n_cand = 3000
+        z = rng.normal(size=(n_cand, self.dim)) @ chol.T
+        chi2 = rng.chisquare(df, size=(n_cand, 1))
+        cand = mu[None, :] + z / np.sqrt(chi2 / df)
+
+        diff = cand - mu[None, :]
+        quad = np.sum((diff @ inv_cov) * diff, axis=-1)
+        log_q = (
+            gammaln(0.5 * (df + self.dim))
+            - gammaln(0.5 * df)
+            - 0.5 * self.dim * np.log(df * np.pi)
+            - 0.5 * logdet_cov
+            - 0.5 * (df + self.dim) * np.log1p(quad / df)
+        )
         lps = np.array([self._exact_log_post(c) for c in cand])
-        log_q = -0.5 * np.sum((cand / self.prior_std) ** 2, axis=-1)
         log_w = lps - log_q
         w = np.exp(log_w - logsumexp(log_w))
-        idx = rng.choice(len(cand), size=n, replace=True, p=w)
+        idx = rng.choice(n_cand, size=n, replace=True, p=w)
         return cand[idx]
 
     def _charge_matvecs(self, m: int) -> None:
@@ -129,7 +189,8 @@ class SpatialGPTarget:
         v_arr = np.asarray(v, dtype=np.float64)
         n_vecs = 1 if v_arr.ndim == 1 else v_arr.shape[1]
         self._charge_matvecs(n_vecs)
-        k_mat = self._kernel_matrix(np.asarray(theta, dtype=np.float64))
+        self.matvec_calls += n_vecs
+        k_mat = self._get_kernel(np.asarray(theta, dtype=np.float64))
         return k_mat @ v_arr
 
     def log_prior(self, theta: np.ndarray) -> float:
@@ -140,6 +201,7 @@ class SpatialGPTarget:
     def log_prob(self, theta: np.ndarray) -> float:
         """Exact Cholesky log-posterior (charges n_obs matvecs for O(n^3) factor)."""
         self._charge_matvecs(self.n_obs)
+        self.exact_eval_count += 1
         self.eval_count += 1
         return self._exact_log_post(np.asarray(theta, dtype=np.float64))
 
@@ -185,6 +247,8 @@ def log_result(
 def evaluate_split(target_names: list[str]) -> dict[str, float | bool]:
     ess_per_1k: list[float] = []
     swds: list[float] = []
+    matvec_totals: list[int] = []
+    exact_totals: list[int] = []
     gates_ok = True
 
     for idx, name in enumerate(target_names):
@@ -215,12 +279,16 @@ def evaluate_split(target_names: list[str]) -> dict[str, float | bool]:
         matvecs = max(target.matvec_count, 1)
         ess_per_1k.append(ess / matvecs * 1000.0)
         swds.append(swd)
+        matvec_totals.append(target.matvec_count)
+        exact_totals.append(target.exact_eval_count)
 
     score = float(np.mean(ess_per_1k) - 0.5 * np.mean(swds))
     return {
         "score": score,
         "mean_ess_per_1k": float(np.mean(ess_per_1k)),
         "mean_swd": float(np.mean(swds)),
+        "mean_matvecs": float(np.mean(matvec_totals)),
+        "exact_calls": int(sum(exact_totals)),
         "gate_pass": gates_ok,
     }
 
@@ -246,8 +314,9 @@ def main() -> None:
         hi, ho = res["held_in"], res["held_out"]
         gate_pass = bool(hi["gate_pass"] and ho["gate_pass"] and wall <= MAX_WALL_SEC)
         summary = (
-            f"hi_ess1k={hi['mean_ess_per_1k']:.3f} hi_swd={hi['mean_swd']:.4f} "
-            f"ho_ess1k={ho['mean_ess_per_1k']:.3f} ho_swd={ho['mean_swd']:.4f}"
+            f"hi_ess1k={hi['mean_ess_per_1k']:.3f} hi_swd={hi['mean_swd']:.4f} hi_mv={int(hi['mean_matvecs'])} "
+            f"ho_ess1k={ho['mean_ess_per_1k']:.3f} ho_swd={ho['mean_swd']:.4f} ho_mv={int(ho['mean_matvecs'])} "
+            f"exact={int(hi['exact_calls']) + int(ho['exact_calls'])}"
         )
         notes = f"{args.notes} | {summary}".strip(" |")
         if not args.no_log:

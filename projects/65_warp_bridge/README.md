@@ -1,49 +1,47 @@
 # 65 · Optimal warp-bridge evidence estimators
 
-Estimation of the log evidence $\log Z$ within 1,000 target evaluations, from a multi-start Laplace mixture proposal and a Meng-Wong bridge estimate that is checked against plain importance sampling.
+Log-evidence estimation within 1,000 target evaluations using a Laplace-weighted sinh-arcsinh warped mixture proposal, genuine target draws from independent Metropolis-Hastings, and a log-space Meng-Wong bridge fixed point.
 
 | | |
 | :--- | :--- |
 | Output | A single expectation, $\log Z$ (`functional`) |
 | Exactness tier | `T2`, asymptotically exact |
-| Status | PoC. Score $-0.147$ held-in / $-0.306$ held-out, baseline $-0.618$ / $-0.825$ |
+| Status | PoC. Score $-0.049$ held-in / $-0.168$ held-out, baseline $-0.618$ / $-0.825$ |
 | Score | Minus the root mean square error of $\log \hat Z$ over 3 seeds, averaged over targets. Higher is better, 0 is perfect |
 
 ## The idea
 
-Bridge sampling (Meng and Wong) estimates $Z$ from draws of the target $p$ and of a normalized reference $q$, joined by a bridge function. The optimal bridge $r^* = 1/(n_1 p + n_2 q)$ depends on $Z$ itself, so the estimate is a fixed-point iteration. Warp bridge sampling first maps the target onto the reference (shift, scale, possibly a nonlinear map) so the two overlap well.
+Bridge sampling (Meng and Wong 1996) estimates $Z = \int \tilde p(x)\,dx$ from target draws $x_i \sim p$ and proposal draws $y_j \sim q$. The optimal bridge function $r^*(x; Z) = (s_1 \tilde p(x)/Z + s_2 q(x))^{-1}$ depends on $Z$, so the estimator iterates a fixed-point equation to convergence. Warping $q$ onto $p$ increases overlap between the two densities and lowers estimator variance.
 
-`estimate_log_z` in `warp_bridge.py` fits $q$ first. It runs Adam from the origin and from 3 random starts, merges end points closer than 0.4, polishes each survivor with more Adam steps, and keeps at most 4 modes. At each mode it builds a Gaussian from a full central-difference Hessian. $q$ is an equal-weight mixture of these Gaussians plus a 5% Student-t ($\nu = 5$) component. Every remaining evaluation goes to one batch of draws from $q$. From that batch it computes the importance-sampling estimate $\hat Z_{\mathrm{IS}} = \frac1n \sum_i p(x_i)/q(x_i)$ and a bridge estimate, and it returns the bridge estimate only when the two agree within 0.5 nats.
+`estimate_log_z` in `warp_bridge.py` fits a warped defensive mixture proposal `q`, freezes it, and splits the remaining evaluation budget between proposal draws $y_j \sim q$ and genuine target draws $x_i \sim p$ from an independent Metropolis-Hastings chain (`_imh_sample_p`). `_mw_bridge_logspace` then solves the Meng-Wong fixed point strictly in log-space with no weight trimming.
 
 ## Tricks
 
-- The warp in use is affine: the mode plus the Cholesky factor of the inverse Hessian. On a Gaussian target this maps the target onto the reference almost exactly. The code also has a sinh-arcsinh warp with an exact Jacobian, but every component is built with $\epsilon = 0$, $\delta = 1$, so the warp is the identity.
-- The "target draws" for the bridge cost no extra evaluations. The code resamples 256 points from the already scored $q$ batch by importance weight (sampling importance resampling, SIR) and runs the fixed point on those.
-- Draws from the Gaussian components come in antithetic pairs $\pm z$. With a single component, the base normals come from a Halton sequence with a random Cranley-Patterson shift.
-- The Student-t component with 3 times the average component scale keeps $q > 0$ in the tails, so no target region has zero proposal density.
-- Before the bridge step the code drops draws with log-weights outside the 1st to 99th percentile.
+- `_fit_proposal` runs multi-start L-BFGS-B (8 restarts for $d \le 8$, 5 for $d > 8$, up to 18 calls each), deduplicates modes within Euclidean distance 0.45 (up to 6 modes), and computes central-difference full Hessians (`_estimate_precision`) at each mode.
+- Each discovered Gaussian component gets a Laplace evidence weight proportional to $\exp(\log \tilde p(\mu_k) + \log \lvert \det L_k \rvert)$ mixed with a 4% uniform floor, plus a 5% defensive Student-t component (`_StudentTDefensive`, $\nu = 5$, scale $2.5 \bar L + 0.1 I$) so $q$ stays heavy-tailed everywhere.
+- A 48-draw pilot batch from the initial Laplace mixture fits per-coordinate sinh-arcsinh warp parameters $(\epsilon_k, \delta_k)$ in `_fit_sinh_arcsinh_warp` by regularized weighted maximum likelihood (L2 penalty 0.05 toward $\epsilon = 0, \delta = 1$) at zero extra target calls. The warped proposal is then frozen before bridge sampling.
+- Remaining evaluations split roughly 55% to antithetic QMC draws $y_j \sim q$ (Halton sequence with Cranley-Patterson shift when one component is present) and 45% to `_imh_sample_p`. Because independent Metropolis-Hastings proposals are i.i.d. from the frozen $q$, all burn-in and post-burn proposals evaluate in one `target.log_prob_batch` call, followed by the exact sequential MH accept-reject loop (discarding up to 24 burn-in steps).
+- `_mw_bridge_logspace` iterates $\log Z_{t+1} = \mathrm{logmeanexp}_j(\ell_q(y_j) - \mathrm{logaddexp}(\log s_1 + \ell_q(y_j) - \log Z_t, \log s_2)) - \mathrm{logmeanexp}_i(-\mathrm{logaddexp}(\log s_1 + \ell_p(x_i) - \log Z_t, \log s_2))$ until $\lvert \Delta \log Z \rvert < 10^{-11}$, avoiding overflow or underflow for any magnitude of $\log Z$.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | $\hat Z_{\mathrm{IS}}$ is unbiased for $Z$ because $q$ is normalized and positive everywhere. $\log \hat Z_{\mathrm{IS}}$ is consistent and biased downward for finite draws. The bridge identities need independent exact draws from $p$. |
-| Where it can break | The bridge path drops the top 1% of weights and uses SIR resamples of the same batch as draws from $p$, so it is not consistent in general. It is returned whenever it sits within 0.5 nats of $\hat Z_{\mathrm{IS}}$, so a bias up to that size passes silently. A mode that Adam does not find gets only the Student-t draws, and $\log \hat Z$ comes out too low. |
+| In theory | With a frozen normalized proposal $q$, stationary target draws from independent Metropolis-Hastings, and no weight trimming, the Meng-Wong bridge estimator is consistent for $\log Z$ as $n_1, n_2 \to \infty$. |
+| Where it can break | If multi-start L-BFGS-B misses a separated mode, both $q$ and the short IMH chain can under-represent that mode and bias $\log \hat Z$ downward. Short IMH burn-in (up to 24 steps) can leave small finite-sample correlation when $q$ matches $p$ poorly. |
 | What the harness checks | At most 1,000 calls (evaluations plus gradients) per target and seed. Finite $\log \hat Z$. Over 3 seeds, absolute mean error $\le 2.0$ and RMSE $\le 3.0$ per target. Wall time $\le 10$ s. |
-| Measured | Mean RMSE of $\log \hat Z$ is 0.147 held-in and 0.306 held-out. Wall time 0.22 s. The log holds no per-target breakdown and no record of which estimate was returned. |
+| Measured | Mean RMSE of $\log \hat Z$ is 0.0485 held-in (score $-0.048532$) and 0.1680 held-out (score $-0.167975$), gate pass `True`, wall time 0.44 s. |
 
 ## Good to know
 
-- The targets are rotated Gaussians (8 D and 12 D) and isotropic Gaussian mixtures with 2 and 4 modes (6 D and 8 D), each with an exact $\log Z$. On the Gaussians a central-difference Hessian of a quadratic is exact, so $q$ is close to the target. The mixtures are the hard part.
-- Mixture weights are equal over the modes found. They are not fitted to the mass of each mode. The importance weights correct for that at a cost in variance.
-- The bias gate allows a mean error of 2 nats and the RMSE gate 3 nats, both far above the measured errors. With 3 seeds per target, the RMSE is itself a noisy number.
-- It needs gradients of $\log p$ for the mode search and the Hessians. The multi-start search can find separated modes, up to 4, if a start lands in their basin.
-- Comments in the code call the fallback self-normalized. It is plain importance sampling with a normalized $q$.
+- The four harness targets are rotated Gaussians (8 D and 12 D) and isotropic Gaussian mixtures with 2 and 4 modes (6 D and 8 D). On Gaussian targets the regularized sinh-arcsinh warp stays near $(\epsilon = 0, \delta = 1)$; on skewed or heavy-tailed targets it activates nonlinear warping.
+- `estimate_log_z` requires first-order gradients (`target.value_and_grad` and `target.grad_log_prob`) for mode discovery and Hessians, plus `target.log_prob_batch` for pilot and bridge draws.
+- The harness gates allow mean error up to 2.0 nats and RMSE up to 3.0 nats over 3 seeds per target, which is loose relative to the measured errors.
 
 ## Files
 
-- `warp_bridge.py`: the proposal fit and the estimators. This is the file the research loop edits.
-- `harness.py`: the targets with exact $\log Z$, the gates and the score. Fixed.
+- `warp_bridge.py`: proposal fitting, sinh-arcsinh warp, IMH target sampler, and log-space Meng-Wong bridge estimator.
+- `harness.py`: analytical-evidence targets, gates, and score.
 - `program.md`: the research brief.
 - `results.tsv`: every recorded run.
 

@@ -1,48 +1,47 @@
-# 54 · Koopman-operator spectral samplers
+# 54 · Koopman spectral samplers
 
-A short MALA burst, an EDMD fit of the Koopman operator on its transitions, and a Gaussian plus Student-t mixture proposal built from the spectral output for importance sampling.
+Short-burst preconditioned MALA transitions feed ridge-regularized Extended Dynamic Mode Decomposition (EDMD) to extract Perron-Frobenius stationary weights and metastable clusters, building an exact normalized Gaussian and Student-t mixture proposal for importance sampling.
 
 | | |
 | :--- | :--- |
-| Output | A density you can sample and evaluate (`tractable_density`) |
-| Exactness tier | `T2`, asymptotically exact |
-| Status | PoC. Score $-0.146$ held-in / $-0.196$ held-out, baseline $-0.190$ / $-0.122$ |
-| Score | $\overline{\text{ESS}/M} - 0.2\,\overline{\text{SWD}} - 0.1\,\overline{\min(\hat k, 2)}$, higher is better |
+| Output | Tractable density (`tractable_density`), `(samples, log_q, log_q_fn)` |
+| Exactness tier | `T2`, asymptotically exact via importance sampling |
+| Status | Score $-0.124133$ held-in / $-0.103916$ held-out (baseline $-0.190163$ / $-0.122344$) |
+| Score | $\operatorname{mean}(\mathrm{ESS}/M) - 0.2\,\operatorname{mean}(\mathrm{SWD}) - 0.1\,\operatorname{mean}(\min(\hat{k}, 2))$, higher is better |
 
 ## The idea
 
-The Koopman operator of a Markov kernel acts on observables: $(\mathcal{K} f)(x) = \mathbb{E}[f(x_{t+1}) \mid x_t = x]$. Extended dynamic mode decomposition (EDMD) approximates it by a matrix $K$ on a dictionary $\psi(x)$, fitted by least squares on transition pairs. Eigenvalues near 1 belong to the stationary distribution and to slow, metastable modes. The plan is to read off where the posterior mass is, and how it splits into modes, from a short and unconverged run.
+A short burst of dispersed Markov chains rarely equilibrates across separated modes, so empirical sample frequencies are biased away from the stationary distribution $\pi$. Fitting a finite-dimensional Koopman matrix $K$ to transition pairs $(\Psi(x_t), \Psi(x_{t+1}))$ approximates the transition operator in an observable dictionary $\Psi$. Its leading left eigenvector $v$ ($\lambda \approx 1$) gives the Perron-Frobenius stationary density ratio $u(x) = \psi(x)^\top G^{-1} v$ relative to the empirical snapshot distribution $\mu$, while leading right eigenfunctions separate metastable basins.
 
-`koopman_importance_sample` in `koopman_sampler.py` runs 5 MALA chains of 180 steps (905 gradient calls) and keeps the transitions after step 30. It fits $K$ by ridge regression on a dictionary of constant, linear, Gaussian RBF, random Fourier and score features. It turns the left eigenvector with eigenvalue closest to 1 into per-snapshot weights, blends them 50/50 with weights $\propto p(x_t)$, and clusters the snapshots by k-means on the leading eigenfunctions. Each cluster becomes a Gaussian component. A global Gaussian and Student-t copies with 3 or 4 degrees of freedom widen the tails. The harness computes $w = p/q$ on 1024 draws.
+`koopman_importance_sample` in `koopman_sampler.py` runs 8 dispersed MALA chains for 115 steps each (`928` gradient evaluations through `CountedTarget`). `_collect_transitions` adapts step size and a diagonal mass matrix during the first 40 burn-in steps, then freezes both so the remaining 75 steps per chain form time-homogeneous transition pairs. `_fit_koopman` solves the ridge-regularized EDMD regression, `_stationary_weights_from_koopman` computes $u = \Psi(X) G^{-1} v$, `_spectral_cluster_labels` clusters snapshots using slow real right eigenfunctions, and `_build_proposal` turns the weighted clusters into an exact normalized mixture of Gaussians and Student-t components with shared weight `MIX_G = 0.50`.
 
 ## Tricks
 
-- The 35 RBF centers come from farthest-point sampling of the snapshots, started at the highest-$\log p$ point. This spreads the dictionary over every region the chains visited and gave the best held-in score.
-- Score features: the gradient direction $\nabla \log p / (\lVert \nabla \log p \rVert + 1)$ is projected onto 8 random directions and added to the dictionary. The gradients come free with each MALA step.
-- The MALA drift clips the gradient norm at 15, which keeps chains started at scale 3.5 from blowing up.
-- Student-t tails and a global component with weight 0.25 inside the Gaussian part bound $p/q$ in the tails away from the clusters.
+- `_collect_transitions` initializes four chains at scale `0.8` and four at scale `2.5`, adapts step size by Robbins-Monro toward `0.574` acceptance and a diagonal RMS gradient preconditioner clipped to `[0.1, 10.0]` during burn-in, then freezes both before recording 600 transition pairs.
+- `_build_dictionary` combines a constant, standardized coordinates, up to 35 farthest-point RBF centers (bandwidth set to the median squared distance), `min(24, 2 * dim + 8)` random Fourier features, and bounded score projections `g / (||g|| + 1)`.
+- `_stationary_weights_from_koopman` solves `(G + reg * I) u_coeff = v` where `G = (1/N) PsiX.T @ PsiX`, clips negative density ratios at 0, normalizes, and blends 85% Perron-Frobenius weights with a 15% uniform floor.
+- `_spectral_cluster_labels` selects non-constant real right eigenfunctions with `Re(lambda) >= 0.70` and `|Im(lambda)| <= 0.15` (up to 8) and runs k-means++ in standardized eigenfunction space.
+- `_build_proposal` shrinks each cluster covariance toward its local diagonal (`shrink = clip(0.5 * dim / (n_eff + dim), 0.08, 0.55)`), inflates by `1.15`, adds a 12% global Gaussian and an 18% global Student-t ($\nu = 4$) floor alongside local Student-t ($\nu = 5$) mirrors, and passes the single constant `MIX_G = 0.50` to both `_sample_mixture` (using `binomial(n, mix_g)`) and `_make_log_q_fn`.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | Self-normalized importance sampling is consistent as $M \to \infty$ if draws come from $q$ and $q$ covers $p$. The EDMD step only shapes $q$, so its errors cost efficiency, not consistency. |
-| Where it can break | `_sample_mixture` draws 65% of samples from the Gaussian part, but `log_q_fn` is built with weight 0.60. The draws come from a slightly different density than the one `log_q` reports, so the weights are off by a factor between 0.875 and 1.083 and the estimates are biased. The eigenvector-to-weight map is a softmax heuristic. |
-| What the harness checks | At most 1000 target calls in the fit, `log_q_fn(samples)` equal to the returned `log_q`, a bridge-sampling check of $\int q = 1$, no NaNs, wall time $\le 20$ s. SWD and $\hat k$ are scored but not gated. |
-| Measured | Held-in: ESS/M 0.048, standardized SWD 0.46, $\hat k$ 1.01. Held-out: ESS/M 0.027, SWD 0.60, $\hat k$ 1.02. Means over 3 replicates of 1024 draws. |
+| In theory | Both `_sample_mixture` and `_make_log_q_fn` use the same `MIX_G = 0.50` and exact normalized multivariate Gaussian and Student-t components, so importance sampling is asymptotically exact. |
+| Where it can break | On steep curved targets like `rosenbrock_10d`, 115 MALA steps per chain are too short to traverse the full valley, leaving low ESS and high Pareto $\hat{k}$ (`1.734` on `rosenbrock_10d`). Any mode missed by all 8 initial chains is absent from the proposal. |
+| What the harness checks | At most 1,000 gradient/target calls during fitting via `CountedTarget`, `log_q == log_q_fn(samples)` within `1e-6`, bridge-sampling normalization check, zero NaNs, normalized IS weights, and wall time at most 20 s. |
+| Measured | Score `-0.124133` held-in (`ESS/M = 0.0692`, `SWD = 0.5174`, $\hat{k} = 0.899$) and `-0.103916` held-out (`ESS/M = 0.0783`, `SWD = 0.5090`, $\hat{k} = 0.804$), `928` fit evaluations per target, `12.28 s` wall time, gate pass true. |
 
 ## Good to know
 
-- $\hat k > 0.7$ on both splits means the importance weights are not reliable at this sample size. ESS/M is under 5%.
-- The best run improved held-in but did worse held-out than the baseline ($-0.196$ against $-0.122$).
-- The bridge-sampling normalization check cannot see the 0.60 against 0.65 mismatch, because it uses the returned draws as if they came from `log_q_fn`.
-- MALA chains started from $\mathcal{N}(0, 1)$ and $\mathcal{N}(0, 3.5^2)$ find only the modes they fall into. Clustering cannot add a mode the chains never visited.
-- The method needs $\nabla \log p$. It gives a $\log Z$ estimate through the weights, though the harness does not record one.
+- The method requires gradients (`CountedTarget.value_and_grad`) during fitting; the harness evaluates importance weights with `target.log_prob` after fitting returns.
+- Mean Pareto $\hat{k}$ remains above `0.7` (`0.899` held-in, `0.804` held-out), driven largely by `rosenbrock_10d`, so finite-sample IS variance is still high on strongly curved 10D valleys despite the exact proposal density.
+- Scores are averaged over 3 replicates on `rosenbrock_10d`, `gmm_4mode_10d`, `eight_schools` (held-in) and `student_t_10d`, `gmm_8mode_20d` (held-out).
 
 ## Files
 
-- `koopman_sampler.py`: MALA burst, EDMD fit, spectral clustering and mixture proposal. This is the file the research loop edits.
-- `harness.py`: the budgeted fit, the normalization check, importance weights and the score. Fixed.
+- `koopman_sampler.py`: preconditioned MALA burst, EDMD Koopman operator, Perron-Frobenius weights, spectral clustering, and normalized GMM + Student-t proposal.
+- `harness.py`: five benchmark targets, `CountedTarget` budget enforcement, bridge-sampling normalization check, and IS scoring.
 - `program.md`: the research brief.
 - `results.tsv`: every recorded run.
 

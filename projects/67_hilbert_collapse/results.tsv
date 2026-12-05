@@ -1,3 +1,5 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
-2026-12-04T19:52:53+00:00	fcfbf42	baseline	0.195320	0.012413	True	0.04	wave12 baseline | hi_ess=0.220 hi_swd=0.1235 ho_ess=0.051 ho_swd=0.1933
-2026-12-04T21:51:23+00:00	ab46f16	keep	0.980828	0.981389	True	0.05	Hilbert-ordered QMC quadratic fit + Hilbert-stratified cell correction (gradient-free) | hi_ess=1.000 hi_swd=0.0959 ho_ess=1.000 ho_swd=0.0931
+2026-12-04T19:52:53+00:00	fcfbf42	discard	0.195320	0.012413	True	0.04	wave12 baseline (old all-Gaussian harness) | hi_ess=0.220 hi_swd=0.1235 ho_ess=0.051 ho_swd=0.1933
+2026-12-04T21:51:23+00:00	ab46f16	discard	0.980828	0.981389	True	0.05	old Hilbert QMC (unshifted ratio clip + indefinite crash + old all-Gaussian harness) | hi_ess=1.000 hi_swd=0.0959 ho_ess=1.000 ho_swd=0.0931
+2026-12-05T02:00:00+00:00	82067ae	baseline	0.190792	0.012413	True	0.03	re-verified baseline on updated harness (true Student-t + log_q norm gate) | hi_ess=0.221 hi_swd=0.1492 ho_ess=0.051 ho_swd=0.1933
+2026-12-05T02:07:18+00:00	e540467	keep	0.595054	0.981389	True	0.06	Max-shifted Hilbert cell ratios, PD eigenvalue-clipped weighted quadratic fit, duplicate-free stratified QMC | hi_ess=0.620 hi_swd=0.1264 ho_ess=1.000 ho_swd=0.0931

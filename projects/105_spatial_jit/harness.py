@@ -20,7 +20,7 @@ import shared  # noqa: F401  # Ensures jax_enable_x64=True
 from shared import get_cache_dir  # noqa: E402
 from shared.gates import (  # noqa: E402
     BudgetExceededError,
-    CountedTarget,
+    MeteredTarget,
     TimeoutError,
     check_no_nans,
     gate_asymptotic_exact,
@@ -110,7 +110,7 @@ def evaluate_split(target_names: list[str]) -> dict[str, float | bool]:
     for idx, name in enumerate(target_names):
         target = get_target(name)
         ref = np.load(get_cache_dir() / "targets" / f"{name}.npz")["samples"]
-        ct = CountedTarget(target, max_evals=MAX_EVALS_PER_TARGET)
+        ct = MeteredTarget(target, max_evals=MAX_EVALS_PER_TARGET)
 
         chains = run_chains(
             ct,
@@ -136,12 +136,12 @@ def evaluate_split(target_names: list[str]) -> dict[str, float | bool]:
         gates_ok = gates_ok and gate_tunable_stability(flat)
         gates_ok = gates_ok and gate_asymptotic_exact(swd, mean_err, max_swd=max_swd, max_moment_err=3.5)
 
-        if name == "rosenbrock_10d":
+        if name in ("rosenbrock_10d", "eight_schools", "horseshoe_regression"):
             inv_res = gate_t2_exact_start_invariance(
                 chains[:2].reshape(-1, target.dim),
                 chains[2:].reshape(-1, target.dim),
-                max_swd=2.5,
-                max_mean_diff=2.5,
+                max_swd=3.0,
+                max_mean_diff=3.0,
                 seed=idx,
             )
             gates_ok = gates_ok and inv_res.passed

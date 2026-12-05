@@ -1,3 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:34:02+00:00	4a36ef3	baseline	0.389976	0.047552	True	0.67	wave9 baseline | hi_ess=0.534 hi_swd=0.288 ho_ess=0.296 ho_swd=0.497
-2026-12-04T20:38:42+00:00	cb34012	tds_moment_matched	0.761631	0.662859	True	0.66	TDS moment-matched GMM twisting potential, FK incremental weights, systematic resampling, 32 particles | hi_ess=0.889 hi_swd=0.254 ho_ess=0.855 ho_swd=0.383
+2026-12-04T20:38:42+00:00	cb34012	discard	0.761631	0.662859	True	0.66	invalid TDS missing log_psi_0 and Radon-Nikodym ratio + peeking at prior_means/stds/weights | hi_ess=0.889 hi_swd=0.254 ho_ess=0.855 ho_swd=0.383
+2026-12-05T01:32:43+00:00	e540467	ok	0.511191	0.551858	True	0.76	Score-only TDS with exact Feynman-Kac Radon-Nikodym weights (+log_psi_0, log p_rev - log q_tilde, log psi_next - log psi_t) and 96 VP-SDE steps | hi_ess=0.626 hi_swd=0.229 ho_ess=0.699 ho_swd=0.294
