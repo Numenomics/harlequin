@@ -1,7 +1,7 @@
 # Project 29: Multifidelity MCMC (`multifidelity.py`)
 
 ## Objective
-Maximize fine-grid effective sample size per 1,000 coarse-equivalent cost units (`fine_ess_per_1k_cost`) while maintaining exact unbiasedness with respect to the fine-grid posterior.
+Maximize fine-grid effective sample size per 1,000 coarse-equivalent cost units (`fine_ess_per_1k_cost`) while preserving fine-grid posterior invariance (`T2` asymptotic exactness).
 
 ## Files
 - **Mutable**: `multifidelity.py` (`run_multifidelity_mcmc`)

@@ -181,9 +181,11 @@ def load_or_build_ref_sessions(cache_path: Path = DEFAULT_REF_CACHE_PATH) -> dic
     all_edits = HELD_IN_EDITS + HELD_OUT_EDITS
     if cache_path.exists():
         try:
-            with np.load(cache_path) as data:
-                if all(ed.name in data.files for ed in all_edits):
-                    return {ed.name: np.asarray(data[ed.name], dtype=np.float64) for ed in all_edits}
+            loaded = np.load(cache_path, allow_pickle=False)
+            if isinstance(loaded, np.lib.npyio.NpzFile):
+                with loaded as data:
+                    if all(ed.name in data.files for ed in all_edits):
+                        return {ed.name: np.asarray(data[ed.name], dtype=np.float64) for ed in all_edits}
         except (OSError, ValueError, zipfile.BadZipFile):
             pass
 

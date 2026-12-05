@@ -161,20 +161,24 @@ def run_straggler_fleet(
             p0 = rng.standard_normal((m, d))
             z_prop = z_cur.copy()
             ok_traj = (
-                np.isfinite(lp_cur)
+                np.all(np.isfinite(z_cur), axis=1)
+                & np.isfinite(lp_cur)
                 & np.all(np.isfinite(g_cur), axis=1)
                 & (np.max(np.abs(g_cur), axis=1) < 1e6)
+                & np.all(np.isfinite(p0), axis=1)
                 & (np.max(np.abs(p0), axis=1) < 1e6)
             )
             g0_safe = np.where(ok_traj[:, None], g_cur, 0.0)
             p = np.where(ok_traj[:, None], p0 + 0.5 * eps_j * g0_safe, np.inf)
+            ok_traj = ok_traj & np.all(np.isfinite(p), axis=1) & (np.max(np.abs(p), axis=1) < 1e6)
             lp_new, g_new = lp_cur, g_cur
             for lf in range(lf_steps):
                 z_prop = z_prop + eps_j * np.where(ok_traj[:, None], p, 0.0)
-                lp_n, g_raw_n = _eval_vg(to_theta(z_prop))
+                ok_z = ok_traj & np.all(np.isfinite(z_prop), axis=1)
+                lp_n, g_raw_n = _eval_vg(to_theta(np.where(ok_z[:, None], z_prop, 0.0)))
                 g_n = g_raw_n * scale[None, :]
                 ok_g = (
-                    ok_traj
+                    ok_z
                     & np.isfinite(lp_n)
                     & np.all(np.isfinite(g_n), axis=1)
                     & (np.max(np.abs(g_n), axis=1) < 1e6)
@@ -187,7 +191,7 @@ def run_straggler_fleet(
                 )
                 ok_traj = ok_g & np.all(np.isfinite(p), axis=1) & (np.max(np.abs(p), axis=1) < 1e6)
                 lp_new, g_new = lp_n, g_n
-            finite = ok_traj & np.all(np.isfinite(z_prop), axis=1)
+            finite = ok_traj
             p_safe = np.where(finite[:, None], p, 0.0)
             h0 = -lp_cur + 0.5 * np.sum(p0**2, axis=1)
             h1 = -np.where(finite, lp_new, 0.0) + 0.5 * np.sum(p_safe**2, axis=1)

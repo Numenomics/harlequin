@@ -1,51 +1,56 @@
-# 92 · Delayed-acceptance Lanczos MCMC
+# 92 · Lanczos pseudo-marginal MCMC
 
-Exact Delayed-Acceptance MCMC for Gaussian-process hyperparameters that screens proposals with a frozen-probe Hutch++ Block-Lanczos SLQ and CG surrogate using kernel matrix-vector products, then corrects accepted proposals against the exact GP log-posterior.
+Matvec-only correlated pseudo-marginal MCMC for Gaussian-process hyperparameters that replaces exact Cholesky log-likelihoods with Schur-deflated Block-Lanczos CG and a strictly positive, unbiased Gaussian-integral determinant estimator.
 
 | | |
 | :--- | :--- |
 | Output | Correlated draws (`mcmc_stream`) |
 | Exactness tier | `T2`, asymptotically exact |
-| Status | Score 0.144 held-in / 0.143 held-out (baseline 0.213 / 0.099) |
+| Status | PoC. Score 0.658 held-in / 0.190 held-out (baseline 0.213 / 0.099) |
 | Score | Mean minimum ESS per 1000 matvecs minus 0.5 times mean SWD, higher is better |
 
 ## The idea
 
-Evaluating a Gaussian-process log marginal likelihood requires $y^\top K(\theta)^{-1} y$ and $\log \det K(\theta)$. Exact Cholesky factorization costs $O(n^3)$ time and is metered at $n_{\text{obs}}$ matvecs per evaluation in `harness.py`. Exponentiating a noisy stochastic log-likelihood estimate directly inside Metropolis-Hastings introduces Jensen bias unless the exponential itself is unbiased.
+Evaluating a Gaussian-process marginal likelihood requires $y^\top K(\theta)^{-1} y$ and $|K(\theta)|^{-1/2}$. Exact Cholesky factorization costs $O(n^3)$ time and is metered at $n_{\text{obs}}$ matvecs per call in `harness.py`. Plugging a noisy log-likelihood estimate directly into $\exp(\hat\ell)$ inside Metropolis-Hastings introduces Jensen bias, while calling `target.log_prob` breaks the matvec-only constraint.
 
-`run_chains` in `lanczos_pm_mcmc.py` avoids that bias by pairing a deterministic matvec-only Krylov surrogate with exact two-stage Delayed Acceptance (Christen and Fox, 2005):
+`unbiased_gp_log_likelihood` in `lanczos_pm_mcmc.py` constructs a strictly positive, unbiased likelihood estimator $\hat L(\theta, Z) > 0$ using `target.matvec(theta, V)` only (`exact = 0`):
 
-1. Stage 1 (`_hutchpp_surrogate_log_post`) freezes Gaussian sketch and probe matrices `(S, G)` per chain before sampling. Using only `target.matvec(theta, V)` and `target.log_prior(theta)`, Block Lanczos on `[y, S]` (`_M1 = 6`, 24 Krylov dimensions) computes both the Block-CG quadratic form and the top 20 Ritz modes (`_R_DEFLATE = 20`), while `_deflated_slq` estimates the remaining orthogonal complement with 1 Stiefel-orthonormalized probe and 2 Lanczos steps (26 matvecs total). Stage 1 screens the proposal with $\alpha_1 = \min(1, \exp(\hat\ell(\theta') - \hat\ell(\theta)))$.
-2. Stage 2 runs only when Stage 1 accepts. It evaluates `target.log_prob(theta')` and applies the exact delayed-acceptance correction $\alpha_2 = \min(1, \exp((\ell(\theta') - \ell(\theta)) - (\hat\ell(\theta') - \hat\ell(\theta))))$. Because `(S, G)` is frozen before production sampling, $\hat\ell(\theta)$ is a deterministic function of state and $\alpha_1 \alpha_2$ leaves the exact GP posterior invariant.
+1. **Deterministic Block-Lanczos Schur deflation**: given $\theta$ and a frozen sketch matrix $S_0$ (independent of the auxiliary probes $Z$), Block Lanczos on $[y, S_0]$ builds an orthonormal Krylov basis $V_r \in \mathbb{R}^{n \times r}$ and $W_r = K(\theta) V_r$ via `target.matvec`. The exact Schur-complement identities split $K(\theta)$ into the small $r \times r$ projected matrix $A = V_r^\top W_r$ and the well-conditioned Schur complement $S = P_\perp (K - W_r A^{-1} W_r^\top) P_\perp$:
+   $$|K|^{-1/2} = |A|^{-1/2} |S|^{-1/2}, \qquad y^\top K^{-1} y = y_1^\top A^{-1} y_1 + \tilde y_\perp^\top S^{-1} \tilde y_\perp.$$
+2. **Machine-precision quadratic form**: conjugate gradients on $S x = \tilde y_\perp$ runs to $10^{-12}$ relative residual (below float64 machine precision in the energy norm).
+3. **Strictly positive unbiased determinant estimator**: for any $\alpha > 0$ chosen deterministically from $(\theta, S_0)$ via a 2-step Lanczos estimate on $S$, and $M = 4$ standard normal probes $z_j \sim \mathcal{N}(0, I_n)$ projected onto $\operatorname{range}(V_r)^\perp$ as $u_j = \alpha^{-1/2} P_\perp z_j$,
+   $$X_j = \alpha^{-(n - r)/2} \exp\!\left(-\tfrac{1}{2}\left(u_j^\top S u_j - \|P_\perp z_j\|^2\right)\right) > 0$$
+   satisfies $\mathbb{E}_{z_j}[X_j] = |S|^{-1/2}$ identically by the Gaussian integral, with zero Jensen bias and zero truncation bias. Averaging $M$ probes gives $\hat L(\theta, Z) > 0$ with $\mathbb{E}_Z[\hat L(\theta, Z)] = L(\theta)$.
+4. **Correlated pseudo-marginal MCMC**: `run_chains` evolves $(\theta, Z)$ jointly with symmetric Gaussian proposals on $\theta$ and $\mathcal{N}(0, I)$-reversible Crank-Nicolson updates $Z' = \rho Z + \sqrt{1 - \rho^2}\,\eta$ ($\rho = 0.95$).
 
 ## Tricks
 
-- Full BLAS reorthogonalization (`w -= u_prev @ (u_prev.T @ w)`) inside Block Lanczos costs zero extra matvecs and prevents loss of orthogonality on ill-conditioned RBF kernels.
-- Deflating the top 20 Ritz modes removes the dominant spectral variance of the RBF kernel so Stage 1 costs 26 matvecs (roughly 4x to 5x cheaper than Cholesky at $n_{\text{obs}} \in \{96, 112, 128\}$) while rejecting most bad proposals before Stage 2.
-- All 4 chains run in lockstep during warmup (`n_warmup = 150`) to estimate a pooled regularized covariance matrix at steps 50 and 100, then freeze `(chol, scale, S, G)` before production sampling begins.
-- `harness.py` caches the last kernel matrix for identical `theta` inside `SpatialGPTarget._get_kernel` so batched Lanczos matvecs do not redundantly re-exponentiate the distance matrix while still metering every matvec column honestly.
+- Full BLAS double reorthogonalization inside Block Lanczos keeps $V_r$ orthonormal to machine precision without extra matvecs.
+- Deflating the top $r \ge 42$ Krylov modes (`_BLOCK_SIZE = 14`, `_INIT_BLOCKS = 3`, plus up to 2 deterministic extra blocks if the 2-step Schur condition number exceeds 2.6) compresses the residual spectrum of $S$ near the GP noise floor, keeping $\operatorname{std}(\log \hat L) \approx 0.07$ on the $n = 112, 128$ targets.
+- Storing auxiliary probes $Z \in \mathbb{R}^{n \times M}$ in ambient space and applying the basis-invariant projector $P_\perp(\theta) = I - V_r(\theta) V_r(\theta)^\top$ avoids Krylov basis sign-flip discontinuities across proposals.
+- All 4 chains run in lockstep during warmup (`n_warmup = 150`) to estimate a pooled regularized covariance matrix at steps 50 and 100, then freeze `(chol, scale, rho, S0)` strictly before production sampling.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | With `(chol, scale, S, G)` frozen before production sampling, two-stage Delayed Acceptance satisfies exact detailed balance for the true GP posterior with zero Jensen bias and zero Krylov truncation bias. |
-| Where it can break | On ill-conditioned kernels whose spectrum decays slowly past rank 20, Stage 1 can mis-rank proposals and trigger extra Stage-2 rejections, lowering effective sample size per matvec. |
-| What the harness checks | Zero NaNs and draws within $\pm 10^6$. SWD at most 1.0, mean error at most 0.5 per $\sqrt d$, and relative standard-deviation error at most 0.35 against exact Laplace-Student-t IS reference draws. At least one `target.matvec` call, at most 400,000 matvecs per target, and total wall time at most 10 s. |
-| Measured | Held-in: 0.179 ESS per 1000 matvecs, mean SWD 0.0700, 104,888 matvecs (score 0.144). Held-out: 0.155 ESS per 1000 matvecs, SWD 0.0234, 100,952 matvecs (score 0.143). Total Stage-2 exact evaluations across all 3 targets: 1,666 (saving roughly 65% of exact Cholesky calls). Wall 6.11 s. |
+| In theory | Because $V_r(\theta)$, $A(\theta)$, $S(\theta)$, and $\alpha(\theta)$ depend only on $(\theta, S_0)$ and not on $Z \sim \mathcal{N}(0, I)$, $\hat L(\theta, Z) > 0$ is strictly positive and satisfies $\mathbb{E}_Z[\hat L(\theta, Z)] = L(\theta)$ identically. With `(chol, scale, rho, S0)` frozen before production sampling, correlated pseudo-marginal MH leaves the exact GP posterior $\pi(\theta)$ invariant (`T2`). |
+| Where it can break | On short-lengthscale or very noisy targets where $S$ retains a wide eigenvalue spread past $r = 70$, the Gaussian-integral determinant variance grows if $\alpha \ge 2 \lambda_{\min}(S)$, which can cause chains to stick even though the estimator remains unbiased. |
+| What the harness checks | Zero NaNs and draws within $\pm 10^6$. SWD at most 1.0, mean error at most 0.5 per $\sqrt d$, and relative standard-deviation error at most 0.35 against exact Laplace-Student-t IS reference draws. At least one `target.matvec` call, zero `target.log_prob` Cholesky calls (`exact = 0`), at most 400,000 matvecs per target, and total wall time at most 10 s. |
+| Measured | Held-in: 0.671 ESS per 1000 matvecs, mean SWD 0.0266, 92,208 matvecs (score 0.658). Held-out: 0.200 ESS per 1000 matvecs, SWD 0.0202, 86,722 matvecs (score 0.190). Zero exact Cholesky calls (`exact = 0`). 400-trial Monte Carlo check of $\mathbb{E}[\hat L / L]$ gave $0.973 \pm 0.083$ (`gp_spatial_96`), $0.998 \pm 0.003$ (`gp_spatial_128`), and $1.003 \pm 0.004$ (`gp_spatial_3p_112`). Wall 7.15 s. |
 
 ## Good to know
 
 - `harness.py` uses spatial RBF GP targets with $n_{\text{obs}} = 96$ and $128$ (2D held-in: log length scale, log signal scale) and $n_{\text{obs}} = 112$ (3D held-out: adding log noise scale) under a $\mathcal{N}(0, 1.2^2)$ prior.
 - Exact reference draws in `harness.py` come from 3,000-draw Laplace-Student-t ($\nu = 5$) importance sampling using exact Cholesky.
-- The sampler uses a zeroth-order matvec plus exact delayed-acceptance oracle (`target.matvec`, `target.log_prior`, and `target.log_prob` on Stage-1 accepts only).
-- Scope is local RWMH exploration around the posterior mass.
+- The sampler uses a zeroth-order matvec oracle (`target.matvec` and `target.log_prior` only; zero `target.log_prob` calls).
+- Scope is local correlated pseudo-marginal RWMH around the posterior mass.
 
 ## Files
 
-- `lanczos_pm_mcmc.py`: the exact Delayed-Acceptance Hutch++ Block-Lanczos SLQ + CG sampler.
+- `lanczos_pm_mcmc.py`: the matvec-only Schur-deflated Block-Lanczos correlated pseudo-marginal MCMC sampler.
 - `harness.py`: the spatial GP targets, matvec accounting, reference sampler, gates, and scoring.
-- `program.md`: the idea brief.
+- `program.md`: the project brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

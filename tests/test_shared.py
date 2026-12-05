@@ -156,6 +156,17 @@ def test_gates_counted_target_eager_and_jit():
     assert ct_vmap.grad_count == 10
     assert ct_vmap.total_calls == 20
 
+    # Empty mapped axes (single and nested) must return empty outputs and charge 0 calls
+    for empty_shape in ((2, 0, t.dim), (0, 2, t.dim)):
+        empty_nested = jnp.zeros(empty_shape)
+        ev = jax.jit(jax.vmap(jax.vmap(ct_vmap.log_prob)))(empty_nested)
+        eg = jax.jit(jax.vmap(jax.vmap(ct_vmap.grad_log_prob)))(empty_nested)
+        assert ev.shape == empty_shape[:2]
+        assert eg.shape == empty_shape
+    assert ct_vmap.eval_count == 10
+    assert ct_vmap.grad_count == 10
+    assert ct_vmap.total_calls == 20
+
 
 def test_gates_timeout_and_validators():
     def fast():
@@ -300,6 +311,17 @@ def test_metered_target_jit_vmap_scan_and_no_leakage():
     assert mt.eval_count == 11
     ngrads = jax.jit(jax.vmap(jax.vmap(mt.grad_log_prob)))(nested)
     assert ngrads.shape == (2, 3, t.dim)
+    assert mt.grad_count == 13
+    assert mt.total_calls == 24
+
+    # Empty mapped axes (single and nested) must return empty outputs and charge 0 calls
+    for empty_shape in ((2, 0, t.dim), (0, 2, t.dim)):
+        empty_nested = jnp.zeros(empty_shape)
+        ev = jax.jit(jax.vmap(jax.vmap(mt.log_prob)))(empty_nested)
+        eg = jax.jit(jax.vmap(jax.vmap(mt.grad_log_prob)))(empty_nested)
+        assert ev.shape == empty_shape[:2]
+        assert eg.shape == empty_shape
+    assert mt.eval_count == 11
     assert mt.grad_count == 13
     assert mt.total_calls == 24
 

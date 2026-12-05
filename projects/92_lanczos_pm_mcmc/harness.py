@@ -280,7 +280,12 @@ def evaluate_split(target_names: list[str]) -> dict[str, float | bool]:
         ref_std = np.std(target.ref_samples, axis=0)
         est_std = np.std(flat, axis=0)
         std_rel_err = float(np.max(np.abs(est_std - ref_std) / np.maximum(ref_std, 1e-6)))
-        gates_ok = gates_ok and (std_rel_err <= 0.35) and (target.matvec_calls > 0)
+        gates_ok = (
+            gates_ok
+            and (std_rel_err <= 0.35)
+            and (target.matvec_calls > 0)
+            and (target.exact_eval_count == 0)
+        )
         matvecs = max(target.matvec_count, 1)
         ess_per_1k.append(ess / matvecs * 1000.0)
         swds.append(swd)

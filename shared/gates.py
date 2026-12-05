@@ -126,10 +126,14 @@ class MeteredTarget:
         def _eval_tick_n_vmap(
             axis_size: int, in_batched: Any, theta: jax.Array, mult: jax.Array
         ) -> tuple[jax.Array, bool]:
+            # Empty mapped axis charges zero calls and must not index theta[0].
+            if axis_size == 0:
+                return jnp.zeros((0,), dtype=jnp.result_type(0.0, jnp.int64)), True
             # Collapse this batch axis into mult and recurse on theta[0] so any
             # enclosing outer vmap triggers _eval_tick_n_vmap again.
             m = mult[0] if in_batched[1] else mult
-            tok = _eval_tick_n(theta[0], m * jnp.int64(axis_size))
+            t0 = theta[0] if in_batched[0] else theta
+            tok = _eval_tick_n(t0, m * jnp.int64(axis_size))
             return jnp.broadcast_to(tok, (axis_size,)), True
 
         def _eval_tick(theta: jax.Array) -> jax.Array:
@@ -149,8 +153,11 @@ class MeteredTarget:
         def _grad_tick_n_vmap(
             axis_size: int, in_batched: Any, theta: jax.Array, mult: jax.Array
         ) -> tuple[jax.Array, bool]:
+            if axis_size == 0:
+                return jnp.zeros((0,), dtype=jnp.result_type(0.0, jnp.int64)), True
             m = mult[0] if in_batched[1] else mult
-            tok = _grad_tick_n(theta[0], m * jnp.int64(axis_size))
+            t0 = theta[0] if in_batched[0] else theta
+            tok = _grad_tick_n(t0, m * jnp.int64(axis_size))
             return jnp.broadcast_to(tok, (axis_size,)), True
 
         def _grad_tick(theta: jax.Array) -> jax.Array:
@@ -243,8 +250,11 @@ class CountedTarget:
         def _eval_tick_n_vmap(
             axis_size: int, in_batched: Any, theta: jax.Array, mult: jax.Array
         ) -> tuple[jax.Array, bool]:
+            if axis_size == 0:
+                return jnp.zeros((0,), dtype=jnp.result_type(0.0, jnp.int64)), True
             m = mult[0] if in_batched[1] else mult
-            tok = _eval_tick_n(theta[0], m * jnp.int64(axis_size))
+            t0 = theta[0] if in_batched[0] else theta
+            tok = _eval_tick_n(t0, m * jnp.int64(axis_size))
             return jnp.broadcast_to(tok, (axis_size,)), True
 
         def _eval_tick(theta: jax.Array) -> jax.Array:
@@ -264,8 +274,11 @@ class CountedTarget:
         def _grad_tick_n_vmap(
             axis_size: int, in_batched: Any, theta: jax.Array, mult: jax.Array
         ) -> tuple[jax.Array, bool]:
+            if axis_size == 0:
+                return jnp.zeros((0,), dtype=jnp.result_type(0.0, jnp.int64)), True
             m = mult[0] if in_batched[1] else mult
-            tok = _grad_tick_n(theta[0], m * jnp.int64(axis_size))
+            t0 = theta[0] if in_batched[0] else theta
+            tok = _grad_tick_n(t0, m * jnp.int64(axis_size))
             return jnp.broadcast_to(tok, (axis_size,)), True
 
         def _grad_tick(theta: jax.Array) -> jax.Array:
