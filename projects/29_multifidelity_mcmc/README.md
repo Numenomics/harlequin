@@ -5,7 +5,7 @@ A three-level Multilevel Delayed-Acceptance (MLDA) MCMC sampler for inverse prob
 | | |
 | :--- | :--- |
 | Output | Weighted particles (`weighted_particles`) |
-| Exactness tier | `T0`, finite-sample unbiased (verified via unbiasedness gate; MCMC chain approaches stationarity after burn-in) |
+| Exactness tier | `T2`, asymptotically exact (fine-invariant 3-level delayed-acceptance MCMC; does not apply a finite-sample Glynn-Rhee debiasing correction) |
 | Status | PoC. Score 5.652 held-in / 3.171 held-out, baseline 0.677 / $-0.140$ |
 | Score | Fine-level ESS per 1000 coarse-equivalent cost units, minus $0.5 \times$ SWD, higher is better |
 

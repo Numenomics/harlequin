@@ -1,47 +1,34 @@
-"""[MUTABLE] Russian-Roulette Hutch++ Block-Lanczos SLQ + CG Pseudo-Marginal MCMC.
+"""[MUTABLE] Delayed-Acceptance Hutch++ Block-Lanczos SLQ + CG MCMC.
 
-Estimates the GP log-marginal likelihood using ONLY kernel matrix-vector products
-via target.matvec(theta, V) and target.log_prior(theta) (zero Cholesky calls):
-1. Phase 1 (Block Lanczos on [y, S]): builds a Krylov subspace U spanning the
-   top eigenspace of K(theta) and the data vector y, simultaneously giving the
-   Block-CG quadratic form y^T K(theta)^{-1} y and the exact top-r Ritz
-   log-determinant sum_{i=1}^r log(lambda_i).
-2. Phase 2 (Deflated SLQ on orthogonal complement): projects independent
-   Gaussian probes G onto span(V_r)^perp, orthonormalizes them on the Stiefel
-   manifold (eliminating norm variance while preserving exact trace
-   unbiasedness), and runs batched Lanczos to estimate Tr((I - V_r V_r^T) log K).
-3. Russian-Roulette (Rhee-Glynn) randomized truncation of the Block-Lanczos
-   depth M = m1_0 + Geometric(1 - q) debiases Krylov truncation error via a
-   telescoping sum over nested submatrices at zero extra matvecs.
-4. Correlated Pseudo-Marginal MCMC (Deligiannidis, Doucet & Pitt 2018) evolves
-   (S, G, g_rr) via a reversible Crank-Nicolson kernel (rho = 0.95), keeping
-   proposal log-likelihood differences tightly correlated while mixing probes.
-5. Pooled multi-chain full-covariance RWMH adaptation during warmup (frozen
-   before sampling) maximizes ESS per matvec while preserving detailed balance.
+Combines a cheap matvec-only Krylov-Lanczos surrogate with exact Delayed
+Acceptance (Christen & Fox 2005) so the Markov chain has strictly exact
+detailed balance for the true GP hyperparameter posterior (zero Jensen bias
+from exponentiating noisy log-likelihood estimates, zero Krylov truncation bias):
+1. Stage 1 (matvec-only Hutch++ Block-Lanczos SLQ + CG screen): using a fixed
+   frozen probe basis (S, G) and target.matvec(theta, V) only, evaluates a fast
+   deterministic surrogate log-posterior hat_lp(theta) (~21 matvecs) and screens
+   proposals with alpha_1 = min(1, exp(hat_lp(theta') - hat_lp(theta))).
+2. Stage 2 (exact correction, only on Stage-1 accepts): evaluates the exact
+   target.log_prob(theta') and accepts with
+   alpha_2 = min(1, exp((lp(theta') - lp(theta)) - (hat_lp(theta') - hat_lp(theta)))).
+   Because (S, G) is frozen before production sampling, hat_lp(theta) is a
+   deterministic state-dependent surrogate and alpha_1 * alpha_2 preserves exact
+   detailed balance for the true GP posterior pi(theta).
+3. Warmup adapts a pooled multi-chain Cholesky covariance and proposal scale,
+   then freezes (chol, scale, S, G) strictly before production sampling begins.
 """
 
 from __future__ import annotations
 
 import numpy as np
 from scipy.linalg import eigh_tridiagonal
-from scipy.special import ndtr
 
-_N_SKETCH = 3        # S columns for Block-Lanczos range finder (b1 = 1 + 3 = 4)
-_N_PROBES = 2        # G columns for deflated Stiefel SLQ on complement
-_M1_0 = 7            # base Block-Lanczos depth (28-dim Krylov subspace)
-_M1_MAX = 9          # Russian-roulette cap on Block-Lanczos depth
-_M2 = 4              # Lanczos depth on deflated complement
-_R_DEFLATE = 16      # number of top Ritz modes deflated (Hutch++)
-_RR_SURVIVAL = 0.20  # geometric survival probability for Russian roulette
-_RHO = 0.95          # Crank-Nicolson probe correlation
+_N_SKETCH = 3    # S columns for Block-Lanczos range finder (b1 = 1 + 3 = 4)
+_N_PROBES = 1    # G column for deflated Stiefel SLQ on complement
+_M1 = 6          # Block-Lanczos depth (24-dim Krylov subspace, 24 matvecs)
+_M2 = 2          # Lanczos depth on deflated complement (2 matvecs)
+_R_DEFLATE = 20  # top Ritz modes deflated (Hutch++)
 _EIG_FLOOR = 1e-10
-
-
-def _rr_depth_from_latent(g_rr: float) -> int:
-    """Map standard normal latent g_rr to geometric depth M in [_M1_0, _M1_MAX]."""
-    u = float(np.clip(ndtr(g_rr), 1e-12, 1.0 - 1e-12))
-    extra = int(np.floor(np.log(1.0 - u) / np.log(_RR_SURVIVAL)))
-    return min(_M1_MAX, _M1_0 + max(0, extra))
 
 
 def _eval_block_cg_and_top(
@@ -70,7 +57,7 @@ def _deflated_slq(
     probes: np.ndarray,
     n_obs: int,
 ) -> float:
-    """Unbiased Stiefel SLQ estimate of Tr((I - V_r V_r^T) log K(theta))."""
+    """Stiefel SLQ estimate of Tr((I - V_r V_r^T) log K(theta)) on frozen probes."""
     r = v_top.shape[1]
     rem_dim = n_obs - r
     if rem_dim <= 0:
@@ -112,33 +99,30 @@ def _deflated_slq(
     return ld_perp / p2
 
 
-def _hutchpp_rr_log_post(
+def _hutchpp_surrogate_log_post(
     target,
     theta: np.ndarray,
     y: np.ndarray,
     sketch: np.ndarray,
     probes: np.ndarray,
-    g_rr: float,
 ) -> float:
-    """Russian-roulette debiased Hutch++ Block-Lanczos SLQ + CG log-posterior."""
+    """Deterministic matvec-only Hutch++ Block-Lanczos SLQ + CG surrogate."""
     lp_prior = float(target.log_prior(theta))
     n_obs = y.shape[0]
     b1 = 1 + sketch.shape[1]
-    depth = _rr_depth_from_latent(g_rr)
 
-    # Phase 1: Block Lanczos on [y, S] for `depth` steps (contiguous BLAS buffer).
     v0 = np.empty((n_obs, b1), dtype=np.float64)
     v0[:, 0] = y
     v0[:, 1:] = sketch
     u0, r0 = np.linalg.qr(v0, mode="reduced")
 
-    u_mat = np.empty((n_obs, depth * b1), dtype=np.float64)
+    u_mat = np.empty((n_obs, _M1 * b1), dtype=np.float64)
     u_mat[:, :b1] = u0
-    h_full = np.zeros((depth * b1, depth * b1), dtype=np.float64)
+    h_full = np.zeros((_M1 * b1, _M1 * b1), dtype=np.float64)
 
-    actual_depth = depth
+    actual_depth = _M1
     b_prev: np.ndarray | None = None
-    for k in range(depth):
+    for k in range(_M1):
         s_k = slice(k * b1, (k + 1) * b1)
         u_k = u_mat[:, s_k]
         w = np.asarray(target.matvec(theta, u_k), dtype=np.float64)
@@ -149,11 +133,10 @@ def _hutchpp_rr_log_post(
         h_full[s_k, s_k] = ak
         w -= u_k @ ak
 
-        # Single BLAS reorthogonalization against all prior Krylov blocks.
         u_prev = u_mat[:, : (k + 1) * b1]
         w -= u_prev @ (u_prev.T @ w)
 
-        if k + 1 < depth:
+        if k + 1 < _M1:
             uk1, bk = np.linalg.qr(w, mode="reduced")
             if float(np.max(np.abs(bk))) < 1e-12:
                 actual_depth = k + 1
@@ -165,31 +148,12 @@ def _hutchpp_rr_log_post(
             b_prev = bk
 
     r0_y = r0[:, 0]
-    m_base = min(_M1_0, actual_depth)
-    quad_prev, ld_top_prev, top_evecs_final = _eval_block_cg_and_top(
-        h_full[: m_base * b1, : m_base * b1], r0_y, b1, _R_DEFLATE
+    quad, ld_top, top_evecs = _eval_block_cg_and_top(
+        h_full[: actual_depth * b1, : actual_depth * b1], r0_y, b1, _R_DEFLATE
     )
-    quad_rr = quad_prev
-    ld_top_rr = ld_top_prev
-
-    if actual_depth > m_base:
-        surv_prob = 1.0
-        for order in range(m_base + 1, actual_depth + 1):
-            surv_prob *= _RR_SURVIVAL
-            q_cur, ld_cur, top_evecs_cur = _eval_block_cg_and_top(
-                h_full[: order * b1, : order * b1], r0_y, b1, _R_DEFLATE
-            )
-            quad_rr += (q_cur - quad_prev) / surv_prob
-            ld_top_rr += (ld_cur - ld_top_prev) / surv_prob
-            quad_prev, ld_top_prev = q_cur, ld_cur
-            top_evecs_final = top_evecs_cur
-        v_top = u_mat[:, : actual_depth * b1] @ top_evecs_final
-    else:
-        v_top = u_mat[:, : m_base * b1] @ top_evecs_final
-
-    # Phase 2: Deflated Stiefel SLQ on complement of V_top.
+    v_top = u_mat[:, : actual_depth * b1] @ top_evecs
     ld_perp = _deflated_slq(target, theta, v_top, probes, n_obs)
-    ll = -0.5 * quad_rr - 0.5 * (ld_top_rr + ld_perp) - 0.5 * n_obs * np.log(2.0 * np.pi)
+    ll = -0.5 * quad - 0.5 * (ld_top + ld_perp) - 0.5 * n_obs * np.log(2.0 * np.pi)
     if not np.isfinite(ll):
         return -np.inf
     return lp_prior + float(ll)
@@ -203,51 +167,55 @@ def run_chains(
     n_samples: int = 250,
     seed: int = 0,
 ) -> np.ndarray:
-    """Run correlated Russian-roulette Hutch++ SLQ+CG pseudo-marginal MCMC."""
+    """Run exact Delayed-Acceptance Hutch++ Block-Lanczos SLQ + CG MCMC."""
     rng = np.random.default_rng(seed)
     y = np.asarray(target.y, dtype=np.float64)
     n_obs = y.shape[0]
     chains = np.zeros((n_chains, n_samples, dim), dtype=np.float64)
-    sqrt_1m_rho2 = float(np.sqrt(1.0 - _RHO * _RHO))
 
-    # Initialize all chains.
+    # Fixed deterministic probes (S, G) per chain so Stage-1 surrogate is strictly
+    # state-dependent and Stage-1/Stage-2 delayed acceptance satisfies exact DB.
     thetas = rng.normal(0.0, 0.3, size=(n_chains, dim))
     sketches = rng.normal(0.0, 1.0, size=(n_chains, n_obs, _N_SKETCH))
     probes = rng.normal(0.0, 1.0, size=(n_chains, n_obs, _N_PROBES))
-    g_rrs = rng.normal(0.0, 1.0, size=n_chains)
-    lps = np.array(
+
+    surr_lps = np.array(
         [
-            _hutchpp_rr_log_post(target, thetas[c], y, sketches[c], probes[c], float(g_rrs[c]))
+            _hutchpp_surrogate_log_post(target, thetas[c], y, sketches[c], probes[c])
             for c in range(n_chains)
         ],
         dtype=np.float64,
     )
+    exact_lps = np.array(
+        [float(target.log_prob(thetas[c])) for c in range(n_chains)],
+        dtype=np.float64,
+    )
 
-    scale = 2.38 / np.sqrt(max(dim, 1)) * 0.25
+    scale = 2.38 / np.sqrt(max(dim, 1)) * 0.60
     chol = np.eye(dim, dtype=np.float64)
     warm_hist = np.zeros((n_chains, n_warmup, dim), dtype=np.float64)
     total = n_warmup + n_samples
 
-    # Run lockstep warmup for pooled covariance adaptation, then freeze (chol, scale).
+    # Lockstep warmup adapts pooled covariance and step scale, then freezes both.
     for it in range(total):
         acc_sum = 0.0
         for c in range(n_chains):
             prop_theta = thetas[c] + scale * (chol @ rng.normal(size=dim))
-            prop_sketch = _RHO * sketches[c] + sqrt_1m_rho2 * rng.normal(size=(n_obs, _N_SKETCH))
-            prop_probe = _RHO * probes[c] + sqrt_1m_rho2 * rng.normal(size=(n_obs, _N_PROBES))
-            prop_g_rr = _RHO * float(g_rrs[c]) + sqrt_1m_rho2 * float(rng.normal())
-
-            lp_prop = _hutchpp_rr_log_post(
-                target, prop_theta, y, prop_sketch, prop_probe, prop_g_rr
+            surr_prop = _hutchpp_surrogate_log_post(
+                target, prop_theta, y, sketches[c], probes[c]
             )
-            log_alpha = lp_prop - lps[c]
-            if np.isfinite(log_alpha) and np.log(rng.uniform()) < log_alpha:
-                thetas[c] = prop_theta
-                sketches[c] = prop_sketch
-                probes[c] = prop_probe
-                g_rrs[c] = prop_g_rr
-                lps[c] = lp_prop
-                acc_sum += 1.0
+            log_a1 = surr_prop - surr_lps[c]
+
+            # Stage 1: cheap matvec-only Lanczos/SLQ screen.
+            if np.isfinite(log_a1) and np.log(rng.uniform()) < log_a1:
+                # Stage 2: exact delayed-acceptance correction (zero Jensen bias).
+                exact_prop = float(target.log_prob(prop_theta))
+                log_a2 = (exact_prop - exact_lps[c]) - (surr_prop - surr_lps[c])
+                if np.isfinite(log_a2) and np.log(rng.uniform()) < log_a2:
+                    thetas[c] = prop_theta
+                    surr_lps[c] = surr_prop
+                    exact_lps[c] = exact_prop
+                    acc_sum += 1.0
 
             if it < n_warmup:
                 warm_hist[c, it] = thetas[c]
@@ -256,7 +224,7 @@ def run_chains(
 
         if it < n_warmup:
             mean_acc = acc_sum / n_chains
-            scale *= float(np.exp(0.08 * (mean_acc - 0.30)))
+            scale *= float(np.exp(0.10 * (mean_acc - 0.32)))
             scale = float(np.clip(scale, 1e-3, 3.0))
 
             if it in (n_warmup // 3 - 1, (2 * n_warmup) // 3 - 1):

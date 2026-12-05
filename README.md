@@ -7,7 +7,7 @@ A 108-idea Bayesian inference showroom and taxonomy ([`ONTOLOGY.md`](ONTOLOGY.md
 ## Catalog overview
 
 - Total ideas cataloged: `108 / 108`
-- Exactness tiers: `T0`: 3, `T1`: 4, `T2`: 81, `T3`: 8, `T4`: 9, `T5`: 3
+- Exactness tiers: `T0`: 1, `T1`: 4, `T2`: 82, `T3`: 9, `T4`: 9, `T5`: 3
 - Every project includes an executable `harness.py` that checks mathematical invariants, evaluation budgets, and synthetic target accuracy.
 
 ## Graduation to `apin`
@@ -46,6 +46,9 @@ Every idea sits at one output representation (`templates/`) and one exactness ti
 ```bash
 # Install dependencies
 uv sync
+
+# Enable the >200 KB pre-commit blob guard (once per clone)
+git config core.hooksPath .githooks
 
 # Build reference cache on CPU
 uv run python scripts/build_cache.py
@@ -102,11 +105,11 @@ Markov chains and particle flows returning correlated posterior draws.
 | #72 | [LLL-lattice-reduced fundamental-domain samplers](projects/72_lll_lattice/README.md) | `T2` | Preconditioned Hamiltonian Monte Carlo (HMC) in the coordinates of an LLL-reduced lattice basis, mixed with Metropolis jumps by single lattice vectors, on a posterior whose modes sit on a skewed lattice. |
 | #73 | [Optical eikonal / Snell's-law ray-tracing samplers](projects/73_eikonal_ray/README.md) | `T2` | Event-driven Hamiltonian ray-tracing MCMC for piecewise-smooth targets whose log density has kinks. |
 | #74 | [Syndrome-decoded combinatorial jumps](projects/74_syndrome_mcmc/README.md) | `T2` | Exact discrete MCMC on binary vectors in $\{0, 1\}^D$ combining GF(2) parity-check codeword jumps with multi-bit locally-balanced DMALA. |
-| #78 | [Set-valued contractive CFTP](projects/78_zonotope_cftp/README.md) | `T0` | Coupling from the past (CFTP) with a bounding zonotope: push an enclosing zonotope forward from time $-T$ to $0$ through a target-evaluating implicit midpoint Langevin map until its enclosing radius drops below 0.05, then emit the coalesced centers as zero-burn-in draws. |
+| #78 | [Set-valued contractive CFTP](projects/78_zonotope_cftp/README.md) | `T3` | Coupling from the past (CFTP) with a bounding zonotope: push an enclosing zonotope forward from time $-T$ to $0$ through a target-evaluating implicit midpoint Langevin map until its enclosing radius drops below 0.05, then emit the coalesced centers as approximate $\varepsilon$-coalescent draws. |
 | #83 | [Compressible Euler-Poisson / SPH fluid samplers](projects/83_sph_euler_flow/README.md) | `T3` | This project transports 128 particles to an ill-conditioned posterior using an anisotropic smoothed particle hydrodynamics (SPH) pressure-gradient flow. |
 | #84 | [Krylov-Magnus exponential symplectic HMC](projects/84_krylov_magnus_hmc/README.md) | `T2` | This project implements a matrix-free Krylov-Magnus exponential symplectic HMC sampler that integrates stiff local harmonic modes analytically via a rank-12 Lanczos subspace built from metered Hessian-vector products, while stepping only the nonlinear residual with symmetric Strang kicks. |
 | #90 | [Contact-geometry / Nosé-Hoover thermostatted samplers](projects/90_contact_sampler/README.md) | `T2` | A Contact / Nosé-Hoover thermostatted HMC sampler that augments whitened phase space with a thermostat friction variable $\xi$ and includes the exact phase-space volume compression factor in the Metropolis-Hastings acceptance test. |
-| #92 | [Russian-roulette Lanczos pseudo-marginal MCMC](projects/92_lanczos_pm_mcmc/README.md) | `T2` | Correlated pseudo-marginal MCMC for Gaussian-process hyperparameters using only kernel matrix-vector products (matvecs) via Russian-roulette Hutch++ Block-Lanczos Stochastic Lanczos Quadrature (SLQ) and Conjugate Gradients (CG). |
+| #92 | [Delayed-acceptance Lanczos MCMC](projects/92_lanczos_pm_mcmc/README.md) | `T2` | Exact Delayed-Acceptance MCMC for Gaussian-process hyperparameters that screens proposals with a frozen-probe Hutch++ Block-Lanczos SLQ and CG surrogate using kernel matrix-vector products, then corrects accepted proposals against the exact GP log-posterior. |
 | #93 | [Deterministic chaotic-billiard thermostat samplers](projects/93_chaotic_billiard/README.md) | `T2` | A mass-whitened Hamiltonian Monte Carlo (HMC) sampler that replaces per-step pseudo-random numbers with one seeded Arnold cat-map and scrambled Sobol torus field. |
 | #100 | [Conjecture-and-proof MCMC synthesis](projects/100_symbolic_dsl/README.md) | `T2` | An automated synthesizer that conjectures symmetric splitting programs in a measure-preserving DSL, verifies both volume preservation and momentum-flip reversibility, and runs the winning program inside a Metropolis-Hastings loop. |
 | #105 | [Spatial tracing-JIT samplers](projects/105_spatial_jit/README.md) | `T2` | An HMC sampler with a giant-step speculative fast path, early-exit geometric guards, reversible deoptimization bailout to a tiny-step safe integrator, and strict forward-backward guard verification for exact Tier-2 detailed balance. |
@@ -122,7 +125,7 @@ Particle sets with importance or path weights and normalizing-constant estimates
 | #16 | [Branchless GPU nested sampling kernels](projects/16_branchless_nested/README.md) | `T2` | The constrained MCMC step inside a nested sampler: a jitted, fixed-step kernel that moves all 128 live points at once inside the likelihood contour $L(\theta) > L^*$. |
 | #19 | [Optimal posterior distillation](projects/19_posterior_distillation/README.md) | `T3` | A compressor that turns 20,000 posterior draws into 50 weighted super-particles using k-means initialization followed by sliced quantile matching. |
 | #28 | [Controlled non-equilibrium diffusions](projects/28_controlled_diffusions/README.md) | `T2` | Controlled Monte Carlo Diffusion (CMCD) over 64 Euler-Maruyama bridge steps from a Gaussian prior to the target, with a parametric drift control $u_k(x)$ fitted on warmup paths and exact discrete-time Radon-Nikodym path weights that give an unbiased estimate of $Z$. |
-| #29 | [Multi-fidelity telescoping MCMC](projects/29_multifidelity_mcmc/README.md) | `T0` | A three-level Multilevel Delayed-Acceptance (MLDA) MCMC sampler for inverse problems with coarse, medium, and fine solvers at costs 1, 10, and 100 that screens cheap proposals on lower levels before paying for fine evaluations. |
+| #29 | [Multi-fidelity telescoping MCMC](projects/29_multifidelity_mcmc/README.md) | `T2` | A three-level Multilevel Delayed-Acceptance (MLDA) MCMC sampler for inverse problems with coarse, medium, and fine solvers at costs 1, 10, and 100 that screens cheap proposals on lower levels before paying for fine evaluations. |
 | #30 | [Optimal twisting for pretrained generative priors](projects/30_generative_twisting/README.md) | `T2` | A 32-particle Twisted Diffusion Sampler (TDS) that conditions a pretrained reverse VP-SDE prior on linear Gaussian observations using score-only Tweedie twisting potentials and exact Feynman-Kac Radon-Nikodym importance weights. |
 | #45 | [Streaming and online exact posterior assimilation](projects/45_streaming_assimilation/README.md) | `T2` | An exact Tier-2 Iterated Batch Importance Sampling (IBIS / streaming SMC) sampler that assimilates incoming data batches with incremental importance weights, ESS-triggered systematic resampling, and Metropolis-Hastings rejuvenation. |
 | #46 | [Rare-event and tail-splitting samplers](projects/46_rare_event_splitting/README.md) | `T2` | An estimator for tail probabilities $P(g(\theta) > c) \approx 10^{-4}$ under a Gaussian prior: subset simulation finds the rare region, then cross-entropy importance sampling estimates the probability. |

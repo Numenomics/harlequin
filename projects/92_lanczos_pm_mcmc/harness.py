@@ -276,6 +276,11 @@ def evaluate_split(target_names: list[str]) -> dict[str, float | bool]:
 
         gates_ok = gates_ok and gate_tunable_stability(flat)
         gates_ok = gates_ok and gate_asymptotic_exact(swd, mean_err, max_swd=1.0, max_moment_err=0.5)
+        # Verify exactness (mean & variance within tolerance of exact reference) and matvec usage
+        ref_std = np.std(target.ref_samples, axis=0)
+        est_std = np.std(flat, axis=0)
+        std_rel_err = float(np.max(np.abs(est_std - ref_std) / np.maximum(ref_std, 1e-6)))
+        gates_ok = gates_ok and (std_rel_err <= 0.35) and (target.matvec_calls > 0)
         matvecs = max(target.matvec_count, 1)
         ess_per_1k.append(ess / matvecs * 1000.0)
         swds.append(swd)

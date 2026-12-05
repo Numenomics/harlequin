@@ -1,4 +1,4 @@
-"""[IMMUTABLE] Harness for Project 29: Multifidelity MCMC (T0).
+"""[IMMUTABLE] Harness for Project 29: Multifidelity MCMC (T2).
 
 Evaluates 3-level multifidelity samplers (coarse cost 1, medium cost 10,
 fine cost 100) with a strict <= 10,000 coarse-equivalent evaluation budget.

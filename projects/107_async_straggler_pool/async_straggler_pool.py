@@ -153,32 +153,41 @@ def run_straggler_fleet(
             _, g_raw_new = _eval_vg(to_theta(z_new))
             g_new = g_raw_new * scale[None, :]
         else:
-            # Preconditioned HMC leapfrog with frozen multi-scale step-size mixture
-            # (exact detailed balance across stiff necks and broad valleys).
+            # Preconditioned HMC leapfrog with frozen multi-scale step-size mixture.
+            # Start, intermediate, and end states share the exact same finite &
+            # |g| < 1e6 / |p| < 1e6 validity predicate so forward and reversed
+            # trajectories are accepted or rejected identically (exact T2 DB).
             eps_j = eps * float(rng.uniform(0.8, 1.2))
             p0 = rng.standard_normal((m, d))
             z_prop = z_cur.copy()
-            p = p0 + 0.5 * eps_j * np.clip(g_cur, -1e4, 1e4)
+            ok_traj = (
+                np.isfinite(lp_cur)
+                & np.all(np.isfinite(g_cur), axis=1)
+                & (np.max(np.abs(g_cur), axis=1) < 1e6)
+                & (np.max(np.abs(p0), axis=1) < 1e6)
+            )
+            g0_safe = np.where(ok_traj[:, None], g_cur, 0.0)
+            p = np.where(ok_traj[:, None], p0 + 0.5 * eps_j * g0_safe, np.inf)
             lp_new, g_new = lp_cur, g_cur
             for lf in range(lf_steps):
-                z_prop = z_prop + eps_j * p
+                z_prop = z_prop + eps_j * np.where(ok_traj[:, None], p, 0.0)
                 lp_n, g_raw_n = _eval_vg(to_theta(z_prop))
                 g_n = g_raw_n * scale[None, :]
-                ok_g = np.all(np.isfinite(g_n), axis=1) & (np.max(np.abs(g_n), axis=1) < 1e6)
+                ok_g = (
+                    ok_traj
+                    & np.isfinite(lp_n)
+                    & np.all(np.isfinite(g_n), axis=1)
+                    & (np.max(np.abs(g_n), axis=1) < 1e6)
+                )
                 g_safe = np.where(ok_g[:, None], g_n, 0.0)
                 p = np.where(
                     ok_g[:, None],
                     p + (eps_j * g_safe if lf < lf_steps - 1 else 0.5 * eps_j * g_safe),
                     np.inf,
                 )
+                ok_traj = ok_g & np.all(np.isfinite(p), axis=1) & (np.max(np.abs(p), axis=1) < 1e6)
                 lp_new, g_new = lp_n, g_n
-            finite = (
-                np.isfinite(lp_new)
-                & np.all(np.isfinite(g_new), axis=1)
-                & np.all(np.isfinite(z_prop), axis=1)
-                & np.all(np.isfinite(p), axis=1)
-                & (np.max(np.abs(p), axis=1) < 1e6)
-            )
+            finite = ok_traj & np.all(np.isfinite(z_prop), axis=1)
             p_safe = np.where(finite[:, None], p, 0.0)
             h0 = -lp_cur + 0.5 * np.sum(p0**2, axis=1)
             h1 = -np.where(finite, lp_new, 0.0) + 0.5 * np.sum(p_safe**2, axis=1)

@@ -113,40 +113,48 @@ class MeteredTarget:
                 return np.int64(self.total_calls)
 
         @custom_batching.custom_vmap
-        def _eval_tick(theta: jax.Array) -> jax.Array:
+        def _eval_tick_n(theta: jax.Array, mult: jax.Array) -> jax.Array:
             tok = io_callback(
-                lambda: _record_eval(1),
+                _record_eval,
                 jax.ShapeDtypeStruct((), jnp.int64),
+                mult,
                 ordered=True,
             )
             return 0.0 * tok
 
-        @_eval_tick.def_vmap
-        def _eval_tick_vmap(axis_size: int, in_batched: Any, theta: jax.Array) -> tuple[jax.Array, bool]:
-            tok = io_callback(
-                lambda: _record_eval(axis_size),
-                jax.ShapeDtypeStruct((), jnp.int64),
-                ordered=True,
-            )
-            return jnp.zeros((axis_size,), dtype=jnp.float64) + 0.0 * tok, True
+        @_eval_tick_n.def_vmap
+        def _eval_tick_n_vmap(
+            axis_size: int, in_batched: Any, theta: jax.Array, mult: jax.Array
+        ) -> tuple[jax.Array, bool]:
+            # Collapse this batch axis into mult and recurse on theta[0] so any
+            # enclosing outer vmap triggers _eval_tick_n_vmap again.
+            m = mult[0] if in_batched[1] else mult
+            tok = _eval_tick_n(theta[0], m * jnp.int64(axis_size))
+            return jnp.broadcast_to(tok, (axis_size,)), True
+
+        def _eval_tick(theta: jax.Array) -> jax.Array:
+            return _eval_tick_n(theta, jnp.int64(1))
 
         @custom_batching.custom_vmap
-        def _grad_tick(theta: jax.Array) -> jax.Array:
+        def _grad_tick_n(theta: jax.Array, mult: jax.Array) -> jax.Array:
             tok = io_callback(
-                lambda: _record_grad(1),
+                _record_grad,
                 jax.ShapeDtypeStruct((), jnp.int64),
+                mult,
                 ordered=True,
             )
             return 0.0 * tok
 
-        @_grad_tick.def_vmap
-        def _grad_tick_vmap(axis_size: int, in_batched: Any, theta: jax.Array) -> tuple[jax.Array, bool]:
-            tok = io_callback(
-                lambda: _record_grad(axis_size),
-                jax.ShapeDtypeStruct((), jnp.int64),
-                ordered=True,
-            )
-            return jnp.zeros((axis_size,), dtype=jnp.float64) + 0.0 * tok, True
+        @_grad_tick_n.def_vmap
+        def _grad_tick_n_vmap(
+            axis_size: int, in_batched: Any, theta: jax.Array, mult: jax.Array
+        ) -> tuple[jax.Array, bool]:
+            m = mult[0] if in_batched[1] else mult
+            tok = _grad_tick_n(theta[0], m * jnp.int64(axis_size))
+            return jnp.broadcast_to(tok, (axis_size,)), True
+
+        def _grad_tick(theta: jax.Array) -> jax.Array:
+            return _grad_tick_n(theta, jnp.int64(1))
 
         @jax.custom_vjp
         def _metered_lp(theta: jax.Array) -> jax.Array:
@@ -222,40 +230,46 @@ class CountedTarget:
         raw_grad = jax.grad(raw_log_prob)
 
         @custom_batching.custom_vmap
-        def _eval_tick(theta: jax.Array) -> jax.Array:
+        def _eval_tick_n(theta: jax.Array, mult: jax.Array) -> jax.Array:
             tok = io_callback(
-                lambda: self._record_eval(1),
+                self._record_eval,
                 jax.ShapeDtypeStruct((), jnp.int64),
+                mult,
                 ordered=True,
             )
             return 0.0 * tok
 
-        @_eval_tick.def_vmap
-        def _eval_tick_vmap(axis_size: int, in_batched: Any, theta: jax.Array) -> tuple[jax.Array, bool]:
-            tok = io_callback(
-                lambda: self._record_eval(axis_size),
-                jax.ShapeDtypeStruct((), jnp.int64),
-                ordered=True,
-            )
-            return jnp.zeros((axis_size,), dtype=jnp.float64) + 0.0 * tok, True
+        @_eval_tick_n.def_vmap
+        def _eval_tick_n_vmap(
+            axis_size: int, in_batched: Any, theta: jax.Array, mult: jax.Array
+        ) -> tuple[jax.Array, bool]:
+            m = mult[0] if in_batched[1] else mult
+            tok = _eval_tick_n(theta[0], m * jnp.int64(axis_size))
+            return jnp.broadcast_to(tok, (axis_size,)), True
+
+        def _eval_tick(theta: jax.Array) -> jax.Array:
+            return _eval_tick_n(theta, jnp.int64(1))
 
         @custom_batching.custom_vmap
-        def _grad_tick(theta: jax.Array) -> jax.Array:
+        def _grad_tick_n(theta: jax.Array, mult: jax.Array) -> jax.Array:
             tok = io_callback(
-                lambda: self._record_grad(1),
+                self._record_grad,
                 jax.ShapeDtypeStruct((), jnp.int64),
+                mult,
                 ordered=True,
             )
             return 0.0 * tok
 
-        @_grad_tick.def_vmap
-        def _grad_tick_vmap(axis_size: int, in_batched: Any, theta: jax.Array) -> tuple[jax.Array, bool]:
-            tok = io_callback(
-                lambda: self._record_grad(axis_size),
-                jax.ShapeDtypeStruct((), jnp.int64),
-                ordered=True,
-            )
-            return jnp.zeros((axis_size,), dtype=jnp.float64) + 0.0 * tok, True
+        @_grad_tick_n.def_vmap
+        def _grad_tick_n_vmap(
+            axis_size: int, in_batched: Any, theta: jax.Array, mult: jax.Array
+        ) -> tuple[jax.Array, bool]:
+            m = mult[0] if in_batched[1] else mult
+            tok = _grad_tick_n(theta[0], m * jnp.int64(axis_size))
+            return jnp.broadcast_to(tok, (axis_size,)), True
+
+        def _grad_tick(theta: jax.Array) -> jax.Array:
+            return _grad_tick_n(theta, jnp.int64(1))
 
         @jax.custom_vjp
         def _counted_lp(theta: jax.Array) -> jax.Array:

@@ -36,7 +36,7 @@ from shared.targets import Target, get_target  # noqa: E402
 
 RESULTS_FILE = Path(__file__).resolve().parent / "results.tsv"
 DEFAULT_TIMEOUT_SEC = 60.0
-MAX_WALL_SEC = 25.0
+MAX_WALL_SEC = 20.0
 MAX_EVALS_PER_TARGET = 120_000
 N_WORKERS = 32
 T_WALL = 600.0

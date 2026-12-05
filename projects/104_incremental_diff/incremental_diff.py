@@ -144,22 +144,45 @@ def run_session(edits: list[dict[str, Any]], seed: int = 0) -> list[dict[str, An
             cache_scale = np.ones(dim, dtype=np.float64)
             log_w_out = None
         elif dim > draws.shape[1]:
-            # If the previous edit used PSIS reweighting, resample carried coordinates
-            # first so they represent p_{t-1} rather than an earlier stale target.
+            # Dimension-lifting conditional bridge: carry exact p_{t-1} particles,
+            # propose new coordinates from q_lift, weight by p_t(x, u) / (p_{t-1}(x) q_lift(u)),
+            # systematically resample to p_t, and rejuvenate with HMC.
+            assert logp is not None
             base_draws = draws
+            base_logp = logp
             if np.any(log_w != 0.0):
-                rng = np.random.default_rng(seed + 1000 + tag)
-                base_draws = _resample(draws, log_w, N_CHAINS, rng)
+                rng_carry = np.random.default_rng(seed + 1000 + tag)
+                w_carry = np.exp(log_w - logsumexp(log_w))
+                cdf = np.cumsum(w_carry)
+                cdf[-1] = 1.0
+                u0 = rng_carry.uniform(0.0, 1.0 / N_CHAINS)
+                idx_c = np.clip(
+                    np.searchsorted(cdf, u0 + np.arange(N_CHAINS) / N_CHAINS),
+                    0,
+                    len(draws) - 1,
+                )
+                base_draws = draws[idx_c].copy()
+                base_logp = logp[idx_c].copy()
 
             n_new = dim - base_draws.shape[1]
-            key, new_key, k_run = jax.random.split(key, 3)
+            lift_std = 1.5
+            key, new_key, k_eval, k_run = jax.random.split(key, 4)
             extra = (
                 np.asarray(
                     jax.random.normal(new_key, (base_draws.shape[0], n_new), dtype=jnp.float64)
                 )
-                * 1.5
+                * lift_std
             )
-            q0 = np.hstack([base_draws, extra])
+            log_q_lift = -0.5 * np.sum((extra / lift_std) ** 2, axis=1) - n_new * np.log(
+                lift_std * np.sqrt(2.0 * np.pi)
+            )
+            q_cand = np.hstack([base_draws, extra])
+            _, lp_cand = kernel(k_eval, jnp.asarray(_pad(q_cand, md)), tag, jnp.asarray(scale), STEP_SIZE, 0)
+            lp_cand = np.asarray(lp_cand).reshape(-1)
+            log_w_lift = lp_cand - base_logp - log_q_lift
+            rng_lift = np.random.default_rng(seed + 2000 + tag)
+            q0 = _resample(q_cand, log_w_lift, N_CHAINS, rng_lift)
+
             assert cache_scale is not None
             scale[:dim] = np.concatenate([cache_scale, np.full(n_new, 2.0)])
             qf, lp = kernel(

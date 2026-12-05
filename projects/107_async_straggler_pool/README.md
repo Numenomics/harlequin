@@ -28,7 +28,7 @@ Waiting at a synchronous barrier for the slowest worker wrecks throughput when s
 | :--- | :--- |
 | In theory | Each transition kernel and the active-worker permutation leave $\pi$ invariant. Continuous-time renewal weighting removes state-dependent latency bias asymptotically as $t_{\mathrm{wall}} \to \infty$ (Tier 2, since finite-horizon burn-in bias remains). |
 | Where it can break | Warmup runs on-clock for a fixed round count; on targets with severe curvature outside the initial $N(0, 2^2 I)$ sphere, chains that have not reached the typical set before freezing can still show finite-time bias. |
-| What the harness checks | `MeteredTarget` calls $\le 120,000$ under `custom_vmap`. Normalized finite weights, no NaNs, metered simulated wall time at least half of `t_wall`, resampled SWD $\le 5$, mean error per $\sqrt{d}$ $\le 3$, straggler-region probability error $\le 0.12$ per target, and a 6-seed 4D Gaussian survivorship-bias check under 20x latency (`p_err <= 0.045`, `mu_err <= 0.12`). Total wall time $\le 25$ s. |
+| What the harness checks | `MeteredTarget` calls $\le 120,000$ under `custom_vmap`. Normalized finite weights, no NaNs, metered simulated wall time at least half of `t_wall`, resampled SWD $\le 5$, mean error per $\sqrt{d}$ $\le 3$, straggler-region probability error $\le 0.12$ per target, and a 6-seed 4D Gaussian survivorship-bias check under 20x latency (`p_err <= 0.045`, `mu_err <= 0.12`). Total wall time $\le 20$ s. |
 | Measured | Held-in: 1.40 weighted ESS per simulated second, mean SWD 1.94. Held-out: 2.55 ESS per simulated second, mean SWD 0.411. 6-seed survivorship check: tail probability error 0.015, mean error 0.042. Wall time 14.65 s. |
 
 ## Good to know
