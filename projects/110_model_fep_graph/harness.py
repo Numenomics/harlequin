@@ -289,7 +289,7 @@ def _compute_cycle_holonomies(
     hols = []
     for cyc in cycles:
         c_sum = sum(sgn * float(delta_hat[e_idx]) for e_idx, sgn in cyc)
-        c_var = sum(max(float(var_hat[e_idx]), 1e-12) for e_idx, _ in cyc)
+        c_var = max(sum(float(var_hat[e_idx]) for e_idx, _ in cyc), 1e-12)
         hols.append(abs(c_sum) / np.sqrt(c_var))
     return np.array(hols, dtype=np.float64)
 
