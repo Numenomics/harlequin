@@ -145,7 +145,7 @@ def build_readme(total_manifest: int, projects: list[ProjectEntry]) -> str:
     lines: list[str] = [
         "# Harlequin",
         "",
-        "A 108-idea Bayesian inference showroom and taxonomy ([`ONTOLOGY.md`](ONTOLOGY.md)), built in JAX, BlackJAX, and `uv`. Each folder under `projects/` holds one self-contained prototype, a verification harness, and a README describing the math, guarantees, and failure modes.",
+        f"A {total_manifest}-idea Bayesian inference showroom and taxonomy ([`ONTOLOGY.md`](ONTOLOGY.md)), built in JAX, BlackJAX, and `uv`. Each folder under `projects/` holds one self-contained prototype, a verification harness, and a README describing the math, guarantees, and failure modes.",
         "",
         "> **Scope:** `shared/` is frozen as a lightweight prototype verification harness for this catalog. Real-posterior benchmarks, Frontier cases, GPU workloads, and leaderboard evaluation live in [`Numenomics/apin`](https://github.com/Numenomics/apin).",
         "",
@@ -171,9 +171,9 @@ def build_readme(total_manifest: int, projects: list[ProjectEntry]) -> str:
         "│   └── cache/                 # Pre-computed reference posteriors (gitignored)",
         "├── templates/                 # 6 output-representation harness templates and brief template",
         "├── scripts/                   # build_cache.py, update_readme.py",
-        "├── projects/                  # 108 Bayesian inference prototypes (01..108)",
+        f"├── projects/                  # {total_manifest} Bayesian inference prototypes (01..{total_manifest})",
         "├── ONTOLOGY.md                # 6-axis taxonomy and Polishability Bridge",
-        "└── orchestrator_manifest.json # Complete 108-project representation and tier routing table",
+        f"└── orchestrator_manifest.json # Complete {total_manifest}-project representation and tier routing table",
         "```",
         "",
         "## Ontology summary",
@@ -205,7 +205,7 @@ def build_readme(total_manifest: int, projects: list[ProjectEntry]) -> str:
         "uv run python scripts/update_readme.py",
         "```",
         "",
-        "## 108-idea catalog",
+        f"## {total_manifest}-idea catalog",
         "",
     ]
 
