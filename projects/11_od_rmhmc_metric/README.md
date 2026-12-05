@@ -1,46 +1,52 @@
 # 11 · Metric discovery for Riemannian HMC
 
-HMC with a fixed per-chain metric equal to the local Hessian of $-\log p$, and a split Hamiltonian whose quadratic part is integrated exactly.
+NUTS on a learned triangular transport composed with a score-regression dense affine layer, paired with an exact independence Metropolis-Hastings step.
 
 | | |
 | :--- | :--- |
 | Output | Correlated draws (`mcmc_stream`) |
 | Exactness tier | `T2`, asymptotically exact |
-| Status | PoC. Score 198 held-in / -7.04 held-out, baseline 44.6 / -8.25 |
+| Status | PoC. Score 288.8 held-in / 178.7 held-out, baseline 44.6 / -8.25 |
 | Score | Minimum ESS per 1,000 gradient evaluations minus $0.5 \times$ mean SWD, higher is better |
 
 ## The idea
 
-Riemannian HMC adapts the mass matrix to the local curvature, but a dense position-dependent metric costs $O(d^3)$ per step and needs an implicit integrator. The brief asks for an $O(d)$ position-dependent metric. The code does something else. Each chain gets one fixed metric $A$: the Hessian of $-\log p$ at a point near its local mode, eigen-clipped to be positive definite. It stays fixed during sampling, so the kernel is plain Euclidean HMC with mass matrix $A$, which is exact with a Metropolis step.
+Riemannian HMC adapts the mass matrix to local curvature, but dense position-dependent metrics cost $O(d^3)$ per step and need an implicit integrator. Instead of changing the metric at every leapfrog step, this method flattens the geometry globally with an explicit invertible map $x = T(A z' + \mu)$ learned during Stan-style windowed warm-up, then runs plain Euclidean NUTS and an exact independence MH step in the flattened $z'$ space.
 
-The Hamiltonian is split as $H = H_{\text{ref}} + R$ with $H_{\text{ref}} = \frac12 (q-\mu)^\top A (q-\mu) + \frac12 p^\top A^{-1} p$ and $R = U - \frac12 (q-\mu)^\top A (q-\mu)$. This is split HMC in the sense of Shahbaba et al. In the eigenbasis of $A$, every mode of $H_{\text{ref}}$ is an oscillator with frequency 1, so its flow is an exact rotation by angle $t$. One proposal is a half kick from $R$, the exact rotation, and a half kick, with $t \sim U(0, 2\epsilon)$ drawn per chain. It costs one gradient.
+The map has two layers:
+
+1. **Triangular nonlinear transport** (`transport.py`): discovers scale-dependent (funnel-like) coordinates from local probe geometry and sequential quadratic chain dependencies (banana/Rosenbrock-like) from warm-up draws, outputting an explicit triangular bijection $T$ with analytical inverse and log-determinant.
+2. **Score-regression dense affine layer** (`dense_layer`): regresses the mapped score vectors against the warm-up positions, $g(z) \approx -M(z - \mu)$, at zero extra density evaluations. When the score field is linear ($R^2 \ge 0.995$), $M$ recovers the exact precision matrix from just $> d$ draws and its Cholesky factor whitens the target to $\mathcal{N}(0, I)$; otherwise $M$ is shrunk toward a scaled identity and acts as a dense preconditioner.
+
+Once the map is frozen at the end of warm-up, a Gaussian-mixture independence proposal $q(z')$ is fitted and audited by its real importance-sampling ESS fraction ($\pi / q$ weight quality) on fresh proposal draws. When the weight quality is high, sampling interleaves up to 51 exact independence MH attempts per short NUTS transition (preserving at least a 12% NUTS evaluation floor); when it is low, sampling falls back to pure NUTS.
 
 ## Tricks
 
-- A rotation by $t$ moves every eigen-direction of $A$ the same fraction of its period, so the conditioning of the target does not limit the step. On a Gaussian target $R$ vanishes and the proposal is the exact flow.
-- The Hessian is built once per chain from $d + 1$ batched gradient calls (forward differences with $\delta = 10^{-4}$). Its eigenvalues are clipped to $[10^{-4}, 10^4] \times \lambda_{\max}$.
-- The center $\mu$ starts at the mean of the last 13 pilot draws and takes two Newton steps with the same Hessian, with the step length capped.
-- A 40-step diagonal-mass HMC pilot with dual averaging places the chains. The rotation scale $\epsilon$ is then tuned for 25 steps toward acceptance 0.75 and frozen.
+- **Linear-score fast path**: if the raw target score is already linear to $R^2 \ge 0.995$ (e.g. ill-conditioned Gaussians), `dense_layer` whitens it in 0 extra evaluations and skips the nonlinear probe screen.
+- **Exact-fit early warm-up exit**: once a window end achieves an unshrunk linear score ($R^2 \ge 0.995$, $\lambda = 0$) and proposal weight quality $\ge 0.98$, warm-up settles step sizes for 6 iterations and hands over to sampling.
+- **Precomputed triangular inverse**: `dense_layer` returns the upper-triangular Cholesky factor $U = A^{-1}$ alongside $A$, avoiding dense `linalg.solve` calls in `inverse` and `grad_x`.
+- **Lockstep sampling & wall-clock guard**: all 4 chains advance in lockstep and check the per-target wall guard only at round boundaries so a busy machine yields fewer draws rather than failing the 15 s gate or discarding partial rounds.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | Each piece of the splitting is an exact Hamiltonian flow, so the composition is symplectic and reversible, and a random $t$ independent of the state keeps it so. With the Metropolis step and a fixed $A$ the chain is exact in the long-run limit. |
-| Where it can break | The metric is fixed. On the funnel the right scale of $x$ depends on $v$, and one Hessian cannot follow it. Funnel draws stay far from the reference. Sampling starts right after 25 tuning steps, with no further burn-in. |
+| In theory | The map $x = T(A z' + \mu)$ is a smooth bijection with exact analytical Jacobian; its parameters, the independence proposal, step sizes, and diagonal metrics are all frozen before the first kept draw. Composing exact NUTS and exact independence MH kernels for the mapped density $\log p(x(z')) + \log \lvert \det J(z') \rvert$ preserves the exact target posterior in the long-run limit. |
+| Where it can break | On strongly non-Gaussian curved valleys that do not flatten to $R^2 \ge 0.995$ (such as 10D Rosenbrock), the independence proposal has low weight quality and the sampler falls back to NUTS-only, where ESS per 1,000 gradients stays low (~1). Very high dimensions ($d \gg 100$) would exceed the $O(d^3)$ one-time Cholesky cost of `dense_layer` during warm-up. |
 | What the harness checks | SWD $\le 20$ and scaled mean error $\le 20$. Wall time $\le 15$ s. At most 50,000 evaluations per target. The score counts gradient calls. |
-| Measured | Minimum ESS per 1,000 gradients 201.1 held-in and 1.85 held-out. SWD 6.77 held-in and 17.79 held-out. The baseline had 48.1 and 0.57 for ESS, 6.93 and 17.65 for SWD. |
+| Measured | Minimum ESS per 1,000 gradients 290.9 held-in and 185.0 held-out. SWD 4.25 held-in and 12.47 held-out (wall 12.16 s). Baseline had 48.1 / 0.57 ESS and 6.93 / 17.65 SWD; the earlier fixed-Hessian split-HMC PoC had 201.1 / 1.85 ESS and 6.77 / 17.79 SWD. |
 
 ## Good to know
 
-- The held-in score is mostly the 100-dimensional Gaussian. There the proposal is near exact, ESS reaches its cap of 1,500 draws, and the run uses about 2,500 gradients. That one target gives roughly 600 per 1,000. The funnel and Rosenbrock add little.
-- The funnel did not improve. Held-out SWD 17.79 sits close to the gate limit of 20 and slightly above the baseline's 17.65.
-- Nothing here is $O(d)$. The metric is a dense $d \times d$ matrix with an eigendecomposition, and building it costs $d + 1$ gradients per chain.
-- SWD is in raw coordinates. The method needs gradients, is local and gives no $\log Z$.
+- Unlike the earlier fixed-Hessian PoC (which only excelled on the 100D Gaussian and failed to improve funnels), the triangular scale layer flattens both 10D and 20D Neal's funnels to $R^2 \approx 1.0$, raising held-out ESS/1k from 1.85 to 185.0 (~100×) and cutting held-out SWD from 17.79 to 12.47.
+- The score-regression dense layer is $O(d^3)$ once per window end during warm-up (not per leapfrog step), and $O(d^2)$ per evaluation during sampling.
+- Bijection round-trip error is $< 10^{-13}$ and finite-difference gradient error of the mapped density is $< 2 \times 10^{-8}$ across all four targets.
 
 ## Files
 
-- `metric.py`: the pilot, the metric and the split-HMC sampler. This is the file the research loop edits.
+- `metric.py`: warm-up orchestration, wall/budget guards, independence MH kernel, and the harness entry point (`run_preconditioned_hmc`).
+- `transport.py`: triangular scale/chain transport fitter, `Map` bijection with analytical adjoints, `dense_layer`, and independence proposal fitter.
+- `nuts.py`: multinomial NUTS with generalized U-turn check, dual averaging, and lockstep windowed warm-up.
 - `harness.py`: the targets, the gates and the score. Fixed.
 - `program.md`: the research brief.
 - `results.tsv`: every recorded run.

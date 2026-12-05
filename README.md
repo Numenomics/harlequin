@@ -68,7 +68,7 @@ uv run python scripts/update_readme.py
 | #08 | [08_active_quadrature](projects/08_active_quadrature/) | `functional` / `T2` | -14.751 / -7.732 | -5.428 / -3.780 | 3.00 | PoC ✅ |
 | #09 | [09_involutive_teleport](projects/09_involutive_teleport/) | `mcmc_stream` / `T2` | -0.914 / -1.182 | 0.471 / 0.387 | 3.21 | PoC ✅ |
 | #10 | [10_coalescence_mcmc](projects/10_coalescence_mcmc/) | `weighted_particles` / `T0` | -22.456 / -20.448 | -4.375 / -2.025 | 10.44 | PoC ✅ |
-| #11 | [11_od_rmhmc_metric](projects/11_od_rmhmc_metric/) | `mcmc_stream` / `T2` | 44.618 / -8.250 | 197.711 / -7.043 | 3.97 | PoC ✅ |
+| #11 | [11_od_rmhmc_metric](projects/11_od_rmhmc_metric/) | `mcmc_stream` / `T2` | 44.618 / -8.250 | 288.756 / 178.727 | 12.16 | PoC ✅ |
 | #12 | [12_discrete_multiflip](projects/12_discrete_multiflip/) | `mcmc_stream` / `T2` | -0.269 / -0.323 | -0.209 / -0.275 | 2.53 | PoC ✅ |
 | #13 | [13_triangular_transport](projects/13_triangular_transport/) | `tractable_density` / `T2` | -0.113 / -0.358 | -0.012 / -0.051 | 4.13 | PoC ✅ |
 | #14 | [14_subposterior_fusion](projects/14_subposterior_fusion/) | `mcmc_stream` / `T4` | -0.153 / -0.087 | -0.097 / -0.063 | 1.65 | PoC ✅ |
