@@ -300,7 +300,6 @@ def _box_moments(b, m):
 
     z_lo = np.maximum(b["zs_lo"], e_lo * vol)
     z_hi = np.minimum(b["zs_hi"], e_hi * vol)
-    z_hi = np.minimum(b["zs_hi"], e_hi * vol)
     return z_lo, z_hi, m1_lo, m1_hi, q_lo, q_hi
 
 
@@ -336,30 +335,40 @@ def _intersect_pair(a, b):
     return (lo, hi)
 
 
+def _widen(lo, hi, d):
+    """Outward relative widening for both positive and negative endpoints."""
+    return lo - d * np.abs(lo), hi + d * np.abs(hi)
+
+
 def _enclose_from_boxes(b, shift):
     """Assemble the final certified enclosure from per-box pieces."""
     d = _SAFETY
     zlo, zhi, n1lo, n1hi, qlo, qhi = _aggregate(b, 0.0)
-    zlo_s = max(zlo * (1.0 - d), 1e-300)
-    zhi_s = max(zhi * (1.0 + d), 1e-300)
+    zlo_w, zhi_w = _widen(zlo, zhi, d)
+    zlo_s = max(zlo_w, 1e-300)
+    zhi_s = max(zhi_w, 1e-300)
     lz = (shift + float(np.log(zlo_s)), shift + float(np.log(zhi_s)))
 
     # raw (m = 0) mean enclosure
-    m0 = _ratio_interval(n1lo * (1.0 - d), n1hi * (1.0 + d), zlo_s, zhi_s)
+    n1lo_w, n1hi_w = _widen(n1lo, n1hi, d)
+    m0 = _ratio_interval(n1lo_w, n1hi_w, zlo_s, zhi_s)
     mstar = 0.5 * (m0[0] + m0[1])
 
     # centered (m = mstar) mean enclosure; intersect the two certified bounds
     _, _, n1loc, n1hic, qloc, qhic = _aggregate(b, mstar)
-    mc = _ratio_interval(n1loc * (1.0 - d), n1hic * (1.0 + d), zlo_s, zhi_s)
+    n1loc_w, n1hic_w = _widen(n1loc, n1hic, d)
+    mc = _ratio_interval(n1loc_w, n1hic_w, zlo_s, zhi_s)
     mean = _intersect_pair(m0, (mstar + mc[0], mstar + mc[1]))
 
     # var raw: E[x^2] - mean^2 ; var centered: E[(x-mstar)^2] - (mean-mstar)^2
     # with E[x^2] = Q / Z assembled as a certified ratio of intervals
-    e2_0 = _ratio_interval(qlo * (1.0 - d), qhi * (1.0 + d), zlo_s, zhi_s)
+    qlo_w, qhi_w = _widen(qlo, qhi, d)
+    e2_0 = _ratio_interval(qlo_w, qhi_w, zlo_s, zhi_s)
     msq_lo, msq_hi = _iv_sq(mean[0], mean[1])
     v0_lo = np.maximum(0.0, e2_0[0] - msq_hi)
     v0_hi = np.maximum(v0_lo, e2_0[1] - msq_lo)
-    e2_c = _ratio_interval(qloc * (1.0 - d), qhic * (1.0 + d), zlo_s, zhi_s)
+    qloc_w, qhic_w = _widen(qloc, qhic, d)
+    e2_c = _ratio_interval(qloc_w, qhic_w, zlo_s, zhi_s)
     dsl, dsh = mean[0] - mstar, mean[1] - mstar
     dsq_lo, dsq_hi = _iv_sq(dsl, dsh)
     vc_lo = np.maximum(0.0, e2_c[0] - dsq_hi)
@@ -497,10 +506,13 @@ def _adaptive_enclose(view, box_cap, deadline):
         ql = q_lo.sum(axis=0) + (ret_sum[4] if ret_sum is not None else 0.0)
         qh = q_hi.sum(axis=0) + (ret_sum[5] if ret_sum is not None else 0.0)
         d = _SAFETY
-        zs = max(zlo * (1.0 - d), 1e-300)
-        zS = max(zhi * (1.0 + d), 1e-300)
-        m0 = _ratio_interval(m1l * (1.0 - d), m1h * (1.0 + d), zs, zS)
-        e2 = _ratio_interval(ql * (1.0 - d), qh * (1.0 + d), zs, zS)
+        zs_w, zS_w = _widen(zlo, zhi, d)
+        zs = max(zs_w, 1e-300)
+        zS = max(zS_w, 1e-300)
+        m1l_w, m1h_w = _widen(m1l, m1h, d)
+        m0 = _ratio_interval(m1l_w, m1h_w, zs, zS)
+        ql_w, qh_w = _widen(ql, qh, d)
+        e2 = _ratio_interval(ql_w, qh_w, zs, zS)
         msq_lo, msq_hi = _iv_sq(m0[0], m0[1])
         v_lo = np.maximum(0.0, e2[0] - msq_hi)
         v_hi = np.maximum(v_lo, e2[1] - msq_lo)
@@ -608,9 +620,9 @@ def _sep_ok(target, domain, mid, k):
     return ok
 
 
-def _combine_blocks(a, b):
+def _combine_blocks(a, b, f_mid):
     return {
-        "lz": (a["lz"][0] + b["lz"][0], a["lz"][1] + b["lz"][1]),
+        "lz": (a["lz"][0] + b["lz"][0] - f_mid, a["lz"][1] + b["lz"][1] - f_mid),
         "m": (np.concatenate([a["m"][0], b["m"][0]]),
               np.concatenate([a["m"][1], b["m"][1]])),
         "v": (np.concatenate([a["v"][0], b["v"][0]]),
@@ -650,6 +662,7 @@ def enclose_posterior(target, seed: int = 0) -> dict:
     if _ENABLE_SEPARABLE and dim > 1:
         sep_ks = [k for k in range(1, dim) if _sep_ok(target, domain, mid, k)][:2]
         if sep_ks:
+            f_mid = float(target.eval_point(mid[None, :])[0][0])
             best = _enclose_view(full, _SEP_GENERAL_BOXES, _TIME_GENERAL)
             per_block = max(300, _SEP_BLOCK_BOXES // (2 * len(sep_ks)))
             for k in sep_ks:
@@ -657,7 +670,7 @@ def enclose_posterior(target, seed: int = 0) -> dict:
                 v_b = _View(target, np.arange(k, dim), domain, mid)
                 enc_a = _enclose_view(v_a, per_block, _TIME_BLOCK)
                 enc_b = _enclose_view(v_b, per_block, _TIME_BLOCK)
-                cand = _intersect(best, _combine_blocks(enc_a, enc_b))
+                cand = _intersect(best, _combine_blocks(enc_a, enc_b, f_mid))
                 if cand["width"] < best["width"]:
                     best = cand
             return _pack(best)

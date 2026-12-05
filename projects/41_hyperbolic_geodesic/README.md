@@ -1,48 +1,51 @@
 # 41 · Hyperbolic-space geodesic samplers
 
-HMC for hierarchical funnels that learns a log-scale warp of the parameter space during warmup, then samples in the warped chart with the exact Jacobian.
+HMC for hierarchical funnels that learns a coordinate-order-invariant log-scale warp during a two-stage warmup, then samples in the warped chart with the exact Jacobian.
 
 | | |
 | :--- | :--- |
 | Output | Correlated draws (`mcmc_stream`) |
 | Exactness tier | `T2`, asymptotically exact |
-| Status | PoC. Score 37.8 held-in / 0.19 held-out, baseline -1.35 / -3.28 |
+| Status | PoC. Score 37.21 held-in / 0.45 held-out, baseline -1.35 / -3.28 |
 | Score | Mean min-ESS per 1000 gradient evaluations $- 2 \cdot$ mean standardized SWD, higher is better |
 
 ## The idea
 
-In a funnel the scale of a location coordinate is $\exp$ of a linear function of a scale coordinate, so step sizes that suit the neck fail in the mouth. The brief frames this as hyperbolic geometry. The code does not use a hyperbolic metric or geodesic integrator. It learns a non-centering transform instead.
+In a funnel, the scale of a location coordinate is $\exp$ of a linear function of a scale coordinate, so step sizes that fit the neck fail in the mouth. The brief frames this as hyperbolic geometry. The code does not use a hyperbolic metric or geodesic integrator. It learns a permutation-equivariant non-centering diffeomorphism instead.
 
-`run_chain` first runs 300 iterations of plain HMC in $x$ (16 leapfrog steps, dual-averaging step size, diagonal mass matrix refreshed once). From the last 225 draws it fits, for each coordinate $i$, a coupling $\operatorname{Var}(x_i \mid x_j) \propto \exp(2 w_{ij} x_j)$ to the one earlier coordinate $j < i$ whose value best predicts $\log x_i^2$. The warp is $u_i = x_i \exp(-w_i \cdot x_{<i})$. It is lower triangular, so $\log\lvert\det \partial x / \partial u\rvert = \sum_i w_i \cdot x_{<i}$ is exact and cheap. HMC then runs on $\log p(x(u)) + \log\lvert\det \partial x/\partial u\rvert$ with 7 leapfrog steps, and the draws are mapped back to $x$.
+`run_chain` splits the 400 warmup iterations into three phases:
+
+1. Stage 1a runs 150 iterations of diagonal-mass HMC in $x$ (16 leapfrog steps) and collects the last 100 draws. `learn_warp` computes the pairwise $R^2$ of each coordinate $x_j$ predicting $\log x_i^2$, ranks coordinates by net outgoing excess $R^2$ into a permutation `perm` that places scale anchors first, and fits a strictly lower-triangular single-anchor coupling $w$ in permuted order.
+2. Stage 1b maps into the coarse warped chart $u_1$ (`_u_forward`) and runs 150 iterations of HMC there so the chain explores both neck and mouth. Those draws are mapped back to $x$ (`warp_draws`), and `learn_warp` refits `(w, perm, inv_perm)` on the better-mixed draws before freezing the warp.
+3. Stage 2 runs 100 iterations of dual-averaging step-size calibration in the frozen chart $u$ at the sampling trajectory length ($L = 7$). Sampling runs 800 iterations in $u$ on $\log p(x(u)) + \sum_i w_i \cdot x_{\text{ord}, <i}$ (exact since $|\det P| = 1$ for any permutation) and maps draws back to $x$.
 
 ## Tricks
 
-- One anchor per coordinate. All $\log\lvert x_i\rvert$ in a funnel share the same latent scale, so a multiple regression would pick up collinear proxy couplings. One best predecessor avoids that.
-- The coupling is shrunk to zero when the regression $R^2$ is below 0.05 and applied in full above 0.30, so coordinates without scale structure are left unwarped.
-- The fitted coupling is scaled by 0.9 and capped at $\lvert w\rvert \le 0.45$. The exact funnel coupling is 0.5, and overshooting it creates a new funnel in the other direction.
-- The mass matrix in $u$ comes from the warmup draws pushed through the warp, at no extra target cost. The step size is re-tuned for 100 iterations in $u$ at the sampling trajectory length.
+- Ranking coordinates by net outgoing excess $R^2$ (`anchor_score`) removes the fixed $j < i$ order assumption. Scale parameters placed after location parameters (as in `horseshoe_regression`) are moved ahead of the coordinates they scale.
+- One anchor per coordinate avoids collinear proxy couplings among location coordinates that share the same latent scale.
+- Couplings are shrunk linearly from 0 at $R^2 = 0.05$ to full weight at $R^2 = 0.30$, scaled by 0.90, and capped at $\lvert w\rvert \le 0.45$ so the warp never overshoots the exact funnel exponent 0.50.
+- Refitting the warp after Stage 1b uses draws from the already-warped chart at zero extra target evaluations, reducing finite-warmup bias in higher dimensions.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | The warp is a fixed diffeomorphism after warmup and HMC uses an exact MH correction in $u$. The chain is asymptotically exact for any warp. |
-| Where it can break | A poor warp leaves the funnel in place. The chain stays valid but mixes slowly, and in a short run the neck can go under-explored, which shows up as bias in the draws. The warp only couples a coordinate to earlier ones, so it depends on the parameter order. |
+| In theory | After warmup, the permutation and lower-triangular warp are fixed diffeomorphisms and HMC uses exact Metropolis-Hastings in $u$. The chain is asymptotically exact for any learned warp. |
+| Where it can break | On tightly coupled curved ridges with small likelihood noise (such as `horseshoe_regression`), a single log-scale anchor and short fixed trajectories ($L = 7$) leave residual correlation and lower ESS. The chain stays valid, but short runs can still mix slowly on the hardest scale coordinates. |
 | What the harness checks | Standardized SWD $\le 2.5$ and mean error $\le 1.0\sigma$ against cached reference draws, no NaNs, chain shape $(800, d)$, at most 120,000 counted evaluations per target, wall time $\le 30$ s. |
-| Measured | Held-in: 39.0 min-ESS per 1000 gradients, standardized SWD 0.60. Held-out: 2.2 min-ESS per 1000 gradients, standardized SWD 1.01. 4 chains of 800 draws after 400 warmup iterations. |
+| Measured | Held-in: 38.67 min-ESS per 1000 gradients, standardized SWD 0.727. Held-out: 2.30 min-ESS per 1000 gradients, standardized SWD 0.925. Wall time 21.22 s across 4 chains of 800 draws after 400 warmup iterations. |
 
 ## Good to know
 
-- The gain is concentrated on the held-in set (`neals_funnel_10d`, `eight_schools`). On the held-out set (`neals_funnel_20d`, `horseshoe_regression`) the ESS rate is about 18 times lower and the held-out score is near zero.
-- In Neal's funnel the scale coordinate $v$ is coordinate 0, so every location coordinate has it as a predecessor. That ordering is what the lower-triangular warp needs.
-- Held-in tuning (warp cap, safety factor) moved the held-out score between -2.0 and 0.44 across runs. The kept setting was chosen on held-in only.
-- The score charges warmup gradients to the ESS rate. It needs gradients of $\log p$. It is local and gives no $\log Z$.
+- Compared to the earlier fixed-$j < i$ warp (held-out score 0.194, SWD 1.012), the order-invariant two-stage warp raises held-out score to 0.446 and lowers held-out SWD to 0.925 while keeping held-in score at 37.21.
+- The score charges all warmup gradients to the ESS rate.
+- It needs gradients of $\log p$. It is local and gives no $\log Z$.
 
 ## Files
 
-- `hyperbolic_hmc.py`: the warp learning and the HMC chain (`run_chain`). This is the file the research loop edits.
-- `harness.py`: the targets, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `hyperbolic_hmc.py`: DAG-permuted warp learning, two-stage warmup, and HMC chain (`run_chain`).
+- `harness.py`: the targets, the gates, and the score.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

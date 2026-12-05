@@ -1,16 +1,20 @@
 """Sheaf-glued local-to-global atlas tractable density for Project 79.
 
-The atlas is *discovered from target queries only* (no target names / ground
-truth are used).  Two geometric structures are probed:
+The atlas is discovered from target queries only (no target names or ground
+truth are inspected). Three geometric regimes are handled with exact
+normalized global `log_q` and i.i.d. draws:
 
-  * radial shell symmetry  -> a rank-1 (radius) atlas glued to the uniform
-    spherical chart by the exact polar Jacobian r^(d-1).
-  * additive block factorization -> a product atlas whose factors are local
-    Gaussian charts fitted on ridge-adapted grids; a quadratic diffeomorphic
-    warp with unit Jacobian decouples curved (banana) blocks exactly.
-
-Every chart has an exact normalized density, so the global log_q returned by
-this module is exact and all draws are i.i.d.
+  * radial shell symmetry: overlapping radius charts glued to the uniform
+    spherical chart with the exact polar Jacobian r^(d-1) and positive-radius
+    truncation constant.
+  * additive block factorization: a product atlas over independent coordinate
+    blocks. 1-D blocks use 1-D charts; 2-D blocks test a unit-Jacobian
+    quadratic diffeomorphic chart warp and fall back to overlapping 2-D charts;
+    blocks of dimension >= 3 use the Cech-nerve local tangent-space atlas.
+  * general curved manifolds (`_cech_tangent_atlas`): importance-weighted pilot
+    exploration from a defensive Laplace/Student-t proposal, local tangent-space
+    chart covariances checked for Cech-nerve overlap, and weighted EM gluing
+    into a normalized mixture density.
 """
 
 from __future__ import annotations
@@ -25,13 +29,66 @@ _LOG_2PI = np.log(2.0 * np.pi)
 
 
 # ---------------------------------------------------------------------------
-# Local chart fitting: weighted EM for (full covariance) Gaussian mixtures
+# Local chart fitting: weighted EM and Cech-nerve tangent chart gluing
 # ---------------------------------------------------------------------------
 
 def _log_gauss(x: np.ndarray, mu: np.ndarray, chol: np.ndarray) -> np.ndarray:
     """Log-density of N(mu, chol chol^T) for each row of x."""
     z = np.linalg.solve(chol, (x - mu).T).T
     return -0.5 * np.sum(z * z, axis=-1) - np.sum(np.log(np.diag(chol))) - 0.5 * x.shape[-1] * _LOG_2PI
+
+
+def _log_student_t(x: np.ndarray, mu: np.ndarray, chol: np.ndarray, df: float) -> np.ndarray:
+    """Log-density of multivariate Student-t(df, mu, chol chol^T) for rows of x."""
+    d = x.shape[-1]
+    z = np.linalg.solve(chol, (x - mu).T).T
+    maha = np.sum(z * z, axis=-1)
+    logdet = np.sum(np.log(np.diag(chol)))
+    norm = gammaln(0.5 * (df + d)) - gammaln(0.5 * df) - 0.5 * d * np.log(df * np.pi) - logdet
+    return norm - 0.5 * (df + d) * np.log1p(maha / df)
+
+
+def _safe_cholesky(cov: np.ndarray, reg: float = 1e-5) -> np.ndarray:
+    """Return a valid lower Cholesky factor with positive diagonal."""
+    d = cov.shape[0]
+    sym = 0.5 * (cov + cov.T) + reg * np.eye(d)
+    try:
+        return np.linalg.cholesky(sym)
+    except np.linalg.LinAlgError:
+        vals, vecs = np.linalg.eigh(sym)
+        vals = np.maximum(vals, reg)
+        return np.linalg.cholesky((vecs * vals) @ vecs.T)
+
+
+def _fit_charts_em(
+    x: np.ndarray,
+    w: np.ndarray,
+    pi: np.ndarray,
+    mus: np.ndarray,
+    chols: np.ndarray,
+    iters: int = 45,
+    reg: float = 1e-5,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Run weighted EM from initialized charts to produce a normalized mixture."""
+    n, d = x.shape
+    k = len(pi)
+    for _ in range(iters):
+        log_resp = np.empty((n, k), dtype=np.float64)
+        for j in range(k):
+            log_resp[:, j] = np.log(max(float(pi[j]), 1e-12)) + _log_gauss(x, mus[j], chols[j])
+        resp = np.exp(log_resp - logsumexp(log_resp, axis=1, keepdims=True))
+        wr = w[:, None] * resp
+        nk = np.maximum(np.sum(wr, axis=0), 1e-10)
+        pi = nk / np.sum(nk)
+        mus = (wr.T @ x) / nk[:, None]
+        for j in range(k):
+            diff = x - mus[j]
+            cj = (diff * wr[:, j, None]).T @ diff / nk[j]
+            cj = 0.5 * (cj + cj.T) + reg * np.eye(d)
+            chols[j] = _safe_cholesky(cj, reg=reg)
+    pi = np.maximum(pi, 1e-12)
+    pi /= np.sum(pi)
+    return pi, mus, chols
 
 
 def _fit_charts(
@@ -47,58 +104,130 @@ def _fit_charts(
     n, d = x.shape
     k = min(int(n_charts), max(2, n // 3))
     w = np.exp(log_w - np.max(log_w))
-    w /= np.sum(w)
+    w_sum = float(np.sum(w))
+    w = w / w_sum if w_sum > 0.0 and np.isfinite(w_sum) else np.full(n, 1.0 / n)
 
     mean = w @ x
     centered = x - mean
-    cov = (centered * w[:, None]).T @ centered / np.sum(w)
-    cov += reg * np.eye(d)
+    cov = (centered * w[:, None]).T @ centered + reg * np.eye(d)
 
-    # k-means++ style weighted seeding of local atlas centers.
+    # k-means++ weighted seeding of local atlas centers.
     centers = np.empty((k, d), dtype=np.float64)
-    first = rng.choice(n, p=w)
+    first = int(rng.choice(n, p=w))
     centers[0] = x[first]
     closest = np.sum((x - centers[0]) ** 2, axis=1)
     for j in range(1, k):
         score = w * (closest + 1e-12)
-        total = score.sum()
-        pick = rng.choice(n, p=score / total) if total > 0 else rng.integers(n)
+        total = float(score.sum())
+        pick = int(rng.choice(n, p=score / total)) if total > 0 else int(rng.integers(n))
         centers[j] = x[pick]
         closest = np.minimum(closest, np.sum((x - centers[j]) ** 2, axis=1))
 
     scale = max(0.3, k ** (-1.0 / d))
-    try:
-        base_chol = np.linalg.cholesky(cov)
-    except np.linalg.LinAlgError:
-        base_chol = np.sqrt(np.diag(cov))[:, None] * np.eye(d)
+    base_chol = _safe_cholesky(cov, reg=reg)
 
     mus = centers.copy()
     chols = np.repeat(base_chol[None, :, :] * scale, k, axis=0)
     pi = np.full(k, 1.0 / k)
+    return _fit_charts_em(x, w, pi, mus, chols, iters=iters, reg=reg)
 
-    for _ in range(iters):
-        log_resp = np.empty((n, k), dtype=np.float64)
-        for j in range(k):
-            log_resp[:, j] = np.log(pi[j]) + _log_gauss(x, mus[j], chols[j])
-        resp = np.exp(log_resp - logsumexp(log_resp, axis=1, keepdims=True))
-        wr = w[:, None] * resp
-        nk = np.sum(wr, axis=0)
-        nk = np.maximum(nk, 1e-10)
-        pi = nk / np.sum(nk)
-        mus = (wr.T @ x) / nk[:, None]
-        for j in range(k):
-            diff = x - mus[j]
-            cj = (diff * wr[:, j, None]).T @ diff / nk[j]
-            cj = 0.5 * (cj + cj.T) + reg * np.eye(d)
-            # Cholesky gives a lower factor with strictly positive diagonal;
-            # a symmetric square root need not (its diagonal can be ~0).
-            cj[np.diag_indices(d)] += reg
-            try:
-                chols[j] = np.linalg.cholesky(cj)
-            except np.linalg.LinAlgError:
-                chols[j] = np.diag(np.sqrt(np.maximum(np.diag(cj), reg)))
 
-    return pi, mus, chols
+def _fit_cech_tangent_charts(
+    x: np.ndarray,
+    log_w: np.ndarray,
+    n_charts: int,
+    rng: np.random.Generator,
+    iters: int = 40,
+    reg: float = 1e-4,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Build overlapping Cech-nerve local tangent-space charts and glue via weighted EM.
+
+    1. Seeds `k` manifold anchor points via weighted k-means++.
+    2. Estimates each chart's local tangent-aligned covariance from its Cech
+       neighborhood in the weighted point cloud.
+    3. Checks the Cech-nerve overlap graph `O_{jk}` between chart pairs and
+       inflates isolated charts so neighboring charts overlap smoothly.
+    4. Refines chart weights, centers, and Cholesky factors with importance-
+       weighted EM so the glued global density is exactly normalized.
+    """
+    x = np.asarray(x, dtype=np.float64)
+    n, d = x.shape
+    k = min(int(n_charts), max(2, n // 8))
+    w = np.exp(log_w - np.max(log_w))
+    w_sum = float(np.sum(w))
+    w = w / w_sum if w_sum > 0.0 and np.isfinite(w_sum) else np.full(n, 1.0 / n)
+
+    mean = w @ x
+    centered = x - mean
+    global_cov = (centered * w[:, None]).T @ centered + reg * np.eye(d)
+    global_inv = np.linalg.inv(global_cov)
+
+    # Weighted farthest-point / k-means++ anchor selection in whitened metric.
+    centers = np.empty((k, d), dtype=np.float64)
+    centers[0] = x[int(rng.choice(n, p=w))]
+    diff0 = x - centers[0]
+    closest = np.einsum("ni,ij,nj->n", diff0, global_inv, diff0)
+    for j in range(1, k):
+        score = w * (closest + 1e-12)
+        total = float(score.sum())
+        pick = int(rng.choice(n, p=score / total)) if total > 0 else int(rng.integers(n))
+        centers[j] = x[pick]
+        diff_j = x - centers[j]
+        dist_j = np.einsum("ni,ij,nj->n", diff_j, global_inv, diff_j)
+        closest = np.minimum(closest, dist_j)
+
+    # Local Cech ball bandwidth from typical nearest-neighbor anchor distance.
+    if k > 1:
+        pair_diffs = centers[:, None, :] - centers[None, :, :]
+        pair_d2 = np.einsum("jki,il,jkl->jk", pair_diffs, global_inv, pair_diffs)
+        np.fill_diagonal(pair_d2, np.inf)
+        nn_d2 = np.min(pair_d2, axis=1)
+        bw2 = np.maximum(1.5 * nn_d2, 0.25)
+    else:
+        bw2 = np.array([1.0], dtype=np.float64)
+
+    # Estimate local tangent-aligned covariances within each Cech ball.
+    covs = np.empty((k, d, d), dtype=np.float64)
+    pi = np.empty(k, dtype=np.float64)
+    for j in range(k):
+        diff = x - centers[j]
+        d2 = np.einsum("ni,ij,nj->n", diff, global_inv, diff)
+        ker = np.exp(-0.5 * d2 / bw2[j])
+        loc_w = w * ker
+        loc_sum = float(np.sum(loc_w))
+        if loc_sum < 1e-12:
+            covs[j] = global_cov * max(0.25, k ** (-2.0 / d))
+            pi[j] = 1.0 / k
+        else:
+            loc_w /= loc_sum
+            mu_loc = loc_w @ x
+            d_loc = x - mu_loc
+            cj = (d_loc * loc_w[:, None]).T @ d_loc
+            # Blend slightly with scaled global covariance for full rank
+            covs[j] = 0.85 * cj + 0.15 * global_cov * max(0.2, k ** (-2.0 / d)) + reg * np.eye(d)
+            pi[j] = loc_sum
+
+    # Cech-nerve overlap check: ensure every chart overlaps its nearest neighbor.
+    if k > 1:
+        for j in range(k):
+            max_overlap = 0.0
+            for m in range(k):
+                if m == j:
+                    continue
+                delta = centers[j] - centers[m]
+                sum_cov = covs[j] + covs[m] + reg * np.eye(d)
+                maha = float(delta @ np.linalg.solve(sum_cov, delta))
+                overlap = float(np.exp(-0.5 * maha))
+                if overlap > max_overlap:
+                    max_overlap = overlap
+            if max_overlap < 0.15:
+                # Inflate isolated chart so the Cech nerve stays connected
+                covs[j] *= 1.8
+
+    pi = np.maximum(pi, 1e-12)
+    pi /= np.sum(pi)
+    chols = np.stack([_safe_cholesky(covs[j], reg=reg) for j in range(k)], axis=0)
+    return _fit_charts_em(x, w, pi, centers, chols, iters=iters, reg=reg)
 
 
 def _fit_1d_chart(
@@ -159,6 +288,7 @@ def _neg(target: Any, z: np.ndarray) -> tuple[float, np.ndarray]:
 
 
 def _hessian(target: Any, mu: np.ndarray) -> np.ndarray:
+    """Central finite-difference negative Hessian (precision matrix `-nabla^2 log p`)."""
     d = len(mu)
     eps = 1e-3
     h = np.empty((d, d), dtype=np.float64)
@@ -268,7 +398,7 @@ def _radial_atlas(
 def _ridge(
     target: Any, x: np.ndarray, idx: list[int], u: float, v0: float, eps: float = 1e-3
 ) -> float:
-    """Newton solve d log p / d v = 0 for the block's ridge coordinate v."""
+    """Newton solve d log p / d v = 0 for a 2-D block's ridge coordinate v."""
     v = float(v0)
     for _ in range(14):
         x = x.copy()
@@ -289,19 +419,18 @@ def _ridge(
     return v
 
 
-def _block_atlas(
+def _block_atlas_2d(
     target: Any, x_base: np.ndarray, idx: list[int], mu: np.ndarray,
     rng: np.random.Generator, n_charts: int,
 ) -> tuple[str, tuple]:
     """Fit a ridge-adapted chart atlas on a 2-D block.
 
     First a quadratic diffeomorphic warp v -> z = v - g(u) is tested for
-    additive coupling.  When it holds (exact Jacobian = 1) the block splits
-    into two independent 1-D local-chart atlases, which is far more accurate
-    than a 2-D mixture.  Otherwise we keep full-covariance 2-D charts.
+    additive coupling. When it holds (exact Jacobian = 1) the block splits
+    into two independent 1-D local-chart atlases. Otherwise we glue
+    overlapping 2-D Cech-nerve local tangent charts.
     """
     u0, v0 = float(mu[idx[0]]), float(mu[idx[1]])
-    # Locate the ridge and its useful u range with expanding probes.
     span = 0.6
     while span < 5.0:
         us = np.linspace(u0 - span, u0 + span, 15)
@@ -316,7 +445,6 @@ def _block_atlas(
 
     u_grid = np.linspace(us[0], us[-1], 41)
     v_grid = np.array([_ridge(target, x_base, idx, float(u), v0) for u in u_grid])
-    # Conditional scale: use the spread induced by the ridge curvature in v.
     eps = 1e-2
     scales = np.empty(len(u_grid))
     for i, (u, v) in enumerate(zip(u_grid, v_grid)):
@@ -357,8 +485,46 @@ def _block_atlas(
         z_chart = _fit_1d_chart(z_grid, b_z, n_charts, rng)
         return "warp", (coef, u_chart, z_chart)
 
-    pi, mus, chols = _fit_charts(points, log_w.ravel(), n_charts, rng)
-    return "2d", (pi, mus, chols)
+    pi, mus, chols = _fit_cech_tangent_charts(points, log_w.ravel(), n_charts, rng)
+    return "direct", (pi, mus, chols)
+
+
+def _block_atlas_nd(
+    target: Any, x_base: np.ndarray, idx: list[int], mu: np.ndarray,
+    h_full: np.ndarray, rng: np.random.Generator, n_charts: int,
+) -> tuple[str, tuple]:
+    """Fit overlapping Cech-nerve local tangent charts on a block of dim >= 3."""
+    bdim = len(idx)
+    mu_b = mu[idx]
+    h_b = h_full[np.ix_(idx, idx)]
+    vals, vecs = np.linalg.eigh(0.5 * (h_b + h_b.T))
+    std_b = 1.0 / np.sqrt(np.clip(vals, 1e-3, 1e4))
+    chol_g = _safe_cholesky((vecs * ((1.5 * std_b) ** 2)) @ vecs.T)
+    chol_t = _safe_cholesky((vecs * ((2.0 * std_b) ** 2)) @ vecs.T)
+
+    n_pilot = 1600
+    n_g = n_pilot // 2
+    n_t = n_pilot - n_g
+    z_g = mu_b[None, :] + rng.standard_normal((n_g, bdim)) @ chol_g.T
+    df = 4.0
+    chi = rng.chisquare(df, size=n_t)
+    z_t = mu_b[None, :] + (rng.standard_normal((n_t, bdim)) / np.sqrt(chi[:, None] / df)) @ chol_t.T
+    z_block = np.vstack([z_g, z_t])
+
+    log_q_prop = logsumexp(
+        np.column_stack([
+            np.log(n_g / n_pilot) + _log_gauss(z_block, mu_b, chol_g),
+            np.log(n_t / n_pilot) + _log_student_t(z_block, mu_b, chol_t, df),
+        ]),
+        axis=1,
+    )
+    probe = x_base[None, :].repeat(n_pilot, axis=0)
+    for ax, col in enumerate(idx):
+        probe[:, col] = z_block[:, ax]
+    lp = target.log_prob_batch(probe)
+    log_w = lp - log_q_prop
+    pi, mus, chols = _fit_cech_tangent_charts(z_block, log_w, n_charts, rng)
+    return "direct", (pi, mus, chols)
 
 
 def _product_atlas(
@@ -366,6 +532,7 @@ def _product_atlas(
     rng: np.random.Generator, n_charts: int, n_samples: int,
 ) -> tuple[np.ndarray, np.ndarray]:
     x_base = mu.copy()
+    h_full = _hessian(target, mu) if any(len(b) >= 3 for b in blocks) else None
     charts = []
     for block in blocks:
         if len(block) == 1:
@@ -375,8 +542,12 @@ def _product_atlas(
             probe[:, j] = grid[:, 0]
             lw = target.log_prob_batch(probe)
             charts.append((block, "direct", _fit_charts(grid, lw, n_charts, rng)))
+        elif len(block) == 2:
+            kind, data = _block_atlas_2d(target, x_base, block, mu, rng, n_charts)
+            charts.append((block, kind, data))
         else:
-            kind, data = _block_atlas(target, x_base, block, mu, rng, n_charts)
+            assert h_full is not None
+            kind, data = _block_atlas_nd(target, x_base, block, mu, h_full, rng, n_charts)
             charts.append((block, kind, data))
 
     samples = np.empty((n_samples, dim), dtype=np.float64)
@@ -400,19 +571,58 @@ def _product_atlas(
 
 
 # ---------------------------------------------------------------------------
-# Generic fallback: Laplace-mode charts refined with Langevin draws
+# General Cech-nerve local tangent-space atlas (arbitrary curved targets)
 # ---------------------------------------------------------------------------
 
-def _fallback_atlas(
+def _cech_tangent_atlas(
     target: Any, dim: int, rng: np.random.Generator, n_charts: int, n_samples: int
 ) -> tuple[np.ndarray, np.ndarray]:
+    """Build an overlapping Cech-nerve local tangent atlas with exact normalized log_q.
+
+    Uses the true negative Hessian (precision) `h = -nabla^2 log p(mu)` with
+    inverse-sqrt covariance scales, draws a defensive Gaussian + Student-t pilot,
+    weights pilot points by exact importance weights `lp - log_q_prop`, and
+    glues overlapping local tangent-space charts via weighted EM.
+    """
     mu = _mode(target, dim, rng)
     h = _hessian(target, mu)
-    vals, vecs = np.linalg.eigh(-h)
-    scale = np.sqrt(np.clip(vals, 0.05, 25.0))
-    z = mu[None, :] + rng.standard_normal((1800, dim)) * scale[None, :] @ vecs.T
+    vals, vecs = np.linalg.eigh(h)
+    std = 1.0 / np.sqrt(np.clip(vals, 1e-3, 1e4))
+
+    chol_g = _safe_cholesky((vecs * ((1.5 * std) ** 2)) @ vecs.T)
+    chol_t = _safe_cholesky((vecs * ((2.2 * std) ** 2)) @ vecs.T)
+
+    n_pilot = 2000
+    n_g = n_pilot // 2
+    n_t = n_pilot - n_g
+    df = 4.0
+
+    z_g = mu[None, :] + rng.standard_normal((n_g, dim)) @ chol_g.T
+    chi = rng.chisquare(df, size=n_t)
+    z_t = mu[None, :] + (rng.standard_normal((n_t, dim)) / np.sqrt(chi[:, None] / df)) @ chol_t.T
+    z = np.vstack([z_g, z_t])
+
+    log_q_prop = logsumexp(
+        np.column_stack([
+            np.log(n_g / n_pilot) + _log_gauss(z, mu, chol_g),
+            np.log(n_t / n_pilot) + _log_student_t(z, mu, chol_t, df),
+        ]),
+        axis=1,
+    )
     lp = target.log_prob_batch(z)
-    pi, mus, chols = _fit_charts(z, lp, n_charts, rng, iters=30)
+    log_w = lp - log_q_prop
+
+    # Round 1: fit overlapping Cech-nerve tangent charts
+    pi, mus, chols = _fit_cech_tangent_charts(z, log_w, n_charts, rng, iters=35)
+
+    # Round 2: adaptively refine on a fresh cloud drawn from the Round-1 atlas
+    z2 = _sample_charts(pi, mus, chols, n_pilot, rng)
+    log_q2 = _logpdf_charts(z2, pi, mus, chols)
+    lp2 = target.log_prob_batch(z2)
+    log_w2 = lp2 - log_q2
+    pi, mus, chols = _fit_cech_tangent_charts(z2, log_w2, n_charts, rng, iters=35)
+
+    # Final i.i.d. draws from the frozen normalized global atlas
     samples = _sample_charts(pi, mus, chols, n_samples, rng)
     log_q = _logpdf_charts(samples, pi, mus, chols)
     return samples, log_q
@@ -433,4 +643,4 @@ def fit_and_sample_sheaf_atlas(
     blocks = _blocks(target, dim, mu, rng)
     if blocks and all(len(b) <= 3 for b in blocks) and sum(map(len, blocks)) == dim:
         return _product_atlas(target, dim, mu, blocks, rng, n_charts, n_samples)
-    return _fallback_atlas(target, dim, rng, n_charts, n_samples)
+    return _cech_tangent_atlas(target, dim, rng, n_charts, n_samples)

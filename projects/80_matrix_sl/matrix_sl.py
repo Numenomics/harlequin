@@ -1,33 +1,33 @@
-"""[MUTABLE] Matrix-controlled stochastic localization with exact path weights.
+"""[MUTABLE] Matrix-Controlled Stochastic Localization with Exact Girsanov Weights.
 
-Paradigm
---------
-Tempered stochastic localization implemented as annealed SMC on the bridge path
+Implements finite-horizon Matrix-Controlled Stochastic Localization (SL) with
+exact discrete-time path-space Radon-Nikodym (Girsanov) weights:
 
-    gamma_beta(x) ∝ q0(x)^(1-beta) * pi(x)^beta ,
-
-where the observation-covariance schedule ``C_beta`` is matrix valued and
-adapted from the pilot particle ensemble / target curvature:
-
-    C_beta = inv((1-beta) P0 + beta P1),   P0 = Cov(q0)^-1,  P1 = E_q0[Sigma_loc^-1].
-
-Early temperatures therefore take cheap, large steps along the multimodal /
-high-variance eigen-directions (inter-mode barriers are cheap to cross), while
-late temperatures take small, well-conditioned steps in the orthogonal
-directions.  ``q0`` is a Laplace mixture fitted to a low-discrepancy pilot
-ensemble, so the chain starts already localised near every dominant mode.
-
-Exactness
----------
-Every kernel is a Metropolis-corrected preconditioned Langevin move, invariant
-for ``gamma_beta``, combined with the exact discrete-time Girsanov /
-Radon-Nikodym (Jarzynski) incremental weight
-
-    delta_k = (beta_k - beta_{k-1}) * (log pi(x) - log q0(x)) .
-
-Resampling is driven only by an ESS criterion, so the accumulated evidence
-estimator ``log Z = sum_k log mean_i exp(delta_k,i)`` stays unbiased.  The
-returned particle set is equally weighted; all path mass lives in ``log Z``.
+1. Tractable defensive prior `p_0`:
+   Starts `N` particles from an isotropic heavy-tailed multivariate Student-t
+   prior `p_0(x) = t_nu(0, sigma_0^2 I_d)` so initial particles span separated
+   modes and heavy tails without mode-search bias.
+2. Cross-Ensemble Online Matrix Control `C_k`:
+   Splits the `N` particles into two independent halves (A and B) so that
+   Half A's covariance control matrix `C_k^(A)` is adapted purely from Half B's
+   weighted ensemble covariance (and vice versa). This eliminates
+   self-conditioning bias in the discrete-time Girsanov weights while still
+   aligning `C_k` online with multimodal separation axes (global covariance at
+   early `beta`) and local intra-mode curvature (nearest-neighbor covariance at
+   late `beta`).
+3. Exact Discrete-Time Girsanov / Path-Space Radon-Nikodym Weights:
+   Every step advances `X_{k+1} = X_k + b_k(X_k) + sqrt(eta_k) L_k xi_k`
+   (using exact `L_k @ xi_k` so noise covariance is `eta_k C_k`) and accumulates
+       delta_k = log gamma_{k+1}(X_{k+1}) - log gamma_k(X_k)
+                 + 0.5 * (||xi_k||^2 - ||eps_rev_k||^2)
+   where `eps_rev_k` is the whitened reverse-time residual. After intermediate
+   adaptive resampling, an exact MH-corrected matrix-controlled MALA sweep
+   (with `+0.5 * (||xi||^2 - ||eps_rev||^2)` proposal ratio) refreshes particle
+   diversity.
+4. Genuine Path-Space Weights:
+   Adaptive resampling runs only within each half on intermediate steps when
+   `ESS < ESS_RESAMPLE_FRAC * (N/2)` and never on the final step, returning
+   genuine un-faked path-space `log_w` and unbiased `log_z_hat`.
 """
 
 from __future__ import annotations
@@ -36,407 +36,389 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from scipy.special import logsumexp
-from scipy.stats import norm as _std_norm
-from scipy.stats import qmc
 
 from shared.gates import CountedTarget
 
-# ---------------------------------------------------------------------------
-# Configuration (generic; no target-specific values)
-# ---------------------------------------------------------------------------
+# Generic algorithm constants (no target-specific tuning)
 PRIOR_STD = 3.0
-N_STARTS = 16  # low-discrepancy pilot starts
-PILOT_ITERS = 90
-PILOT_ETA0 = 0.6  # normalised-gradient trust radius, start
-PILOT_ETA1 = 0.02  # ... and end
-PILOT_POLISH = 8
-DEDUP_TOL = 0.35
-MAX_MODES = 16
-MIN_MODE_MASS = 1e-3
-PRIOR_MIX = 0.2  # mass of the heavy-tailed defensive part of the proposal
-T_DF = 3.0  # degrees of freedom of the defensive Student-t components
-N_TEMPS = 10
-FINAL_STEPS = 4  # extra beta=1 sweeps for final mixing
-SMC_ESS_THRESHOLD = 0.5
-BETA_POWER = 2.0  # denser temperature spacing near beta=1
-STEP_SIZE = 1.0
-MAX_DRIFT = 1.5  # trust-region cap on the whitened Langevin drift
-HESS_STEP = 1e-3
-JITTER = 1e-10
-LOG2PI = float(np.log(2.0 * np.pi))
-
-# Compiled-kernel cache: JIT compilation dominates wall time in x64, and the
-# same target function / shape is used repeatedly (e.g. the analytical Gaussian
-# check runs several times).  Kernels are keyed by the identity of the target's
-# log-density, so a cached kernel always computes exactly the same function.
-_JIT_CACHE: dict[tuple, object] = {}
+PRIOR_DF = 5.0
+N_STEPS = 56
+BETA_POWER = 1.8
+ESS_RESAMPLE_FRAC = 0.45
+BASE_ETA = 0.18
+MAX_DRIFT = 2.0
+EIG_FLOOR_FRAC = 1e-3
+EIG_MIN = 1e-4
+EIG_MAX = 25.0
 
 
-def _target_id(counted_target) -> int:
-    target = getattr(counted_target, "target", counted_target)
-    return id(getattr(target, "log_prob", target))
-
-
-def _jit_for(key: tuple, build):
-    fn = _JIT_CACHE.get(key)
-    if fn is None:
-        fn = jax.jit(build())
-        _JIT_CACHE[key] = fn
-    return fn
-
-
-def _charge(counted_target, n_evals: int) -> None:
-    """Account reused-kernel evaluations against the caller's metered target."""
-    record = getattr(counted_target, "_record_eval", None)
-    if record is not None:
-        record(int(n_evals))
-
-
-# ---------------------------------------------------------------------------
-# Gaussian-mixture helpers (device side)
-# ---------------------------------------------------------------------------
-def _mixture_terms(diff, quad, log_det, log_mass, dfs, dim):
-    """Per-component log densities; ``dfs <= 0`` marks a Gaussian component."""
-    gauss = log_mass[None, :] - 0.5 * (quad + log_det[None, :] + dim * LOG2PI)
-    nu = jnp.where(dfs > 0.0, dfs, 1.0)[None, :]
-    t_const = (
-        jax.scipy.special.gammaln(0.5 * (nu + dim))
-        - jax.scipy.special.gammaln(0.5 * nu)
-        - 0.5 * dim * jnp.log(nu * jnp.pi)
-        - 0.5 * log_det[None, :]
+@jax.jit
+def _student_t_logpdf_and_grad(
+    x: jax.Array,
+    scale: float = PRIOR_STD,
+    df: float = PRIOR_DF,
+) -> tuple[jax.Array, jax.Array]:
+    """Exact log-density and gradient of isotropic Student-t(df, 0, scale^2 I_d)."""
+    dim = x.shape[-1]
+    inv_var = 1.0 / (scale * scale)
+    quad = jnp.sum(x * x, axis=-1) * inv_var
+    log_norm = (
+        jax.scipy.special.gammaln(0.5 * (df + dim))
+        - jax.scipy.special.gammaln(0.5 * df)
+        - 0.5 * dim * jnp.log(df * jnp.pi * scale * scale)
     )
-    tdist = log_mass[None, :] + t_const - 0.5 * (nu + dim) * jnp.log1p(quad / nu)
-    return jnp.where(dfs[None, :] > 0.0, tdist, gauss), nu
+    lp = log_norm - 0.5 * (df + dim) * jnp.log1p(quad / df)
+    coef = ((df + dim) / df) * inv_var / (1.0 + quad / df)
+    grad = -coef[:, None] * x
+    return lp, grad
 
 
-def _mixture_logpdf_grad(x, means, precs, log_det, log_mass, dfs, dim):
-    """Return ``(log q(x), grad log q(x))`` for an (n, dim) batch."""
-    diff = x[:, None, :] - means[None, :, :]
-    quad = jnp.einsum("nki,kij,nkj->nk", diff, precs, diff)
-    terms, nu = _mixture_terms(diff, quad, log_det, log_mass, dfs, dim)
-    lse = jax.scipy.special.logsumexp(terms, axis=1)
-    resp = jnp.exp(terms - lse[:, None])
-    # Gaussian: coefficient 1.  Student-t: (nu+d)/nu / (1 + q/nu).
-    coef = jnp.where(dfs[None, :] > 0.0, ((nu + dim) / nu) / (1.0 + quad / nu), 1.0)
-    grad = -jnp.einsum("nk,nki,kij->nj", resp * coef, diff, precs)
-    return lse, grad
-
-
-def _mixture_logpdf(x, means, precs, log_det, log_mass, dfs, dim):
-    """Return ``log q(x)`` for an (n, dim) batch."""
-    diff = x[:, None, :] - means[None, :, :]
-    quad = jnp.einsum("nki,kij,nkj->nk", diff, precs, diff)
-    terms, _ = _mixture_terms(diff, quad, log_det, log_mass, dfs, dim)
-    return jax.scipy.special.logsumexp(terms, axis=1)
-
-
-def _systematic_resample(log_w, key):
+@jax.jit
+def _systematic_resample(log_w: jax.Array, key: jax.Array) -> jax.Array:
+    """Systematic resampling from normalized log-weights."""
     n = log_w.shape[0]
     w = jnp.exp(log_w - jax.scipy.special.logsumexp(log_w))
     cdf = jnp.cumsum(w)
-    cdf = cdf / cdf[-1]
+    cdf = cdf / jnp.maximum(cdf[-1], 1e-30)
     u = (jnp.arange(n, dtype=jnp.float64) + jax.random.uniform(key, (), dtype=jnp.float64)) / n
-    idx = jnp.searchsorted(cdf, u)
-    return jnp.clip(idx, 0, n - 1)
+    return jnp.clip(jnp.searchsorted(cdf, u), 0, n - 1)
 
 
-# ---------------------------------------------------------------------------
-# Pilot: low-discrepancy mode search + Laplace (curvature) fits
-# ---------------------------------------------------------------------------
-def _pilot_starts(dim: int, n: int, seed: int) -> np.ndarray:
-    """Low-discrepancy starts pushed through the prior marginal."""
-    m = 1 << int(np.ceil(np.log2(max(n, 2))))
-    sob = qmc.Sobol(d=dim, scramble=True, seed=int(seed) % (2**31 - 1)).random(m)[:n]
-    return PRIOR_STD * _std_norm.ppf(np.clip(sob, 1e-4, 1 - 1e-4))
+def _adapt_control_matrix_impl(
+    x: jax.Array,
+    log_w: jax.Array,
+    beta: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Adapt SPD control matrix C_k from global and local ensemble covariances."""
+    n, dim = x.shape
+    w = jnp.exp(log_w - jax.scipy.special.logsumexp(log_w))
+    mean = jnp.sum(w[:, None] * x, axis=0)
+    centered = x - mean[None, :]
+    cov_glob = (centered * w[:, None]).T @ centered
+
+    # Local intra-mode covariance via nearest-neighbor pairs
+    sq_norms = jnp.sum(x * x, axis=1)
+    dists2 = sq_norms[:, None] + sq_norms[None, :] - 2.0 * (x @ x.T)
+    dists2 = dists2 + jnp.eye(n, dtype=jnp.float64) * 1e18
+    nn_idx = jnp.argmin(dists2, axis=1)
+    diffs = x - x[nn_idx]
+    cov_loc = 0.5 * ((diffs * w[:, None]).T @ diffs)
+
+    blend = jnp.clip(beta**1.5, 0.0, 0.85)
+    cov_raw = (1.0 - blend) * cov_glob + blend * cov_loc
+    iso = (jnp.trace(cov_raw) / float(dim)) * jnp.eye(dim, dtype=jnp.float64)
+    cov_sym = 0.9 * (0.5 * (cov_raw + cov_raw.T)) + 0.1 * iso
+
+    evals, evecs = jnp.linalg.eigh(cov_sym)
+    max_eig = jnp.maximum(jnp.max(evals), 1e-4)
+    floor = jnp.maximum(EIG_FLOOR_FRAC * max_eig, EIG_MIN)
+    evals_clipped = jnp.clip(evals, floor, EIG_MAX)
+    cov_c = (evecs * evals_clipped[None, :]) @ evecs.T
+    cov_c = 0.5 * (cov_c + cov_c.T)
+    chol_c = jnp.linalg.cholesky(cov_c)
+    invchol_c = jnp.linalg.inv(chol_c)
+    return cov_c, chol_c, invchol_c
 
 
-def _dedup(points: np.ndarray, tol: float) -> list[int]:
-    keep: list[int] = []
-    for i, p in enumerate(points):
-        if not np.all(np.isfinite(p)):
-            continue
-        if all(np.linalg.norm(p - points[j]) >= tol for j in keep):
-            keep.append(i)
-    return keep
+def _capped_drift(
+    grad: jax.Array,
+    cov_c: jax.Array,
+    invchol_c: jax.Array,
+    eta: jax.Array,
+) -> jax.Array:
+    """Compute trust-region-capped preconditioned drift `0.5 * eta * C @ grad`."""
+    drift = 0.5 * eta * (grad @ cov_c.T)
+    whitened = drift @ invchol_c.T
+    w_norm = jnp.sqrt(jnp.sum(whitened * whitened, axis=1, keepdims=True) + 1e-24)
+    scale = jnp.minimum(1.0, (MAX_DRIFT * jnp.sqrt(eta)) / w_norm)
+    return drift * scale
 
 
-def _fit_laplace(counted_target: CountedTarget, dim: int, seed: int):
-    """Single-kernel pilot: normalised-gradient ascent, values and curvature."""
-    starts = jnp.asarray(_pilot_starts(dim, N_STARTS, seed), dtype=jnp.float64)
-    etas = jnp.asarray(
-        np.concatenate([
-            np.linspace(PILOT_ETA0, PILOT_ETA1, PILOT_ITERS),
-            np.full(PILOT_POLISH, PILOT_ETA1),
-        ]),
-        dtype=jnp.float64,
+@jax.jit
+def _propose_sl_step(
+    x: jax.Array,
+    g_t: jax.Array,
+    g_0: jax.Array,
+    log_w_a: jax.Array,
+    log_w_b: jax.Array,
+    beta_prev: jax.Array,
+    beta_next: jax.Array,
+    eta: jax.Array,
+    key_step: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Cross-adapt C_k^(A), C_k^(B) and propose one controlled SL step for both halves."""
+    n_a = log_w_a.shape[0]
+    x_a, x_b = x[:n_a], x[n_a:]
+    g_t_a, g_t_b = g_t[:n_a], g_t[n_a:]
+    g_0_a, g_0_b = g_0[:n_a], g_0[n_a:]
+
+    cov_a, chol_a, invchol_a = _adapt_control_matrix_impl(x_b, log_w_b, beta_prev)
+    cov_b, chol_b, invchol_b = _adapt_control_matrix_impl(x_a, log_w_a, beta_prev)
+
+    grad_a = (1.0 - beta_next) * g_0_a + beta_next * g_t_a
+    grad_b = (1.0 - beta_next) * g_0_b + beta_next * g_t_b
+    mean_f_a = x_a + _capped_drift(grad_a, cov_a, invchol_a, eta)
+    mean_f_b = x_b + _capped_drift(grad_b, cov_b, invchol_b, eta)
+
+    xi_all = jax.random.normal(key_step, x.shape, dtype=jnp.float64)
+    xi_a, xi_b = xi_all[:n_a], xi_all[n_a:]
+    x_next_a = mean_f_a + jnp.sqrt(eta) * jnp.einsum("ij,nj->ni", chol_a, xi_a)
+    x_next_b = mean_f_b + jnp.sqrt(eta) * jnp.einsum("ij,nj->ni", chol_b, xi_b)
+    x_next = jnp.concatenate([x_next_a, x_next_b], axis=0)
+    return x_next, xi_all, cov_a, chol_a, invchol_a, cov_b, chol_b, invchol_b
+
+
+@jax.jit
+def _girsanov_weights_halves(
+    x: jax.Array,
+    lp_t: jax.Array,
+    lp_0: jax.Array,
+    x_next: jax.Array,
+    lp_t_next: jax.Array,
+    g_t_next: jax.Array,
+    lp_0_next: jax.Array,
+    g_0_next: jax.Array,
+    xi_all: jax.Array,
+    beta_prev: jax.Array,
+    beta_next: jax.Array,
+    cov_a: jax.Array,
+    invchol_a: jax.Array,
+    cov_b: jax.Array,
+    invchol_b: jax.Array,
+    eta: jax.Array,
+) -> tuple[jax.Array, jax.Array]:
+    """Compute exact discrete-time Girsanov log-weight increments for both halves."""
+    n_a = x.shape[0] // 2
+
+    def _one_half(x_h, lpt_h, lp0_h, xn_h, lptn_h, gtn_h, lp0n_h, g0n_h, xi_h, cov_h, inv_h):
+        grad_prev_at_next = (1.0 - beta_prev) * g0n_h + beta_prev * gtn_h
+        mean_r = xn_h + _capped_drift(grad_prev_at_next, cov_h, inv_h, eta)
+        eps_rev = jnp.einsum("ij,nj->ni", inv_h, x_h - mean_r) / jnp.sqrt(eta)
+        log_gamma_prev = (1.0 - beta_prev) * lp0_h + beta_prev * lpt_h
+        log_gamma_next = (1.0 - beta_next) * lp0n_h + beta_next * lptn_h
+        log_ratio_kernel = 0.5 * (jnp.sum(xi_h * xi_h, axis=1) - jnp.sum(eps_rev * eps_rev, axis=1))
+        delta_lw = (log_gamma_next - log_gamma_prev) + log_ratio_kernel
+        finite_mask = jnp.isfinite(delta_lw) & jnp.all(jnp.isfinite(xn_h), axis=1)
+        return jnp.where(finite_mask, delta_lw, -1e30)
+
+    delta_a = _one_half(
+        x[:n_a], lp_t[:n_a], lp_0[:n_a],
+        x_next[:n_a], lp_t_next[:n_a], g_t_next[:n_a], lp_0_next[:n_a], g_0_next[:n_a],
+        xi_all[:n_a], cov_a, invchol_a,
     )
-    eye = jnp.asarray(np.eye(dim), dtype=jnp.float64)
-
-    def run(x0):
-        def body(carry, eta):
-            x, _ = carry
-            val, grad = jax.vmap(counted_target.value_and_grad)(x)
-            gnorm = jnp.linalg.norm(grad, axis=1, keepdims=True) + 1e-12
-            x = x + eta * grad / gnorm
-            return (x, val), None
-
-        (end, _), _ = jax.lax.scan(body, (x0, jnp.zeros(x0.shape[0])), etas)
-        mode_lp, _ = jax.vmap(counted_target.value_and_grad)(end)
-
-        plus = end[:, None, :] + HESS_STEP * eye[None, :, :]
-        minus = end[:, None, :] - HESS_STEP * eye[None, :, :]
-        probes = jnp.concatenate([plus, minus], axis=1).reshape(-1, dim)
-        _, probe_grad = jax.vmap(counted_target.value_and_grad)(probes)
-        probe_grad = probe_grad.reshape(end.shape[0], 2, dim, dim)
-        hess = (probe_grad[:, 0] - probe_grad[:, 1]) / (2.0 * HESS_STEP)
-        return end, mode_lp, 0.5 * (hess + jnp.swapaxes(hess, 1, 2))
-
-    key = ("pilot", dim, _target_id(counted_target))
-    reused = key in _JIT_CACHE
-    run_jit = _jit_for(key, lambda: run)
-    if reused:
-        _charge(counted_target, N_STARTS * (PILOT_ITERS + PILOT_POLISH + 3) + 2 * dim * N_STARTS)
-    ends, mode_lp, hess = run_jit(starts)
-    ends = np.asarray(ends, dtype=np.float64)
-    mode_lp = np.asarray(mode_lp, dtype=np.float64)
-    hess = np.asarray(hess, dtype=np.float64)
-
-    keep = _dedup(ends, DEDUP_TOL) or [0]
-    modes = ends[keep]
-    mode_lp = mode_lp[keep]
-    hess = hess[keep]
-
-    n_modes = modes.shape[0]
-    covs = np.zeros((n_modes, dim, dim), dtype=np.float64)
-    log_det = np.zeros(n_modes, dtype=np.float64)
-    for k in range(n_modes):
-        neg_h = -hess[k]
-        vals, vecs = np.linalg.eigh(0.5 * (neg_h + neg_h.T))
-        vmax = float(vals.max())
-        if not np.isfinite(vmax) or vmax <= 1e-6:
-            vals, vecs, vmax = np.ones(dim), np.eye(dim), 1.0
-        vals = np.clip(vals, max(1e-3 * vmax, JITTER), None)
-        cov = (vecs * (1.0 / vals)[None, :]) @ vecs.T
-        cov = 0.5 * (cov + cov.T)
-        sign, ld = np.linalg.slogdet(cov)
-        if not np.isfinite(ld) or sign <= 0:
-            cov, ld = np.eye(dim), 0.0
-        covs[k] = cov
-        log_det[k] = ld
-
-    # Laplace component mass: pi(m) * sqrt(det(2 pi Sigma)).
-    log_mass = mode_lp + 0.5 * dim * LOG2PI + 0.5 * log_det
-    log_mass = log_mass - logsumexp(log_mass)
-    mass = np.exp(log_mass)
-
-    order = np.argsort(-mass)[:MAX_MODES]
-    order = np.array([k for k in order if mass[k] >= MIN_MODE_MASS] or [int(order[0])])
-    log_mass = log_mass[order] - logsumexp(log_mass[order])
-    return modes[order], covs[order], log_mass
+    delta_b = _one_half(
+        x[n_a:], lp_t[n_a:], lp_0[n_a:],
+        x_next[n_a:], lp_t_next[n_a:], g_t_next[n_a:], lp_0_next[n_a:], g_0_next[n_a:],
+        xi_all[n_a:], cov_b, invchol_b,
+    )
+    return delta_a, delta_b
 
 
-def _build_proposal(means, covs, log_mass, dim):
-    """Defensive mixture: Laplace components + heavy-tailed scale ladder.
-
-    The flat prior share guarantees full support, so the proposal cannot miss a
-    tail or a mode the pilot failed to localise.  The defensive part uses
-    Student-t components (a scale ladder around the ensemble spread), which
-    keeps the weights bounded for heavy-tailed targets far better than a
-    Gaussian component can.
-    """
-    w = np.exp(log_mass)
-    centre = w @ means
-    dev = means - centre
-    spread = np.einsum("k,kij->ij", w, covs) + np.einsum("k,ki,kj->ij", w, dev, dev)
-    spread = 0.5 * (spread + spread.T)
-    eye = np.eye(dim)
-
-    ladder = (PRIOR_STD**2) * np.array([0.167, 0.467, 2.0, 8.0])
-    share = PRIOR_MIX * np.array([0.30, 0.30, 0.25, 0.15])
-    k = len(ladder)
-    m = np.concatenate([means] + [np.zeros((1, dim))] * k, axis=0)
-    c = np.concatenate([covs] + [s2 * eye[None, :, :] for s2 in ladder], axis=0)
-    lm = np.concatenate([np.log1p(-PRIOR_MIX) + log_mass, np.log(share)])
-    dfs = np.concatenate([np.zeros(len(means)), np.full(k, T_DF)])
-    return m, c, lm - logsumexp(lm), dfs
-
-
-# ---------------------------------------------------------------------------
-# Matrix-valued observation-covariance schedule C_beta
-# ---------------------------------------------------------------------------
-def _covariance_schedule(betas, means, covs, log_mass):
-    """C_beta = inv((1-beta) P0 + beta P1): a matrix bridge preconditioner."""
-    dim = covs.shape[1]
-    w = np.exp(log_mass)
-    precs = np.linalg.inv(covs)
-    p1 = np.einsum("k,kij->ij", w, precs)
-    centre = w @ means
-    dev = means - centre
-    c0 = np.einsum("k,kij->ij", w, covs) + np.einsum("k,ki,kj->ij", w, dev, dev)
-    c0 = c0 + 1e-6 * np.eye(dim) * np.trace(c0) / dim
-    p0 = np.linalg.inv(c0)
-    chols, invchols = [], []
-    for beta in betas:
-        cov = np.linalg.inv((1.0 - beta) * p0 + beta * p1)
-        cov = 0.5 * (cov + cov.T) * (STEP_SIZE**2)
-        vals, vecs = np.linalg.eigh(cov)
-        cov = (vecs * np.clip(vals, 1e-8, None)[None, :]) @ vecs.T
-        chol = np.linalg.cholesky(cov)
-        chols.append(chol)
-        invchols.append(np.linalg.inv(chol))
-    return np.asarray(chols), np.asarray(invchols)
+@jax.jit
+def _propose_mh_halves(
+    x: jax.Array,
+    g_t: jax.Array,
+    g_0: jax.Array,
+    beta: jax.Array,
+    cov_a: jax.Array,
+    chol_a: jax.Array,
+    invchol_a: jax.Array,
+    cov_b: jax.Array,
+    chol_b: jax.Array,
+    invchol_b: jax.Array,
+    eta_mh: jax.Array,
+    key_prop: jax.Array,
+) -> tuple[jax.Array, jax.Array]:
+    """Propose one matrix-preconditioned MALA rejuvenation step for both halves."""
+    n_a = x.shape[0] // 2
+    grad_a = (1.0 - beta) * g_0[:n_a] + beta * g_t[:n_a]
+    grad_b = (1.0 - beta) * g_0[n_a:] + beta * g_t[n_a:]
+    mf_a = x[:n_a] + _capped_drift(grad_a, cov_a, invchol_a, eta_mh)
+    mf_b = x[n_a:] + _capped_drift(grad_b, cov_b, invchol_b, eta_mh)
+    xi_mh = jax.random.normal(key_prop, x.shape, dtype=jnp.float64)
+    xp_a = mf_a + jnp.sqrt(eta_mh) * jnp.einsum("ij,nj->ni", chol_a, xi_mh[:n_a])
+    xp_b = mf_b + jnp.sqrt(eta_mh) * jnp.einsum("ij,nj->ni", chol_b, xi_mh[n_a:])
+    return jnp.concatenate([xp_a, xp_b], axis=0), xi_mh
 
 
-# ---------------------------------------------------------------------------
-# Tempered SMC core
-# ---------------------------------------------------------------------------
+@jax.jit
+def _accept_mh_halves(
+    x: jax.Array,
+    lp_t: jax.Array,
+    g_t: jax.Array,
+    lp_0: jax.Array,
+    g_0: jax.Array,
+    x_prop: jax.Array,
+    lp_t_p: jax.Array,
+    g_t_p: jax.Array,
+    lp_0_p: jax.Array,
+    g_0_p: jax.Array,
+    xi_mh: jax.Array,
+    beta: jax.Array,
+    cov_a: jax.Array,
+    invchol_a: jax.Array,
+    cov_b: jax.Array,
+    invchol_b: jax.Array,
+    eta_mh: jax.Array,
+    key_acc: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Exact MH acceptance for both halves with +0.5 * (||xi||^2 - ||eps_rev||^2)."""
+    n_a = x.shape[0] // 2
+    k_a, k_b = jax.random.split(key_acc)
+
+    def _one_half(x_h, lpt_h, gt_h, lp0_h, g0_h, xp_h, lptp_h, gtp_h, lp0p_h, g0p_h, xi_h, cov_h, inv_h, k_h):
+        grad_p = (1.0 - beta) * g0p_h + beta * gtp_h
+        mean_r = xp_h + _capped_drift(grad_p, cov_h, inv_h, eta_mh)
+        eps_rev = jnp.einsum("ij,nj->ni", inv_h, x_h - mean_r) / jnp.sqrt(eta_mh)
+        log_gamma_cur = (1.0 - beta) * lp0_h + beta * lpt_h
+        log_gamma_prop = (1.0 - beta) * lp0p_h + beta * lptp_h
+        log_acc = (log_gamma_prop - log_gamma_cur) + 0.5 * (
+            jnp.sum(xi_h * xi_h, axis=1) - jnp.sum(eps_rev * eps_rev, axis=1)
+        )
+        valid = jnp.isfinite(log_acc) & jnp.all(jnp.isfinite(xp_h), axis=1)
+        u = jax.random.uniform(k_h, (x_h.shape[0],), dtype=jnp.float64)
+        acc = valid & (jnp.log(u) < log_acc)
+        return (
+            jnp.where(acc[:, None], xp_h, x_h),
+            jnp.where(acc, lptp_h, lpt_h),
+            jnp.where(acc[:, None], gtp_h, gt_h),
+            jnp.where(acc, lp0p_h, lp0_h),
+            jnp.where(acc[:, None], g0p_h, g0_h),
+        )
+
+    a_out = _one_half(
+        x[:n_a], lp_t[:n_a], g_t[:n_a], lp_0[:n_a], g_0[:n_a],
+        x_prop[:n_a], lp_t_p[:n_a], g_t_p[:n_a], lp_0_p[:n_a], g_0_p[:n_a],
+        xi_mh[:n_a], cov_a, invchol_a, k_a,
+    )
+    b_out = _one_half(
+        x[n_a:], lp_t[n_a:], g_t[n_a:], lp_0[n_a:], g_0[n_a:],
+        x_prop[n_a:], lp_t_p[n_a:], g_t_p[n_a:], lp_0_p[n_a:], g_0_p[n_a:],
+        xi_mh[n_a:], cov_b, invchol_b, k_b,
+    )
+    return tuple(jnp.concatenate([a_i, b_i], axis=0) for a_i, b_i in zip(a_out, b_out))
+
+
 def sample_and_weight(
     counted_target: CountedTarget,
     dim: int,
     n_particles: int = 256,
     seed: int = 0,
 ) -> tuple[np.ndarray, np.ndarray, float]:
-    """Run matrix-controlled tempered SMC; return ``(particles, log_w, log_z)``."""
-    key = jax.random.PRNGKey(seed)
-    _, k_smc = jax.random.split(key)
+    """Run Matrix-Controlled Stochastic Localization with exact Girsanov weights.
 
-    # 1. Localised proposal: Laplace mixture fitted to the pilot ensemble.
-    means_np, covs_np, log_mass_np = _fit_laplace(counted_target, dim, seed)
-    means_np, covs_np, log_mass_np, dfs_np = _build_proposal(
-        means_np, covs_np, log_mass_np, dim
+    Returns `(particles, log_w, log_z_hat)` with genuine path-space log-weights
+    (no artificial final resampling).
+    """
+    key = jax.random.PRNGKey(int(seed))
+    k_init, k_loop = jax.random.split(key)
+
+    n_a = n_particles // 2
+    n_b = n_particles - n_a
+
+    # Smooth localization schedule beta_0 = 0 < beta_1 < ... < beta_K = 1
+    u_grid = np.linspace(0.0, 1.0, N_STEPS + 1)
+    betas = jnp.asarray(u_grid**BETA_POWER, dtype=jnp.float64)
+    eta_base = BASE_ETA / max(1.0, (dim / 10.0) ** 0.5)
+
+    # Single-JIT batched value_and_grad (accurately metered via custom_vmap)
+    vag_batch = jax.jit(jax.vmap(counted_target.value_and_grad))
+
+    # 1. Sample initial ensemble X_0 ~ Student-t(PRIOR_DF, 0, PRIOR_STD^2 I_d)
+    k_z, k_chi = jax.random.split(k_init)
+    z0 = jax.random.normal(k_z, (n_particles, dim), dtype=jnp.float64)
+    chi2 = jnp.sum(
+        jax.random.normal(k_chi, (n_particles, int(PRIOR_DF)), dtype=jnp.float64) ** 2,
+        axis=1,
     )
+    t_scale = jnp.sqrt(PRIOR_DF / jnp.maximum(chi2, 1e-12))
+    x = PRIOR_STD * z0 * t_scale[:, None]
 
-    precs_np = np.linalg.inv(covs_np)
-    _, log_det_np = np.linalg.slogdet(covs_np)
-    chols_np = np.linalg.cholesky(covs_np)
+    lp_t, g_t = vag_batch(x)
+    lp_0, g_0 = _student_t_logpdf_and_grad(x)
 
-    # 2. Temperature grid (+ extra beta=1 sweeps) and matrix preconditioners.
-    ramp = np.linspace(0.0, 1.0, N_TEMPS + 1)[1:]
-    betas = np.concatenate([1.0 - (1.0 - ramp) ** BETA_POWER, np.ones(FINAL_STEPS)])
-    betas_prev = np.concatenate([[0.0], betas[:-1]])
-    chols_t, invchols_t = _covariance_schedule(betas, means_np, covs_np, log_mass_np)
-    alphas = np.array([1.0 if i % 2 == 0 else 0.0 for i in range(len(betas))])
+    log_w_a = jnp.zeros(n_a, dtype=jnp.float64)
+    log_w_b = jnp.zeros(n_b, dtype=jnp.float64)
+    log_z_a = jnp.float64(0.0)
+    log_z_b = jnp.float64(0.0)
 
-    def run(means_a, precs_a, log_det_a, log_mass_a, chol_cov_a, dfs_a, bp, b, chols_a,
-            invchols_a, alphas_a, key):
-        args = (means_a, precs_a, log_det_a, log_mass_a, dfs_a, dim)
+    # 2. Controlled Stochastic Localization path with cross-ensemble C_k & Girsanov weights
+    for k in range(N_STEPS):
+        beta_prev = betas[k]
+        beta_next = betas[k + 1]
+        k_loop, k_step, k_re_a, k_re_b, k_mh_prop, k_mh_acc = jax.random.split(k_loop, 6)
+        eta = jnp.float64(eta_base * (1.0 - 0.45 * float(beta_next)))
 
-        def prop_mean(x, g, cov, invchol, alpha):
-            # alpha=1 -> MALA drift (trust-region capped), alpha=0 -> random walk
-            d = 0.5 * alpha * jnp.einsum("ij,nj->ni", cov, g)
-            zn = jnp.sqrt(
-                jnp.sum(jnp.einsum("ij,nj->ni", invchol, d) ** 2, axis=1, keepdims=True)
-                + 1e-24
-            )
-            return x + d * jnp.minimum(1.0, MAX_DRIFT / zn)
-
-        def kernel(x, lp_t, g_t, lp_q, g_q, beta, chol, invchol, alpha, key):
-            cov = chol @ chol.T
-            grad_b = (1.0 - beta) * g_q + beta * g_t
-            mean_f = prop_mean(x, grad_b, cov, invchol, alpha)
-            xi = jax.random.normal(key, x.shape, dtype=jnp.float64)
-            x_prop = mean_f + jnp.einsum("ij,nj->ni", chol, xi)
-
-            lp_q_p, g_q_p = _mixture_logpdf_grad(x_prop, *args)
-            lp_t_p, g_t_p = jax.vmap(counted_target.value_and_grad)(x_prop)
-            grad_b_p = (1.0 - beta) * g_q_p + beta * g_t_p
-            mean_r = prop_mean(x_prop, grad_b_p, cov, invchol, alpha)
-
-            df = jnp.einsum("ij,nj->ni", invchol, x_prop - mean_f)
-            dr = jnp.einsum("ij,nj->ni", invchol, x - mean_r)
-            log_acc = (
-                ((1.0 - beta) * lp_q_p + beta * lp_t_p)
-                - ((1.0 - beta) * lp_q + beta * lp_t)
-                - 0.5 * (jnp.sum(df**2, axis=1) - jnp.sum(dr**2, axis=1))
-            )
-            k_acc, _ = jax.random.split(key)
-            valid = jnp.isfinite(log_acc) & jnp.all(jnp.isfinite(x_prop), axis=1)
-            accept = valid & (
-                jnp.log(jax.random.uniform(k_acc, (x.shape[0],), dtype=jnp.float64))
-                < log_acc
-            )
-            return (
-                jnp.where(accept[:, None], x_prop, x),
-                jnp.where(accept, lp_t_p, lp_t),
-                jnp.where(accept[:, None], g_t_p, g_t),
-                jnp.where(accept, lp_q_p, lp_q),
-                jnp.where(accept[:, None], g_q_p, g_q),
-            )
-
-        k_init, k_smc = jax.random.split(key)
-        k_comp, k_noise = jax.random.split(k_init)
-        k_chi, k_z = jax.random.split(k_noise)
-        comp = jax.random.categorical(k_comp, log_mass_a, shape=(n_particles,))
-        nu = dfs_a[comp]
-        chi2 = jnp.sum(
-            jax.random.normal(k_chi, (n_particles, int(T_DF)), dtype=jnp.float64) ** 2,
-            axis=1,
+        x_next, xi_all, cov_a, chol_a, invchol_a, cov_b, chol_b, invchol_b = _propose_sl_step(
+            x, g_t, g_0, log_w_a, log_w_b, beta_prev, beta_next, eta, k_step
         )
-        scale = jnp.where(
-            nu > 0.0, jnp.sqrt(jnp.maximum(nu, 1e-6) / jnp.maximum(chi2, 1e-12)), 1.0
+        lp_t_next, g_t_next = vag_batch(x_next)
+        lp_0_next, g_0_next = _student_t_logpdf_and_grad(x_next)
+
+        delta_a, delta_b = _girsanov_weights_halves(
+            x, lp_t, lp_0, x_next, lp_t_next, g_t_next, lp_0_next, g_0_next,
+            xi_all, beta_prev, beta_next, cov_a, invchol_a, cov_b, invchol_b, eta,
         )
-        noise = jax.random.normal(k_z, (n_particles, dim), dtype=jnp.float64)
-        x = means_a[comp] + jnp.einsum("ni,nij->nj", noise, chol_cov_a[comp]) * scale[:, None]
-        lp_t, g_t = jax.vmap(counted_target.value_and_grad)(x)
-        lp_q, g_q = _mixture_logpdf_grad(x, *args)
 
-        def body(carry, inputs):
-            x, lp_t, g_t, lp_q, g_q, log_w, log_z, key = carry
-            beta_prev, beta, chol, invchol, alpha = inputs
-            lp_q = _mixture_logpdf(x, *args)
-            log_w = log_w + (beta - beta_prev) * (lp_t - lp_q)
+        x = x_next
+        lp_t, g_t = lp_t_next, g_t_next
+        lp_0, g_0 = lp_0_next, g_0_next
+        log_w_a = log_w_a + delta_a
+        log_w_b = log_w_b + delta_b
 
-            # Adaptive resampling (ESS criterion); preserves unbiased log Z.
-            lse = jax.scipy.special.logsumexp(log_w)
-            w = jnp.exp(log_w - lse)
-            ess = 1.0 / jnp.sum(w**2)
-            do = ess < SMC_ESS_THRESHOLD * n_particles
-            k_re, k_mh = jax.random.split(key)
-            idx = _systematic_resample(log_w, k_re)
-            log_z = log_z + jnp.where(do, lse - jnp.log(float(n_particles)), 0.0)
-            x = jnp.where(do, x[idx], x)
-            lp_t = jnp.where(do, lp_t[idx], lp_t)
-            g_t = jnp.where(do, g_t[idx], g_t)
-            lp_q = jnp.where(do, lp_q[idx], lp_q)
-            g_q = jnp.where(do, g_q[idx], g_q)
-            log_w = jnp.where(do, 0.0, log_w)
+        # Adaptive resampling independently per half ONLY on intermediate steps
+        if k < N_STEPS - 1:
+            lse_a = jax.scipy.special.logsumexp(log_w_a)
+            w_a = jnp.exp(log_w_a - lse_a)
+            ess_a = float(1.0 / jnp.sum(w_a * w_a))
 
-            x, lp_t, g_t, lp_q, g_q = kernel(
-                x, lp_t, g_t, lp_q, g_q, beta, chol, invchol, alpha, k_mh
-            )
-            return (x, lp_t, g_t, lp_q, g_q, log_w, log_z, k_re), None
+            lse_b = jax.scipy.special.logsumexp(log_w_b)
+            w_b = jnp.exp(log_w_b - lse_b)
+            ess_b = float(1.0 / jnp.sum(w_b * w_b))
 
-        (x, _, _, _, _, log_w, log_z, _), _ = jax.lax.scan(
-            body,
-            (x, lp_t, g_t, lp_q, g_q, jnp.zeros(n_particles), jnp.float64(0.0), k_smc),
-            (bp, b, chols_a, invchols_a, alphas_a),
-            length=betas.shape[0],
-        )
-        return x, log_w, log_z
+            did_resample = False
+            if ess_a < ESS_RESAMPLE_FRAC * n_a:
+                idx_a = _systematic_resample(log_w_a, k_re_a)
+                log_z_a = log_z_a + (lse_a - jnp.log(float(n_a)))
+                x = x.at[:n_a].set(x[:n_a][idx_a])
+                lp_t = lp_t.at[:n_a].set(lp_t[:n_a][idx_a])
+                g_t = g_t.at[:n_a].set(g_t[:n_a][idx_a])
+                lp_0 = lp_0.at[:n_a].set(lp_0[:n_a][idx_a])
+                g_0 = g_0.at[:n_a].set(g_0[:n_a][idx_a])
+                log_w_a = jnp.zeros(n_a, dtype=jnp.float64)
+                did_resample = True
 
-    means = jnp.asarray(means_np)
-    precs = jnp.asarray(precs_np)
-    log_det = jnp.asarray(log_det_np)
-    log_mass = jnp.asarray(log_mass_np)
+            if ess_b < ESS_RESAMPLE_FRAC * n_b:
+                idx_b = _systematic_resample(log_w_b, k_re_b)
+                log_z_b = log_z_b + (lse_b - jnp.log(float(n_b)))
+                x = x.at[n_a:].set(x[n_a:][idx_b])
+                lp_t = lp_t.at[n_a:].set(lp_t[n_a:][idx_b])
+                g_t = g_t.at[n_a:].set(g_t[n_a:][idx_b])
+                lp_0 = lp_0.at[n_a:].set(lp_0[n_a:][idx_b])
+                g_0 = g_0.at[n_a:].set(g_0[n_a:][idx_b])
+                log_w_b = jnp.zeros(n_b, dtype=jnp.float64)
+                did_resample = True
 
-    smc_key = ("smc", dim, n_particles, _target_id(counted_target))
-    reused = smc_key in _JIT_CACHE
-    run_jit = _jit_for(smc_key, lambda: run)
-    if reused:
-        _charge(counted_target, n_particles * (1 + len(betas)))
-    particles, log_w, log_z = run_jit(
-        means, precs, log_det, log_mass, jnp.asarray(chols_np), jnp.asarray(dfs_np),
-        jnp.asarray(betas_prev), jnp.asarray(betas),
-        jnp.asarray(chols_t), jnp.asarray(invchols_t), jnp.asarray(alphas), k_smc,
-    )
-    particles = np.asarray(particles, dtype=np.float64)
-    log_w = np.asarray(log_w, dtype=np.float64)
+            if did_resample:
+                eta_mh = jnp.float64(1.4 * float(eta))
+                x_prop, xi_mh = _propose_mh_halves(
+                    x, g_t, g_0, beta_next,
+                    cov_a, chol_a, invchol_a, cov_b, chol_b, invchol_b,
+                    eta_mh, k_mh_prop,
+                )
+                lp_t_p, g_t_p = vag_batch(x_prop)
+                lp_0_p, g_0_p = _student_t_logpdf_and_grad(x_prop)
+                x, lp_t, g_t, lp_0, g_0 = _accept_mh_halves(
+                    x, lp_t, g_t, lp_0, g_0,
+                    x_prop, lp_t_p, g_t_p, lp_0_p, g_0_p,
+                    xi_mh, beta_next, cov_a, invchol_a, cov_b, invchol_b,
+                    eta_mh, k_mh_acc,
+                )
 
-    # 3. Re-weight over the whole path and return equally weighted particles.
-    log_z = float(log_z) + float(logsumexp(log_w) - np.log(n_particles))
-    w = np.exp(log_w - logsumexp(log_w))
-    rng = np.random.default_rng((int(seed) * 2654435761 + 12345) % (2**31 - 1))
-    cdf = np.cumsum(w)
-    u = (np.arange(n_particles) + rng.random()) / n_particles
-    idx = np.clip(np.searchsorted(cdf / cdf[-1], u), 0, n_particles - 1)
-    return particles[idx], np.zeros(n_particles, dtype=np.float64), log_z
+    # 3. Combine both independent halves with exact relative normalizing offsets
+    log_w_combined = jnp.concatenate([log_w_a + log_z_a, log_w_b + log_z_b], axis=0)
+    particles_np = np.asarray(x, dtype=np.float64)
+    log_w_np = np.asarray(log_w_combined, dtype=np.float64)
+    log_z_hat = float(logsumexp(log_w_np) - np.log(n_particles))
+    log_w_out = log_w_np - float(np.max(log_w_np))
+    return particles_np, log_w_out, log_z_hat

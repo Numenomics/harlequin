@@ -1,14 +1,14 @@
 # 92: Lanczos Pseudo-Marginal MCMC (`lanczos_pm_mcmc.py`)
 
-You are researching **Lanczos / Russian-Roulette Pseudo-Marginal MCMC** on spatial Gaussian Process hyperparameter posteriors, replacing `O(n^3)` exact Cholesky `log_prob` with `O(n)` Stochastic Lanczos Quadrature (SLQ) + CG matvecs (`target.matvec(theta, v)`).
+Implement **Lanczos Pseudo-Marginal MCMC** on spatial Gaussian Process hyperparameter posteriors, replacing `O(n^3)` exact Cholesky `log_prob` with matvec-only Krylov/Lanczos + CG (`target.matvec(theta, v)`) and a strictly positive unbiased likelihood estimator.
 
 ## Setup
 - **Representation**: MCMC Stream (`harness_mcmc_stream.py` / `T2`)
 - **Mutable file**: `lanczos_pm_mcmc.py` (`run_chains`)
 - **Immutable files**: `harness.py`, `shared/*`
 - **Targets**:
-  - Held-in: `gp_spatial_24`, `gp_spatial_32`
-  - Held-out: `gp_spatial_3p_28`
+  - Held-in: `gp_spatial_96`, `gp_spatial_128`
+  - Held-out: `gp_spatial_3p_112`
 
 ## Metric & Gates
 - **Primary Metric** (higher is better): `min_ess_per_1k_matvecs - 0.5 * swd`

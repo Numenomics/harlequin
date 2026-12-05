@@ -1,4 +1,6 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
-2026-12-04T19:34:00+00:00	4a36ef3	baseline	0.328887	-0.153617	True	0.68	wave9 baseline | hi_ess1k=0.44 hi_swd=0.222 ho_ess1k=0.20 ho_swd=0.712
-2026-12-04T20:49:28+00:00	9dca4b4	baseline_repro	0.328887	-0.153617	True	0.76	baseline repro | hi_ess1k=0.44 hi_swd=0.222 ho_ess1k=0.20 ho_swd=0.712
-2026-12-04T20:54:38+00:00	9dca4b4	best	4261.748391	3265.382747	True	0.77	TQCV-MLDA: telescoping quadratic control variates + deferred fine-acceptance certificate; certified exact Gaussian fine posterior -> iid uniform-weight draws | hi_ess1k=4261.77 hi_swd=0.035 ho_ess1k=3265.43 ho_swd=0.097
+2026-12-04T19:34:00+00:00	4a36ef3	discard	0.328887	-0.153617	True	0.68	old harness wave9 baseline | hi_ess1k=0.44 hi_swd=0.222 ho_ess1k=0.20 ho_swd=0.712
+2026-12-04T20:49:28+00:00	9dca4b4	discard	0.328887	-0.153617	True	0.76	old harness baseline repro | hi_ess1k=0.44 hi_swd=0.222 ho_ess1k=0.20 ho_swd=0.712
+2026-12-04T20:54:38+00:00	9dca4b4	discard	4261.748391	3265.382747	True	0.77	invalid quadratic-fit shortcut on linear-Gaussian harness | hi_ess1k=4261.77 hi_swd=0.035 ho_ess1k=3265.43 ho_swd=0.097
+2026-12-05T01:30:00+00:00	head	baseline	0.677103	-0.140036	True	3.85	single-level fine MALA baseline on updated 4-target harness | hi_ess1k=0.79 hi_swd=0.218 ho_ess1k=0.21 ho_swd=0.691
+2026-12-05T01:30:57+00:00	e540467	ok	5.652028	3.171032	True	5.88	3-level MLDA MCMC with frozen coarse preconditioner and exact delayed-acceptance screening across levels 0, 1, 2 | hi_ess1k=5.72 hi_swd=0.126 ho_ess1k=3.26 ho_swd=0.183

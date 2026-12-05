@@ -1,3 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:18:55+00:00	f3c6076	baseline	-14.750662	-7.732101	True	0.41	wave7 baseline | hi_loss=14.7507 ho_loss=7.7321
-2026-12-04T20:20:45+00:00	d7192e5	adaptive-laplace-mvt-qmc-stein-nuts-rescue	-5.427831	-3.779745	True	3.00	Laplace-mixture QMC + Stein CV + NUTS rescue | hi_loss=5.4278 ho_loss=3.7797
+2026-12-04T20:20:45+00:00	d7192e5	discard	-5.427831	-3.779745	True	3.00	Laplace-mixture QMC + Stein CV + NUTS rescue | hi_loss=5.4278 ho_loss=3.7797
+2026-12-05T01:47:23+00:00	e540467	ok	-4.852107	-3.368643	True	1.94	2-stage active defensive Student-t AMIS-QMC + balance-heuristic MIS + Stein CV | hi_loss=4.8521 ho_loss=3.3686

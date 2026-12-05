@@ -1,21 +1,17 @@
-# Research Program Instructions
+# Project brief template
 
-You are an autonomous Bayesian inference researcher operating in an isolated `git worktree` for a single project under `projects/<project_name>/`.
+Each folder under `projects/<project_name>/` holds one self-contained Bayesian inference prototype.
 
-## Rules of Engagement
-1. **Immutable Shared Infrastructure**: NEVER modify anything under `shared/`. All benchmark targets (`shared/targets.py`), metrics (`shared/metrics.py`), gates (`shared/gates.py`), and pre-computed reference draws (`shared/cache/`) are read-only.
-2. **Evaluations & Budgets**: Always run your algorithm through `harness.py` (which enforces `CountedTarget` budgets and wall-clock timeouts) and log every experiment to `results.tsv`.
-3. **Held-In vs. Held-Out Discipline**: Iterate and tune **only** on `held_in` targets. Only evaluate `held_out` targets at designated checkpoints or final verification to prevent overfitting.
+## Files
 
-## Research Loop
-Repeat the following cycle:
-1. **Hypothesis**: Formulate a concrete, falsifiable hypothesis grounded in Bayesian inference theory or empirical failure diagnostics from the previous run.
-2. **Edit**: Make a clean, targeted edit to your solver code (`solver.py` or project modules).
-3. **Run Harness**: Execute `uv run python harness.py` and inspect the output metrics, gates, and `results.tsv`.
-4. **Commit or Revert**:
-   - **Keep & Commit**: If the primary metric improves on `held_in` targets without violating any gate (no NaNs, normalized weights, budget respected, unbiasedness/balance checks pass), commit your changes with a concise message describing the hypothesis and delta.
-   - **Revert**: If the experiment fails gates, times out, or regresses/no-ops on the primary metric, `git checkout -- .` (keeping `results.tsv` or logging the failed row) and pivot.
+- `README.md`: Plain-English summary of the method, tricks, theoretical guarantees, harness checks, and limitations.
+- `program.md`: Idea specification, benchmark targets, metrics, and validity gates.
+- `harness.py`: Fixed evaluation script checking mathematical invariants, evaluation budgets, and synthetic accuracy.
+- `<method>.py`: Prototype implementation of the method.
+- `results.tsv`: Recorded verification runs.
 
-## Plateau & Escalation Rule
-- If **3 consecutive experiments** fail to improve the primary metric by a meaningful margin, **stop local tweaking**.
-- Diagnose *why* the current approach has plateaued (e.g., mode-trapping, poor preconditioning, tail weight explosion, step-size adaptation bottleneck) and propose a structural algorithmic change before running the next experiment.
+## Conventions
+
+1. Keep `shared/` read-only so every project runs against the same synthetic targets, metrics, and metering wrappers (`MeteredTarget` / `CountedTarget`).
+2. Run verification with `(cd projects/<project_name> && uv run python harness.py --no-log)`.
+3. Keep implementations faithful to the named mathematical idea and document any approximations or failure modes plainly in `README.md`.

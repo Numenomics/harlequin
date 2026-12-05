@@ -1,3 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:26:21+00:00	da736ad	baseline	-1.951059	-3.881077	True	2.28	wave8 baseline | hi_swd=1.4798 hi_merr=0.9425 ho_swd=3.8307 ho_merr=0.1007
-2026-12-04T20:21:47+00:00	52244a4	ok	-1.767375	-3.846309	True	1.82	damped SNIS fixed-point moment matching, pooled reuse, adaptive temp, 2000 evals | hi_swd=1.3436 hi_merr=0.8475 ho_swd=3.7508 ho_merr=0.1910
+2026-12-04T20:21:47+00:00	52244a4	discard	-1.767375	-3.846309	True	1.82	[invalid: wrong MIS denominator q_cur instead of q_mix] damped SNIS fixed-point moment matching, pooled reuse, adaptive temp, 2000 evals | hi_swd=1.3436 hi_merr=0.8475 ho_swd=3.7508 ho_merr=0.1910
+2026-12-05T01:48:33+00:00	e540467	keep	-1.582286	-3.688251	True	2.19	exact balance-heuristic MIS fixed-point VI with defensive Student-t early rounds, antithetic draws, and upper log-weight truncation | hi_swd=1.2117 hi_merr=0.7411 ho_swd=3.6838 ho_merr=0.0090

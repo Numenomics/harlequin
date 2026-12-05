@@ -1,3 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:33:58+00:00	4a36ef3	baseline	-0.120581	-0.487098	True	0.71	wave9 baseline | hi_ess=0.092 hi_stdlz=0.223 hi_swd=0.506 ho_ess=0.039 ho_stdlz=0.769 ho_swd=0.710
-2026-12-04T20:33:17+00:00	cb34012	ok	-0.103735	-0.206044	True	0.92	controlled target-score drift + power1.7 beta schedule + 3 MALA substeps | hi_ess=0.097 hi_stdlz=0.157 hi_swd=0.612 ho_ess=0.087 ho_stdlz=0.348 ho_swd=0.594
+2026-12-04T20:33:17+00:00	cb34012	discard	-0.103735	-0.206044	True	0.92	controlled target-score drift + power1.7 beta schedule + 3 MALA substeps | hi_ess=0.097 hi_stdlz=0.157 hi_swd=0.612 ho_ess=0.087 ho_stdlz=0.348 ho_swd=0.594
+2026-12-05T01:28:05+00:00	e540467	ok	0.575059	0.366488	True	4.30	CMCD Euler-Maruyama bridge with learned drift control u_k(x) and exact discrete-time Girsanov-Jarzynski path weights | hi_ess=0.653 hi_stdlz=0.063 hi_swd=0.231 ho_ess=0.456 ho_stdlz=0.068 ho_swd=0.279

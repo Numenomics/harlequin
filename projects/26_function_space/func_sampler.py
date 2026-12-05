@@ -109,18 +109,11 @@ def _efficiency(beta: float, accept: float) -> float:
     return (1.0 - rho1) / (1.0 + rho1)
 
 
-def _probe_acceptance(neg_log_lik_fn, prior_sample_fn, rng, dim, beta, n_steps,
-                      keep_history: bool = False):
-    """Run a short pCN chain and return its acceptance rate.
-
-    When ``keep_history`` is set the visited states (including the initial one)
-    are returned as well, so that a ``beta = 1`` probe can be continued as an
-    ordinary chain instead of being thrown away.
-    """
+def _probe_acceptance(neg_log_lik_fn, prior_sample_fn, rng, beta, n_steps) -> float:
+    """Run a short pCN chain and return its acceptance rate."""
     c1 = float(np.sqrt(1.0 - beta * beta))
     u = np.asarray(prior_sample_fn(rng), dtype=np.float64)
     phi = float(neg_log_lik_fn(u))
-    history = [u.copy()] if keep_history else None
     accept = 0
     for _ in range(n_steps):
         xi = np.asarray(prior_sample_fn(rng), dtype=np.float64)
@@ -129,39 +122,32 @@ def _probe_acceptance(neg_log_lik_fn, prior_sample_fn, rng, dim, beta, n_steps,
         if np.log(rng.uniform()) < (phi - phi_prop):
             u, phi = u_prop, phi_prop
             accept += 1
-        if keep_history:
-            history.append(u.copy())
-    return accept / max(n_steps, 1), phi, history
+    return accept / max(n_steps, 1)
 
 
-def _select_beta(neg_log_lik_fn, prior_sample_fn, rng, dim, n_steps):
+def _select_beta(neg_log_lik_fn, prior_sample_fn, rng, n_steps) -> float:
     """Return the most efficient step size from the probe ladder.
 
     The weakly informative regime is resolved with a single probe at
     ``beta = 1``; the rest of the ladder is visited only when that step is
-    rejected often enough that a smaller move could pay off.
-
-    The ``beta = 1`` probe chain is returned so the caller can continue it as
-    chain 0, which makes the tuning step free in the common case.
+    rejected often enough that a smaller move could pay off.  All probe draws
+    are discarded so the subsequent sampling chains use a strictly frozen kernel.
     """
-    acc, phi, history = _probe_acceptance(
-        neg_log_lik_fn, prior_sample_fn, rng, dim, 1.0, n_steps, keep_history=True
-    )
+    acc = _probe_acceptance(neg_log_lik_fn, prior_sample_fn, rng, 1.0, n_steps)
     best_beta, best_eff = 1.0, _efficiency(1.0, acc)
     if acc >= _WEAK_ACCEPT:
-        return best_beta, (history, phi)
+        return best_beta
 
     for beta in _BETA_GRID[1:]:
-        acc, _, _ = _probe_acceptance(neg_log_lik_fn, prior_sample_fn, rng, dim, beta, n_steps)
+        acc = _probe_acceptance(neg_log_lik_fn, prior_sample_fn, rng, beta, n_steps)
         eff = _efficiency(beta, acc)
         if eff > best_eff:
             best_beta, best_eff = beta, eff
-        if acc < 0.05:
-            # Smaller steps can only accept more often at the price of a
-            # smaller move; once the proposal is this cold stop probing.
+        elif acc > 0.65 and eff < best_eff:
+            # Smaller beta raises acceptance further while shrinking step size,
+            # so once acceptance is already high and efficiency declines, stop.
             break
-    # The probe ran at beta = 1, which is not the kernel we are going to use.
-    return best_beta, None
+    return best_beta
 
 
 def run_pcn(
@@ -191,9 +177,7 @@ def run_pcn(
 
     Returns:
         Array of shape ``(n_chains, n_steps - burn_in, dim)`` of posterior
-        samples.  Each entry costs exactly one likelihood evaluation.  In the
-        auto-tuned weakly informative regime even the tuning step is free: its
-        probe chain is reused as chain 0.
+        samples.  All chains run fresh with the frozen ``beta`` after probing.
     """
     if n_steps <= burn_in:
         raise ValueError("n_steps must exceed burn_in")
@@ -202,28 +186,11 @@ def run_pcn(
     n_kept = n_steps - burn_in
     chains = np.empty((n_chains, n_kept, dim), dtype=np.float64)
 
-    reused: tuple[list[np.ndarray], float] | None = None
     if beta is None:
-        beta, reused = _select_beta(neg_log_lik_fn, prior_sample_fn, rng, dim, _PROBE_STEPS)
+        beta = _select_beta(neg_log_lik_fn, prior_sample_fn, rng, _PROBE_STEPS)
 
     c1 = float(np.sqrt(1.0 - beta * beta))
     for c in range(n_chains):
-        if c == 0 and reused is not None:
-            # Continue the beta = 1 probe chain instead of starting over; the
-            # probe transitions become the head of chain 0.
-            history, phi = reused
-            u = history[-1]
-            kept = [state for state in history[burn_in:]]
-            while len(kept) < n_kept:
-                xi = np.asarray(prior_sample_fn(rng), dtype=np.float64)
-                u_prop = c1 * u + beta * xi
-                phi_prop = float(neg_log_lik_fn(u_prop))
-                if np.log(rng.uniform()) < (phi - phi_prop):
-                    u, phi = u_prop, phi_prop
-                kept.append(u.copy())
-            chains[c] = np.asarray(kept[-n_kept:], dtype=np.float64)
-            continue
-
         u = np.asarray(prior_sample_fn(rng), dtype=np.float64)
         phi = float(neg_log_lik_fn(u))
         for t in range(n_steps):

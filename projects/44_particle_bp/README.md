@@ -39,9 +39,9 @@ The targets here are Gaussian MRFs with potentials $\exp(-\tfrac12 P_i x_i^2 + h
 
 ## Files
 
-- `particle_bp.py`: Gaussian BP, the Gibbs sampler and the moment matching (`run_particle_bp`). This is the file the research loop edits.
+- `particle_bp.py`: Gaussian BP, the Gibbs sampler and the moment matching (`run_particle_bp`).
 - `harness.py`: the MRF targets, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

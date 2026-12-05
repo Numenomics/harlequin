@@ -24,7 +24,7 @@ from curl_liouville_fm import build_flow  # noqa: E402
 from shared import get_cache_dir  # noqa: E402
 from shared.gates import (  # noqa: E402
     BudgetExceededError,
-    CountedTarget,
+    MeteredTarget,
     TimeoutError,
     check_no_nans,
     check_normalized_weights,
@@ -133,7 +133,7 @@ def evaluate_split(target_names: list[str]) -> dict[str, float | bool]:
     for idx, name in enumerate(target_names):
         target = get_target(name)
         ref = np.load(get_cache_dir() / "targets" / f"{name}.npz")["samples"]
-        ct = CountedTarget(target, max_evals=MAX_EVALS_PER_TARGET)
+        ct = MeteredTarget(target, max_evals=MAX_EVALS_PER_TARGET)
 
         sample_fn, log_q_fn, n_steps = build_flow(ct, target.dim, seed=idx)
         if int(n_steps) > MAX_ODE_STEPS or int(n_steps) < 1:
@@ -148,9 +148,8 @@ def evaluate_split(target_names: list[str]) -> dict[str, float | bool]:
         if samples.shape != (N_SAMPLES, target.dim) or log_q.shape != (N_SAMPLES,):
             raise ValueError(f"{name}: invalid shapes {samples.shape}, {log_q.shape}")
 
-        lp_batch = jax.jit(jax.vmap(target.log_prob))
+        lp_batch = jax.jit(jax.vmap(ct.log_prob))
         log_p = np.asarray(lp_batch(jnp.asarray(samples)), dtype=np.float64)
-        ct.eval_count += N_SAMPLES
         if ct.total_calls > MAX_EVALS_PER_TARGET:
             raise BudgetExceededError(f"{name}: exceeded {MAX_EVALS_PER_TARGET} evals")
 

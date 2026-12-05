@@ -85,18 +85,25 @@ def estimate_fourier_bayes(target, seed: int = 0) -> dict[str, np.ndarray]:
         acc1_idx_per_dim.append(idx)
 
     # ---- Stage 2: local refinement around stage-1 posterior ----
-    # Build a per-dimension Gaussian proposal from stage-1 accepted particles.
+    # Build a per-dimension Gaussian mixture proposal from stage-1 accepted particles.
     n2 = 8000
+    p_local = 0.75
+    n_local = int(p_local * n2)
+    n_prior = n2 - n_local
+    p_local_eff = n_local / float(n2)
+    p_prior_eff = n_prior / float(n2)
+
     thetas2 = np.empty((n2, dim), dtype=np.float64)
+    prop_mu = np.empty(dim, dtype=np.float64)
+    prop_sig = np.empty(dim, dtype=np.float64)
     for d in range(dim):
         acc = thetas1[acc1_idx_per_dim[d], d]
         mu = float(np.mean(acc))
         sig = float(np.std(acc))
-        # Inflate to avoid over-concentration; blend with prior.
+        # Inflate to avoid over-concentration; blend with prior for tail coverage.
         sig = max(sig * 1.6, 0.15)
-        # Mixture: 75% local Gaussian, 25% prior (robustness)
-        n_local = int(0.75 * n2)
-        n_prior = n2 - n_local
+        prop_mu[d] = mu
+        prop_sig[d] = sig
         local = rng.normal(mu, sig, size=n_local)
         prior_part = rng.normal(0.0, target.prior_std, size=n_prior)
         samp = np.concatenate([local, prior_part])
@@ -105,11 +112,19 @@ def estimate_fourier_bayes(target, seed: int = 0) -> dict[str, np.ndarray]:
 
     y2 = target.simulate(thetas2, rng)  # (n2, n_obs, dim)
 
-    # ---- Combine stages and select best per dimension ----
+    # ---- Combine stages with exact pi(theta) / q_pool(theta) importance reweighting ----
     means = np.empty(dim, dtype=np.float64)
     vars_ = np.empty(dim, dtype=np.float64)
 
-    k2 = 180
+    n_total = float(n1 + n2)
+    log_w1 = np.log(n1 / n_total)
+    log_w2 = np.log(n2 / n_total)
+    log_p_local = np.log(p_local_eff)
+    log_p_prior = np.log(p_prior_eff)
+    prior_std = float(target.prior_std)
+    log_norm_prior = -np.log(prior_std * np.sqrt(2.0 * np.pi))
+
+    k2 = 300
     for d in range(dim):
         # Stage 2 distances
         sim_feat2 = _ecf_1d(y2[:, :, d], freqs_list[d])
@@ -134,23 +149,36 @@ def estimate_fourier_bayes(target, seed: int = 0) -> dict[str, np.ndarray]:
         acc_d = pool_dist[idx]
         acc_s = pool_feat[idx]
 
-        # Soft weighting within accepted set using ECF discrepancy.
+        # Exact 1D prior log-density and pooled mixture proposal log-density.
+        log_pi = -0.5 * (acc / prior_std) ** 2 + log_norm_prior
+        log_local = (
+            -0.5 * ((acc - prop_mu[d]) / prop_sig[d]) ** 2
+            - np.log(prop_sig[d] * np.sqrt(2.0 * np.pi))
+        )
+        log_q2 = np.logaddexp(log_p_local + log_local, log_p_prior + log_pi)
+        log_q_pool = np.logaddexp(log_w1 + log_pi, log_w2 + log_q2)
+
+        # ABC Gaussian kernel combined with exact pi(theta) / q_pool(theta) IS weight.
         med = float(np.median(acc_d))
         tau = max(med, 1e-4)
-        w = np.exp(-0.5 * (acc_d / tau) ** 2)
+        log_w = -0.5 * (acc_d / tau) ** 2 + (log_pi - log_q_pool)
+        log_w = log_w - float(np.max(log_w))
+        w = np.exp(log_w)
         w_sum = float(np.sum(w))
         if not np.isfinite(w_sum) or w_sum <= 0:
             w = np.ones_like(w) / len(w)
         else:
             w = w / w_sum
 
-        # Local linear regression adjustment in ECF-summary space (Beaumont-style).
+        # Local linear regression adjustment in ECF-summary space (Beaumont-style) with intercept.
         s_obs = obs_feats[d]
         ds = acc_s - s_obs[None, :]
-        # Weighted ridge regression: (acc - E[acc]) ~ ds @ beta
-        Wds = ds * w[:, None]
-        A = Wds.T @ ds + 1e-3 * np.eye(ds.shape[1])
-        b = Wds.T @ (acc - np.sum(w * acc))
+        ds_mean = np.sum(w[:, None] * ds, axis=0)
+        ds_c = ds - ds_mean[None, :]
+        acc_mean = float(np.sum(w * acc))
+        Wds = ds_c * w[:, None]
+        A = Wds.T @ ds_c + 1e-3 * np.eye(ds.shape[1])
+        b = Wds.T @ (acc - acc_mean)
         try:
             beta = np.linalg.solve(A, b)
             adj = acc - ds @ beta
@@ -164,9 +192,8 @@ def estimate_fourier_bayes(target, seed: int = 0) -> dict[str, np.ndarray]:
 
         mu = float(np.sum(w * acc_use))
         var = float(np.sum(w * (acc_use - mu) ** 2))
-        # Blend with unweighted spread for conservative uncertainty.
-        var_unweighted = float(np.var(acc_use))
-        var = 0.75 * var + 0.25 * max(var_unweighted, 1e-6)
+        ess_denom = max(1.0 - float(np.sum(w ** 2)), 0.5)
+        var = var / ess_denom
         means[d] = mu
         vars_[d] = max(var, 1e-6)
 

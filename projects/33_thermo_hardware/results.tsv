@@ -1,3 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:34:19+00:00	4a36ef3	baseline	-0.911512	-0.673963	True	0.42	wave9 baseline | hi_swd=0.738 hi_verr=0.346 ho_swd=0.526 ho_verr=0.297
-2026-12-04T20:52:20+00:00	cb34012	ok	-0.307462	-0.220130	True	0.45	calibrated BAOAB+paired-offset+stein-gain+dither+errfb | hi_swd=0.204 hi_verr=0.207 ho_swd=0.128 ho_verr=0.185
+2026-12-04T20:52:20+00:00	cb34012	discard	-0.307462	-0.220130	True	0.45	calibrated BAOAB+paired-offset+stein-gain+dither+errfb (odd-step stale grad + zero-mean symmetry assumption) | hi_swd=0.204 hi_verr=0.207 ho_swd=0.128 ho_verr=0.185
+2026-12-05T01:32:08+00:00	e540467	ok	-0.142317	-0.172527	True	1.11	dithered 1-eval BAOAB + SGHMC thermostat | hi_swd=0.115 hi_verr=0.054 ho_swd=0.143 ho_verr=0.059

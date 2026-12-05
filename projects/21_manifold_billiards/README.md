@@ -41,9 +41,9 @@ HMC on a manifold defined by an equation needs a constrained integrator. RATTLE 
 
 ## Files
 
-- `manifold_sampler.py`: the sampler. This is the file the research loop edits.
+- `manifold_sampler.py`: the sampler.
 - `harness.py`: the three constrained targets, their reference draws, the call counter, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

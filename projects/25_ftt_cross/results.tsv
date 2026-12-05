@@ -1,8 +1,9 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:28:51+00:00	da736ad	baseline	0.828509	0.734539	True	0.19	wave8 baseline | hi_ess=0.837 hi_lzerr=0.0163 ho_ess=0.748 ho_lzerr=0.0267
-2026-12-04T21:21:17+00:00	18e9820	ok	0.999788	0.999311	True	2.87	squared functional TT-cross (classical 1-site, exact Z + inverse-CDF i.i.d. sampling + IS polish) | hi_ess=1.000 hi_lzerr=0.0002 ho_ess=1.000 ho_lzerr=0.0005
-2026-12-04T21:21:49+00:00	18e9820	ok	0.999747	0.999235	True	3.92	iter2: 4608 samples + budget-allowed extra sweeps | hi_ess=1.000 hi_lzerr=0.0001 ho_ess=0.999 ho_lzerr=0.0002
-2026-12-04T21:22:05+00:00	18e9820	ok	0.999717	0.999235	True	4.03	iter3: revert to 4 half-sweeps, keep 4608 samples | hi_ess=1.000 hi_lzerr=0.0001 ho_ess=0.999 ho_lzerr=0.0002
-2026-12-04T21:22:25+00:00	18e9820	ok	0.999810	0.999171	True	4.47	iter4: M=6144, corr nodes 40->48 | hi_ess=1.000 hi_lzerr=0.0000 ho_ess=0.999 ho_lzerr=0.0003
-2026-12-04T21:22:43+00:00	18e9820	ok	0.999816	0.999235	True	4.21	iter5: M=4608, corr nodes 48 | hi_ess=1.000 hi_lzerr=0.0001 ho_ess=0.999 ho_lzerr=0.0002
-2026-12-04T21:23:28+00:00	18e9820	ok	0.999816	0.999235	True	3.82	iter5 final: adaptive classical TT-cross, M=4608 | hi_ess=1.000 hi_lzerr=0.0001 ho_ess=0.999 ho_lzerr=0.0002
+2026-12-04T21:21:17+00:00	18e9820	discard	0.999788	0.999311	True	2.87	squared functional TT-cross (invalid: uncounted log_prob_raw calls) | hi_ess=1.000 hi_lzerr=0.0002 ho_ess=1.000 ho_lzerr=0.0005
+2026-12-04T21:21:49+00:00	18e9820	discard	0.999747	0.999235	True	3.92	iter2: 4608 samples + budget-allowed extra sweeps (invalid: uncounted log_prob_raw) | hi_ess=1.000 hi_lzerr=0.0001 ho_ess=0.999 ho_lzerr=0.0002
+2026-12-04T21:22:05+00:00	18e9820	discard	0.999717	0.999235	True	4.03	iter3: revert to 4 half-sweeps, keep 4608 samples (invalid: uncounted log_prob_raw) | hi_ess=1.000 hi_lzerr=0.0001 ho_ess=0.999 ho_lzerr=0.0002
+2026-12-04T21:22:25+00:00	18e9820	discard	0.999810	0.999171	True	4.47	iter4: M=6144, corr nodes 40->48 (invalid: uncounted log_prob_raw) | hi_ess=1.000 hi_lzerr=0.0000 ho_ess=0.999 ho_lzerr=0.0003
+2026-12-04T21:22:43+00:00	18e9820	discard	0.999816	0.999235	True	4.21	iter5: M=4608, corr nodes 48 (invalid: uncounted log_prob_raw) | hi_ess=1.000 hi_lzerr=0.0001 ho_ess=0.999 ho_lzerr=0.0002
+2026-12-04T21:23:28+00:00	18e9820	discard	0.999816	0.999235	True	3.82	iter5 final: adaptive classical TT-cross, M=4608 (invalid: uncounted log_prob_raw) | hi_ess=1.000 hi_lzerr=0.0001 ho_ess=0.999 ho_lzerr=0.0002
+2026-12-05T01:36:18+00:00	e540467	keep	0.999756	0.999111	True	3.72	remove all log_prob_raw calls; strictly counted 1024-eval IS polish within 20k budget | hi_ess=1.000 hi_lzerr=0.0002 ho_ess=1.000 ho_lzerr=0.0008

@@ -1,48 +1,49 @@
 # 47 · Meta-learned dimension-agnostic transition kernels
 
-One HMC kernel class, with the same settings for every dimension, that preconditions itself with a finite-difference Hessian and uses a fixed trajectory angle chosen to make successive draws antithetic.
+A single coordinate-equivariant L2HMC kernel with O(1) shared meta-parameters that adapts step size and covariance during warmup, freezes them, and samples across Gaussian and non-Gaussian targets of varying dimensions with exact detailed balance.
 
 | | |
 | :--- | :--- |
-| Output | Correlated draws (`mcmc_stream`) |
+| Output | Correlated sample stream (`mcmc_stream`) |
 | Exactness tier | `T2`, asymptotically exact |
-| Status | PoC. Score 498 held-in / 332 held-out, baseline 20.0 / 21.3 |
-| Score | Mean min-ESS per 1000 gradient evaluations $- 0.5 \cdot$ mean SWD, higher is better |
+| Status | PoC. Score 97.04 held-in / 89.32 held-out, baseline 3.69 / 6.14 |
+| Score | $\text{mean}(\text{min\_ESS}/1000\text{ evals}) - 0.5\,\text{mean}(\text{SWD})$, higher is better |
 
 ## The idea
 
-The brief asks for a single kernel that works across $d = 4, 10, 20$ without per-dimension tuning. The title suggests a kernel meta-learned across tasks. The code learns nothing across tasks. `MetaKernel` adapts to each target once, before sampling, with fixed rules.
+`MetaKernel` in `meta_kernel.py` uses a fixed 9-parameter vector `DEFAULT_META_PARAMS` shared across all coordinates and dimensions. Every target starts from dispersed $\mathcal{N}(0, 0.5^2 I)$ draws with no finite-difference Hessian or Newton jump. During warmup (`n_warmup = 120` steps), Hoffman-Gelman dual averaging tunes the step size toward the meta-learned target acceptance rate (`0.72`). Mid-warmup draws across all chains estimate a shrinkage covariance in `_estimate_preconditioner`, which defines a fixed whitening map $q = \mu_{\text{ref}} + L_{\text{ref}} u$. Dual averaging then resets in whitened coordinates and freezes `eps_frozen` before sampling begins.
 
-`_adapt` draws a random point $q_0$, estimates the Hessian of $\log p$ by forward differences of the gradient ($d + 1$ gradient calls), and uses the negated, symmetrized Hessian as the HMC mass matrix $M$ after clipping its eigenvalues to $[\max(10^{-3}, 10^{-3} \cdot \text{median}), 10^3]$. One Newton step $q_0 + M^{-1}\nabla \log p(q_0)$ gives the start point for all 4 chains. HMC then runs with $L = \max(2, \operatorname{round}(0.4\sqrt d))$ leapfrog steps and step size $\varepsilon = 0.78\pi / L$.
+In the frozen sampling phase, `_l2hmc_step` applies a coordinate-equivariant velocity-modulation network $a_i(u, g) = w_{\text{amp}}\tanh(w_g \log(1 + |g_i|) + w_u \log(1 + u_i^2) + b_0)$ symmetrically around each drift step: $v_{1/2} = v_0 e^{a(u_0)} + \frac{\epsilon}{2} g(u_0)$, $u_1 = u_0 + \epsilon v_{1/2}$, $v_1 = (v_{1/2} + \frac{\epsilon}{2} g(u_1)) e^{-a(u_1)}$. Because this map is an exact involution under momentum reversal $(u, v) \mapsto (u, -v)$ for any $a(u, g)$, its $L$-step Jacobian telescopes to $\log |J| = \sum_i (a_i(u_0) - a_i(u_L))$, preserving exact Metropolis-Hastings detailed balance.
 
 ## Tricks
 
-- With $M$ equal to the precision, the target is a standard normal in whitened coordinates, and the exact Hamiltonian flow is a rotation. A total angle $\varepsilon L = 0.78\pi$ (about 140 degrees) sends each draw to the far side of the mean, so successive draws are negatively correlated and the estimated ESS reaches the number of draws.
-- With the settings in the file, $L = 2$ for all three dimensions, so each draw costs 2 gradients. The step $\varepsilon \approx 1.22$ is below the leapfrog stability limit of 2 for a unit-frequency oscillator.
-- For a Gaussian target the Newton step lands exactly on the mode, so the chains start at the posterior mean and need no burn-in.
-- All adaptation happens before the first kept draw, so the sampling phase is a fixed MH kernel.
+- The symmetric scaling map in `_l2hmc_step` satisfies involution reversibility to machine precision ($1.4 \times 10^{-16}$ on `rosenbrock_6d`), so arbitrary coordinate-equivariant velocity damping keeps exact MH invariance.
+- Negative `w_amp = -0.08` damps momentum in high-gradient regions (such as funnel necks and Rosenbrock walls) and restores it when leaving stiff regions.
+- Trajectory length scales across dimension via $L(d) = \operatorname{clip}(\operatorname{round}(c_0 + c_1 \sqrt{d}), 2, 10)$, giving $L = 4$ at $d = 4, 6, 10$ and $L = 5$ at $d = 20$.
+- Symmetric step-size jitter (`jitter = 0.20`, drawing $\epsilon_t \sim \epsilon_{\text{frozen}}\,\mathrm{Uniform}(0.8, 1.2)$) breaks periodic HMC orbits while preserving reversibility.
+- `_estimate_preconditioner` shrinks the empirical warmup covariance toward its diagonal by $\min(0.85, \text{shrink} + 0.5\,d / n)$ so the whitening factor stays well-conditioned across dimensions.
+- `MetaKernel.meta_train` optimizes the 9 shared parameters offline on synthetic tasks (`d = 3, 5, 8`) disjoint from `harness.py`.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | HMC with a fixed mass matrix and exact MH acceptance leaves the target invariant. Draws are exact in the limit of long run time. |
-| Where it can break | The Hessian is taken at one random point. On a non-Gaussian target it does not describe the rest of the space, the 140-degree trajectory is no longer antithetic, and large steps can drive acceptance down. The chains start at one point with no burn-in, so a poor start biases a short run. |
-| What the harness checks | No NaNs, chain shape, at most 50,000 gradient evaluations per target, SWD $\le 2.0$ and mean error (norm over $\sqrt d$) $\le 2.0$ (`gate_asymptotic_exact`) on every target, wall time $\le 10$ s. |
-| Measured | Best-scoring run (iter2): 498.5 min-ESS per 1000 gradients and SWD 0.057 held-in, 332.0 and SWD 0.056 held-out. The file as it stands matches iter3 ($L = 2$ everywhere, $\varepsilon = 0.39\pi$): 498.5 and SWD 0.063 held-in, 496.9 and SWD 0.072 held-out. |
+| In theory | All adaptation stops before sampling begins, and every post-warmup transition is a reversible MH step with exact log-Jacobian $\sum_i (a_i(u_0) - a_i(u_L))$, so the stationary distribution is exact $\pi$ under standard ergodicity conditions. |
+| Where it can break | Strongly multimodal targets with wide low-density barriers can trap chains in one basin. Severely curved funnels ($\sigma_v \ge 3$) or high-curvature Rosenbrock valleys still need small step sizes and achieve lower ESS/1k than Gaussians. |
+| What the harness checks | Exact `(C, N, D)` shape, zero NaNs, at most 50,000 evaluations per target, `gate_asymptotic_exact` (`swd <= 1.0`, `mom_err <= 1.0`) on all 6 targets, `check_randomized_invariance` (`swd <= 0.45`, `mom_err <= 0.45`) on a fresh randomized 6D Student-t target, wall time $\le 15$ s. |
+| Measured | Held-in (`ill_cond_gauss_4d`, `student_t_10d`, `rosenbrock_6d`): mean ESS/1k 97.18, mean SWD 0.281, score 97.04. Held-out (`ill_cond_gauss_20d`, `student_t_20d`, `funnel_10d`): mean ESS/1k 89.38, mean SWD 0.133, score 89.32. 9,928 to 12,408 evaluations per target, 6.99 s. |
 
 ## Good to know
 
-- All three targets (`ill_cond_gauss_4d`, `ill_cond_gauss_10d`, `ill_cond_gauss_20d`) are Gaussians with condition number 20. For them the finite-difference Hessian is exact up to roundoff, which is the best case for this kernel.
-- The score has a ceiling just under 500. `min_ess` clamps the autocorrelation time at 1, so ESS cannot exceed the draw count, and each draw costs 2 gradients. Both iter2 and iter3 reach the ceiling held-in. The antithetic gain shows only as reaching the ceiling.
-- iter3 has a held-in score 0.003 below iter2 but a held-out score 165 higher. The scoreboard keeps iter2 because it ranks on held-in.
-- It needs gradients of $\log p$ and $d + 1$ extra gradient calls for the Hessian. It is local and gives no $\log Z$.
+- The kernel requires a first-order oracle (`log_prob_and_grad`) and uses local gradient trajectories, so exploration is strictly local.
+- The harness was hardened from the original Gaussian-only suite to include correlated Student-t, Rosenbrock, Neal's funnel, and a randomized 6D Student-t exactness check. Old Gaussian-only rows in `results.tsv` are marked `discard`, and a fixed-step HMC baseline (`eps = 0.12`, `L = 8`, `n_burnin = 100`) was recorded on the hardened harness (`3.69` held-in / `6.14` held-out).
+- Per-target ESS/1k varies by geometry: high on ill-conditioned Gaussians and 20D Student-t, lower on `rosenbrock_6d` and `funnel_10d` where local curvature varies across space.
 
 ## Files
 
-- `meta_kernel.py`: the kernel class (`MetaKernel`). This is the file the research loop edits.
-- `harness.py`: the Gaussian targets, the gates and the score. Fixed.
-- `program.md`: the research brief.
-- `results.tsv`: every recorded run.
+- `meta_kernel.py`: dimension-agnostic `MetaKernel` implementation and `meta_train`.
+- `harness.py`: multi-dimensional Gaussian and non-Gaussian targets, randomized invariance check, and evaluation loop.
+- `program.md`: research brief.
+- `results.tsv`: recorded runs.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

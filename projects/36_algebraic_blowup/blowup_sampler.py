@@ -38,13 +38,12 @@ _EPS_MIN = 1e-4
 # near pi / (2 * _N_LEAPFROG) traverses a quarter period.  Larger steps risk a
 # near-full-period resonance (trajectory returning to its start), which
 # destroys mixing, so the step size is capped just above that value.
-_EPS_MAX = 0.4
+_EPS_MAX = 0.45
 _Z_CLIP = 30.0
-# An ensemble of exact HMC kernels at slightly different step sizes improves
-# robustness: a chain whose trajectory is near a resonance still has partners
-# that mix well.  Every step size defines a reversible Metropolis kernel for
-# the same target, so pooling the chains remains exact.
-_EPS_MULT = (1.0, 1.2, 1.4, 1.6)
+# Per-step uniform step-size jitter eliminates periodic leapfrog resonances
+# while keeping every HMC transition an exact reversible kernel for the target.
+_EPS_JITTER = 0.20
+_INVOLUTION_EVERY = 25
 
 
 def _regularized_chol(samples: np.ndarray, dim: int) -> tuple[np.ndarray, np.ndarray]:
@@ -79,6 +78,7 @@ def sample_singular_posterior(
 ) -> np.ndarray:
     """Sample a singular/degenerate posterior via online blow-up HMC."""
     rng = np.random.default_rng(seed)
+    rng_inv = np.random.default_rng(seed + 10_007)
     chains_out = np.empty((n_chains, n_samples, dim), dtype=np.float64)
     scale_floor = max(1e-3, 0.2 * init_scale)
 
@@ -112,9 +112,13 @@ def sample_singular_posterior(
                 logdet_chart = float(np.sum(np.log(hyp))) + logdet_L
                 return lp + logdet_chart, grad_w
 
-            return theta_of_w, w_of_theta, lp_grad_w
+            def logdet_of_theta(th: np.ndarray) -> float:
+                hyp = np.sqrt(s * s + th * th)
+                return float(np.sum(np.log(hyp))) + logdet_L
 
-        theta_of_w, w_of_theta, lp_grad_w = make_chart(s, m, L)
+            return theta_of_w, w_of_theta, lp_grad_w, logdet_of_theta
+
+        theta_of_w, w_of_theta, lp_grad_w, logdet_of_theta = make_chart(s, m, L)
         w = w_of_theta(theta)
         Lw, gw = lp_grad_w(w)
 
@@ -148,23 +152,52 @@ def sample_singular_posterior(
             return w, Lw, gw, acc
 
         def adapt_stage(w, Lw, gw, eps0, n_steps, collect):
-            """Bracket adaptation of the step size; returns final averaged eps."""
-            lo, hi = _EPS_MIN, _EPS_MAX
-            eps_local = float(np.clip(eps0, _EPS_MIN, _EPS_MAX))
-            eps_hist = []
-            for _ in range(n_steps):
+            """Dual-averaging step-size adaptation (Hoffman & Gelman 2014)."""
+            log_min, log_max = np.log(_EPS_MIN), np.log(_EPS_MAX)
+            eps_init = float(np.clip(eps0, _EPS_MIN, _EPS_MAX))
+            mu_da = np.log(4.0 * eps_init)
+            log_eps = float(np.log(eps_init))
+            log_eps_bar = log_eps
+            h_bar = 0.0
+            gamma_da, t0_da, kappa_da = 0.15, 5.0, 0.75
+            for m_i in range(1, n_steps + 1):
+                eps_local = float(np.exp(np.clip(log_eps, log_min, log_max)))
                 w, Lw, gw, acc = hmc_step(w, Lw, gw, eps_local)
                 if collect is not None:
                     collect.append(theta_of_w(w))
-                eps_hist.append(eps_local)
-                if acc > _TARGET_ACCEPT:
-                    lo = max(lo, eps_local)
-                else:
-                    hi = min(hi, eps_local)
-                eps_local = float(np.clip(np.sqrt(lo * hi), _EPS_MIN, _EPS_MAX))
-            tail = eps_hist[-max(1, n_steps // 4) :]
-            eps_final = float(np.clip(np.exp(np.mean(np.log(tail))), _EPS_MIN, _EPS_MAX))
+                w_m = 1.0 / (m_i + t0_da)
+                h_bar = (1.0 - w_m) * h_bar + w_m * (_TARGET_ACCEPT - acc)
+                log_eps = float(np.clip(mu_da - (np.sqrt(m_i) / gamma_da) * h_bar, log_min, log_max))
+                m_k = m_i ** (-kappa_da)
+                log_eps_bar = m_k * log_eps + (1.0 - m_k) * log_eps_bar
+            eps_final = float(np.exp(np.clip(log_eps_bar, log_min, log_max)))
             return w, Lw, gw, eps_final
+
+        def involution_step(w, Lw, gw):
+            """Exact volume-preserving global sign-flip involution theta -> -theta.
+
+            Preserves the whitened covariance Cov(-z) = Cov(z) = L L^T while
+            allowing exact mode-jumping across bilinear/degenerate sign branches.
+            """
+            th_curr = theta_of_w(w)
+            th_prop = -th_curr
+
+            # Ensure proposed point stays strictly inside the unclipped chart domain
+            z_prop = np.arcsinh(np.clip(th_prop / s, -1e6, 1e6))
+            if np.any(np.abs(z_prop) >= _Z_CLIP - 1.0):
+                return w, Lw, gw
+            w_prop = w_of_theta(th_prop)
+            Lp_w, gp = lp_grad_w(w_prop)
+            if not (np.isfinite(Lp_w) and np.all(np.isfinite(gp))):
+                return w, Lw, gw
+            # Chart Jacobians cancel for volume-preserving theta-space involutions:
+            # log alpha = log p(-theta) - log p(theta)
+            lp_curr = Lw - logdet_of_theta(th_curr)
+            lp_prop = Lp_w - logdet_of_theta(th_prop)
+            log_alpha = lp_prop - lp_curr
+            if np.isfinite(log_alpha) and np.log(rng_inv.random()) < min(0.0, log_alpha):
+                return w_prop, Lp_w, gp
+            return w, Lw, gw
 
         # ---- Stage 1: explore in the raw blow-up chart, detect degeneracy. ----
         explore: list[np.ndarray] = []
@@ -174,8 +207,9 @@ def sample_singular_posterior(
         rms = float(np.sqrt(np.mean(ex * ex)))
         s = np.maximum(np.std(ex, axis=0), max(scale_floor, 0.15 * rms))
         L, m = _regularized_chol(np.arcsinh(ex / s), dim)
-        theta_of_w, w_of_theta, lp_grad_w = make_chart(s, m, L)
-        w = w_of_theta(theta_of_w(w))
+        theta_curr = theta_of_w(w)
+        theta_of_w, w_of_theta, lp_grad_w, logdet_of_theta = make_chart(s, m, L)
+        w = w_of_theta(theta_curr)
         Lw, gw = lp_grad_w(w)
 
         # ---- Stage 2: refine in the whitened (resolved) chart. ----
@@ -183,18 +217,20 @@ def sample_singular_posterior(
         w, Lw, gw, eps = adapt_stage(w, Lw, gw, 0.6, _N_REFINE, refine)
 
         L, m = _regularized_chol(np.arcsinh(np.asarray(refine) / s), dim)
-        theta_of_w, w_of_theta, lp_grad_w = make_chart(s, m, L)
-        w = w_of_theta(theta_of_w(w))
+        theta_curr = theta_of_w(w)
+        theta_of_w, w_of_theta, lp_grad_w, logdet_of_theta = make_chart(s, m, L)
+        w = w_of_theta(theta_curr)
         Lw, gw = lp_grad_w(w)
 
         # ---- Final adaptation in the frozen chart. ----
         w, Lw, gw, eps = adapt_stage(w, Lw, gw, eps, _N_FINAL_ADAPT, None)
 
-        eps = float(np.clip(eps * _EPS_MULT[c % len(_EPS_MULT)], _EPS_MIN, _EPS_MAX))
-
-        # ---- Sampling with exact MH, frozen chart and step size. ----
+        # ---- Sampling with exact MH, frozen chart and jittered step size. ----
         for it in range(n_samples):
-            w, Lw, gw, acc = hmc_step(w, Lw, gw, eps)
+            eps_it = float(eps * rng.uniform(1.0 - _EPS_JITTER, 1.0 + _EPS_JITTER))
+            w, Lw, gw, acc = hmc_step(w, Lw, gw, eps_it)
+            if (it + 1) % _INVOLUTION_EVERY == 0:
+                w, Lw, gw = involution_step(w, Lw, gw)
             chains_out[c, it] = theta_of_w(w)
 
     return chains_out

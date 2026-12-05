@@ -1,50 +1,48 @@
 # 104 · Incremental hot-reload inference
 
-Inference across a session of model edits that reuses the previous posterior's particles: importance reweighting when the edit is small, a short HMC bridge when it is not, and a conditional start for new parameters.
+Incremental Bayesian inference across a sequence of model edits that carries exact cumulative importance weights across PSIS steps, falls back to a short warm HMC bridge when overlap drops, and resamples carried coordinates before lifting to higher dimensions.
 
 | | |
 | :--- | :--- |
 | Output | Weighted particles per edit (`weighted_particles`) |
 | Exactness tier | `T2`, asymptotically exact |
-| Status | PoC. Score -1.54 held-in / -1.66 held-out, baseline -14.8 / -10.1 |
-| Score | Minus the session cost, wall seconds plus $0.5 \times$ target calls$/1000$ over all edits, higher is better |
+| Status | PoC. Score -7.19 held-in / -6.06 held-out, baseline -14.83 / -10.12 |
+| Score | Minus the cumulative session cost, wall seconds plus $0.5 \times$ metered evaluations$/1000$ over all edits, higher is better |
 
 ## The idea
 
-An incremental compiler such as Bazel or rustc's Salsa rebuilds only what an edit invalidated. In a modelling session the analogue is that the posterior after a prior swap, a noise change or the removal of outliers is often close to the previous one, so restarting a sampler from scratch wastes the work already done.
+Incremental build systems such as Bazel and rustc's Salsa reuse cached artifacts across small code edits. Across an iterative modeling session (swapping a Normal prior for a Student-t, dropping outliers, or adding predictors), most of the posterior stays close to the previous revision, so restarting MCMC from scratch repeats work.
 
-`run_session` in `incremental_diff.py` keeps 240 particles and their log densities. On the first model it runs 28 HMC transitions from $\mathcal N(0, 0.5^2 I)$. On a same-dimension edit it computes the log weight $\log p_t - \log p_{t-1}$ for every cached particle. If Pareto $\hat k < 0.7$ and the IS ESS is at least 20% of the particles, it returns the old particles with these weights. Otherwise it resamples by the weights and runs 8 HMC transitions on $p_t$, which is a one-step SMC bridge. On a dimension lift it keeps the old coordinates, draws the new ones from $\mathcal N(0, 1.5^2)$ and runs 12 HMC transitions with a larger inverse mass on the new coordinates.
+`run_session` in `incremental_diff.py` maintains 108 particles, their cached log-densities `logp`, and their cumulative importance log-weights `log_w`. On the first model it runs 14 HMC transitions (3 leapfrog steps each, step size 0.11). On a same-dimension edit it evaluates `lp_new` for every cached particle and updates `log_w_new = log_w + (lp_new - logp)` so consecutive PSIS edits track the exact ratio $p_t / q_{\text{base}}$ without stale-posterior drift. If Pareto $\hat k < 0.7$ and IS ESS is at least 20% of `N_CHAINS`, it returns the cached particles with `log_w_new` at zero MCMC cost. Otherwise it systematically resamples by `log_w_new`, runs 4 HMC bridge transitions on $p_t$, and resets `log_w` to zero. On a dimension lift it first resamples any nonzero `log_w` so carried coordinates follow $p_{t-1}$ with their cached `base_logp`, proposes fresh $\mathcal N(0, 1.5^2)$ coordinates for the new dimensions, weights every lifted particle by $\log p_t(x, u) - \log p_{t-1}(x) - \log q_{\text{lift}}(u)$, systematically resamples to $p_t$, runs 7 HMC lift transitions, and resets `log_w` to zero.
 
 ## Tricks
 
-- One compiled kernel serves the whole session. `lax.switch` selects the edit's target and `lax.cond` inside a fixed-length `lax.scan` selects the number of active transitions. The reweighting sweep is the same kernel with zero transitions. This cut the session wall time from 11.6 s in iter5 to 5.1 s in iter6.
-- The kernel pads every target to the largest dimension in the session, with zero gradients on unused coordinates, so all edits share one shape.
-- Each HMC transition uses 4 leapfrog steps with a fixed step size of 0.08 and a Metropolis correction, vectorized over the 240 particles.
+- One compiled XLA kernel serves the whole session: `lax.switch` selects the edit target and `lax.cond` inside a fixed-length `lax.scan` selects the active step count (0 for a PSIS sweep, 4 for a bridge, 7 for a lift, 14 for cold start).
+- Every HMC transition draws independent per-chain MH acceptance uniforms (`shape=log_a.shape`) rather than sharing a scalar uniform across chains.
+- Cumulative `log_w` tracking (`log_w_new = log_w + (lp_new - logp)`) cancels intermediate densities identically across chained PSIS edits, and pre-lift resampling removes stale weights before adding new dimensions.
+- `harness.py` passes only `dim`, `prev_dim`, and `counted_target` to `run_session`, stripping `name` and `edit_type` to prevent leakage.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | Importance reweighting from the exact $p_{t-1}$ to $p_t$ is consistent when $p_t \ll p_{t-1}$ and the weights have finite variance. Resample-and-move with an MH kernel that leaves $p_t$ invariant converges to $p_t$ as the number of transitions grows. |
-| Where it can break | Each particle is the last state of a short chain (8 to 28 transitions), so the output carries the bias of a chain that has not converged. A reweighting step keeps the particles and stores $\log p_t$ as their cached density, but the code drops their weights. A second same-dimension edit then weights against $p_{t-1}$ although the particles still follow $p_{t-2}$, which is a stale-posterior bias. New coordinates after a lift are never reweighted. |
-| What the harness checks | For every edit, SWD $\le 1.0$ and $\lVert \bar\theta - \bar\theta_{\mathrm{ref}} \rVert / \sqrt d \le 0.6$ against 2,000 reference draws. Normalized finite weights, no NaNs, at least 100 draws, at most 50,000 target calls per edit, total wall time $\le 25$ s. |
-| Measured | Worst-edit SWD 0.266 held-in and 0.279 held-out. 265 and 197 counted target calls over the two sessions. Session wall time 5.1 s. |
+| In theory | Cumulative importance weighting from $q_{\text{base}}$ to $p_t$ is consistent whenever $p_t \ll q_{\text{base}}$ with finite weight variance. Systematic resampling followed by an exact MH-corrected HMC kernel leaves $p_t$ invariant. |
+| Where it can break | Short HMC bridges (4 to 14 transitions) can retain finite-horizon warm-start bias if an edit moves the posterior far outside the cached support or introduces a disconnected mode. |
+| What the harness checks | `CountedTarget` meters every element of every `vmap` call accurately (cap 50,000 calls per edit). Every edit must pass SWD $\le 1.0$ and mean error $/ \sqrt d \le 0.6$ against 2,000 cached reference draws, with normalized finite weights, no NaNs, at least 100 draws, and total wall time $\le 25$ s. |
+| Measured | Held-in: 10,368 metered evaluations (vs 19,206 baseline), worst-edit SWD 0.309, score -7.195. Held-out: 8,748 metered evaluations (vs 12,804 baseline), worst-edit SWD 0.413, score -6.058. Total wall time 5.79 s (vs 11.35 s baseline). |
 
 ## Good to know
 
-- `CountedTarget` records one call per vectorized batch, so one HMC leapfrog step over all 240 particles counts as one call. The 265 counted calls stand for about 240 times as many density evaluations.
-- With so few counted calls, wall time is most of the score. Compile time is part of it.
-- The log does not record which strategy each edit used, so it does not show whether the chained-reweighting case occurred in the best run.
-- The held-in session is a Bayesian linear regression with 6 edits, including a Student-t prior swap and a lift from 6 to 8 coefficients. The held-out session is a hierarchical regression with 4 edits: a switch to a Student-t likelihood, the removal of two outliers and a lift from 8 to 10 parameters.
-- The method needs gradients of $\log p$ and sees the edit only through the new target. It does not use the edit type or a graph diff.
+- Old `results.tsv` rows from `iter1` through `iter6` are marked `discard` because they relied on 240x `vmap` undercounting and contained the chained-PSIS and shared-uniform bugs.
+- Reference draws are loaded from `.cache/104_incremental_diff/ref_sessions.npz` via `load_or_build_ref_sessions()` in `sessions.py`, which writes atomically via a temp file and rebuilds unreadable archives.
+- The solver requires gradients of $\log p$ and uses no model metadata or edit-type labels.
 
 ## Files
 
-- `incremental_diff.py`: the session solver, `run_session`. This is the file the research loop edits.
-- `sessions.py`: the two edit sessions and their targets. Fixed.
-- `ref_sessions.npz`: 2,000 reference draws for each of the 10 edits, keyed by edit name. Fixed.
-- `harness.py`: the per-edit gates and the session score. Fixed.
-- `program.md`: the research brief.
-- `results.tsv`: every recorded run.
+- `incremental_diff.py`: incremental session solver (`run_session`).
+- `sessions.py`: held-in (6 edits) and held-out (4 edits) regression sessions and reference cache builder.
+- `harness.py`: per-edit gates, accurate `CountedTarget` metering, and session cost score.
+- `program.md`: research brief.
+- `results.tsv`: recorded runs (superseded undercounted runs marked `discard`).
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

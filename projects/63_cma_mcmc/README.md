@@ -41,9 +41,9 @@ Random-walk Metropolis on an ill-conditioned target needs a proposal covariance 
 
 ## Files
 
-- `cma_mcmc.py`: the CMA-adapted sampler. This is the file the research loop edits.
+- `cma_mcmc.py`: the CMA-adapted sampler.
 - `harness.py`: the Gaussian targets, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

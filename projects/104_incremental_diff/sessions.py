@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
+from pathlib import Path
+import tempfile
 from typing import Callable
+import zipfile
 
+import blackjax
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -138,3 +143,64 @@ def _make_held_out_edits() -> list[EditSpec]:
 
 HELD_IN_EDITS = _make_held_in_edits()
 HELD_OUT_EDITS = _make_held_out_edits()
+
+DEFAULT_REF_CACHE_PATH = (
+    Path(__file__).resolve().parents[2] / ".cache" / "104_incremental_diff" / "ref_sessions.npz"
+)
+
+
+def _sample_edit_reference(ed: EditSpec, seed: int, n_chains: int = 4, n_warmup: int = 600, n_samples: int = 500) -> np.ndarray:
+    """Deterministically draw (n_chains * n_samples, dim) NUTS reference draws for an edit."""
+    key = jax.random.PRNGKey(seed)
+    k_init, k_warm, k_samp = jax.random.split(key, 3)
+    init_pos = 0.25 * jax.random.normal(k_init, (n_chains, ed.dim), dtype=jnp.float64)
+    warmup = blackjax.window_adaptation(blackjax.nuts, ed.target.log_prob)
+
+    def _run_one(pos0: jax.Array, kw: jax.Array, ks: jax.Array) -> jax.Array:
+        (state, params), _ = warmup.run(kw, pos0, num_steps=n_warmup)
+        step_fn = blackjax.nuts(ed.target.log_prob, **params).step
+
+        def _body(st, k):
+            st, _ = step_fn(k, st)
+            return st, st.position
+
+        _, draws = jax.lax.scan(_body, state, jax.random.split(ks, n_samples))
+        return draws
+
+    chains = jax.jit(jax.vmap(_run_one))(
+        init_pos,
+        jax.random.split(k_warm, n_chains),
+        jax.random.split(k_samp, n_chains),
+    )
+    chains.block_until_ready()
+    return np.asarray(chains, dtype=np.float64).reshape(-1, ed.dim)
+
+
+def load_or_build_ref_sessions(cache_path: Path = DEFAULT_REF_CACHE_PATH) -> dict[str, np.ndarray]:
+    """Load cached reference session draws or generate them deterministically on first run."""
+    all_edits = HELD_IN_EDITS + HELD_OUT_EDITS
+    if cache_path.exists():
+        try:
+            loaded = np.load(cache_path, allow_pickle=False)
+            if isinstance(loaded, np.lib.npyio.NpzFile):
+                with loaded as data:
+                    if all(ed.name in data.files for ed in all_edits):
+                        return {ed.name: np.asarray(data[ed.name], dtype=np.float64) for ed in all_edits}
+        except (OSError, ValueError, zipfile.BadZipFile):
+            pass
+
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    refs: dict[str, np.ndarray] = {}
+    for idx, ed in enumerate(all_edits):
+        refs[ed.name] = _sample_edit_reference(ed, seed=10400 + idx)
+
+    tmp_fd, tmp_name = tempfile.mkstemp(dir=str(cache_path.parent), suffix=".npz")
+    os.close(tmp_fd)
+    try:
+        np.savez(tmp_name, **refs)
+        os.replace(tmp_name, cache_path)
+    except Exception:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+    return refs

@@ -240,7 +240,7 @@ def _verify_containment(target: Target, res: dict, seed: int) -> bool:
             dist = float(np.linalg.norm(x - c_final))
             if not np.isfinite(dist) or dist > r_final + 1e-6:
                 return False
-    return True
+    return ct_check.total_calls > 0
 
 
 def evaluate_split(split: str) -> dict[str, float | bool]:

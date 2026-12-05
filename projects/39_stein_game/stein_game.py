@@ -45,7 +45,7 @@ def _imq_ksd_estimate(x: np.ndarray, scores: np.ndarray, scale: float) -> float:
     s_dot = scores @ scores.T
     si_diff = np.sum(scores[:, None, :] * diff, axis=-1)
     sj_diff = np.sum(scores[None, :, :] * diff, axis=-1)
-    u = s_dot * k + sj_diff * dk - si_diff * dk + tr_term
+    u = s_dot * k + si_diff * dk - sj_diff * dk + tr_term
     np.fill_diagonal(u, 0.0)
     return float(np.sum(u) / max(b * (b - 1), 1))
 
@@ -61,9 +61,9 @@ def fit_and_sample_stein_game(
     dim: int,
     n_samples: int = 512,
     seed: int = 0,
-    n_steps: int = 140,
+    n_steps: int = 155,
     batch_size: int = 64,
-    lr: float = 0.03,
+    lr: float = 0.05,
 ) -> np.ndarray:
     """Fit full-affine pushforward via adversarial multi-scale IMQ-Stein game."""
     rng = np.random.default_rng(seed)

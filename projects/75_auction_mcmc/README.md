@@ -1,49 +1,52 @@
 # 75 · Auction-allocated multi-chain exploration
 
-Eight preconditioned MALA chains that bid, after a short pilot, for a shared pool of extra adaptation steps. The kept draws are pooled with equal weights.
+Multi-chain diagonal-preconditioned MALA with a two-stage compute auction across adaptation and sampling. Chains with higher need receive extra adaptation steps and unequal sampling step counts $N_c$, and each particle from chain $c$ carries Horvitz-Thompson log-weight $-\log N_c$ so every chain contributes equal expected mass.
 
 | | |
 | :--- | :--- |
-| Output | Weighted particles (`weighted_particles`) |
+| Output | Weighted particles (`weighted_particles`) plus `log_z_hat` |
 | Exactness tier | `T2`, asymptotically exact |
-| Status | PoC. Score 207 held-in / 222 held-out, baseline 196 / 207 |
-| Score | Mean over targets and 3 seeds of the worst per-mode (or core and tail) particle ESS per 1000 target calls, minus $0.5 \times$ SWD. Higher is better |
+| Status | Score 223.40 held-in / 214.09 held-out (baseline 195.56 / 206.79) |
+| Score | Worst mode or tail ESS per 1000 target calls minus 0.5 times SWD, averaged over targets. Higher is better |
 
 ## The idea
 
-When several chains explore a multimodal or heavy-tailed target, equal compute per chain wastes work on chains that sit in easy regions. `program.md` proposes to allocate compute by an auction and then remove the allocation bias by reweighting. `run_auction_mcmc` in `auction_mcmc.py` avoids the reweighting: the auction allocates only adaptation steps, and every chain keeps the same number of draws.
+Equal compute across parallel MCMC chains wastes gradient calls on well-mixed chains in crowded modes while lagging or tail-exploring chains remain under-adapted and under-sampled. Giving extra sampling steps to lagging chains without reweighting introduces allocation bias toward those chains.
 
-The 8 chains start at $\pm 2.8 e_i$ for $i = 0, \dots, 7$. Since $d \ge 8$ on all targets, the random start the code draws first is always overwritten. A pilot of 10 Metropolis-adjusted Langevin (MALA) steps tunes each step size toward acceptance 0.574 and sets a diagonal mass per chain from the pilot variances. Each chain then bids with a weighted sum of five needs. One is the relative distance of its acceptance rate from 0.574. The other four are measured against the pool median: short moves, small spread, small maximum radius, and a chain mean close to another chain's. A pool of 140 extra adaptation steps is split in proportion to the bids, capped at 35 per chain, on top of 5 base steps. The 2 highest bidders get a 1.25 times larger step size. All chains then run 128 sampling steps, every one kept, giving 1024 particles with $\log w = 0$.
+`run_auction_mcmc` in `auction_mcmc.py` runs 8 diagonal-preconditioned MALA chains (`_mala_step`) in three stages:
+
+1. Pilot and adaptation auction. All 8 chains start from dispersed axis-aligned and Gaussian points and run 10 equal-compute pilot steps. Each chain bids for extra adaptation steps based on acceptance deviation from 0.574, low movement, low spread, weak tail reach, and proximity to other chains. A fixed pool of 120 extra adaptation steps is distributed proportionally to bids on top of 6 base adaptation steps. Step sizes `h` and diagonal preconditioners `mass` are then strictly frozen before any kept particle is recorded.
+2. Sampling auction with Horvitz-Thompson weighting. Using only the frozen burn-in diagnostics (nearest-chain isolation, mean radius, and adaptation rejection rate), the auction allocates unequal sampling counts $N_c$ summing to $8 \times 220 = 1760$ steps (bounded in $[165, \approx 286]$). Each chain runs $N_c$ frozen-kernel MALA steps, and each draw from chain $c$ receives `log_w = -np.log(N_c)`. Because $\sum_{t=1}^{N_c} 1/N_c = 1$ for every chain, the pooled weighted estimator has zero allocation bias.
+3. Defensive mixture importance sampling for `log_z_hat`. `_importance_log_z` builds a 9-component diagonal multivariate Student-$t$ ($\nu = 5$) mixture from the 8 burn-in chain moments plus one pooled global component, draws 96 fresh i.i.d. probes, and evaluates `logsumexp(lp_prop - lq_prop) - log(96)`.
 
 ## Tricks
 
-- The auction changes only tuning before sampling. Equal kept counts per chain make uniform weights correct for the pool, so no reweighting is needed.
-- During adaptation each chain refreshes its diagonal mass every 15 steps from its last 60 states, and once more at the end from its last 80.
-- The MALA proposal densities use each chain's own step size and mass, so the Metropolis correction is exact for each step.
-- All chains advance as one `value_and_grad_batch` call. The harness counts one call per row, so this saves time and no calls.
+- Both `h` and `mass` are frozen before the first kept sampling step, keeping the production Markov chain strictly time-homogeneous.
+- Top-bidding chains get a 1.20x step-size boost during the adaptation phase to help escape redundant basins before step sizes settle.
+- Sampling allocations $N_c$ keep a 75% floor (`base_n = 165`) so Horvitz-Thompson weights stay well-conditioned while still shifting 25% of sampling compute to isolated or tail chains.
+- `_importance_log_z` scales Student-$t$ components by $\sqrt{v \cdot (\nu - 2) / \nu}$ so proposal covariance matches the empirical variance rather than over-inflating in 8D and 10D.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | Each MALA step leaves the target invariant. The pooled draws converge to the target as the chains run longer. |
-| Where it can break | MALA is local. Which modes get particles depends on the fixed axis starts, and nothing corrects the mode weights. The step size still adapts during the first 25 of the 128 kept steps. A chain with no extra steps has only 15 steps of burn-in before its kept draws. The docstring's "unbiased" means only that the weights add no bias. |
-| What the harness checks | No NaNs, finite `log_z_hat`, normalized weights, wall time $\le 10$ s, at most 50,000 target calls per target. Per target, over 3 seeds: the norm of the error of the seed-averaged weighted mean, divided by $\sqrt d$, must be $< 1.0$, and the mean SWD to 2,000 exact reference draws must be $< 5.0$. |
-| Measured | SWD 0.599 held-in and 0.630 held-out (baseline 0.648 and 0.701). Largest scaled mean error 0.334 held-in and 0.261 held-out (baseline 0.245 and 0.326). Worst-region ESS per 1000 calls 207.79 and 221.96. Wall time 3.02 s. |
+| In theory | Each frozen-kernel MALA chain satisfies exact Metropolis-Hastings detailed balance (`T2`). Because $N_c$ is decided strictly before sampling starts and each draw from chain $c$ has weight $1 / N_c$, every chain has equal expected total weight and zero allocation bias. `_importance_log_z` is unbiased for $Z$ on fresh draws. |
+| Where it can break | Local MALA chains rarely jump between separated GMM modes, so finite-run mode weights still depend on how many chains land in each mode at initialization. The 96-draw IS `log_z_hat` has higher variance on 10D 6-mode mixtures when a mode is missed. |
+| What the harness checks | At most 50,000 target calls per target, finite normalized weights, finite `log_z_hat`, no NaNs, cross-seed mean bias per $\sqrt{d} < 1.0$, SWD $< 5.0$, and wall time $\le 10$ s. |
+| Measured | Held-in worst-mode/tail ESS per 1000 calls is 223.68 (SWD 0.564, bias 0.329). Held-out is 214.42 (SWD 0.660, bias 0.322). Wall time is 2.11 s (2112 calls per target). Single-seed `log_z_hat` errors are 0.27 (`gmm_4mode_8d`), 0.25 (`student_t_8d`), 0.04 (`student_t_10d`), and 2.67 (`gmm_6mode_10d`). |
 
 ## Good to know
 
-- The ESS in the score is the importance-sampling ESS $1/\sum w_i^2$. With uniform weights it is the particle count in the region. It ignores autocorrelation.
-- For the Student-t targets the split is at the median radius, so each half holds 512 particles whatever the chains do, unless repeated states tie at the median. That term is $512 \times 1000 / \text{calls}$, about 400 at the roughly 1,300 calls a run makes. It rewards keeping more draws per call and says nothing about mixing.
-- Subtracting that term, the logged numbers imply that the worst Gaussian-mixture mode gets roughly 2 to 3 percent of the particles held-in (25 percent under the true weights) and about 6 percent held-out (17 percent). Particles go to the nearest mode center, and a region with fewer than 4 counts as ESS 1.
-- The gates are loose. The SWD is unstandardized with a limit of 5.0. The mean error held-in grew over the baseline and still passed the limit of 1.0. `program.md` calls this gate "zero allocation bias across seeds".
-- `log_z_hat` is $\log p$ at the pooled mean plus the log volume of a diagonal Gaussian with the pooled variances. It is a finite placeholder, and the harness never checks it. The sampler needs gradients of $\log p$.
+- The sampler requires first-order gradients via `target.value_and_grad_batch` and zeroth-order `target.log_prob_batch` for the 96 IS evidence probes.
+- Held-in targets are `gmm_4mode_8d` and `student_t_8d`; held-out targets are `gmm_6mode_10d` and `student_t_10d`, each averaged across 3 seeds.
+- In `harness.py`, `_worst_mode_or_tail_ess_per_1k` computes Kish `is_ess` on the particle weights inside each mode or radius half, which does not discount MCMC autocorrelation; this metric is shared with the baseline.
+- Earlier `results.tsv` rows from the version that adapted `h` during kept sampling are marked `discard`.
 
 ## Files
 
-- `auction_mcmc.py`: the pilot, the auction, the adaptation and the sampling. This is the file the research loop edits.
-- `harness.py`: the Gaussian-mixture and Student-t targets, the gates and the score. Fixed.
-- `program.md`: the research brief.
-- `results.tsv`: every recorded run.
+- `auction_mcmc.py`: two-stage auction preconditioned MALA, Horvitz-Thompson weighting, and defensive Student-$t$ IS `log_z_hat`.
+- `harness.py`: multimodal and heavy-tailed targets, cross-seed bias gate, and scoring.
+- `program.md`: the idea brief.
+- `results.tsv`: recorded runs.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

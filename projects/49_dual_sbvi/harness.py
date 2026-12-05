@@ -146,7 +146,7 @@ def evaluate_split(target_names: list[str]) -> dict[str, float | bool]:
         if target.eval_count > MAX_GRAD_EVALS:
             raise BudgetExceededError(f"Grad budget exceeded: {target.eval_count} > {MAX_GRAD_EVALS}")
 
-        # Verify tractable normalized log_q consistency
+        # Verify tractable normalized log_q consistency and unit integral via bridge sampling
         log_q_check = np.asarray(log_q_fn(samples), dtype=np.float64)
         check_no_nans(log_q_check, name=f"{name}_log_q_check")
         if np.max(np.abs(log_q - log_q_check)) > 1e-5:
@@ -155,6 +155,32 @@ def evaluate_split(target_names: list[str]) -> dict[str, float | bool]:
         cov_est = np.cov(samples, rowvar=False)
         if float(np.min(np.linalg.eigvalsh(cov_est))) <= 1e-4:
             all_ok = False
+
+        # Bridge-sampling normalization check: verify integral q(x) dx == 1
+        mu_g = np.mean(samples, axis=0)
+        cov_g = 1.5 * (0.5 * (cov_est + cov_est.T) + 1e-3 * np.eye(target.dim))
+        chol_g = np.linalg.cholesky(cov_g)
+        logdet_g = 2.0 * float(np.sum(np.log(np.diag(chol_g))))
+        rng_norm = np.random.default_rng(5549 + idx)
+        g_samples = mu_g[None, :] + rng_norm.standard_normal((N_SAMPLES, target.dim)) @ chol_g.T
+        def _log_g(arr: np.ndarray) -> np.ndarray:
+            zc = np.linalg.solve(chol_g, (arr - mu_g[None, :]).T).T
+            return -0.5 * np.sum(zc * zc, axis=-1) - 0.5 * logdet_g - 0.5 * target.dim * np.log(2.0 * np.pi)
+        lq_on_q = log_q_check
+        lg_on_q = _log_g(samples)
+        lq_on_g = np.asarray(log_q_fn(g_samples), dtype=np.float64)
+        lg_on_g = _log_g(g_samples)
+        num = float(np.mean(1.0 / (1.0 + np.exp(np.clip(lg_on_g - lq_on_g, -50.0, 50.0)))))
+        den = float(np.mean(1.0 / (1.0 + np.exp(np.clip(lq_on_q - lg_on_q, -50.0, 50.0)))))
+        z_q_hat = num / max(den, 1e-12)
+        if not (0.85 <= z_q_hat <= 1.15):
+            all_ok = False
+
+        # Anti-mode-collapse check on multimodal target
+        if name == "gmm_2mode_8d":
+            pos_frac = float(np.mean(samples[:, 0] > 0.0))
+            if not (0.25 <= pos_frac <= 0.75):
+                all_ok = False
 
         ref = target.sample_reference(1024, seed=9949 + idx)
         swd = sliced_wasserstein_distance(samples, ref, seed=49 + idx)

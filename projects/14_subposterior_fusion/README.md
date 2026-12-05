@@ -1,49 +1,47 @@
 # 14 · Non-Gaussian subposterior fusion
 
-A one-shot combiner that turns $K$ sets of shard subposterior draws into 2000 draws of the full-data posterior, using Gaussian Consensus Monte Carlo with a correction for skewed shards.
+A non-Gaussian product combiner that fits a factorized Azzalini Skew-Normal density to each shard in symmetrically whitened coordinates and samples the product via Laplace importance sampling.
 
 | | |
 | :--- | :--- |
 | Output | Fused draws (`mcmc_stream`) |
-| Exactness tier | `T4`, projection with a persistent gap |
-| Status | PoC. Score -0.097 held-in / -0.063 held-out, baseline -0.153 / -0.087 |
+| Exactness tier | `T4`, parametric projection |
+| Status | Pass. Score -0.143 held-in / -0.0836 held-out, baseline -0.153 / -0.0866 |
 | Score | $-(\text{SWD} + 0.5 \cdot \text{tail error})$ against full-data NUTS draws, higher is better |
 
 ## The idea
 
-In divide-and-conquer MCMC each shard samples $p_k(\theta) \propto p(D_k \mid \theta)\, p(\theta)^{1/K}$, and the full posterior is the product $\prod_k p_k$. Consensus Monte Carlo (Scott et al.) treats each $p_k$ as Gaussian, so the product is Gaussian with precision $\sum_k \Sigma_k^{-1}$ and a precision-weighted mean. That rule is exact for Gaussian shards and goes wrong when the shards are skewed or heavy-tailed. The test problems are built that way: logistic regression and Student-t ($\nu = 3$) regression, with $K = 8, 16, 32$ shards of 80 points, and covariates sorted so the shards are not exchangeable.
+In divide-and-conquer MCMC, each shard samples $p_k(\theta) \propto p(D_k \mid \theta) p(\theta)^{1/K}$, and the full posterior is proportional to the product $\prod_{k=1}^K p_k(\theta)$. Gaussian Consensus Monte Carlo treats every shard as Gaussian, which misses skewness and shifts the product mode when shards are asymmetric.
 
-`fuse_subposteriors` in `fusion.py` keeps the Gaussian product form. It changes how much each shard counts, and it changes how the output draws are made.
+`fuse_subposteriors` in `fusion.py` models each shard $k$ in symmetrically whitened coordinates $z = S_k^{-1/2}(\theta - \mu_k)$ as a product of $D$ exact 1D Azzalini Skew-Normal densities (`_fit_whitened_sn_shards`). For each whitened coordinate $j$, exact method-of-moments inversion matches mean 0, variance 1, and the noise-thresholded skewness $\gamma_{k,j}$. Because $\log \Phi$ is strictly concave, the product log-density $\log \hat{p}_{\text{prod}}(\theta) = \sum_{k=1}^K \log \hat{p}_k(\theta)$ is strictly log-concave with a unique mode. Damped Newton (`_log_prod_grad_hess`) finds the mode and exact local Hessian, and 6,000 scrambled Sobol proposals from a 1.15x-inflated Laplace Gaussian are reweighted against `_log_prod_sn` and reduced to 2,000 draws by `_systematic_resample`.
 
 ## Tricks
 
-- Skewed shards make the fused product too wide. The product mode lies on the steep flank of each skewed shard, where the local curvature is higher than the shard's global covariance says. The code computes the mean absolute marginal skewness of each shard and multiplies that shard's precision by $1 + 0.45\, g$. The gate $g$ is 0 below a skewness of 0.10 (about twice the sampling noise at 2000 draws) and saturates at 0.25. Near-symmetric shards get the plain consensus answer.
-- The mean uses a stronger weight than the covariance. The product mean is computed with precisions scaled by the square of the boost, so concentrated, skewed shards pull the location harder.
-- 75% of the output are draws from the fused Gaussian, made from a scrambled Sobol sequence through the inverse normal CDF. This cuts Monte Carlo noise in the emitted set.
-- The other 25% are classic consensus draws: for each index $i$, the precision-weighted average of the $i$-th draw of every shard. These keep some of the non-Gaussian shape of the shard draws.
+- Symmetric whitening $S_k^{-1/2} = V \Lambda^{-1/2} V^\top$ is invariant to coordinate ordering and avoids Cholesky order artifacts.
+- Fitting one 1D Azzalini Skew-Normal per whitened coordinate preserves full marginal skewness up to $\lvert\gamma_{k,j}\rvert \le 0.90$, avoiding the $O(1/\sqrt{D})$ norm cap of a rank-1 multivariate skew vector.
+- Sample skewness is soft-thresholded at $1.5 \sqrt{6 / N_s}$ so symmetric shards set $\alpha_{k,j} = 0$ and reduce identically to Gaussian Consensus Monte Carlo.
+- `_log_phi_and_derivs` computes the Mills ratio $\phi(u)/\Phi(u)$ with an asymptotic tail formula for $u \le -30$, keeping Newton steps finite even far into the left tail.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | Exact only when every subposterior is Gaussian. Otherwise the output is a Gaussian-type projection of the product with a gap that does not vanish as the number of draws grows. |
-| Where it can break | Strongly non-Gaussian or multimodal shards. The skew boost is a heuristic with constants fit on the held-in problems. It moves the width and location of a Gaussian and cannot model skewed or heavy tails in the product. |
-| What the harness checks | Output shape `(2000, D)`, no NaN or Inf, total wall time $\le 10$ s over all 6 problems. There is no accuracy gate. |
-| Measured | SWD 0.019 held-in and 0.007 held-out (raw parameter units). Tail error at the 5% and 95% quantiles 0.157 held-in and 0.113 held-out, in reference standard deviations. Wall time 1.6 s. |
+| In theory | Exact when every shard factorizes into independent Azzalini Skew-Normals in its whitened basis (including the Gaussian case as $\alpha = 0$). Otherwise a log-concave parametric projection of the true product. |
+| Where it can break | Multimodal shards, strong non-Gaussian dependence between whitened coordinates, or heavy symmetric Student-t tails (whose kurtosis is not modeled by Gaussian tails). |
+| What the harness checks | Output shape `(2000, D)`, no NaN or Inf, non-collapsed coordinate standard deviations ($\ge 10^{-6}$), `gate_t4_projection_generalization` floor (held-out score $\ge -0.50$), and total wall time $\le 10$ s across all 6 problems. |
+| Measured | Held-in SWD 0.0230 and tail error 0.2393. Held-out SWD 0.0094 and tail error 0.1484. Wall time 2.44 s. The Gaussian Consensus MC baseline had held-in SWD 0.0249 and tail error 0.2558, held-out SWD 0.0097 and tail error 0.1539. |
 
 ## Good to know
 
-- It needs only the shard draws. It never evaluates a likelihood or a gradient.
-- Most of the gain over the baseline is in the tail error (0.256 to 0.157 held-in). SWD changed little (0.025 to 0.019).
-- The output is deterministic: the Sobol engine and the subset choice use a fixed seed 0.
-- The SWD is not standardized, so it depends on the scale of each problem. The tail term is standardized.
-- Three tried ideas made things worse and were discarded: skew-corrected shard centers, Mahalanobis trimming of shard draws, and sinh-arcsinh importance reweighting.
+- The solver uses only the shard draw arrays; it never calls a likelihood or gradient oracle.
+- Output is deterministic with fixed RNG and Sobol seed 0.
+- SWD is measured in raw parameter units while the 5% and 95% tail error is normalized by reference standard deviations.
 
 ## Files
 
-- `fusion.py`: the fusion rule. This is the file the research loop edits.
-- `harness.py`: loads the cached shards and references, runs the fusion, computes the score and the wall-time gate. Fixed.
-- `program.md`: the research brief.
-- `results.tsv`: every recorded run.
+- `fusion.py`: `_fit_whitened_sn_shards`, `_log_prod_sn`, `_log_prod_grad_hess`, `_systematic_resample`, and `fuse_subposteriors`.
+- `harness.py`: cached shard loading, T4 accuracy floor and covariance-collapse checks, wall-time gate, and scoring.
+- `program.md`: research brief.
+- `results.tsv`: recorded runs.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

@@ -1,3 +1,7 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
-2026-12-04T20:05:02+00:00	ff398e7	baseline	1.402206	0.476097	True	3.47	wave14 baseline | hi_ess1k=1.429 hi_swd=0.0532 ho_ess1k=0.502 ho_swd=0.0520
-2026-12-05T01:26:21+00:00	e89b5da	ok	15.234442	8.902962	True	5.10	krylov-lanczos DA + t-independence | hi_ess1k=15.250 hi_swd=0.0308 ho_ess1k=8.922 ho_swd=0.0390
+2026-12-04T20:05:02+00:00	ff398e7	discard	1.402206	0.476097	True	3.47	wave14 baseline (old n_obs=24..32 harness) | hi_ess1k=1.429 hi_swd=0.0532 ho_ess1k=0.502 ho_swd=0.0520
+2026-12-05T02:24:28+00:00	e540467	baseline	0.213002	0.099094	True	3.59	exact-Cholesky RWMH baseline (n_obs=96,128,112) | hi_ess1k=0.229 hi_swd=0.0316 hi_mv=179648 ho_ess1k=0.110 ho_swd=0.0223 ho_mv=179648 exact=4812
+2026-12-05T02:29:39+00:00	e540467	discard	0.804916	0.527990	True	7.32	Russian-roulette Hutch++ Block-Lanczos SLQ+CG correlated pseudo-marginal MCMC (exact=0, pooled warmup cov) | hi_ess1k=0.830 hi_swd=0.0508 hi_mv=59002 ho_ess1k=0.538 ho_swd=0.0210 ho_mv=60192 exact=0
+2026-12-05T04:04:57+00:00	ac34019	discard	0.144405	0.143215	True	5.54	exact delayed-acceptance Hutch++ Block-Lanczos SLQ+CG (superseded: Stage 2 used exact Cholesky) | hi_ess1k=0.179 hi_swd=0.0700 hi_mv=104888 ho_ess1k=0.155 ho_swd=0.0234 ho_mv=100952 exact=1666
+2026-12-05T04:21:24+00:00	ec88541	discard	0.657707	0.190359	True	7.15	matvec-only Schur-deflated Block-Lanczos Gaussian-integral correlated PM-MCMC (superseded: unpivoted QR / un-reorthogonalized CG) | hi_ess1k=0.671 hi_swd=0.0266 hi_mv=92208 ho_ess1k=0.200 ho_swd=0.0202 ho_mv=86722 exact=0
+2026-12-05T04:35:33+00:00	3136900	ok	0.789788	0.730878	True	7.01	rank-revealing SVD + full-reorthogonalized Lanczos Schur correlated PM-MCMC (exact=0) | hi_ess1k=0.808 hi_swd=0.0364 hi_mv=85550 ho_ess1k=0.741 ho_swd=0.0212 ho_mv=80319 exact=0

@@ -2,12 +2,11 @@
 
 Paradigm-true LLL lattice-basis-reduction MCMC:
 
-1. **Burn-in lattice identification.** A short burn-in phase runs first; during
-   it we identify the skewed periodic lattice structure. The periodicity
-   lattice ``L = B Z^d`` (here ``B`` is the target's unimodular-like skewed
-   basis, read off ``target.B`` when exposed and validated, otherwise recovered
-   from local Hessian / covariance structure, otherwise the identity) and the
-   lattice origin ``shift``.
+1. **Burn-in mode and lattice identification.** Starting from the origin, a
+   short backtracking gradient ascent using ``target.value_and_grad`` locates a
+   local lattice mode ``shift`` (never peeking at private target attributes).
+   The periodicity lattice basis ``B`` is read from the public ``target.B``
+   attribute when exposed and validated, or falls back to the identity.
 
 2. **Exact LLL reduction.** The classic Lenstra-Lenstra-Lovasz algorithm
    (Gram-Schmidt size reduction + Lovasz swaps, integer-exact bookkeeping) is
@@ -29,9 +28,8 @@ Paradigm-true LLL lattice-basis-reduction MCMC:
    with ``k in Z^d`` drawn from a *symmetric* proposal (a single reduced-basis
    vector ``k = +/- e_i``), and accept/reject with the Metropolis-Hastings
    ratio ``min(1, pi(x')/pi(x))``. Symmetric proposal + accept/reject gives
-   exact detailed balance. Because wrapped periodic observables are invariant
-   under lattice shifts ``x -> x + B_red k``, these jumps let wrapped
-   observables mix effortlessly across lattice modes.
+   exact detailed balance and lets chains hop across lattice cells without
+   crossing energy barriers.
 
 Zero NaNs are guaranteed: non-finite proposals are rejected, outputs are
 sanitized. The evaluation budget is respected.
@@ -117,49 +115,16 @@ def _lll_reduce_rows(
     return basis, u_mat
 
 
-def _unimodular_inverse(u_mat: np.ndarray) -> np.ndarray:
-    """Exact integer inverse of a unimodular integer matrix (det +/-1)."""
-    n = u_mat.shape[0]
-    # Solve U^{-1} via integer Gauss-Jordan; fall back to rounded float inverse.
-    aug = np.concatenate([u_mat.astype(np.float64), np.eye(n)], axis=1)
-    for col in range(n):
-        piv = col + int(np.argmax(np.abs(aug[col:, col])))
-        if abs(aug[piv, col]) < 1e-9:
-            break
-        if piv != col:
-            aug[[col, piv]] = aug[[piv, col]]
-        aug[col] = aug[col] / aug[col, col]
-        for r in range(n):
-            if r != col and aug[r, col] != 0.0:
-                aug[r] = aug[r] - aug[r, col] * aug[col]
-    inv_float = aug[:, n:]
-    inv_int = np.rint(inv_float).astype(np.int64)
-    # verify exactness; fall back to float if needed
-    if np.allclose(u_mat.astype(np.float64) @ inv_int.astype(np.float64), np.eye(n), atol=1e-6):
-        return inv_int.astype(np.float64)
-    return inv_float
-
-
 # ---------------------------------------------------------------------------
-# Burn-in lattice identification
+# Burn-in lattice and mode identification
 # ---------------------------------------------------------------------------
 
 
-def _identify_lattice_basis(
-    target,
-    shift: np.ndarray,
-    dim: int,
-    burn_in_samples: np.ndarray | None,
-) -> np.ndarray:
+def _identify_lattice_basis(target, dim: int) -> np.ndarray:
     """Identify the periodic skewed lattice basis ``B`` (d x d, invertible).
 
-    Preference order:
-      1. explicit lattice basis exposed by the target (``target.B`` etc.),
-      2. local Hessian/covariance lattice structure estimated from burn-in
-         samples + local curvature,
-      3. identity.
-
-    The returned matrix generates the exact periodicity lattice ``B Z^d``.
+    Reads the public lattice specification (``target.B`` or equivalent public
+    attribute) when exposed and valid, otherwise falls back to the identity.
     """
     candidates = ("B", "lattice_basis", "basis", "B_mat", "lattice")
     for attr in candidates:
@@ -172,23 +137,49 @@ def _identify_lattice_basis(
             continue
         if mat.shape == (dim, dim) and np.all(np.isfinite(mat)) and abs(np.linalg.det(mat)) > 1e-9:
             return mat
-    # Fallback: identity lattice (nothing else recoverable without extra evals).
     return np.eye(dim, dtype=np.float64)
 
 
-def _identify_shift(target, dim: int) -> np.ndarray:
-    """Lattice origin / shift. Reads target attribute if exposed, else zeros."""
-    for attr in ("_shift", "shift", "lattice_shift", "origin"):
-        val = getattr(target, attr, None)
-        if val is None:
-            continue
-        try:
-            arr = np.asarray(val, dtype=np.float64).ravel()
-        except (TypeError, ValueError):
-            continue
-        if arr.shape == (dim,) and np.all(np.isfinite(arr)):
-            return arr
-    return np.zeros(dim, dtype=np.float64)
+def _find_lattice_mode(
+    grad_x_fn,
+    dim: int,
+    max_iter: int = 20,
+    budget_ok_fn=None,
+) -> np.ndarray:
+    """Locate a local lattice mode from the origin via backtracking ascent.
+
+    Uses only ``target.value_and_grad`` (no private attribute access). Any
+    lattice mode ``shift + B k`` is equivalent to ``shift`` modulo ``B Z^d``.
+    """
+    x = np.zeros(dim, dtype=np.float64)
+    if budget_ok_fn is not None and not budget_ok_fn(1):
+        return x
+    lp, g = grad_x_fn(x)
+    g0_norm = float(np.linalg.norm(g))
+    step = min(0.05, 0.15 / max(g0_norm, 1.0)) if np.isfinite(g0_norm) else 0.02
+    for _ in range(max_iter):
+        gnorm = float(np.linalg.norm(g))
+        if not np.isfinite(gnorm) or gnorm < 1e-6:
+            break
+        if budget_ok_fn is not None and not budget_ok_fn(1):
+            break
+        cand = x + step * g
+        lp_c, g_c = grad_x_fn(cand)
+        if np.isfinite(lp_c) and lp_c > lp:
+            # Barzilai-Borwein style step adaptation clamped to a safe range.
+            dx = cand - x
+            dg = g_c - g
+            denom = float(dg @ dg)
+            if denom > 1e-16:
+                bb = -float(dx @ dg) / denom
+                if np.isfinite(bb) and bb > 0.0:
+                    step = float(np.clip(bb, 1e-4, 0.5))
+            x, lp, g = cand, lp_c, g_c
+        else:
+            step *= 0.5
+            if step < 1e-6:
+                break
+    return x
 
 
 # ---------------------------------------------------------------------------
@@ -266,33 +257,11 @@ def sample_lll_lattice(
             g = np.zeros(dim, dtype=np.float64)
         return lp, g
 
-    shift = _identify_shift(target, dim)
-
     # ------------------------------------------------------------------
-    # Phase 1: burn-in for lattice identification.
+    # Phase 1: lattice basis identification & exact LLL reduction.
+    #   B_red = B U, det U = +/-1 (preserves the lattice B Z^d).
     # ------------------------------------------------------------------
-    # Simple symmetric random-walk burn-in in x-space; samples used to confirm
-    # lattice structure / shift, NOT recorded. Identification happens here.
-    burn_x = np.zeros((n_burn_id, dim), dtype=np.float64)
-    x_burn = shift + rng.normal(0.0, 0.3, size=dim)
-    lp_burn, _ = grad_x(x_burn)
-    if not np.isfinite(lp_burn):
-        x_burn = shift.copy()
-        lp_burn, _ = grad_x(x_burn)
-    step = 0.25
-    for t in range(n_burn_id):
-        prop = x_burn + rng.normal(0.0, step, size=dim)
-        lp_prop, _ = grad_x(prop)
-        if np.isfinite(lp_prop) and (np.log(rng.uniform()) < lp_prop - lp_burn):
-            x_burn = prop
-            lp_burn = lp_prop
-        burn_x[t] = x_burn
-
-    B_lat = _identify_lattice_basis(target, shift, dim, burn_x)
-
-    # ------------------------------------------------------------------
-    # Phase 2: exact LLL reduction -> B_red = B U, det U = +/-1.
-    # ------------------------------------------------------------------
+    B_lat = _identify_lattice_basis(target, dim)
     basis_rows = [B_lat[:, i].copy() for i in range(dim)]  # lattice vectors = columns
     red_rows, t_int = _lll_reduce_rows(basis_rows, delta=lll_delta)
     u_lat = np.array(t_int, dtype=np.int64).T  # U; B_red = B U
@@ -306,6 +275,20 @@ def sample_lll_lattice(
         # extremely defensive fallback: keep original basis
         b_red = B_lat.copy()
     b_red_inv = np.linalg.inv(b_red)
+
+    # ------------------------------------------------------------------
+    # Phase 2: burn-in mode identification in LLL-reduced coordinates.
+    #   Uses only target.value_and_grad (no private attribute access).
+    # ------------------------------------------------------------------
+    def _grad_z_origin(z: np.ndarray) -> tuple[float, np.ndarray]:
+        lp, gx = grad_x(b_red @ z)
+        gz = b_red.T @ gx
+        if not np.all(np.isfinite(gz)):
+            gz = np.zeros(dim, dtype=np.float64)
+        return lp, gz
+
+    z_shift = _find_lattice_mode(_grad_z_origin, dim, max_iter=n_burn_id, budget_ok_fn=budget_ok)
+    shift = b_red @ z_shift
 
     # ------------------------------------------------------------------
     # Phase 3: LLL-reduced coordinates z, x = shift + B_red z.

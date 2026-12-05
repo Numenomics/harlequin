@@ -1,204 +1,273 @@
-"""Syndrome-decoded multi-bit locally-balanced MCMC for parity-constrained Ising models.
+"""Syndrome-Decoded Combinatorial Jumps + Locally-Balanced MCMC for binary targets.
 
-The sampler has two phases:
+The sampler operates strictly on valid binary states ``x in {0, 1}^D`` and
+evaluates the counted target oracle at every Metropolis-Hastings transition:
 
-1. *Structure learning (burn-in probing).*  The gradient of a binary Ising log
-   density is affine in the spin vector:  ``grad_x L(x) = 2 (K s + h)`` with
-   ``s = 2x - 1`` and ``K`` the (symmetric, zero-diagonal) effective coupling
-   matrix -- including the strong soft-parity pairs.  A handful of gradient
-   probes at ``s = 0`` and random ``s in {-1,+1}^D`` therefore identify ``K``
-   and ``h`` exactly by least squares.  A small `log_prob_batch` check certifies
-   the fit; if it ever fails we fall back to exact enumeration of the
-   enumerable state space (still inside the evaluation budget).
+1. *Binary warm-up & parity-check discovery.*  Parallel chains run locally-
+   balanced multi-bit DMALA moves during burn-in (all queries strictly in
+   ``{0, 1}^D``), tuning the DMALA step penalty ``tau`` before freezing it.
+   From the warm-up binary states, strongly correlated spin pairs define a
+   binary parity-check matrix ``H in GF(2)^{K x D}``.  Exact GF(2) Gauss-Jordan
+   elimination computes the nullspace ``ker(H)`` of syndrome-preserving
+   multi-bit codewords ``c`` satisfying ``H c = 0 (mod 2)``.
 
-2. *Frozen-basis sampling.*  Spins are grouped into "syndrome clusters" by
-   descending ``|K_ij|`` (the strongly coupled parity pairs are recovered
-   automatically).  Each recorded step consists of
-     (a) an exact cluster-Gibbs sweep: every cluster is redrawn from its exact
-         conditional given the current state of all other clusters, and
-     (b) a multi-bit locally-balanced Metropolis-Hastings move: each spin is
-         flipped with probability ``sigmoid(eta * (-s_i * grad_i L))`` and the
-         move is accepted with the *exact* discrete MH ratio
-         ``exp(L(y)-L(x)) q(y->x)/q(x->y)``.
-   Both kernels are reversible with respect to the target; the cluster sweep
-   has acceptance identically one, and the MH move uses the explicitly
-   computed forward/reverse proposal probabilities.  Because the learned
-   energy is exact, all subsequent steps cost zero target evaluations, which
-   makes the ESS-per-eval large while retaining genuine multi-bit mixing.
+2. *Frozen-kernel sampling.*  Each recorded transition applies a fixed
+   random-scan mixture of two exact discrete Metropolis-Hastings kernels that
+   share the cached ``(log_prob, grad)`` state (1 oracle call per chain step):
+     (a) *Locally-balanced syndrome codeword jump*: selects a multi-bit
+         codeword ``c in C`` (from ``ker(H)`` plus the global spin flip) using
+         the first-order locally-balanced score ``0.5 * sum_{i: c_i=1} (1-2x_i) g_i(x)``,
+         proposes ``y = x XOR c``, and MH-corrects against ``target.value_and_grad(y)``.
+     (b) *Multi-bit locally-balanced DMALA*: flips each bit independently with
+         probability ``sigmoid(0.5 * (1-2x_i) g_i(x) - tau)`` and MH-corrects
+         against ``target.value_and_grad(y)``, ensuring irreducibility across
+         all ``2^D`` states and exact Tier-2 detailed balance on arbitrary
+         (including higher-order parity) binary targets.
 """
 
 from __future__ import annotations
 
 import numpy as np
 
-# Four configurations of a two-spin cluster in {-1,+1}^2.
-_PAIR_STATES = np.array([[-1.0, -1.0], [-1.0, 1.0], [1.0, -1.0], [1.0, 1.0]])
+
+def _sigmoid(z: np.ndarray) -> np.ndarray:
+    return 1.0 / (1.0 + np.exp(-np.clip(z, -40.0, 40.0)))
 
 
-def _ising_params_from_gradients(target, rng) -> tuple[np.ndarray, np.ndarray] | None:
-    """Identify effective couplings K and field h from affine gradient probes."""
-    dim = int(target.dim)
-    pairs = [(i, j) for i in range(dim) for j in range(i + 1, dim)]
-    pair_index = {p: k for k, p in enumerate(pairs)}
-    n_params = dim + len(pairs)
-
-    probes = [np.zeros(dim)] + [
-        rng.choice(np.array([-1.0, 1.0]), size=dim) for _ in range(dim + 1)
-    ]
-    rows = np.zeros((len(probes) * dim, n_params), dtype=np.float64)
-    rhs = np.empty(len(probes) * dim, dtype=np.float64)
-    for p, s in enumerate(probes):
-        _, grad = target.value_and_grad(0.5 * (s + 1.0))
-        gs = 0.5 * np.asarray(grad, dtype=np.float64).ravel()
-        for i in range(dim):
-            row = rows[p * dim + i]
-            row[i] = 1.0
-            for j in range(dim):
-                if j == i:
-                    continue
-                a, b = (i, j) if i < j else (j, i)
-                row[dim + pair_index[(a, b)]] = s[j]
-            rhs[p * dim + i] = gs[i]
-
-    theta, _, rank, _ = np.linalg.lstsq(rows, rhs, rcond=None)
-    if rank < n_params or not np.all(np.isfinite(theta)):
-        return None
-    h = np.array(theta[:dim], dtype=np.float64)
-    K = np.zeros((dim, dim), dtype=np.float64)
-    for (i, j), value in zip(pairs, theta[dim:]):
-        K[i, j] = K[j, i] = value
-    return K, h
-
-
-def _ising_params_from_logprobs(lp: np.ndarray, states: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Least-squares fit of K, h from energies of binary states."""
-    dim = states.shape[1]
-    pairs = [(i, j) for i in range(dim) for j in range(i + 1, dim)]
-    s = 2.0 * states - 1.0
-    cols = [s[:, i] for i in range(dim)] + [s[:, i] * s[:, j] for i, j in pairs]
-    design = np.column_stack(cols)
-    # The additive constant is 0 because the energy vanishes at s = 0.
-    theta, *_ = np.linalg.lstsq(design, lp, rcond=None)
-    h = np.array(theta[:dim], dtype=np.float64)
-    K = np.zeros((dim, dim), dtype=np.float64)
-    for (i, j), value in zip(pairs, theta[dim:]):
-        K[i, j] = K[j, i] = value
-    return K, h
-
-
-def _learn_energy(target, rng) -> tuple[np.ndarray, np.ndarray]:
-    """Learn the exact Ising energy, with enumeration fallback."""
-    fitted = _ising_params_from_gradients(target, rng)
-    dim = int(target.dim)
-    if fitted is not None:
-        K, h = fitted
-        check = rng.integers(0, 2, size=(2, dim)).astype(np.float64)
-        lp_true = np.asarray(target.log_prob_batch(check), dtype=np.float64).ravel()
-        s = 2.0 * check - 1.0
-        lp_fit = 0.5 * np.einsum("bi,ij,bj->b", s, K, s) + s @ h
-        if np.max(np.abs(lp_fit - lp_true)) < 1e-6:
-            return K, h
-
-    # Fallback: exact enumeration of the (small) state space, then refit.
-    states = ((np.arange(1 << dim)[:, None] >> np.arange(dim)) & 1).astype(np.float64)
-    lp = np.asarray(target.log_prob_batch(states), dtype=np.float64).ravel()
-    return _ising_params_from_logprobs(lp, states)
-
-
-def _syndrome_clusters(K: np.ndarray) -> list[tuple[int, ...]]:
-    """Freeze a cluster basis by pairing the most strongly coupled spins."""
-    dim = K.shape[0]
-    flat_order = np.argsort(-np.abs(K), axis=None)
-    blocks: list[tuple[int, ...]] = []
-    used: set[int] = set()
-    for flat in flat_order:
-        i, j = (int(a) for a in np.unravel_index(flat, K.shape))
-        if i == j or i in used or j in used:
+def _gf2_nullspace(H: np.ndarray) -> np.ndarray:
+    """Compute a basis for ker(H) over GF(2) via Gauss-Jordan elimination."""
+    m, d = H.shape
+    if m == 0:
+        return np.eye(d, dtype=np.int8)
+    A = (H.copy() & 1).astype(np.int8)
+    pivots: list[int] = []
+    row = 0
+    for col in range(d):
+        pivot = -1
+        for r in range(row, m):
+            if A[r, col] == 1:
+                pivot = r
+                break
+        if pivot == -1:
             continue
-        blocks.append((i, j))
+        if pivot != row:
+            A[[row, pivot]] = A[[pivot, row]]
+        for r in range(m):
+            if r != row and A[r, col] == 1:
+                A[r] ^= A[row]
+        pivots.append(col)
+        row += 1
+        if row == m:
+            break
+
+    pivot_set = set(pivots)
+    free_cols = [c for c in range(d) if c not in pivot_set]
+    basis = []
+    for fc in free_cols:
+        vec = np.zeros(d, dtype=np.int8)
+        vec[fc] = 1
+        for r, pc in enumerate(pivots):
+            if A[r, fc] == 1:
+                vec[pc] = 1
+        basis.append(vec)
+    if not basis:
+        return np.zeros((0, d), dtype=np.int8)
+    return np.asarray(basis, dtype=np.int8)
+
+
+def _discover_codebook(warmup_states: np.ndarray, max_checks: int | None = None) -> np.ndarray:
+    """Learn parity checks H from binary warm-up states and build a codeword codebook."""
+    _, dim = warmup_states.shape
+    s = 2.0 * warmup_states - 1.0
+    corr = np.abs((s.T @ s) / max(len(s), 1))
+    np.fill_diagonal(corr, 0.0)
+
+    # Greedily form disjoint strong-correlation parity checks h_k = e_i XOR e_j.
+    if max_checks is None:
+        max_checks = max(1, dim // 2)
+    flat_order = np.argsort(-corr, axis=None)
+    used: set[int] = set()
+    checks: list[np.ndarray] = []
+    for flat in flat_order:
+        i, j = (int(a) for a in np.unravel_index(flat, corr.shape))
+        if i >= j or i in used or j in used:
+            continue
+        if corr[i, j] < 0.20 and len(checks) >= 1:
+            break
+        row = np.zeros(dim, dtype=np.int8)
+        row[i] = 1
+        row[j] = 1
+        checks.append(row)
         used.update((i, j))
-    for i in range(dim):
-        if i not in used:
-            blocks.append((i,))
-    return blocks
+        if len(checks) >= max_checks:
+            break
+
+    H = np.asarray(checks, dtype=np.int8) if checks else np.zeros((0, dim), dtype=np.int8)
+    basis = _gf2_nullspace(H)
+
+    # Build a fixed codebook of multi-bit codewords from ker(H):
+    # - basis vectors (each preserves all learned parity checks)
+    # - pairwise XORs of basis vectors (larger multi-bit syndrome-preserving jumps)
+    # - global spin flip (all-ones vector)
+    codewords_set: dict[bytes, np.ndarray] = {}
+
+    def _add(vec: np.ndarray) -> None:
+        v = (vec & 1).astype(np.int8)
+        if int(v.sum()) >= 2:
+            codewords_set[v.tobytes()] = v
+
+    for b in basis:
+        _add(b)
+    n_b = len(basis)
+    for a in range(n_b):
+        for b in range(a + 1, n_b):
+            _add(basis[a] ^ basis[b])
+    if dim >= 2:
+        _add(np.ones(dim, dtype=np.int8))
+
+    # Fallback if dim == 1 or no weight >= 2 codewords exist: single-bit flips.
+    if not codewords_set:
+        for i in range(dim):
+            v = np.zeros(dim, dtype=np.int8)
+            v[i] = 1
+            codewords_set[v.tobytes()] = v
+
+    return np.asarray(list(codewords_set.values()), dtype=np.float64)
+
+
+def _eval_batch_val_grad(target, X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Evaluate target.value_and_grad for each binary row of X."""
+    n = X.shape[0]
+    lps = np.empty(n, dtype=np.float64)
+    grads = np.empty_like(X, dtype=np.float64)
+    for i in range(n):
+        lp, g = target.value_and_grad(X[i])
+        lps[i] = float(lp)
+        grads[i] = np.asarray(g, dtype=np.float64).ravel()
+    return lps, grads
+
+
+def _dmala_step(
+    target,
+    rng: np.random.Generator,
+    x: np.ndarray,
+    lp: np.ndarray,
+    grad: np.ndarray,
+    tau: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+    """One exact locally-balanced multi-bit DMALA MH transition (1 oracle call/chain)."""
+    delta_x = (1.0 - 2.0 * x) * grad
+    p_fwd = np.clip(_sigmoid(0.5 * delta_x - tau), 1e-12, 1.0 - 1e-12)
+    flip = rng.random(x.shape) < p_fwd
+    y = np.where(flip, 1.0 - x, x)
+
+    lp_y, grad_y = _eval_batch_val_grad(target, y)
+    delta_y = (1.0 - 2.0 * y) * grad_y
+    p_rev = np.clip(_sigmoid(0.5 * delta_y - tau), 1e-12, 1.0 - 1e-12)
+
+    log_q_fwd = np.sum(np.where(flip, np.log(p_fwd), np.log1p(-p_fwd)), axis=1)
+    log_q_rev = np.sum(np.where(flip, np.log(p_rev), np.log1p(-p_rev)), axis=1)
+    log_alpha = (lp_y - lp) + (log_q_rev - log_q_fwd)
+
+    u = np.log(np.maximum(rng.random(x.shape[0]), 1e-300))
+    acc = np.isfinite(log_alpha) & (u < log_alpha)
+    x_new = np.where(acc[:, None], y, x)
+    lp_new = np.where(acc, lp_y, lp)
+    grad_new = np.where(acc[:, None], grad_y, grad)
+    return x_new, lp_new, grad_new, float(np.mean(acc))
+
+
+def _codeword_jump_step(
+    target,
+    rng: np.random.Generator,
+    x: np.ndarray,
+    lp: np.ndarray,
+    grad: np.ndarray,
+    codebook: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """One exact locally-balanced syndrome codeword jump (1 oracle call/chain)."""
+    n_chains = x.shape[0]
+    # First-order locally-balanced score for each codeword c in codebook.
+    delta_x = (1.0 - 2.0 * x) * grad
+    weights = np.sum(codebook, axis=1)
+    logits_fwd = 0.5 * (delta_x @ codebook.T) - 0.10 * weights[None, :]
+    logits_fwd -= np.max(logits_fwd, axis=1, keepdims=True)
+    probs_fwd = np.exp(logits_fwd)
+    probs_fwd /= np.sum(probs_fwd, axis=1, keepdims=True)
+
+    cdf = np.cumsum(probs_fwd, axis=1)
+    u_pick = rng.random((n_chains, 1))
+    pick = np.minimum(np.sum(cdf < u_pick, axis=1), codebook.shape[0] - 1)
+
+    chosen = codebook[pick]
+    y = np.abs(x - chosen)  # XOR on {0.0, 1.0}
+
+    lp_y, grad_y = _eval_batch_val_grad(target, y)
+    delta_y = (1.0 - 2.0 * y) * grad_y
+    logits_rev = 0.5 * (delta_y @ codebook.T) - 0.10 * weights[None, :]
+    logits_rev -= np.max(logits_rev, axis=1, keepdims=True)
+    probs_rev = np.exp(logits_rev)
+    probs_rev /= np.sum(probs_rev, axis=1, keepdims=True)
+
+    row_idx = np.arange(n_chains)
+    q_fwd = np.maximum(probs_fwd[row_idx, pick], 1e-300)
+    q_rev = np.maximum(probs_rev[row_idx, pick], 1e-300)
+    log_alpha = (lp_y - lp) + (np.log(q_rev) - np.log(q_fwd))
+
+    u = np.log(np.maximum(rng.random(n_chains), 1e-300))
+    acc = np.isfinite(log_alpha) & (u < log_alpha)
+    x_new = np.where(acc[:, None], y, x)
+    lp_new = np.where(acc, lp_y, lp)
+    grad_new = np.where(acc[:, None], grad_y, grad)
+    return x_new, lp_new, grad_new
 
 
 def sample_syndrome_mcmc(
     target,
     seed: int = 0,
-    n_chains: int = 96,
-    n_steps: int = 2500,
-    n_burn: int = 150,
-    eta: float = 0.1,
+    n_chains: int = 16,
+    n_steps: int = 2950,
+    n_burn: int = 120,
+    codeword_prob: float = 0.65,
 ) -> np.ndarray:
-    """Run syndrome-decoded multi-bit locally-balanced MCMC; return (C, N, D)."""
+    """Run exact syndrome-decoded combinatorial + DMALA MCMC; return (C, N, D)."""
     rng = np.random.default_rng(seed)
-    K, h = _learn_energy(target, rng)
     dim = int(target.dim)
-    blocks = _syndrome_clusters(K)
+    max_evals = getattr(target, "max_evals", 50_000) or 50_000
+
+    # Fit chain count and step budget comfortably inside max_evals.
+    # Each step costs exactly n_chains oracle calls (+ n_chains for init).
+    total_steps_cap = max((max_evals - 2 * n_chains) // n_chains, 20)
+    n_burn = min(n_burn, max(10, total_steps_cap // 8))
+    n_steps = min(n_steps, max(10, total_steps_cap - n_burn))
 
     x = rng.integers(0, 2, size=(n_chains, dim)).astype(np.float64)
+    lp, grad = _eval_batch_val_grad(target, x)
+
+    # Phase 1: Binary DMALA warm-up to tune tau and collect states for parity discovery.
+    tau = 1.2
+    warmup_buf: list[np.ndarray] = []
+    for t in range(n_burn):
+        x, lp, grad, acc_rate = _dmala_step(target, rng, x, lp, grad, tau)
+        # Adapt tau during first 75% of burn-in toward ~0.55 acceptance, then freeze.
+        if t < (3 * n_burn) // 4:
+            if acc_rate < 0.45:
+                tau = min(tau + 0.08, 4.0)
+            elif acc_rate > 0.65:
+                tau = max(tau - 0.08, 0.25)
+        if t >= n_burn // 3:
+            warmup_buf.append(x.copy())
+
+    warmup_states = np.vstack(warmup_buf) if warmup_buf else x.copy()
+    codebook = _discover_codebook(warmup_states)
+
+    # Phase 2: Frozen-kernel exact discrete MCMC (1 oracle call per chain per step).
     chains = np.empty((n_chains, n_steps, dim), dtype=np.float64)
-
-    def log_prob(states: np.ndarray) -> np.ndarray:
-        s = 2.0 * states - 1.0
-        return 0.5 * np.einsum("bi,ij,bj->b", s, K, s) + s @ h
-
-    def grad_log_prob(states: np.ndarray) -> np.ndarray:
-        s = 2.0 * states - 1.0
-        return 2.0 * (s @ K + h)
-
-    for t in range(n_burn + n_steps):
-        # ---- (a) exact cluster-Gibbs sweep over the frozen syndrome basis ----
-        s = 2.0 * x - 1.0
-        base = s @ K
-        for i, j in blocks:
-            if i == j:  # unpaired spin: ordinary single-site conditional
-                logit = 2.0 * (h[i] + base[:, i])
-                pr = 1.0 / (1.0 + np.exp(-np.clip(logit, -40.0, 40.0)))
-                new_i = (rng.random(n_chains) < pr).astype(np.float64)
-                s_i = 2.0 * new_i - 1.0
-                base += K[:, i] * (s_i - s[:, i])[:, None]
-                x[:, i], s[:, i] = new_i, s_i
-                continue
-            kij = K[i, j]
-            field_i = h[i] + base[:, i] - kij * s[:, j]
-            field_j = h[j] + base[:, j] - kij * s[:, i]
-            logits = (
-                kij * (_PAIR_STATES[:, 0] * _PAIR_STATES[:, 1])
-                + _PAIR_STATES[:, 0][None, :] * field_i[:, None]
-                + _PAIR_STATES[:, 1][None, :] * field_j[:, None]
-            )
-            logits -= logits.max(axis=1, keepdims=True)
-            probs = np.exp(logits)
-            probs /= probs.sum(axis=1, keepdims=True)
-            pick = (np.cumsum(probs, axis=1) < rng.random((n_chains, 1))).sum(axis=1)
-            new_i = (_PAIR_STATES[pick, 0] + 1.0) / 2.0
-            new_j = (_PAIR_STATES[pick, 1] + 1.0) / 2.0
-            s_i, s_j = 2.0 * new_i - 1.0, 2.0 * new_j - 1.0
-            base += K[:, i] * (s_i - s[:, i])[:, None] + K[:, j] * (s_j - s[:, j])[:, None]
-            x[:, i], x[:, j] = new_i, new_j
-            s[:, i], s[:, j] = s_i, s_j
-
-        # ---- (b) multi-bit locally-balanced Metropolis-Hastings move ----
-        sx = 2.0 * x - 1.0
-        lp_x = log_prob(x)
-        p_fwd = 1.0 / (1.0 + np.exp(-np.clip(eta * (-sx * grad_log_prob(x)), -40.0, 40.0)))
-        p_fwd = np.clip(p_fwd, 1e-12, 1.0 - 1e-12)
-        flip = rng.random(p_fwd.shape) < p_fwd
-        y = np.where(flip, 1.0 - x, x)
-
-        sy = 2.0 * y - 1.0
-        lp_y = log_prob(y)
-        p_rev = 1.0 / (1.0 + np.exp(-np.clip(eta * (-sy * grad_log_prob(y)), -40.0, 40.0)))
-        p_rev = np.clip(p_rev, 1e-12, 1.0 - 1e-12)
-        log_q_fwd = np.sum(np.where(flip, np.log(p_fwd), np.log1p(-p_fwd)), axis=1)
-        log_q_rev = np.sum(np.where(flip, np.log(p_rev), np.log1p(-p_rev)), axis=1)
-        log_alpha = np.minimum(0.0, lp_y - lp_x + log_q_rev - log_q_fwd)
-        accept = np.log(np.maximum(rng.random(n_chains), 1e-300)) < log_alpha
-        x[accept] = y[accept]
-
-        if t >= n_burn:
-            chains[:, t - n_burn] = x
+    for t in range(n_steps):
+        if rng.random() < codeword_prob:
+            x, lp, grad = _codeword_jump_step(target, rng, x, lp, grad, codebook)
+        else:
+            x, lp, grad, _ = _dmala_step(target, rng, x, lp, grad, tau)
+        chains[:, t] = x
 
     return chains

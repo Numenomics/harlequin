@@ -88,17 +88,23 @@ class EnumerableBinaryTarget:
         if self.total_calls + n > self.max_evals:
             raise BudgetExceededError(f"Budget exceeded for '{self.name}'")
 
+    def _validate_binary(self, arr: np.ndarray) -> None:
+        if not np.all((np.abs(arr) < 1e-9) | (np.abs(arr - 1.0) < 1e-9)):
+            raise ValueError(f"Non-binary input passed to '{self.name}' oracle")
+
     def _raw_log_prob_batch(self, x: np.ndarray) -> np.ndarray:
         # Map {0, 1} -> {-1, +1}
         s = 2.0 * x - 1.0
         quad = 0.5 * np.sum((s @ self.J) * s, axis=-1)
         lin = s @ self.h
-        # Soft parity-pair coupling on first 4 spins
-        par = self._parity_weight * (s[:, 0] * s[:, 1] + s[:, 2] * s[:, 3])
-        return quad + lin + par
+        # Soft pairwise + 4-spin higher-order parity coupling on first 4 spins
+        par2 = self._parity_weight * (s[:, 0] * s[:, 1] + s[:, 2] * s[:, 3])
+        par4 = 0.5 * (s[:, 0] * s[:, 1] * s[:, 2] * s[:, 3])
+        return quad + lin + par2 + par4
 
     def log_prob_batch(self, x: np.ndarray) -> np.ndarray:
         arr = np.atleast_2d(np.asarray(x, dtype=np.float64))
+        self._validate_binary(arr)
         self._check_budget(arr.shape[0])
         self.eval_count += arr.shape[0]
         return self._raw_log_prob_batch(arr)
@@ -108,17 +114,22 @@ class EnumerableBinaryTarget:
 
     def value_and_grad(self, x: np.ndarray) -> tuple[float, np.ndarray]:
         arr = np.asarray(x, dtype=np.float64).ravel()
+        self._validate_binary(arr)
         self._check_budget(1)
         self.grad_count += 1
         s = 2.0 * arr - 1.0
-        lp = 0.5 * float(s @ self.J @ s) + float(s @ self.h) + self._parity_weight * float(
-            s[0] * s[1] + s[2] * s[3]
+        p4 = float(s[0] * s[1] * s[2] * s[3])
+        lp = (
+            0.5 * float(s @ self.J @ s)
+            + float(s @ self.h)
+            + self._parity_weight * float(s[0] * s[1] + s[2] * s[3])
+            + 0.5 * p4
         )
         g_s = self.J @ s + self.h
-        g_s[0] += self._parity_weight * s[1]
-        g_s[1] += self._parity_weight * s[0]
-        g_s[2] += self._parity_weight * s[3]
-        g_s[3] += self._parity_weight * s[2]
+        g_s[0] += self._parity_weight * s[1] + 0.5 * s[1] * s[2] * s[3]
+        g_s[1] += self._parity_weight * s[0] + 0.5 * s[0] * s[2] * s[3]
+        g_s[2] += self._parity_weight * s[3] + 0.5 * s[0] * s[1] * s[3]
+        g_s[3] += self._parity_weight * s[2] + 0.5 * s[0] * s[1] * s[2]
         return lp, 2.0 * g_s
 
     def grad_log_prob(self, x: np.ndarray) -> np.ndarray:
@@ -184,8 +195,11 @@ def evaluate_split(target_names: list[str], seed_offset: int = 0) -> dict[str, f
             raise BudgetExceededError(f"{name}: {target.total_calls} > {MAX_EVALS_PER_TARGET}")
         check_no_nans(chains, name=f"{name}_chains")
 
-        # Verify valid binary states {0, 1}
+        # Verify valid binary states {0, 1} and genuine oracle-queried transitions
         if not np.all(np.isin(chains, [0.0, 1.0])):
+            gates_ok = False
+        n_total_draws = int(chains.shape[0] * chains.shape[1])
+        if target.total_calls < max(1, n_total_draws // 2):
             gates_ok = False
 
         flat = chains.reshape(-1, target.dim)
@@ -214,6 +228,7 @@ def main() -> None:
     parser.add_argument("--status", default="keep", choices=["baseline", "keep", "discard", "crash"])
     parser.add_argument("--desc", default="")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SEC)
+    parser.add_argument("--no-log", action="store_true")
     args = parser.parse_args()
 
     t0 = time.perf_counter()
@@ -230,14 +245,16 @@ def main() -> None:
             f"{args.desc} | hi_tvd={hi['mean_tvd']:.3f} hi_jump={hi['mean_jump']:.2f} "
             f"ho_tvd={ho['mean_tvd']:.3f} ho_jump={ho['mean_jump']:.2f}"
         ).strip(" |")
-        log_result(args.status if gate_pass else "crash", float(hi["score"]), float(ho["score"]), gate_pass, wall, notes)
+        if not args.no_log:
+            log_result(args.status if gate_pass else "crash", float(hi["score"]), float(ho["score"]), gate_pass, wall, notes)
         tag = "PASS" if gate_pass else "GATE FAIL"
         print(f"[{tag}] held_in={hi['score']:.6f} held_out={ho['score']:.6f} wall={wall:.2f}s | {notes}")
         if not gate_pass:
             raise SystemExit(1)
     except (BudgetExceededError, TimeoutError, ValueError) as exc:
         wall = time.perf_counter() - t0
-        log_result("crash", "nan", "nan", False, wall, str(exc))
+        if not args.no_log:
+            log_result("crash", "nan", "nan", False, wall, str(exc))
         print(f"[GATE FAIL] {exc} ({wall:.2f}s)")
         raise SystemExit(1) from exc
 

@@ -138,12 +138,42 @@ def log_result(status: str, held_in_score: float | str, held_out_score: float | 
         })
 
 
+class _MeteredStreamingOracle:
+    """Strict oracle wrapper exposing only dim, n_batches, log_prior, log_likelihood_batch, and budget."""
+
+    def __init__(self, target: StreamingBayesTarget) -> None:
+        self._target = target
+
+    @property
+    def dim(self) -> int:
+        return self._target.dim
+
+    @property
+    def n_batches(self) -> int:
+        return self._target.n_batches
+
+    @property
+    def eval_count(self) -> int:
+        return self._target.eval_count
+
+    @property
+    def max_evals(self) -> int:
+        return self._target.max_evals
+
+    def log_prior(self, theta: np.ndarray) -> np.ndarray:
+        return self._target.log_prior(theta)
+
+    def log_likelihood_batch(self, batch_idx: int, theta: np.ndarray) -> np.ndarray:
+        return self._target.log_likelihood_batch(batch_idx, theta)
+
+
 def evaluate_split(target_names: list[str]) -> dict[str, float | bool]:
     scores, evals_list, swds = [], [], []
     all_ok = True
     for idx, name in enumerate(target_names):
         target = StreamingBayesTarget(name, MAX_EVALS_PER_TARGET)
-        particles, log_weights, log_z_hat = run_streaming_smc(target, n_particles=N_PARTICLES, seed=450 + idx)
+        oracle = _MeteredStreamingOracle(target)
+        particles, log_weights, log_z_hat = run_streaming_smc(oracle, n_particles=N_PARTICLES, seed=450 + idx)
         particles = np.asarray(particles, dtype=np.float64)
         log_weights = np.asarray(log_weights, dtype=np.float64)
         check_no_nans(particles, name=f"{name}_particles")

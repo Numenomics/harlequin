@@ -1,3 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T10:24:18+00:00	04f1fdf	baseline	-4.483013	-1501.117584	True	0.01	wave3 baseline | hi_width=4.4830 hi_lz_w=1.2013 ho_width=1501.1176 ho_lz_w=5.9446 evals=845
-2026-12-04T22:51:15+00:00	8fb20e6	keep	-0.049230	-0.071586	True	1.63	it3(51): exact surrogate sandwiches + sign-split moments + centered/dual mean-var intersection | hi_width=0.0492 hi_lz_w=0.0384 ho_width=0.0716 ho_lz_w=0.1202 evals=59198
+2026-12-04T22:51:15+00:00	8fb20e6	discard	-0.049230	-0.071586	True	1.63	it3(51): exact surrogate sandwiches + sign-split moments + centered/dual mean-var intersection | hi_width=0.0492 hi_lz_w=0.0384 ho_width=0.0716 ho_lz_w=0.1202 evals=59198
+2026-12-05T01:50:05+00:00	e540467	keep	-0.049230	-0.071586	True	1.74	fix _combine_blocks -f(mid) and outward _widen for signed moments | hi_width=0.0492 hi_lz_w=0.0384 ho_width=0.0716 ho_lz_w=0.1202 evals=59198

@@ -32,6 +32,7 @@ from shared.gates import (  # noqa: E402
     TimeoutError,
     check_no_nans,
     gate_asymptotic_exact,
+    gate_t2_exact_start_invariance,
     gate_tunable_stability,
     run_with_timeout,
 )
@@ -145,6 +146,15 @@ def evaluate_split(target_names: list[str]) -> dict[str, float | bool]:
         gates_ok = gates_ok and gate_asymptotic_exact(
             swd, mean_err, max_swd=max_swd, max_moment_err=3.5
         )
+        half = N_CHAINS // 2
+        inv_res = gate_t2_exact_start_invariance(
+            chains[:half].reshape(-1, target.dim),
+            chains[half:].reshape(-1, target.dim),
+            max_swd=max_swd,
+            max_mean_diff=3.5 * float(np.sqrt(target.dim)),
+            seed=idx,
+        )
+        gates_ok = gates_ok and inv_res.passed
         grad_evals = max(ct.grad_count, ct.total_calls, 1)
         ess_per_1k.append(ess / grad_evals * 1000.0)
         swds.append(swd)

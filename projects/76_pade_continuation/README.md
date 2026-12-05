@@ -41,9 +41,9 @@ At high temperature (small $\beta$ in $p_\beta \propto p_0 L^\beta$) the tempere
 
 ## Files
 
-- `pade_continuation.py`: the continuation solver. This is the file the research loop edits.
+- `pade_continuation.py`: the continuation solver.
 - `harness.py`: the tempered targets, the $\beta$ gate, the exact values and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

@@ -40,9 +40,9 @@ HMC cannot cross the low-density gaps between well-separated modes, so the chain
 
 ## Files
 
-- `wormhole_sampler.py`: mode discovery, the wormhole move and local HMC (`run_wormhole_sampler`). This is the file the research loop edits.
+- `wormhole_sampler.py`: mode discovery, the wormhole move and local HMC (`run_wormhole_sampler`).
 - `harness.py`: the target wrapper with the evaluation budget, the mode metrics, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

@@ -190,7 +190,8 @@ def evaluate_split(target_names: list[str]) -> dict[str, float | bool]:
         tvd = mode_weight_tvd(resamp, target.centers, target.weights)
         swd = sliced_wasserstein_distance(resamp, target.ref_samples, n_projections=64, seed=idx)
 
-        gates_ok = gates_ok and (tvd < 0.85) and (swd < 5.0)
+        # Normalized GMMs have exact true log Z = 0.0; check unbiasedness of log_z_hat.
+        gates_ok = gates_ok and (abs(float(log_z_hat)) < 0.75) and (tvd < 0.35) and (swd < 5.0)
         tvds.append(tvd)
         swds.append(swd)
 

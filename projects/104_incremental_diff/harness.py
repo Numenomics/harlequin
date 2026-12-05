@@ -19,7 +19,7 @@ if str(REPO_ROOT) not in sys.path:
 
 import shared  # noqa: F401  # Ensures jax_enable_x64=True
 from incremental_diff import run_session  # noqa: E402
-from sessions import HELD_IN_EDITS, HELD_OUT_EDITS, EditSpec  # noqa: E402
+from sessions import HELD_IN_EDITS, HELD_OUT_EDITS, EditSpec, load_or_build_ref_sessions  # noqa: E402
 from shared.gates import (  # noqa: E402
     BudgetExceededError,
     CountedTarget,
@@ -33,7 +33,6 @@ from shared.metrics import sliced_wasserstein_distance  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 RESULTS_FILE = HERE / "results.tsv"
-REF_FILE = HERE / "ref_sessions.npz"
 DEFAULT_TIMEOUT_SEC = 60.0
 MAX_WALL_SEC = 25.0
 MAX_EVALS_PER_EDIT = 50_000
@@ -96,7 +95,7 @@ def log_result(
         )
 
 
-def evaluate_session(edits: list[EditSpec], refs: np.lib.npyio.NpzFile, seed: int) -> dict[str, float | bool]:
+def evaluate_session(edits: list[EditSpec], refs: dict[str, np.ndarray], seed: int) -> dict[str, float | bool]:
     counted_edits = []
     cts: list[CountedTarget] = []
     for ed in edits:
@@ -104,9 +103,7 @@ def evaluate_session(edits: list[EditSpec], refs: np.lib.npyio.NpzFile, seed: in
         cts.append(ct)
         counted_edits.append(
             {
-                "name": ed.name,
                 "dim": ed.dim,
-                "edit_type": ed.edit_type,
                 "prev_dim": ed.prev_dim,
                 "counted_target": ct,
             }
@@ -165,8 +162,9 @@ def evaluate_session(edits: list[EditSpec], refs: np.lib.npyio.NpzFile, seed: in
     }
 
 
-def run_experiment() -> dict[str, dict[str, float | bool]]:
-    refs = np.load(REF_FILE)
+def run_experiment(refs: dict[str, np.ndarray] | None = None) -> dict[str, dict[str, float | bool]]:
+    if refs is None:
+        refs = load_or_build_ref_sessions()
     return {
         "held_in": evaluate_session(HELD_IN_EDITS, refs, seed=0),
         "held_out": evaluate_session(HELD_OUT_EDITS, refs, seed=10),
@@ -180,9 +178,10 @@ def main() -> None:
     parser.add_argument("--no-log", action="store_true", help="Skip appending to results.tsv")
     args = parser.parse_args()
 
+    refs = load_or_build_ref_sessions()
     t0 = time.perf_counter()
     try:
-        res = run_with_timeout(run_experiment, DEFAULT_TIMEOUT_SEC)
+        res = run_with_timeout(run_experiment, DEFAULT_TIMEOUT_SEC, refs)
         wall = time.perf_counter() - t0
         hi, ho = res["held_in"], res["held_out"]
         gate_pass = bool(hi["gate_pass"] and ho["gate_pass"] and wall <= MAX_WALL_SEC)

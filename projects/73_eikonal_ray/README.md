@@ -1,47 +1,53 @@
 # 73 · Optical eikonal / Snell's-law ray-tracing samplers
 
-Sampling targets whose log density has kinks, such as Laplace posteriors and sharp ridges. The project is named after ray tracing with exact refraction at interfaces, but the code so far is only the baseline: leapfrog Hamiltonian Monte Carlo (HMC) using subgradients.
+Event-driven Hamiltonian ray-tracing MCMC for piecewise-smooth targets whose log density has kinks. The sampler learns an oriented refractive surrogate from gradient probes, traces exact analytic arcs with refraction across the kink interfaces, and Metropolis-corrects every ray against `target.log_prob`.
 
 | | |
 | :--- | :--- |
 | Output | Correlated draws (`mcmc_stream`) |
 | Exactness tier | `T2`, asymptotically exact |
-| Status | Baseline only. Score 1.62 held-in / 0.86 held-out |
+| Status | Score 382.78 held-in / 745.21 held-out (baseline 1.62 / 0.86) |
 | Score | Minimum split-ESS per 1000 target calls minus 0.5 times SWD, averaged over targets. Higher is better |
 
 ## The idea
 
-Where $\log p$ has a kink, the gradient jumps. Leapfrog then steps across the interface with the force from one side only. The energy error becomes first order in the step size, and acceptance falls. An interface-aware integrator finds where the trajectory crosses, stops there and continues with the force from the other side. Where the density itself jumps, the momentum refracts or reflects by Snell's law, as in reflection-refraction HMC. `program.md` lists exact Snell-law reflection at nonsmooth interfaces, event-driven piecewise-deterministic HMC, and reflexive PDMPs. None of them is built.
+Where $\log p$ has a kink, the gradient jumps across an interface. Standard leapfrog steps straddle that jump with the force from one side only, turning energy error into first order and forcing small step sizes. An event-driven ray integrator locates each crossing analytically, carries the momentum continuously across the interface while the force flips sign, and integrates the remaining trajectory time on the other side.
 
-`sample_eikonal_ray` in `eikonal_ray.py` runs 4 chains of HMC with unit mass and 5 leapfrog steps, using the sign-based subgradient that the target returns. Each chain has 60 warmup and 350 kept iterations and starts from $N(0, 0.5^2 I)$.
+`sample_eikonal_ray` in `eikonal_ray.py` first runs `_find_mode` (diminishing-step subgradient ascent with backtracking) and `_tomography` to probe the gradient field around the mode. Along each principal coordinate $u_j = (R^T (q - m))_j$, the surrogate potential is $U_{\text{surr}}(u) = \sum_j (|u_j| / s_j + \frac{1}{2} a_j u_j^2)$.
+
+When the gradient-norm coefficient of variation is below 0.02 (piecewise-affine Laplace media), `_tomography` refines the gradient covariance $\text{Cov}(g) = R\,\text{diag}(1/s^2)\,R^T$ with 4096 probes and runs `_ray_hmc` with $a_j = 0$. Each coordinate follows exact parabolic arcs in `_ray_flow_1d_affine` with closed-form quadratic crossing times at $u_j = 0$.
+
+When the gradient norm varies (curved nonsmooth media such as `sharp_ridge_6d`), `_curved_eikonal_mixture` runs a coordinate-slice warm-up (`_slice_warmup`), fits per-axis kink rates $1/s_j$ and curvatures $a_j$ from 64 gradient probes in `_fit_curved_medium`, and runs an exact random-scan mixture of two Metropolis kernels: 70% event-driven harmonic-kink ray HMC via `_ray_flow_1d_general` (shifted harmonic arcs with closed-form $\arccos$ crossing times at $u_j = 0$) and 30% elliptical multivariate Student-$t$ independence Metropolis ($\nu = 8$).
 
 ## Tricks
 
-- During warmup the step size moves multiplicatively toward a 0.65 acceptance rate, clipped to $[10^{-3}, 0.5]$.
-- Nothing further is built. The integrator does not detect or treat the interfaces.
+- `_ray_flow_1d_general` solves $U(u) = |u|/s + \frac{1}{2} a u^2$ analytically to machine precision, conserving surrogate energy and time reversibility to $< 10^{-13}$ across up to 256 refraction events per coordinate.
+- Because the surrogate flow is an exact symplectic involution, each ray proposal needs only one `target.log_prob` call (no gradients during sampling).
+- Trajectory lengths are jittered uniformly by $\pm 25\%$ around `_RAY_TIME = 3.0` (1.4 on curved media) to avoid periodic resonances.
+- The multivariate Student-$t$ kernel draws $z = \mathcal{N}(0, I_d) / \sqrt{\chi^2_\nu / \nu}$ so the proposal matches its exact elliptical log density `logq`.
+- `_find_mode` uses backtracking subgradient ascent from zero so shifted modes do not break tomography.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | Each leapfrog substep is a shear that depends on position or momentum only. The map is volume-preserving and reversible even when the gradient jumps, so the Metropolis step keeps the target invariant. The chain is exact in the limit of long run time. |
-| Where it can break | The kinks cost efficiency. The step size has to shrink to keep acceptance up near the interfaces. Short runs of 350 draws then mix slowly along the wide axes. |
-| What the harness checks | At most 50,000 calls per target. No NaNs. SWD $\le 5.0$ and mean error per $\sqrt d$ $\le 5.0$ against 1024 reference draws. Wall time $\le 10$ s. |
-| Measured | ESS per 1000 target calls is 1.74 held-in and 1.08 held-out. SWD is 0.24 held-in and 0.44 held-out. Wall time 0.76 s. |
+| In theory | Both `_ray_flow_1d_general` HMC and the elliptical Student-$t$ independence step satisfy exact Metropolis-Hastings detailed balance against `target.log_prob`. Their 70/30 random-scan mixture leaves the true target invariant (`T2`). |
+| Where it can break | On curved ridges that bend away from any linear coordinate hyperplane, the separable harmonic-kink surrogate has lower acceptance than on rotated Laplace targets, and slice warm-up plus Student-$t$ proposals lose efficiency in high dimension. |
+| What the harness checks | At most 50,000 target calls per target. No NaNs. SWD $\le 0.5$ and mean error per $\sqrt{d} \le 0.25$ against 1024 reference draws. Wall time $\le 10$ s. |
+| Measured | Held-in ESS per 1000 calls is 382.85 (SWD 0.1275). Held-out ESS per 1000 calls is 745.30 (SWD 0.1726). Wall time is 4.25 s. Per-target calls are 16,101 on `laplace_aniso_8d` and `laplace_rotated_12d`, and 27,605 on `sharp_ridge_6d`. |
 
 ## Good to know
 
-- It needs (sub)gradients. A run uses about 9,800 of the 50,000 allowed calls.
-- The targets are `laplace_aniso_8d` (axis-aligned Laplace, scales 0.4 to 2.5) and `sharp_ridge_6d` (a $\lvert x_0 - x_1^2 \rvert / 0.25$ ridge with a Gaussian envelope) held-in, and `laplace_rotated_12d` held-out. In the rotated target the kinks lie on hyperplanes that are not aligned with the axes.
-- The Laplace references are exact draws. The ridge reference is sampling-importance-resampling from 20,000 proposals, so it is itself approximate.
-- The brief lists "exact involution / MH detailed balance" as a gate. The harness does not test it. It checks only the bounds above.
-- It is a local sampler and gives no $\log Z$.
+- Tomography and mode finding require first-order (sub)gradients via `target.value_and_grad`. Sampling steps use only `target.log_prob`.
+- The held-in targets are `laplace_aniso_8d` (axis-aligned Laplace, scales 0.4 to 2.5) and `sharp_ridge_6d` ($|x_0 - x_1^2| / 0.25$ ridge with a Gaussian envelope). The held-out target is `laplace_rotated_12d`.
+- The `sharp_ridge_6d` reference draws in `harness.py` come from sampling-importance-resampling with 20,000 proposals, so the reference has small Monte Carlo error.
+- This is a local/semi-global MCMC sampler and returns no $\log Z$ estimate.
 
 ## Files
 
-- `eikonal_ray.py`: the HMC baseline. This is the file the research loop edits.
-- `harness.py`: the nonsmooth targets, the gates and the score. Fixed.
-- `program.md`: the research brief.
-- `results.tsv`: every recorded run.
+- `eikonal_ray.py`: tomography, analytic harmonic-kink ray integrator, and MCMC sampler.
+- `harness.py`: sharp-interface targets, tightened `T2` gates, and scoring.
+- `program.md`: the idea brief.
+- `results.tsv`: recorded runs (prior rows with the Student-$t$ proposal mismatch are marked `discard`).
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

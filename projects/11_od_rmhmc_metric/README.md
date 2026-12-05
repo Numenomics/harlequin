@@ -48,7 +48,7 @@ Once the map is frozen at the end of warm-up, a Gaussian-mixture independence pr
 - `transport.py`: triangular scale/chain transport fitter, `Map` bijection with analytical adjoints, `dense_layer`, and independence proposal fitter.
 - `nuts.py`: multinomial NUTS with generalized U-turn check, dual averaging, and lockstep windowed warm-up.
 - `harness.py`: the targets, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

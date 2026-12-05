@@ -30,8 +30,8 @@ DEFAULT_TIMEOUT_SEC = 45.0
 MAX_WALL_SEC = 10.0
 MAX_EVALS_PER_TARGET = 100_000
 
-HELD_IN_TARGETS = ["corr_gaussian_8d", "aniso_gaussian_10d"]
-HELD_OUT_TARGETS = ["corr_gaussian_14d", "aniso_gaussian_16d"]
+HELD_IN_TARGETS = ["corr_gaussian_8d", "aniso_gaussian_10d", "corr_student_8d"]
+HELD_OUT_TARGETS = ["corr_gaussian_14d", "aniso_gaussian_16d", "corr_student_12d"]
 
 FIELDNAMES = [
     "timestamp",
@@ -57,13 +57,17 @@ class ContinuousBalanceTarget:
         self.grad_count = 0
 
         if name == "corr_gaussian_8d":
-            self.dim, cond, seed_t = 8, 25.0, 6901
+            self.dim, cond, seed_t, self._df = 8, 25.0, 6901, None
         elif name == "aniso_gaussian_10d":
-            self.dim, cond, seed_t = 10, 40.0, 6902
+            self.dim, cond, seed_t, self._df = 10, 40.0, 6902, None
+        elif name == "corr_student_8d":
+            self.dim, cond, seed_t, self._df = 8, 25.0, 6905, 8.0
         elif name == "corr_gaussian_14d":
-            self.dim, cond, seed_t = 14, 30.0, 6903
+            self.dim, cond, seed_t, self._df = 14, 30.0, 6903, None
         elif name == "aniso_gaussian_16d":
-            self.dim, cond, seed_t = 16, 45.0, 6904
+            self.dim, cond, seed_t, self._df = 16, 45.0, 6904, None
+        elif name == "corr_student_12d":
+            self.dim, cond, seed_t, self._df = 12, 30.0, 6906, 8.0
         else:
             raise ValueError(f"Unknown target: {name}")
 
@@ -72,6 +76,7 @@ class ContinuousBalanceTarget:
         eigs = np.geomspace(1.0 / np.sqrt(cond), np.sqrt(cond), self.dim)
         self._cov = q_mat @ np.diag(eigs) @ q_mat.T
         self._prec = q_mat @ np.diag(1.0 / eigs) @ q_mat.T
+        self._chol = np.linalg.cholesky(self._cov)
         self._mean = rng.uniform(-0.5, 0.5, size=self.dim)
 
     @property
@@ -87,7 +92,10 @@ class ContinuousBalanceTarget:
         self._check_budget(arr.shape[0])
         self.eval_count += arr.shape[0]
         diff = arr - self._mean[None, :]
-        return -0.5 * np.sum((diff @ self._prec) * diff, axis=-1)
+        quad = np.sum((diff @ self._prec) * diff, axis=-1)
+        if self._df is not None:
+            return -0.5 * (self._df + self.dim) * np.log1p(quad / self._df)
+        return -0.5 * quad
 
     def log_prob(self, x: np.ndarray) -> float:
         return float(self.log_prob_batch(np.atleast_2d(x))[0])
@@ -97,8 +105,14 @@ class ContinuousBalanceTarget:
         self._check_budget(1)
         self.grad_count += 1
         diff = arr - self._mean
-        lp = -0.5 * float(diff @ self._prec @ diff)
-        g = -(self._prec @ diff)
+        pdiff = self._prec @ diff
+        quad = float(diff @ pdiff)
+        if self._df is not None:
+            lp = -0.5 * (self._df + self.dim) * float(np.log1p(quad / self._df))
+            g = -((self._df + self.dim) / (self._df + quad)) * pdiff
+            return lp, g
+        lp = -0.5 * quad
+        g = -pdiff
         return lp, g
 
     def grad_log_prob(self, x: np.ndarray) -> np.ndarray:
@@ -107,6 +121,10 @@ class ContinuousBalanceTarget:
 
     def sample_reference(self, n_samples: int = 1024, seed: int = 6900) -> np.ndarray:
         rng = np.random.default_rng(seed)
+        if self._df is not None:
+            z = rng.standard_normal(size=(n_samples, self.dim))
+            g = rng.chisquare(self._df, size=n_samples)
+            return self._mean[None, :] + (z @ self._chol.T) * np.sqrt(self._df / g)[:, None]
         return rng.multivariate_normal(self._mean, self._cov, size=n_samples)
 
 
