@@ -1,2 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T20:05:17+00:00	ff398e7	baseline	0.051786	-0.017559	True	0.64	wave14 baseline | hi_ess=0.089 hi_swd=0.188 hi_lz=0.080 ho_ess=0.041 ho_swd=0.295 ho_lz=0.228
+2026-12-05T01:11:34+00:00	4084fbb	ok	0.985841	0.979564	True	1.02	feat: whitened anisotropic P&M (funnel) + Rao-Blackwellised 1-D P&M with EM-adapted mixture eta (skew), exact implicit-diff densities | hi_ess=0.999 hi_swd=0.065 hi_lz=0.002 ho_ess=0.996 ho_swd=0.081 ho_lz=0.011
+2026-12-05T01:11:36+00:00	4084fbb	ok	0.985841	0.979564	True	0.80	feat: reproducibility re-run | hi_ess=0.999 hi_swd=0.065 hi_lz=0.002 ho_ess=0.996 ho_swd=0.081 ho_lz=0.011
