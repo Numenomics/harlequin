@@ -77,12 +77,15 @@ impl Engine {
         for _ in 0..n {
             let mut finished = false;
             for _ in 0..MAX_MICRO_STEPS_PER_DRAW {
+                if self.sampler.halted() {
+                    return completed;
+                }
                 if self.step_micro() {
                     finished = true;
                     break;
                 }
             }
-            if !finished || self.sampler.halted() {
+            if !finished {
                 break;
             }
             completed += 1;

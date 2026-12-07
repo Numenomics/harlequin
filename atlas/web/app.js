@@ -965,7 +965,7 @@ function bindControls() {
     buildEngines();
   });
   $('btn-reroll').addEventListener('click', () => {
-    state.targetSeed += 1;
+    state.targetSeed = state.targetSeed >= 0xffffffff ? 1 : state.targetSeed + 1;
     writeHash();
     showPosteriorNotes();
     drawThumbnails();
