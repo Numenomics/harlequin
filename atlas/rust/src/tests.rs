@@ -1,0 +1,87 @@
+//! Contract tests every method must pass on every posterior.
+
+use super::*;
+
+fn keys() -> Vec<&'static str> {
+    samplers::METHOD_KEYS.to_vec()
+}
+
+fn targets() -> Vec<&'static str> {
+    ALL_TARGETS.iter().map(|t| t.key()).collect()
+}
+
+#[test]
+fn every_method_runs_on_every_target() {
+    for m in keys() {
+        for t in targets() {
+            let mut e = Engine::new(t, 1, m, 42, f64::NAN, f64::NAN);
+            assert_eq!(e.method(), m);
+            let done = e.step_draws(40);
+            assert_eq!(done, 40, "{m} on {t}: only {done} draws completed");
+            let xyw = e.samples(5000);
+            assert!(!xyw.is_empty(), "{m} on {t}: no samples");
+            assert!(xyw.iter().all(|v| v.is_finite()), "{m} on {t}: non-finite sample");
+            assert!(e.evals() > 0.0, "{m} on {t}: no evaluations counted");
+            assert!(e.ess().is_finite() && e.ess() >= 0.0, "{m} on {t}: bad ESS");
+            let ops = e.scene();
+            assert!(ops.iter().all(|v| v.is_finite()), "{m} on {t}: non-finite scene");
+            check_scene_layout(&ops, m, t);
+            assert!(!e.phase_label().is_empty());
+            let tv = e.tv_to_truth();
+            assert!((0.0..=1.0).contains(&tv), "{m} on {t}: tv {tv}");
+        }
+    }
+}
+
+fn check_scene_layout(ops: &[f64], m: &str, t: &str) {
+    let mut i = 0;
+    while i < ops.len() {
+        assert!(i + 6 <= ops.len(), "{m} on {t}: truncated header");
+        let op = ops[i] as u32;
+        assert!((1..=10).contains(&op), "{m} on {t}: unknown op {op}");
+        let n = ops[i + 5] as usize;
+        i += 6 + n;
+    }
+    assert_eq!(i, ops.len(), "{m} on {t}: payload overrun");
+}
+
+#[test]
+fn micro_steps_and_draws_agree() {
+    for m in keys() {
+        let mut a = Engine::new("banana", 1, m, 7, f64::NAN, f64::NAN);
+        let mut b = Engine::new("banana", 1, m, 7, f64::NAN, f64::NAN);
+        let mut completed = 0;
+        let mut guard = 0;
+        while completed < 15 && guard < 200_000 {
+            if a.step_micro() {
+                completed += 1;
+            }
+            guard += 1;
+        }
+        assert_eq!(completed, 15, "{m}: micro-steps never completed 15 draws");
+        assert_eq!(b.step_draws(15), 15);
+        assert_eq!(a.samples(100_000), b.samples(100_000), "{m}: draws differ");
+        assert_eq!(a.evals(), b.evals(), "{m}: evaluation counts differ");
+    }
+}
+
+#[test]
+fn methods_approach_the_posterior_on_banana() {
+    for m in keys() {
+        let mut e = Engine::new("banana", 1, m, 3, f64::NAN, f64::NAN);
+        let mut guard = 0;
+        while e.sample_count() < 1500 && guard < 3000 {
+            e.step_draws(1);
+            guard += 1;
+        }
+        let tv = e.tv_to_truth();
+        let ceiling = if m == "rwm" { 0.45 } else { 0.35 };
+        assert!(tv < ceiling, "{m}: TV to truth {tv:.3} after {} samples", e.sample_count());
+    }
+}
+
+#[test]
+fn unknown_keys_fall_back() {
+    let e = Engine::new("nope", 1, "nope", 1, f64::NAN, f64::NAN);
+    assert!(!e.bounds().is_empty());
+}

@@ -1,0 +1,17 @@
+[package]
+name = "atlas-core"
+version = "0.2.0"
+edition = "2021"
+description = "Rust/WASM simulation core for the Inference Atlas: 2D posteriors, samplers, and draw lists"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wasm-bindgen = "0.2.130"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

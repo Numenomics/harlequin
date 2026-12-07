@@ -1,0 +1,568 @@
+//! 2D posteriors. Each target is an unnormalized log-density with a gradient, a viewport,
+//! an overdispersed start, and axis labels. Analytic gradients where they are short;
+//! central differences elsewhere (cheap and accurate enough in 2D).
+
+use crate::rng::Rng;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetId {
+    Banana,
+    Funnel,
+    FourModes,
+    StudentT,
+    Donut,
+    TwoMoons,
+    EightSchools,
+    StiffGaussian,
+    Logistic,
+    Squiggle,
+    RingOfEight,
+    Fuzzed,
+}
+
+pub const ALL_TARGETS: [TargetId; 12] = [
+    TargetId::Banana,
+    TargetId::Funnel,
+    TargetId::EightSchools,
+    TargetId::TwoMoons,
+    TargetId::FourModes,
+    TargetId::RingOfEight,
+    TargetId::StudentT,
+    TargetId::Donut,
+    TargetId::StiffGaussian,
+    TargetId::Logistic,
+    TargetId::Squiggle,
+    TargetId::Fuzzed,
+];
+
+impl TargetId {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Banana => "banana",
+            Self::Funnel => "funnel",
+            Self::FourModes => "four_modes",
+            Self::StudentT => "student_t",
+            Self::Donut => "donut",
+            Self::TwoMoons => "two_moons",
+            Self::EightSchools => "eight_schools",
+            Self::StiffGaussian => "stiff_gaussian",
+            Self::Logistic => "logistic",
+            Self::Squiggle => "squiggle",
+            Self::RingOfEight => "ring_of_eight",
+            Self::Fuzzed => "fuzzed",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        ALL_TARGETS.iter().copied().find(|t| t.key() == key)
+    }
+}
+
+const SCHOOL_Y: [f64; 8] = [28.0, 8.0, -3.0, 7.0, -1.0, 1.0, 18.0, 12.0];
+const SCHOOL_SIGMA: [f64; 8] = [15.0, 10.0, 16.0, 11.0, 9.0, 11.0, 10.0, 18.0];
+
+/// Random pushforward of a two-component Gaussian mixture through invertible layers,
+/// in the spirit of Bayes-AFL (Paper 03): the density is exact via change of variables.
+#[derive(Clone, Debug)]
+pub struct Flow {
+    rot1: f64,
+    shear_a: f64,
+    shear_b: f64,
+    shear_c: f64,
+    bend: f64,
+    eps: [f64; 2],
+    delta: [f64; 2],
+    rot2: f64,
+    scale: f64,
+}
+
+impl Flow {
+    fn from_seed(seed: u32) -> Self {
+        let mut r = Rng::new(0xAF1 ^ ((seed as u64) << 17) ^ seed as u64);
+        let mut u = |lo: f64, hi: f64| lo + (hi - lo) * r.uniform();
+        Self {
+            rot1: u(-1.6, 1.6),
+            shear_a: u(0.5, 1.4) * if u(0.0, 1.0) < 0.5 { -1.0 } else { 1.0 },
+            shear_b: u(0.9, 2.2),
+            shear_c: u(-1.0, 1.0),
+            bend: u(-0.35, 0.35),
+            eps: [u(-0.5, 0.5), u(-0.5, 0.5)],
+            delta: [u(0.62, 1.25), u(0.62, 1.25)],
+            rot2: u(-1.6, 1.6),
+            scale: u(1.0, 1.5),
+        }
+    }
+
+    fn base_log_prob(z: [f64; 2]) -> f64 {
+        let comps = [(0.6, -1.2, 0.0), (0.4, 1.2, 0.35)];
+        let s2 = 0.55 * 0.55;
+        let mut acc = f64::NEG_INFINITY;
+        for (w, mx, my) in comps {
+            let l = (w as f64).ln() - 0.5 * ((z[0] - mx).powi(2) + (z[1] - my).powi(2)) / s2;
+            acc = log_add_exp(acc, l);
+        }
+        acc
+    }
+
+    fn sample_base(rng: &mut Rng) -> [f64; 2] {
+        let (mx, my) = if rng.uniform() < 0.6 { (-1.2, 0.0) } else { (1.2, 0.35) };
+        [mx + 0.55 * rng.normal(), my + 0.55 * rng.normal()]
+    }
+
+    fn forward(&self, z: [f64; 2]) -> [f64; 2] {
+        let mut v = rotate(z, self.rot1);
+        v[1] += self.shear_a * (self.shear_b * v[0] + self.shear_c).sin();
+        v[0] += self.bend * v[1] * v[1];
+        for j in 0..2 {
+            v[j] = ((v[j].asinh() - self.eps[j]) / self.delta[j]).sinh();
+        }
+        let v = rotate(v, self.rot2);
+        [v[0] * self.scale, v[1] * self.scale]
+    }
+
+    /// Returns (z, log|det dz/dx|).
+    fn inverse(&self, x: [f64; 2]) -> ([f64; 2], f64) {
+        let mut log_det = -2.0 * self.scale.ln();
+        let mut v = rotate([x[0] / self.scale, x[1] / self.scale], -self.rot2);
+        for j in 0..2 {
+            let a = self.delta[j] * v[j].asinh() + self.eps[j];
+            log_det += a.cosh().ln() + self.delta[j].ln() - 0.5 * (1.0 + v[j] * v[j]).ln();
+            v[j] = a.sinh();
+        }
+        v[0] -= self.bend * v[1] * v[1];
+        v[1] -= self.shear_a * (self.shear_b * v[0] + self.shear_c).sin();
+        (rotate(v, -self.rot1), log_det)
+    }
+
+    fn log_prob(&self, x: [f64; 2]) -> f64 {
+        let (z, log_det) = self.inverse(x);
+        Self::base_log_prob(z) + log_det
+    }
+}
+
+fn rotate(v: [f64; 2], a: f64) -> [f64; 2] {
+    let (s, c) = a.sin_cos();
+    [c * v[0] - s * v[1], s * v[0] + c * v[1]]
+}
+
+pub fn log_add_exp(a: f64, b: f64) -> f64 {
+    if a == f64::NEG_INFINITY {
+        return b;
+    }
+    if b == f64::NEG_INFINITY {
+        return a;
+    }
+    let m = a.max(b);
+    m + ((a - m).exp() + (b - m).exp()).ln()
+}
+
+fn log_sigmoid(t: f64) -> f64 {
+    if t >= 0.0 {
+        -(-t).exp().ln_1p()
+    } else {
+        t - t.exp().ln_1p()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Target {
+    pub id: TargetId,
+    pub seed: u32,
+    flow: Option<Flow>,
+    logistic: Vec<[f64; 3]>,
+    bounds: [f64; 4],
+}
+
+impl Target {
+    pub fn new(id: TargetId, seed: u32) -> Self {
+        let mut t = Self { id, seed, flow: None, logistic: Vec::new(), bounds: [0.0; 4] };
+        match id {
+            TargetId::Fuzzed => t.flow = Some(Flow::from_seed(seed)),
+            TargetId::Logistic => t.logistic = logistic_data(),
+            _ => {}
+        }
+        t.bounds = t.compute_bounds();
+        t
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self.id {
+            TargetId::Banana => "Banana",
+            TargetId::Funnel => "Neal's funnel",
+            TargetId::FourModes => "Four modes",
+            TargetId::StudentT => "Student-t, ν = 1.8",
+            TargetId::Donut => "Donut",
+            TargetId::TwoMoons => "Two moons",
+            TargetId::EightSchools => "Eight schools",
+            TargetId::StiffGaussian => "Stiff Gaussian",
+            TargetId::Logistic => "Logistic regression",
+            TargetId::Squiggle => "Squiggle",
+            TargetId::RingOfEight => "Ring of eight",
+            TargetId::Fuzzed => "Fuzzed posterior",
+        }
+    }
+
+    pub fn blurb(&self) -> &'static str {
+        match self.id {
+            TargetId::Banana => "A curved valley. Straight-line proposals keep cutting the corner.",
+            TargetId::Funnel => "The scale of x depends exponentially on y. One step size cannot fit both the neck and the mouth.",
+            TargetId::FourModes => "Four separated modes with unequal weights. Local samplers get stuck in whichever they find first.",
+            TargetId::StudentT => "Correlated, with polynomial tails so heavy that the variance is infinite.",
+            TargetId::Donut => "Mass on a thin ring. Every direction is curved.",
+            TargetId::TwoMoons => "Two interleaved crescents, the classic shape of the two-moons simulator posterior.",
+            TargetId::EightSchools => "The centered eight-schools model: school 1's effect against log τ, with μ and the other seven schools integrated out exactly. Small τ makes a funnel.",
+            TargetId::StiffGaussian => "A Gaussian with condition number 576. Leapfrog stability needs ε below 0.24, so the long axis takes hundreds of steps.",
+            TargetId::Logistic => "Two coefficients of a logistic regression on 16 points with a weak prior. Skewed where the data nearly separate.",
+            TargetId::Squiggle => "A sine-shaped ridge. Curvature changes sign along the valley.",
+            TargetId::RingOfEight => "Eight equal modes on a circle, far apart. A test of whether a method finds all of them.",
+            TargetId::Fuzzed => "A random invertible warp of a two-component mixture, generated like a Bayes-AFL test case. The density is exact. Reroll for a new one.",
+        }
+    }
+
+    pub fn axis_labels(&self) -> (&'static str, &'static str) {
+        match self.id {
+            TargetId::Funnel => ("x", "log scale y"),
+            TargetId::EightSchools => ("θ₁ / 10", "log τ"),
+            TargetId::Logistic => ("β₁", "β₂"),
+            _ => ("x₁", "x₂"),
+        }
+    }
+
+    /// Whether both axes share units (letterbox to equal aspect).
+    pub fn equal_aspect(&self) -> bool {
+        !matches!(self.id, TargetId::EightSchools | TargetId::Funnel)
+    }
+
+    /// Viewport [xmin, xmax, ymin, ymax].
+    pub fn bounds(&self) -> [f64; 4] {
+        self.bounds
+    }
+
+    fn compute_bounds(&self) -> [f64; 4] {
+        match self.id {
+            TargetId::Banana => [-4.2, 4.2, -2.5, 5.9],
+            TargetId::Funnel => [-5.0, 5.0, -4.5, 4.5],
+            TargetId::FourModes => [-5.0, 5.0, -5.0, 5.0],
+            TargetId::StudentT => [-6.0, 6.0, -6.0, 6.0],
+            TargetId::Donut => [-4.2, 4.2, -4.2, 4.2],
+            TargetId::TwoMoons => [-3.6, 3.6, -2.6, 2.6],
+            TargetId::EightSchools => [-2.6, 5.4, -6.0, 4.0],
+            TargetId::StiffGaussian => [-6.0, 6.0, -4.5, 4.5],
+            TargetId::Logistic => [-1.5, 6.5, -6.0, 1.5],
+            TargetId::Squiggle => [-6.0, 6.0, -4.0, 4.0],
+            TargetId::RingOfEight => [-4.6, 4.6, -4.6, 4.6],
+            TargetId::Fuzzed => {
+                let flow = self.flow.as_ref().expect("fuzzed target has a flow");
+                let mut rng = Rng::new(7 + self.seed as u64);
+                let n = 3000;
+                let mut xs = Vec::with_capacity(n);
+                let mut ys = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let x = flow.forward(Flow::sample_base(&mut rng));
+                    if x[0].is_finite() && x[1].is_finite() {
+                        xs.push(x[0]);
+                        ys.push(x[1]);
+                    }
+                }
+                xs.sort_by(f64::total_cmp);
+                ys.sort_by(f64::total_cmp);
+                let q = |v: &Vec<f64>, p: f64| v[((v.len() as f64 - 1.0) * p) as usize];
+                let (x0, x1) = (q(&xs, 0.01), q(&xs, 0.99));
+                let (y0, y1) = (q(&ys, 0.01), q(&ys, 0.99));
+                let (cx, cy) = (0.5 * (x0 + x1), 0.5 * (y0 + y1));
+                let half = 0.62 * (x1 - x0).max(y1 - y0).max(1.0);
+                [cx - half, cx + half, cy - half, cy + half]
+            }
+        }
+    }
+
+    /// Deliberately off-centre start for Markov chains.
+    pub fn init_point(&self) -> [f64; 2] {
+        match self.id {
+            TargetId::Banana => [-2.0, 1.5],
+            TargetId::Funnel => [1.5, 1.8],
+            TargetId::FourModes => [-2.6, -2.4],
+            TargetId::StudentT => [2.2, -1.8],
+            TargetId::Donut => [2.6, 0.0],
+            TargetId::TwoMoons => [-1.8, 0.6],
+            TargetId::EightSchools => [1.2, 1.5],
+            TargetId::StiffGaussian => [-3.0, -0.5],
+            TargetId::Logistic => [0.5, -0.5],
+            TargetId::Squiggle => [-3.0, 1.0],
+            TargetId::RingOfEight => [3.0, 0.2],
+            TargetId::Fuzzed => {
+                let b = self.bounds;
+                [b[0] + 0.35 * (b[1] - b[0]), b[2] + 0.55 * (b[3] - b[2])]
+            }
+        }
+    }
+
+    /// Unnormalized log-density.
+    pub fn log_prob(&self, p: [f64; 2]) -> f64 {
+        let [x, y] = p;
+        match self.id {
+            TargetId::Banana => {
+                let u = y - 0.45 * (x * x - 1.0);
+                -0.5 * (x / 1.6).powi(2) - 0.5 * (u / 0.35).powi(2)
+            }
+            TargetId::Funnel => {
+                let sig_y = 1.35;
+                -0.5 * (y / sig_y).powi(2) - 0.5 * y - 0.5 * x * x * (-y).exp()
+            }
+            TargetId::FourModes => {
+                const MODES: [(f64, f64, f64, f64); 4] = [
+                    (-2.5, -2.2, 0.42, 0.30),
+                    (2.5, -2.0, 0.42, 0.25),
+                    (2.4, 2.3, 0.42, 0.25),
+                    (-2.2, 2.5, 0.45, 0.20),
+                ];
+                let mut acc = f64::NEG_INFINITY;
+                for (mx, my, s, w) in MODES {
+                    let l = (w / (s * s)).ln() - 0.5 * ((x - mx).powi(2) + (y - my).powi(2)) / (s * s);
+                    acc = log_add_exp(acc, l);
+                }
+                acc
+            }
+            TargetId::StudentT => {
+                let (nu, rho) = (1.8, 0.72);
+                let quad = (x * x - 2.0 * rho * x * y + y * y) / (1.0 - rho * rho);
+                -0.5 * (nu + 2.0) * (1.0 + quad / nu).ln()
+            }
+            TargetId::Donut => {
+                let r = (x * x + y * y).sqrt();
+                -0.5 * ((r - 2.5) / 0.30).powi(2)
+            }
+            TargetId::TwoMoons => {
+                // Scaled sklearn moons: upper arc centred (-1, -0.5), lower arc centred (1, 0.5), radius 2.
+                let s = 0.2;
+                let d1 = arc_distance([x + 1.0, y + 0.5], 2.0, true);
+                let d2 = arc_distance([x - 1.0, y - 0.5], 2.0, false);
+                let l1 = -0.5 * (d1 / s).powi(2);
+                let l2 = -0.5 * (d2 / s).powi(2);
+                log_add_exp(l1, l2) - 0.5 * (x * x + y * y) / 36.0
+            }
+            TargetId::EightSchools => eight_schools_log_prob(10.0 * x, y),
+            TargetId::StiffGaussian => {
+                let (s, c) = (0.5236f64).sin_cos();
+                let u = c * x + s * y;
+                let v = -s * x + c * y;
+                -0.5 * ((u / 2.4).powi(2) + (v / 0.1).powi(2))
+            }
+            TargetId::Logistic => {
+                let mut lp = -0.5 * (x * x + y * y) / (2.5 * 2.5);
+                for &[a, b, label] in &self.logistic {
+                    let t = a * x + b * y;
+                    lp += if label > 0.5 { log_sigmoid(t) } else { log_sigmoid(-t) };
+                }
+                lp
+            }
+            TargetId::Squiggle => {
+                let u = y - 1.4 * (1.5 * x).sin();
+                -0.5 * (x / 2.2).powi(2) - 0.5 * (u / 0.32).powi(2)
+            }
+            TargetId::RingOfEight => {
+                let mut acc = f64::NEG_INFINITY;
+                for k in 0..8 {
+                    let a = k as f64 * std::f64::consts::PI / 4.0;
+                    let (mx, my) = (3.0 * a.cos(), 3.0 * a.sin());
+                    let l = -0.5 * ((x - mx).powi(2) + (y - my).powi(2)) / (0.32 * 0.32);
+                    acc = log_add_exp(acc, l);
+                }
+                acc
+            }
+            TargetId::Fuzzed => self.flow.as_ref().map_or(f64::NEG_INFINITY, |f| f.log_prob(p)),
+        }
+    }
+
+    /// Gradient of the log-density.
+    pub fn grad_log_prob(&self, p: [f64; 2]) -> [f64; 2] {
+        let [x, y] = p;
+        match self.id {
+            TargetId::Banana => {
+                let u = y - 0.45 * (x * x - 1.0);
+                let is2 = 1.0 / (0.35 * 0.35);
+                [-x / (1.6 * 1.6) + u * is2 * 0.9 * x, -u * is2]
+            }
+            TargetId::Funnel => {
+                let iv = (-y).exp();
+                [-x * iv, -y / (1.35 * 1.35) - 0.5 + 0.5 * x * x * iv]
+            }
+            TargetId::StudentT => {
+                let (nu, rho) = (1.8, 0.72);
+                let id = 1.0 / (1.0 - rho * rho);
+                let quad = (x * x - 2.0 * rho * x * y + y * y) * id;
+                let f = -(nu + 2.0) / (nu + quad);
+                [f * (x - rho * y) * id, f * (y - rho * x) * id]
+            }
+            TargetId::Donut => {
+                let r = (x * x + y * y).sqrt().max(1e-9);
+                let f = -((r - 2.5) / (0.30 * 0.30)) / r;
+                [f * x, f * y]
+            }
+            TargetId::StiffGaussian => {
+                let (s, c) = (0.5236f64).sin_cos();
+                let u = c * x + s * y;
+                let v = -s * x + c * y;
+                let gu = -u / (2.4 * 2.4);
+                let gv = -v / (0.1 * 0.1);
+                [c * gu - s * gv, s * gu + c * gv]
+            }
+            TargetId::Squiggle => {
+                let u = y - 1.4 * (1.5 * x).sin();
+                let iu = u / (0.32 * 0.32);
+                [-x / (2.2 * 2.2) + iu * 1.4 * 1.5 * (1.5 * x).cos(), -iu]
+            }
+            _ => self.fd_grad(p),
+        }
+    }
+
+    fn fd_grad(&self, p: [f64; 2]) -> [f64; 2] {
+        let mut g = [0.0; 2];
+        for j in 0..2 {
+            let h = 1e-5 * p[j].abs().max(1.0);
+            let mut a = p;
+            let mut b = p;
+            a[j] += h;
+            b[j] -= h;
+            g[j] = (self.log_prob(a) - self.log_prob(b)) / (2.0 * h);
+        }
+        g
+    }
+}
+
+/// Distance from `p` (relative to the arc centre) to a half circle of radius `r`
+/// (upper half if `upper`, else lower half).
+fn arc_distance(p: [f64; 2], r: f64, upper: bool) -> f64 {
+    let on_side = if upper { p[1] >= 0.0 } else { p[1] <= 0.0 };
+    if on_side {
+        ((p[0] * p[0] + p[1] * p[1]).sqrt() - r).abs()
+    } else {
+        let d1 = ((p[0] - r).powi(2) + p[1] * p[1]).sqrt();
+        let d2 = ((p[0] + r).powi(2) + p[1] * p[1]).sqrt();
+        d1.min(d2)
+    }
+}
+
+/// log p(θ₁, log τ | y) for the centred eight-schools model with μ ~ N(0, 5²), τ ~ half-Cauchy(0, 5),
+/// integrating μ and θ₂..θ₈ out in closed form.
+fn eight_schools_log_prob(theta1: f64, log_tau: f64) -> f64 {
+    let tau2 = (2.0 * log_tau).exp();
+    if !tau2.is_finite() || tau2 <= 0.0 {
+        return f64::NEG_INFINITY;
+    }
+    // Gaussian factors in μ: (mean, variance).
+    let mut sum_lv = 0.0;
+    let mut sum_q = 0.0;
+    let mut prec = 0.0;
+    let mut lin = 0.0;
+    let mut add = |m: f64, v: f64| {
+        sum_lv += v.ln();
+        sum_q += m * m / v;
+        prec += 1.0 / v;
+        lin += m / v;
+    };
+    add(theta1, tau2);
+    add(0.0, 25.0);
+    for j in 1..8 {
+        add(SCHOOL_Y[j], SCHOOL_SIGMA[j] * SCHOOL_SIGMA[j] + tau2);
+    }
+    let marg_mu = -0.5 * sum_lv - 0.5 * sum_q + 0.5 * lin * lin / prec - 0.5 * prec.ln();
+    let lik1 = -0.5 * ((SCHOOL_Y[0] - theta1) / SCHOOL_SIGMA[0]).powi(2);
+    let tau_prior = log_tau - (1.0 + tau2 / 25.0).ln();
+    marg_mu + lik1 + tau_prior
+}
+
+fn logistic_data() -> Vec<[f64; 3]> {
+    let mut rng = Rng::new(20_241_207);
+    let beta = [2.2, -1.6];
+    (0..16)
+        .map(|_| {
+            let a = rng.normal();
+            let b = rng.normal();
+            let t = beta[0] * a + beta[1] * b;
+            let p = 1.0 / (1.0 + (-t).exp());
+            let label = if rng.uniform() < p { 1.0 } else { 0.0 };
+            [a, b, label]
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn all() -> Vec<Target> {
+        let mut v: Vec<Target> = ALL_TARGETS.iter().map(|&id| Target::new(id, 1)).collect();
+        v.push(Target::new(TargetId::Fuzzed, 9));
+        v
+    }
+
+    #[test]
+    fn gradients_match_finite_differences() {
+        for t in all() {
+            let b = t.bounds();
+            for i in 0..7 {
+                for j in 0..7 {
+                    let p = [
+                        b[0] + (b[1] - b[0]) * (0.1 + 0.8 * i as f64 / 6.0),
+                        b[2] + (b[3] - b[2]) * (0.1 + 0.8 * j as f64 / 6.0),
+                    ];
+                    let g = t.grad_log_prob(p);
+                    let f = t.fd_grad(p);
+                    for k in 0..2 {
+                        assert!(
+                            (g[k] - f[k]).abs() <= 1e-4 * (1.0 + g[k].abs()),
+                            "{:?} at {:?}: {:?} vs {:?}",
+                            t.id,
+                            p,
+                            g,
+                            f
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mass_is_inside_bounds() {
+        // At least ~97% of the grid mass over a 3x-wider window must fall inside the viewport.
+        for t in all() {
+            let b = t.bounds();
+            let (w, h) = (b[1] - b[0], b[3] - b[2]);
+            let big = [b[0] - w, b[1] + w, b[2] - h, b[3] + h];
+            let n = 300;
+            let mut lps = Vec::with_capacity(n * n);
+            for iy in 0..n {
+                for ix in 0..n {
+                    let x = big[0] + (ix as f64 + 0.5) / n as f64 * (big[1] - big[0]);
+                    let y = big[2] + (iy as f64 + 0.5) / n as f64 * (big[3] - big[2]);
+                    lps.push(([x, y], t.log_prob([x, y])));
+                }
+            }
+            let m = lps.iter().map(|v| v.1).fold(f64::NEG_INFINITY, f64::max);
+            let (mut tot, mut inside) = (0.0, 0.0);
+            for (p, lp) in lps {
+                let w = (lp - m).exp();
+                tot += w;
+                if p[0] >= b[0] && p[0] <= b[1] && p[1] >= b[2] && p[1] <= b[3] {
+                    inside += w;
+                }
+            }
+            let frac = inside / tot;
+            let floor = if t.id == TargetId::StudentT { 0.85 } else { 0.97 };
+            assert!(frac > floor, "{:?}: only {:.3} of mass inside bounds", t.id, frac);
+        }
+    }
+
+    #[test]
+    fn fuzzed_inverse_roundtrips() {
+        let f = Flow::from_seed(3);
+        let mut rng = Rng::new(5);
+        for _ in 0..50 {
+            let z = Flow::sample_base(&mut rng);
+            let (z2, _) = f.inverse(f.forward(z));
+            assert!((z[0] - z2[0]).abs() < 1e-8 && (z[1] - z2[1]).abs() < 1e-8);
+        }
+    }
+}
