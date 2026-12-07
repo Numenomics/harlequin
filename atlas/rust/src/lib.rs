@@ -2,6 +2,7 @@
 //! draws, a draw list of the sampler's machinery, and readouts to the web page.
 
 pub mod core;
+pub mod nmx;
 pub mod rng;
 pub mod samplers;
 pub mod scene;
