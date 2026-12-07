@@ -62,7 +62,7 @@ function makePanel(id, inkVar) {
     bg: document.createElement('canvas'),
     bgKey: '',
     history: [],
-    lastEvals: -1,
+    lastStep: -1,
     readout: null,
   };
 }
@@ -586,7 +586,7 @@ function buildEngines() {
     if (p.engine) p.engine.free();
     p.engine = null;
     p.history = [];
-    p.lastEvals = -1;
+    p.lastStep = -1;
     p.readout = null;
   }
   const [a, b] = paramValues(state.method);
@@ -611,15 +611,20 @@ const fmtInt = (v) => nf.format(Math.round(v));
 function sampleReadouts(force = false) {
   for (const p of activePanels()) {
     const e = p.engine;
+    // Key on micro-steps, not evaluations: replayed engine batches and PSIS reweighting change
+    // the draws without spending evaluations.
+    const step = e.micro_steps();
+    if (!force && step === p.lastStep) continue;
+    p.lastStep = step;
     const evals = e.evals();
-    if (!force && evals === p.lastEvals) continue;
-    p.lastEvals = evals;
     const ess = e.ess();
     const tv = e.tv_to_truth();
     const metrics = e.metrics().split('\u001e').filter(Boolean).map((r) => r.split('\u001f'));
     p.readout = { draws: e.sample_count(), ess, evals, tv, metrics, kind: e.draw_kind() };
     if (evals > 0 && e.sample_count() > 0) {
-      p.history.push([evals, tv]);
+      const last = p.history[p.history.length - 1];
+      if (last && last[0] === evals) last[1] = tv;
+      else p.history.push([evals, tv]);
       if (p.history.length > 600) p.history = p.history.filter((_, k) => k % 2 === 0);
     }
   }
@@ -633,7 +638,7 @@ function updateReadouts() {
     ['Effective sample size', (r) => (r.draws ? r.ess.toFixed(r.ess < 100 ? 1 : 0) : '–')],
     ['Evaluations', (r) => fmtInt(r.evals)],
     ['ESS per 1,000 evaluations', (r) => (r.evals ? ((1000 * r.ess) / r.evals).toFixed(2) : '–')],
-    ['Distance to posterior', (r) => (r.draws ? r.tv.toFixed(3) : '–')],
+    ['Distance to posterior in view', (r) => (r.draws ? r.tv.toFixed(3) : '–')],
   ];
   const ref = panels.ref.readout;
   const main = panels.main.readout;
@@ -877,7 +882,7 @@ function readHash() {
   const speed = Number(h.get('speed'));
   if (h.has('speed') && Number.isInteger(speed) && speed >= 0 && speed < SPEEDS.length) state.speed = speed;
   const fuzz = Number(h.get('fuzz'));
-  if (Number.isInteger(fuzz) && fuzz > 0) state.targetSeed = fuzz;
+  if (Number.isInteger(fuzz) && fuzz > 0 && fuzz <= 0xffffffff) state.targetSeed = fuzz;
 }
 
 // ---------------------------------------------------------------- loop

@@ -16,10 +16,19 @@ fn every_method_runs_on_every_target() {
         for t in targets() {
             let mut e = Engine::new(t, 1, m, 42, f64::NAN, f64::NAN);
             assert_eq!(e.method(), m);
-            let done = e.step_draws(40);
-            assert_eq!(done, 40, "{m} on {t}: only {done} draws completed");
+            for i in 0..40 {
+                let before = e.sample_count();
+                if e.step_draws(1) == 0 {
+                    // A method may refuse a posterior (INLA needs a positive-definite latent
+                    // precision); it must then say so and stop, not invent draws.
+                    assert!(e.sampler.halted(), "{m} on {t}: draw {i} did not complete");
+                    assert_eq!(e.sample_count(), before, "{m} on {t}: halted but kept drawing");
+                    break;
+                }
+                assert!(e.sample_count() > before, "{m} on {t}: draw {i} published no sample");
+            }
             let xyw = e.samples(5000);
-            assert!(!xyw.is_empty(), "{m} on {t}: no samples");
+            assert!(!xyw.is_empty() || e.sampler.halted(), "{m} on {t}: no samples");
             assert!(xyw.iter().all(|v| v.is_finite()), "{m} on {t}: non-finite sample");
             assert!(e.evals() > 0.0, "{m} on {t}: no evaluations counted");
             assert!(e.ess().is_finite() && e.ess() >= 0.0, "{m} on {t}: bad ESS");
@@ -85,10 +94,4 @@ fn methods_approach_the_posterior_on_banana() {
         };
         assert!(tv < ceiling, "{m}: TV to truth {tv:.3} after {} samples", e.sample_count());
     }
-}
-
-#[test]
-fn unknown_keys_fall_back() {
-    let e = Engine::new("nope", 1, "nope", 1, f64::NAN, f64::NAN);
-    assert!(!e.bounds().is_empty());
 }

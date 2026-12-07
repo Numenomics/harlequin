@@ -335,12 +335,11 @@ impl Cascade {
         let end = trace.ends[seg];
         let seg_len = end - if seg == 0 { 0 } else { trace.ends[seg - 1] };
         self.cursor = (self.cursor + REVEAL_CHUNK).min(end);
-        let done = self.cursor == end;
         if self.cursor >= n {
             self.stage = Stage::Frozen;
         }
         self.set_phase(format!("{}: {} engine queries", SEGMENTS[seg], seg_len), Tone::Active);
-        done
+        false
     }
 
     fn do_frozen(&mut self) -> bool {
@@ -355,7 +354,7 @@ impl Cascade {
         };
         self.set_phase(label, Tone::Good);
         self.stage = Stage::Gate;
-        true
+        false
     }
 
     // ---------------- Phase 2 ----------------
@@ -454,7 +453,7 @@ impl Cascade {
         if route == CascadeRoute::TemperedSmc {
             self.stage = Stage::SmcPilot;
         }
-        true
+        false
     }
 
     fn begin_route(&mut self, route: CascadeRoute) {
@@ -505,7 +504,7 @@ impl Cascade {
             }
             Err(e) => self.fall_back("SMC pilot", e),
         }
-        true
+        false
     }
 
     // ---------------- Phase 3 ----------------
@@ -544,7 +543,10 @@ impl Cascade {
                         let m = self.gate.as_ref().map_or(0, |g| g.m_prod);
                         self.set_phase(format!("{}: particle {} (engine planned M = {m})", route_name(route), self.particle), Tone::Active);
                     }
-                    Err(e) => self.fall_back(route_name(route), e),
+                    Err(e) => {
+                        self.fall_back(route_name(route), e);
+                        return false;
+                    }
                 }
                 true
             }
@@ -577,7 +579,7 @@ impl Cascade {
                     Ok(p) => smc.particles.push(p),
                     Err(err) => {
                         self.fall_back("SMC init", err);
-                        return true;
+                        return false;
                     }
                 }
             }
@@ -613,7 +615,7 @@ impl Cascade {
         for i in smc.next..end {
             if let Err(err) = mutate_smc_prod_particle(&mut flat, &q0, &mut smc.particles[i], seed, smc.t, i as u64, bt, eps) {
                 self.fall_back("SMC mutation", err);
-                return true;
+                return false;
             }
         }
         smc.next = end;
@@ -628,7 +630,7 @@ impl Cascade {
             smc.t += 1;
             let label = format!("SMC β = {bt:.3} reached (step {}/{steps})", smc.t - 1);
             self.set_phase(label, Tone::Active);
-            return true;
+            return false;
         }
         let (xy, _) = finalize_smc_particles(&smc.particles, t);
         smc.last_log_z = Some(smc.log_z);
@@ -668,7 +670,7 @@ impl Cascade {
                 }
                 Err(err) => {
                     self.fall_back("Flattened NUTS", err);
-                    return true;
+                    return false;
                 }
             }
         }

@@ -176,6 +176,13 @@ pub trait Sampler {
     fn metrics(&self, _out: &mut Vec<Metric>) {}
     /// Draw the method's machinery (not the draws; the renderer draws those).
     fn scene(&self, s: &mut Scene);
+    /// True once the method hit an error it cannot recover from; it then publishes no more draws.
+    fn halted(&self) -> bool {
+        false
+    }
+    fn ess(&self) -> f64 {
+        self.draws().ess()
+    }
 }
 
 pub fn kish_ess(xyw: &[f64]) -> f64 {

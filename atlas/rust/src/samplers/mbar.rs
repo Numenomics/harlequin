@@ -481,10 +481,7 @@ impl Sampler for Mbar {
                 }
                 true
             }
-            Stage::Failed => {
-                self.draws.push(o.target.init_point(), 0.0);
-                true
-            }
+            Stage::Failed => false,
         }
     }
 
@@ -522,6 +519,10 @@ impl Sampler for Mbar {
                 )
             }
         }
+    }
+
+    fn halted(&self) -> bool {
+        matches!(self.stage, Stage::Failed)
     }
 
     fn draws(&self) -> &Draws {

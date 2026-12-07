@@ -14,7 +14,7 @@
 //! conditional; the engine draws φ rather than placing a fixed quadrature grid) and the
 //! exact conditional slice p(x | φ) through the newest particle, from the unmetered density.
 
-use crate::core::{Draws, DrawKind, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{kish_ess, markov_ess, Draws, DrawKind, Metric, Oracle, Phase, Sampler, Tone};
 use crate::nmx::{NmxTarget, OracleError};
 use crate::rng::Rng;
 use crate::scene::{Ink, Scene};
@@ -50,6 +50,10 @@ pub struct Inla {
     k_hat: Option<f64>,
     polished: bool,
     imh_rate: Option<f64>,
+    /// ESS of the finished batches, and where the current batch starts in `draws`. Batches
+    /// are independent, so their ESS add; a polished batch is a Markov chain and gets Geyer's.
+    ess_done: f64,
+    batch_start: usize,
     slice: Vec<f64>,
     draws: Draws,
     error: Option<String>,
@@ -86,6 +90,8 @@ impl Inla {
             k_hat: None,
             polished: false,
             imh_rate: None,
+            ess_done: 0.0,
+            batch_start: 0,
             slice: Vec::new(),
             draws: Draws::new(DrawKind::Weighted),
             error: None,
@@ -98,6 +104,8 @@ impl Inla {
             .prepare(&target, &ExecutionDevice::cpu())
             .map_err(|e| OracleError::DomainError { message: e.to_string() })?;
         let res = run_polished_inla_hessian(run, &self.cfg)?;
+        self.ess_done = self.ess();
+        self.batch_start = self.draws.len();
         let notes = &res.provenance().notes;
         self.polished = note(notes, "imh_polish_triggered") == Some("true");
         self.imh_rate = note(notes, "imh_accept_rate").and_then(|v| v.parse().ok());
@@ -189,11 +197,7 @@ impl Sampler for Inla {
                 }
                 true
             }
-            // Keep the engine contract (every draw completes) without inventing samples.
-            Stage::Failed => {
-                self.draws.push(o.target.init_point(), 0.0);
-                true
-            }
+            Stage::Failed => false,
         }
     }
 
@@ -236,6 +240,15 @@ impl Sampler for Inla {
                 if self.polished { Tone::Active } else { Tone::Good },
             ),
         }
+    }
+
+    fn ess(&self) -> f64 {
+        let batch = &self.draws.xyw[3 * self.batch_start..];
+        self.ess_done + if self.polished { markov_ess(batch) } else { kish_ess(batch) }
+    }
+
+    fn halted(&self) -> bool {
+        matches!(self.stage, Stage::Failed)
     }
 
     fn draws(&self) -> &Draws {

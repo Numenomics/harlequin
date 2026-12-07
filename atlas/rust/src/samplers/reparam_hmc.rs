@@ -284,12 +284,7 @@ impl Sampler for ReparamHmc {
                 self.draws.push(th, 1.0);
                 true
             }
-            // Keep the engine contract (a draw eventually completes) by repeating the last state.
-            Stage::Failed => {
-                let last = self.draws.xyw.chunks_exact(3).last().map(|c| [c[0], c[1]]);
-                self.draws.push(last.unwrap_or_else(|| o.target.init_point()), 1.0);
-                true
-            }
+            Stage::Failed => false,
         }
     }
 
@@ -314,6 +309,10 @@ impl Sampler for ReparamHmc {
                 Tone::Warning,
             ),
         }
+    }
+
+    fn halted(&self) -> bool {
+        matches!(self.stage, Stage::Failed)
     }
 
     fn draws(&self) -> &Draws {

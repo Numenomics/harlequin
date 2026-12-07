@@ -177,10 +177,7 @@ impl Coalescence {
 impl Sampler for Coalescence {
     fn step(&mut self, o: &Oracle, _rng: &mut Rng) -> bool {
         match self.stage {
-            Stage::Failed => {
-                // Keep the page responsive: count the attempt as a (non-)draw.
-                true
-            }
+            Stage::Failed => false,
             Stage::NeedPair | Stage::Done => {
                 self.next_pair(o);
                 false
@@ -193,7 +190,9 @@ impl Sampler for Coalescence {
                 let x = [tr.x_path[t][0], tr.x_path[t][1]];
                 let y = Self::y_at(tr, t, self.cfg.lag);
                 let y = [y[0], y[1]];
-                if t >= self.cfg.window_start && t <= self.cfg.window_end {
+                // Only transitions inside the averaging window are draws; burn-in is not.
+                let kept = t >= self.cfg.window_start && t <= self.cfg.window_end;
+                if kept {
                     self.draws.push(x, 1.0);
                 }
                 self.tail_x.extend_from_slice(&x);
@@ -206,9 +205,13 @@ impl Sampler for Coalescence {
                 if t >= last {
                     self.finish_pair();
                 }
-                true
+                kept
             }
         }
+    }
+
+    fn halted(&self) -> bool {
+        matches!(self.stage, Stage::Failed)
     }
 
     fn phase(&self) -> Phase {

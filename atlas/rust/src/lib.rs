@@ -60,6 +60,9 @@ impl Engine {
 
     /// One micro-step. Returns `true` if it completed a draw.
     pub fn step_micro(&mut self) -> bool {
+        if self.sampler.halted() {
+            return false;
+        }
         self.micro_steps += 1;
         let done = self.sampler.step(&self.oracle, &mut self.rng);
         if done {
@@ -79,7 +82,7 @@ impl Engine {
                     break;
                 }
             }
-            if !finished {
+            if !finished || self.sampler.halted() {
                 break;
             }
             completed += 1;
@@ -125,7 +128,7 @@ impl Engine {
     }
 
     pub fn ess(&self) -> f64 {
-        self.sampler.draws().ess()
+        self.sampler.ess()
     }
 
     /// The most recent `max` draws as `[x, y, w]*`.
