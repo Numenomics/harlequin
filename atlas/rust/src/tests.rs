@@ -24,6 +24,7 @@ fn every_method_runs_on_every_target() {
             assert!(e.evals() > 0.0, "{m} on {t}: no evaluations counted");
             assert!(e.ess().is_finite() && e.ess() >= 0.0, "{m} on {t}: bad ESS");
             let ops = e.scene();
+            let _ = e.scene_labels();
             assert!(ops.iter().all(|v| v.is_finite()), "{m} on {t}: non-finite scene");
             check_scene_layout(&ops, m, t);
             assert!(!e.phase_label().is_empty());

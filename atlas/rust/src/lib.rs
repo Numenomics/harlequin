@@ -28,6 +28,7 @@ pub struct Engine {
     draws_done: u64,
     micro_steps: u64,
     truth: Vec<f64>,
+    labels: Vec<String>,
 }
 
 #[wasm_bindgen]
@@ -49,6 +50,7 @@ impl Engine {
             draws_done: 0,
             micro_steps: 0,
             truth,
+            labels: Vec::new(),
         }
     }
 
@@ -138,17 +140,17 @@ impl Engine {
     }
 
     /// Draw list of the sampler's machinery (see `scene.rs` for the format).
-    pub fn scene(&self) -> Vec<f64> {
+    /// Also captures the labels that `scene_labels` returns.
+    pub fn scene(&mut self) -> Vec<f64> {
         let mut s = Scene::new();
         self.sampler.scene(&mut s);
+        self.labels = s.labels;
         s.ops
     }
 
-    /// Labels referenced by `LABEL` ops, joined by U+001F.
+    /// Labels referenced by `LABEL` ops of the last `scene()` call, joined by U+001F.
     pub fn scene_labels(&self) -> String {
-        let mut s = Scene::new();
-        self.sampler.scene(&mut s);
-        s.labels.join("\u{1f}")
+        self.labels.join("\u{1f}")
     }
 
     /// Method readouts as `label U+001F value` records joined by U+001E.

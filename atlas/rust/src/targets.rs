@@ -447,29 +447,25 @@ fn arc_distance(p: [f64; 2], r: f64, upper: bool) -> f64 {
 /// integrating μ and θ₂..θ₈ out in closed form.
 fn eight_schools_log_prob(theta1: f64, log_tau: f64) -> f64 {
     let tau2 = (2.0 * log_tau).exp();
-    if !tau2.is_finite() || tau2 <= 0.0 {
+    if !tau2.is_finite() {
         return f64::NEG_INFINITY;
     }
-    // Gaussian factors in μ: (mean, variance).
-    let mut sum_lv = 0.0;
-    let mut sum_q = 0.0;
-    let mut prec = 0.0;
-    let mut lin = 0.0;
-    let mut add = |m: f64, v: f64| {
-        sum_lv += v.ln();
-        sum_q += m * m / v;
-        prec += 1.0 / v;
-        lin += m / v;
-    };
-    add(theta1, tau2);
-    add(0.0, 25.0);
+    // Integrate μ against schools 2..8 and the prior first (no 1/τ² terms), then
+    // θ₁ | rest ~ N(L'/P', τ² + 1/P'). This stays accurate as τ → 0.
+    let (mut sum_lv, mut p, mut l, mut q) = (25f64.ln(), 1.0 / 25.0, 0.0, 0.0);
     for j in 1..8 {
-        add(SCHOOL_Y[j], SCHOOL_SIGMA[j] * SCHOOL_SIGMA[j] + tau2);
+        let v = SCHOOL_SIGMA[j] * SCHOOL_SIGMA[j] + tau2;
+        sum_lv += v.ln();
+        p += 1.0 / v;
+        l += SCHOOL_Y[j] / v;
+        q += SCHOOL_Y[j] * SCHOOL_Y[j] / v;
     }
-    let marg_mu = -0.5 * sum_lv - 0.5 * sum_q + 0.5 * lin * lin / prec - 0.5 * prec.ln();
+    let m = l / p;
+    let marg = -0.5 * sum_lv - 0.5 * (q - l * m) - 0.5 * (1.0 + tau2 * p).ln()
+        - 0.5 * (theta1 - m).powi(2) / (tau2 + 1.0 / p);
     let lik1 = -0.5 * ((SCHOOL_Y[0] - theta1) / SCHOOL_SIGMA[0]).powi(2);
     let tau_prior = log_tau - (1.0 + tau2 / 25.0).ln();
-    marg_mu + lik1 + tau_prior
+    marg + lik1 + tau_prior
 }
 
 fn logistic_data() -> Vec<[f64; 3]> {
@@ -553,6 +549,14 @@ mod tests {
             let floor = if t.id == TargetId::StudentT { 0.85 } else { 0.97 };
             assert!(frac > floor, "{:?}: only {:.3} of mass inside bounds", t.id, frac);
         }
+    }
+
+    #[test]
+    fn eight_schools_is_stable_in_the_neck() {
+        // As log τ → −∞ the density tends to exp(log τ) times a fixed Gaussian in θ₁.
+        let t = Target::new(TargetId::EightSchools, 1);
+        let d = t.log_prob([0.44, -20.0]) - t.log_prob([0.44, -30.0]);
+        assert!((d - 10.0).abs() < 1e-6, "slope in log τ should be 1, got {}", d / 10.0);
     }
 
     #[test]
