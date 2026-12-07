@@ -1,0 +1,8 @@
+# Static deployment on Cloudflare Workers (assets only, no worker code runs).
+# Same worker name as the earlier planning prototype, so this replaces it at the same URL.
+name = "numenomics-mcmc-viz"
+compatibility_date = "2026-12-01"
+
+[assets]
+directory = "./web"
+not_found_handling = "404-page"

@@ -1,0 +1,22 @@
+[package]
+name = "atlas-core"
+version = "0.2.0"
+edition = "2021"
+description = "Rust/WASM simulation core for the Inference Atlas: 2D posteriors, samplers, and draw lists"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wasm-bindgen = "0.2.130"
+# The real engine. Pinned so the page and the engine move together; bump deliberately.
+numenomics-core = { git = "https://github.com/Numenomics/numenomics", rev = "fd7b8b80b4d8da7861b7134b6d8c40fd2e159691" }
+numenomics-diag = { git = "https://github.com/Numenomics/numenomics", rev = "fd7b8b80b4d8da7861b7134b6d8c40fd2e159691" }
+numenomics-algo = { git = "https://github.com/Numenomics/numenomics", rev = "fd7b8b80b4d8da7861b7134b6d8c40fd2e159691", default-features = false }
+numenomics-gpu = { git = "https://github.com/Numenomics/numenomics", rev = "fd7b8b80b4d8da7861b7134b6d8c40fd2e159691" }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

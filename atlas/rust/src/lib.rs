@@ -1,0 +1,280 @@
+//! Inference Atlas core. One `Engine` runs one sampler on one 2D posterior and exposes
+//! draws, a draw list of the sampler's machinery, and readouts to the web page.
+
+pub mod core;
+pub mod nmx;
+pub mod rng;
+pub mod samplers;
+pub mod scene;
+pub mod targets;
+
+use crate::core::{DrawKind, Metric, Oracle, Sampler};
+use crate::rng::Rng;
+use crate::scene::Scene;
+use crate::targets::{Target, TargetId, ALL_TARGETS};
+use wasm_bindgen::prelude::*;
+
+/// Safety cap so one "draw" can never hang the page.
+const MAX_MICRO_STEPS_PER_DRAW: usize = 20_000;
+/// Cells per axis of the reference histogram used for the distance-to-truth readout.
+const TRUTH_CELLS: usize = 20;
+
+#[wasm_bindgen]
+pub struct Engine {
+    oracle: Oracle,
+    rng: Rng,
+    sampler: Box<dyn Sampler>,
+    method: String,
+    draws_done: u64,
+    micro_steps: u64,
+    truth: Vec<f64>,
+    labels: Vec<String>,
+}
+
+#[wasm_bindgen]
+impl Engine {
+    /// `params` are the method's two slider values; non-finite values select defaults.
+    #[wasm_bindgen(constructor)]
+    pub fn new(target: &str, target_seed: u32, method: &str, seed: u32, p1: f64, p2: f64) -> Engine {
+        let id = TargetId::from_key(target).unwrap_or(TargetId::Banana);
+        let oracle = Oracle::new(Target::new(id, target_seed));
+        let mut rng = Rng::new(seed as u64 * 0x9E37_79B9 + 1);
+        let sampler = samplers::build(method, &oracle, [p1, p2], &mut rng)
+            .unwrap_or_else(|| samplers::build("hmc", &oracle, [p1, p2], &mut rng).unwrap());
+        let truth = truth_histogram(&oracle.target);
+        Engine {
+            oracle,
+            rng,
+            sampler,
+            method: method.to_string(),
+            draws_done: 0,
+            micro_steps: 0,
+            truth,
+            labels: Vec::new(),
+        }
+    }
+
+    pub fn method(&self) -> String {
+        self.method.clone()
+    }
+
+    /// One micro-step. Returns `true` if it completed a draw.
+    pub fn step_micro(&mut self) -> bool {
+        if self.sampler.halted() {
+            return false;
+        }
+        self.micro_steps += 1;
+        let done = self.sampler.step(&self.oracle, &mut self.rng);
+        if done {
+            self.draws_done += 1;
+        }
+        done
+    }
+
+    /// Up to `n` complete draws. Returns how many completed.
+    pub fn step_draws(&mut self, n: u32) -> u32 {
+        let mut completed = 0;
+        for _ in 0..n {
+            let mut finished = false;
+            for _ in 0..MAX_MICRO_STEPS_PER_DRAW {
+                if self.sampler.halted() {
+                    return completed;
+                }
+                if self.step_micro() {
+                    finished = true;
+                    break;
+                }
+            }
+            if !finished {
+                break;
+            }
+            completed += 1;
+        }
+        completed
+    }
+
+    pub fn bounds(&self) -> Vec<f64> {
+        self.oracle.target.bounds().to_vec()
+    }
+
+    pub fn phase_label(&self) -> String {
+        self.sampler.phase().label
+    }
+
+    pub fn phase_tone(&self) -> u32 {
+        self.sampler.phase().tone as u32
+    }
+
+    pub fn evals(&self) -> f64 {
+        self.oracle.evals() as f64
+    }
+
+    pub fn draws_done(&self) -> f64 {
+        self.draws_done as f64
+    }
+
+    pub fn micro_steps(&self) -> f64 {
+        self.micro_steps as f64
+    }
+
+    pub fn sample_count(&self) -> u32 {
+        self.sampler.draws().len() as u32
+    }
+
+    /// 0 = Markov chain, 1 = weighted, 2 = exact.
+    pub fn draw_kind(&self) -> u32 {
+        match self.sampler.draws().kind {
+            DrawKind::Markov => 0,
+            DrawKind::Weighted => 1,
+            DrawKind::Exact => 2,
+        }
+    }
+
+    pub fn ess(&self) -> f64 {
+        self.sampler.ess()
+    }
+
+    /// The most recent `max` draws as `[x, y, w]*`.
+    pub fn samples(&self, max: u32) -> Vec<f64> {
+        let xyw = &self.sampler.draws().xyw;
+        let keep = (max as usize) * 3;
+        if xyw.len() <= keep {
+            xyw.clone()
+        } else {
+            xyw[xyw.len() - keep..].to_vec()
+        }
+    }
+
+    /// Draw list of the sampler's machinery (see `scene.rs` for the format).
+    /// Also captures the labels that `scene_labels` returns.
+    pub fn scene(&mut self) -> Vec<f64> {
+        let mut s = Scene::new();
+        self.sampler.scene(&mut s);
+        self.labels = s.labels;
+        s.ops
+    }
+
+    /// Labels referenced by `LABEL` ops of the last `scene()` call, joined by U+001F.
+    pub fn scene_labels(&self) -> String {
+        self.labels.join("\u{1f}")
+    }
+
+    /// Method readouts as `label U+001F value` records joined by U+001E.
+    pub fn metrics(&self) -> String {
+        let mut out: Vec<Metric> = Vec::new();
+        self.sampler.metrics(&mut out);
+        out.iter()
+            .map(|m| format!("{}\u{1f}{}", m.label, m.value))
+            .collect::<Vec<_>>()
+            .join("\u{1e}")
+    }
+
+    /// Total variation distance between the (weighted) draws and the exact posterior,
+    /// both binned on a 20x20 grid over the viewport. 0 is perfect, 1 is disjoint.
+    pub fn tv_to_truth(&self) -> f64 {
+        let draws = self.sampler.draws();
+        let n = draws.len();
+        if n == 0 {
+            return 1.0;
+        }
+        let b = self.oracle.target.bounds();
+        let mut hist = vec![0.0; TRUTH_CELLS * TRUTH_CELLS];
+        let mut tot = 0.0;
+        for c in draws.xyw.chunks_exact(3) {
+            let w = if draws.kind == DrawKind::Weighted { c[2].max(0.0) } else { 1.0 };
+            let ix = ((c[0] - b[0]) / (b[1] - b[0]) * TRUTH_CELLS as f64).floor();
+            let iy = ((c[1] - b[2]) / (b[3] - b[2]) * TRUTH_CELLS as f64).floor();
+            if ix >= 0.0 && iy >= 0.0 && (ix as usize) < TRUTH_CELLS && (iy as usize) < TRUTH_CELLS {
+                hist[iy as usize * TRUTH_CELLS + ix as usize] += w;
+                tot += w;
+            }
+        }
+        if tot <= 0.0 {
+            return 1.0;
+        }
+        0.5 * hist.iter().zip(&self.truth).map(|(h, t)| (h / tot - t).abs()).sum::<f64>()
+    }
+}
+
+fn truth_histogram(t: &Target) -> Vec<f64> {
+    let b = t.bounds();
+    let sub = 6;
+    let n = TRUTH_CELLS * sub;
+    let mut lps = vec![0.0; n * n];
+    let mut m = f64::NEG_INFINITY;
+    for iy in 0..n {
+        for ix in 0..n {
+            let x = b[0] + (ix as f64 + 0.5) / n as f64 * (b[1] - b[0]);
+            let y = b[2] + (iy as f64 + 0.5) / n as f64 * (b[3] - b[2]);
+            let lp = t.log_prob([x, y]);
+            lps[iy * n + ix] = lp;
+            if lp > m {
+                m = lp;
+            }
+        }
+    }
+    let mut hist = vec![0.0; TRUTH_CELLS * TRUTH_CELLS];
+    for iy in 0..n {
+        for ix in 0..n {
+            hist[(iy / sub) * TRUTH_CELLS + ix / sub] += (lps[iy * n + ix] - m).exp();
+        }
+    }
+    let tot: f64 = hist.iter().sum();
+    hist.iter().map(|h| h / tot).collect()
+}
+
+/// Keys of all posteriors, comma-separated, in display order.
+#[wasm_bindgen]
+pub fn target_keys() -> String {
+    ALL_TARGETS.iter().map(|t| t.key()).collect::<Vec<_>>().join(",")
+}
+
+/// Keys of all methods, comma-separated.
+#[wasm_bindgen]
+pub fn method_keys() -> String {
+    samplers::METHOD_KEYS.join(",")
+}
+
+/// `name, blurb, x label, y label, equal aspect (0/1), xmin, xmax, ymin, ymax`, joined by U+001F.
+#[wasm_bindgen]
+pub fn target_info(key: &str, seed: u32) -> String {
+    let t = Target::new(TargetId::from_key(key).unwrap_or(TargetId::Banana), seed);
+    let (xl, yl) = t.axis_labels();
+    let b = t.bounds();
+    [
+        t.name().to_string(),
+        t.blurb().to_string(),
+        xl.to_string(),
+        yl.to_string(),
+        (t.equal_aspect() as u8).to_string(),
+        b[0].to_string(),
+        b[1].to_string(),
+        b[2].to_string(),
+        b[3].to_string(),
+    ]
+    .join("\u{1f}")
+}
+
+/// Log-density on an `nx` x `ny` grid of cell centres over the viewport, shifted so the
+/// maximum is 0. Row-major from the bottom row (ymin) up.
+#[wasm_bindgen]
+pub fn density_grid(key: &str, seed: u32, nx: usize, ny: usize) -> Vec<f64> {
+    let t = Target::new(TargetId::from_key(key).unwrap_or(TargetId::Banana), seed);
+    let b = t.bounds();
+    let mut out = Vec::with_capacity(nx * ny);
+    let mut m = f64::NEG_INFINITY;
+    for iy in 0..ny {
+        let y = b[2] + (iy as f64 + 0.5) / ny as f64 * (b[3] - b[2]);
+        for ix in 0..nx {
+            let x = b[0] + (ix as f64 + 0.5) / nx as f64 * (b[1] - b[0]);
+            let lp = t.log_prob([x, y]);
+            let lp = if lp.is_finite() { lp } else { f64::NEG_INFINITY };
+            m = m.max(lp);
+            out.push(lp);
+        }
+    }
+    out.into_iter().map(|v| if v.is_finite() { v - m } else { -1e9 }).collect()
+}
+
+#[cfg(test)]
+mod tests;

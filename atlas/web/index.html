@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Inference Atlas</title>
+  <meta name="description" content="Watch Bayesian samplers from the Numenomics papers and the Cascade flagship work on 2D posteriors, side by side with NUTS. Runs entirely in your browser (Rust compiled to WebAssembly)." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400;1,6..72,500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23E9EDE6'/%3E%3Cg fill='none' stroke='%232E5E5A' stroke-width='1.6'%3E%3Cellipse cx='16' cy='16' rx='12' ry='8'/%3E%3Cellipse cx='16' cy='16' rx='7' ry='4.5'/%3E%3C/g%3E%3Ccircle cx='16' cy='16' r='2' fill='%23B5175A'/%3E%3C/svg%3E" />
+</head>
+<body>
+  <a class="skip" href="#sheets">Skip to the maps</a>
+
+  <header class="masthead">
+    <div class="title-block">
+      <h1>Inference Atlas</h1>
+      <p class="tagline">Samplers from the Numenomics papers at work on two-dimensional posteriors, each beside NUTS. Everything runs in your browser.</p>
+    </div>
+    <nav class="posteriors" aria-label="Posterior">
+      <ul id="posterior-list" class="posterior-list"></ul>
+    </nav>
+  </header>
+
+  <div class="layout">
+    <aside class="index" aria-label="Method">
+      <div id="method-index" class="method-index"></div>
+    </aside>
+
+    <main class="plate">
+      <div class="transport" role="toolbar" aria-label="Playback">
+        <button id="btn-play" class="tbtn primary" type="button" aria-keyshortcuts="Space">Pause</button>
+        <button id="btn-step" class="tbtn" type="button" aria-keyshortcuts="S" title="One micro-step (S)">Step</button>
+        <button id="btn-draw" class="tbtn" type="button" aria-keyshortcuts="D" title="Finish one draw (D)">Draw</button>
+        <button id="btn-reset" class="tbtn" type="button" aria-keyshortcuts="R" title="Start again with a new seed (R)">Restart</button>
+        <label class="speed" for="speed">
+          <span>Speed</span>
+          <input id="speed" type="range" min="0" max="8" step="1" value="2" />
+          <output id="speed-out" for="speed">0.25×</output>
+        </label>
+        <label class="compare-toggle" for="compare">
+          <input id="compare" type="checkbox" checked aria-keyshortcuts="C" />
+          <span>Beside NUTS</span>
+        </label>
+      </div>
+
+      <section id="sheets" class="sheets compare" aria-live="off">
+        <figure class="sheet" id="sheet-ref" data-panel="ref">
+          <div class="cartouche">
+            <span class="c-name">NUTS</span>
+            <span class="c-sub">reference</span>
+          </div>
+          <canvas aria-label="Reference sampler on the posterior"></canvas>
+          <figcaption class="sheet-foot">
+            <span class="phase" data-tone="0">Ready</span>
+            <span class="tally"></span>
+          </figcaption>
+        </figure>
+        <figure class="sheet" id="sheet-main" data-panel="main">
+          <div class="cartouche">
+            <span class="c-name" id="main-name">Cascade</span>
+            <span class="c-sub" id="main-source">numenomics</span>
+          </div>
+          <canvas aria-label="Selected sampler on the posterior"></canvas>
+          <figcaption class="sheet-foot">
+            <span class="phase" data-tone="0">Ready</span>
+            <span class="tally"></span>
+          </figcaption>
+        </figure>
+      </section>
+
+      <section class="about-posterior" aria-labelledby="posterior-name">
+        <h2 id="posterior-name">Banana</h2>
+        <p id="posterior-blurb"></p>
+        <button id="btn-reroll" class="link-btn" type="button" hidden>Generate another</button>
+      </section>
+
+      <div class="lower">
+        <section class="readouts" aria-labelledby="readouts-h">
+          <h2 id="readouts-h">Readouts</h2>
+          <table class="readout-table">
+            <thead>
+              <tr><th scope="col"><span class="sr-only">Quantity</span></th><th scope="col" class="col-ref">NUTS</th><th scope="col" class="col-main" id="col-main">Method</th></tr>
+            </thead>
+            <tbody id="readout-body"></tbody>
+          </table>
+          <figure class="convergence">
+            <canvas id="convergence" height="150" aria-label="Distance to the exact posterior against evaluations"></canvas>
+            <figcaption>Total-variation distance to the exact posterior (20 × 20 bins) against density and gradient evaluations, log scale. Lower is better.</figcaption>
+          </figure>
+        </section>
+
+        <section class="method-notes" aria-labelledby="method-h">
+          <h2 id="method-h">How it works</h2>
+          <p class="summary" id="method-summary"></p>
+          <div class="body" id="method-body"></div>
+          <p class="formula" id="method-formula"></p>
+          <p class="engine" id="method-engine"></p>
+          <div class="params" id="params"></div>
+          <ul class="legend" id="legend"></ul>
+          <p class="keys">Keys: <kbd>Space</kbd> play or pause, <kbd>S</kbd> step, <kbd>D</kbd> draw, <kbd>R</kbd> restart, <kbd>C</kbd> beside NUTS.</p>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <footer class="colophon">
+    <p>Built from <a href="https://github.com/Numenomics/harlequin">Numenomics/harlequin</a>. Methods follow the drafts in Numenomics/papers and the Cascade sampler in <a href="https://github.com/Numenomics/numenomics">Numenomics/numenomics</a>. These are 2D teaching versions: they keep each method's mechanism, not its benchmark performance.</p>
+  </footer>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
