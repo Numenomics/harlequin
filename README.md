@@ -4,6 +4,10 @@ A 110-idea Bayesian inference showroom and taxonomy ([`ONTOLOGY.md`](ONTOLOGY.md
 
 > **Scope:** `shared/` is frozen as a lightweight prototype verification harness for this catalog. Real-posterior benchmarks, Frontier cases, GPU workloads, and leaderboard evaluation live in [`Numenomics/apin`](https://github.com/Numenomics/apin).
 
+## Inference Atlas
+
+[`atlas/`](atlas/README.md) is the interactive showroom: samplers from the Numenomics papers and the Numenomics Cascade flagship, running the real `numenomics` engine compiled to WebAssembly on twelve 2D posteriors, each beside NUTS. Live at <https://numenomics-mcmc-viz.m0hawk.workers.dev>.
+
 ## Catalog overview
 
 - Total ideas cataloged: `110 / 110`
@@ -18,6 +22,7 @@ Harlequin explores breadth across inference ideas on fast synthetic targets. Pro
 
 ```text
 harlequin/
+├── atlas/                     # Inference Atlas: Rust/WASM sampler showroom on the numenomics engine
 ├── shared/                    # Frozen prototype harness (serious benchmarks live in Numenomics/apin)
 │   ├── __init__.py            # Freeze notice, jax_enable_x64=True, shared cache resolution
 │   ├── targets.py             # Held-in and held-out synthetic benchmark log-densities

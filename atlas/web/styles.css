@@ -699,16 +699,17 @@ kbd {
 
 @media (max-width: 900px) {
   .masthead {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 12px;
     padding: 16px 16px 12px;
   }
 
   .layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .index {
+    min-width: 0;
     border-right: 0;
     border-bottom: 1px solid var(--rule);
     padding: 10px 0;
@@ -757,7 +758,7 @@ kbd {
   }
 
   .sheets.compare {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .sheets:not(.compare) .sheet canvas {

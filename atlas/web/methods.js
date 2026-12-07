@@ -10,6 +10,24 @@ export const GROUPS = [
 
 export const METHODS = [
   {
+    key: 'cascade', name: 'Numenomics Cascade', short: 'Cascade', group: 'flagship', source: 'numenomics', tier: 'T2', engine: 'numenomics_algo::{transform, cascade}',
+    params: [
+      { label: 'Route (0 automatic, 1 Tier-0 IS, 2 Tier-1 radial, 3 SMC, 4 NUTS)', min: 0, max: 4, step: 1, def: 0 },
+      { label: 'Funnel probe and ridge shear (0 off, 1 on)', min: 0, max: 1, step: 1, def: 1 },
+    ],
+    summary: 'A black-box sampler that first learns the shape of the posterior, then picks the cheapest route that a pilot run says is safe.',
+    body: '<p>Phase 1 maps the posterior. A short scout finds the typical set. A probe looks for funnels, where one coordinate sets the scale of another, and undoes them by non-centring. Then the engine finds the modes, whitens each one, and bends out a curved ridge when a check says that helps. The grid on the map is this frozen transform <i>T</i>, applied to a square grid.</p><p>Phase 2 draws a pilot from a defensive mixture with heavy-tailed parts and scores it: Pareto <i>k̂</i>, ESS per draw, and an audit of the outer shells. The scores pick the route: importance sampling when the pilot is clean, tempered SMC across several modes, or NUTS in the flattened coordinates. Phase 3 runs that route with fresh draws and never switches route afterwards.</p>',
+    formula: 'θ = T(z) = T<sub>nc</sub> ∘ T<sub>aff</sub> ∘ T<sub>qtm</sub>(z), &nbsp;log π̃(z) = log π(T(z)) + log |det DT(z)|',
+    legend: [
+      { ink: 'frame', label: 'Frozen transform T (warped grid)' },
+      { ink: 'secondary', label: 'Scout queries' },
+      { ink: 'focus', label: 'Funnel probes; pilot particles' },
+      { ink: 'primary', label: 'Charting queries; production' },
+      { ink: 'accept', label: 'Chart centres; whitening' },
+      { ink: 'reject', label: 'Shell audit flagged' },
+    ],
+  },
+  {
     key: 'nuts', name: 'No-U-Turn Sampler', short: 'NUTS', group: 'baseline', source: 'Baseline', tier: 'T2',
     params: [
       { label: 'Step size ε', min: 0.04, max: 0.45, step: 0.02, def: 0.16 },
@@ -124,6 +142,71 @@ export const METHODS = [
       { ink: 'focus', label: 'Top weights, raw to smoothed' },
       { ink: 'primary', label: 'Latest draw' },
       { ink: 'ghost', label: 'Mode search, queued draws' },
+    ],
+  },
+  {
+    key: 'krylov_magnus', name: 'Krylov–Magnus HMC', short: 'KM-HMC', num: '02', group: 'paper', source: 'Paper 02', tier: 'T2', engine: 'numenomics_gpu::spatial_jit_km',
+    params: [
+      { label: 'Step h', min: 0.02, max: 2, step: 0.02, def: 0.5 },
+      { label: 'Steps n', min: 1, max: 40, step: 1, def: 8 },
+    ],
+    summary: 'HMC that integrates the stiff, locally quadratic part of the posterior exactly, so it can take steps past the leapfrog stability limit.',
+    body: '<p>Each draw is one call to the engine’s step function. It measures the local curvature and picks a tier. Where the posterior is smooth, it takes plain leapfrog steps with forces in bfloat16 and every Metropolis test in float64. Where the posterior is stiff, it draws an anchor near the trajectory’s midpoint and integrates the quadratic part around it exactly; only the leftover force is handled by small kicks.</p><p>A reverse-tier check keeps the step reversible, and the final Metropolis test keeps the chain exact. On the stiff Gaussian it moves along the long axis with steps that make plain leapfrog diverge.</p>',
+    formula: 'q̈ = −A(q − a) + r(q), &nbsp;the A part solved exactly by exp(hΩ); r handled by splitting',
+    legend: [
+      { ink: 'frame', label: 'Anchor Gaussian (1σ, 2σ)', dashed: true },
+      { ink: 'focus', label: 'Anchor and momentum' },
+      { ink: 'primary', label: 'Trajectory (replayed)' },
+      { ink: 'field', label: 'Residual force kicks' },
+      { ink: 'accept', label: 'Accepted' },
+      { ink: 'reject', label: 'Rejected' },
+      { ink: 'ghost', label: 'Earlier trajectories', dashed: true },
+    ],
+  },
+  {
+    key: 'reparam_hmc', name: 'Compiler reparameterisation', short: 'Reparam NUTS', num: '07', group: 'paper', source: 'Paper 07', tier: 'T2', engine: 'numenomics_algo::compiler_reparam',
+    params: [
+      { label: 'Target acceptance δ', min: 0.6, max: 0.95, step: 0.05, def: 0.8 },
+      { label: 'Max tree depth', min: 2, max: 10, step: 1, def: 8 },
+    ],
+    summary: 'Rewrite the model so the posterior looks like a round Gaussian, then run NUTS in the new coordinates.',
+    body: '<p>The engine reads the model as a graph. A scale that depends on another parameter is non-centred, and a quadratic ridge is sheared straight. Then it whitens at the mode, and keeps each layer only if a score check says it helps. The grid on the map is the frozen map <i>T</i>, applied to a square grid in the new coordinates <i>z</i>.</p><p>NUTS runs in <i>z</i>, where one step size fits everywhere, and every draw is mapped back through <i>T</i>. Funnel and banana are declared exactly as graphs; eight schools is given as an approximation; other posteriors get only the whitening.</p>',
+    formula: 'θ = T(z), &nbsp;log π̃(z) = log π(T(z)) + log |det DT(z)|',
+    legend: [
+      { ink: 'frame', label: 'Map T (warped grid)' },
+      { ink: 'focus', label: 'T(0)' },
+      { ink: 'primary', label: 'Latest move, mapped from z' },
+      { ink: 'ghost', label: 'Earlier moves' },
+    ],
+  },
+  {
+    key: 'inla', name: 'Polished black-box INLA', short: 'INLA', num: '08', group: 'paper', source: 'Paper 08', tier: 'T3', engine: 'numenomics_algo::polished_inla',
+    params: [
+      { label: 'Particles', min: 200, max: 5000, step: 100, def: 2000 },
+      { label: 'Hyperparameter t ν', min: 2, max: 30, step: 1, def: 5 },
+    ],
+    summary: 'A nested Laplace approximation found from the density alone, then corrected by importance weights.',
+    body: '<p>The engine finds the mode and its Hessian, and decides which coordinate acts as the hyperparameter φ and which as the latent <i>x</i>. It draws φ from a Student-<i>t</i> fitted to the marginal and <i>x</i> from a Student-<i>t</i> fitted to the conditional at that φ. Each pair is then weighted by target over proposal and Pareto-smoothed.</p><p>When <i>k̂</i> is 0.7 or more, the approximation is too far off for weights alone, and an independence Metropolis pass polishes the cloud. The rug marks where φ was drawn, and the curve is the exact conditional slice through the newest draw.</p>',
+    formula: 'q(φ, x) = t<sub>ν</sub>(φ; φ̂, Σ<sub>φ</sub>) · t(x; x̂(φ), Σ<sub>x|φ</sub>), &nbsp;w = π / q',
+    legend: [
+      { ink: 'frame', label: 'Rug of φ draws; slice axis' },
+      { ink: 'field', label: 'Exact conditional p(x | φ)' },
+      { ink: 'focus', label: 'Newest particle' },
+    ],
+  },
+  {
+    key: 'mbar', name: 'MBAR path bridge', short: 'MBAR bridge', num: '13', group: 'paper', source: 'Paper 13', tier: 'T3', engine: 'numenomics_algo::genbayes',
+    params: [
+      { label: 'Anchor temperatures', min: 2, max: 5, step: 1, def: 3 },
+      { label: 'Lowest η', min: 0.1, max: 0.9, step: 0.05, def: 0.3 },
+    ],
+    summary: 'Chains at several likelihood temperatures, pooled with MBAR weights; one run gives both the posterior and a calibrated learning rate.',
+    body: '<p>Generalized Bayes raises the likelihood to a power η to widen or narrow the posterior. The engine runs one NUTS chain at each anchor η and pools all draws with MBAR, which weights each draw for any η in between. It then picks the η at which the posterior spread matches a sandwich estimate of the sampling spread, or explains why it will not.</p><p>The prior and likelihood split is natural for eight schools and the logistic regression. For the other posteriors the page uses a broad Gaussian prior and calls the rest the likelihood.</p>',
+    formula: 'w<sub>i</sub>(η) ∝ e<sup>η ℓ(θ<sub>i</sub>)</sup> / Σ<sub>k</sub> N<sub>k</sub> e<sup>η<sub>k</sub> ℓ(θ<sub>i</sub>) − f<sub>k</sub></sup>, &nbsp;R(η̂*) = 1',
+    legend: [
+      { ink: 'primary', label: 'Chain at η = 1' },
+      { ink: 'secondary', label: 'Chains at lower η' },
+      { ink: 'focus', label: 'Draws at the calibrated η̂*' },
     ],
   },
   {

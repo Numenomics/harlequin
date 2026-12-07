@@ -874,6 +874,8 @@ function readHash() {
   const h = new URLSearchParams(location.hash.slice(1));
   if (h.get('posterior') && targets.includes(h.get('posterior'))) state.target = h.get('posterior');
   if (h.get('method') && methods.includes(h.get('method'))) state.method = h.get('method');
+  const speed = Number(h.get('speed'));
+  if (h.has('speed') && Number.isInteger(speed) && speed >= 0 && speed < SPEEDS.length) state.speed = speed;
   const fuzz = Number(h.get('fuzz'));
   if (Number.isInteger(fuzz) && fuzz > 0) state.targetSeed = fuzz;
 }
