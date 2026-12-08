@@ -1,4 +1,7 @@
-/* Inference Atlas — survey-sheet palette, map plates, quiet chrome. */
+/* Inference Atlas: survey-sheet palette, map plates, quiet chrome.
+   Two type families. STIX Two Text carries titles, prose and formulas (it is cut for mathematics,
+   so θ, π̃ and k̂ set properly). Archivo carries the interface, and its width axis does the work a
+   second sans would: condensed for figures, ticks and index numbers, normal width for controls. */
 
 :root {
   --paper: #e9ede6;
@@ -6,26 +9,29 @@
   --sheet: #f4f6f1;
   --ink: #1f2b2e;
   --ink-2: #4c5a5c;
-  --muted: #6b7774;
+  --muted: #68746f;
   --rule: #c3ccc2;
   --contour: #5e7a6e;
   --relief: #2e5e5a;
   --cobalt: #2448c4;
   --cerise: #b5175a;
   --violet: #6d4bc3;
-  --amber: #b06f00;
+  --amber: #a86a00;
   --green: #1e7a55;
   --red: #b4442a;
   --focus-ring: #2448c4;
 
-  --font-ui: "Instrument Sans", "Helvetica Neue", Arial, sans-serif;
-  --font-text: "Newsreader", Georgia, "Times New Roman", serif;
+  --font-ui: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --font-text: "STIX Two Text", "STIX Two", Georgia, "Times New Roman", serif;
 
+  --step--2: 0.75rem;
   --step--1: 0.8125rem;
   --step-0: 0.9375rem;
   --step-1: 1.125rem;
   --step-2: 1.5rem;
-  --step-3: 2.25rem;
+  --step-3: 2.625rem;
+
+  --gutter: 24px;
 
   color-scheme: light;
 }
@@ -107,6 +113,10 @@ a:hover {
   outline-offset: 2px;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 .skip {
   position: absolute;
   left: -9999px;
@@ -129,33 +139,43 @@ a:hover {
   white-space: nowrap;
 }
 
-/* ---------- Masthead ---------- */
+h1,
+h2 {
+  font-family: var(--font-text);
+  font-weight: 400;
+}
+
+/* ---------- Masthead: title, then the posteriors as a row of small maps ---------- */
 
 .masthead {
-  display: grid;
-  grid-template-columns: minmax(220px, 300px) 1fr;
-  gap: 24px;
-  align-items: end;
-  padding: 20px 24px 14px;
+  padding: 22px var(--gutter) 14px;
   border-bottom: 1px solid var(--rule);
+}
+
+.title-block {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 28px;
+  margin-bottom: 16px;
 }
 
 .title-block h1 {
   margin: 0;
-  font-family: var(--font-text);
-  font-weight: 400;
   font-style: italic;
   font-size: var(--step-3);
   line-height: 1;
-  letter-spacing: -0.01em;
-  font-variation-settings: "opsz" 72;
+  letter-spacing: -0.012em;
 }
 
 .tagline {
-  margin: 8px 0 0;
-  max-width: 34ch;
+  margin: 0;
+  flex: 1 1 36ch;
+  max-width: 76ch;
   color: var(--ink-2);
-  font-size: var(--step--1);
+  font-family: var(--font-text);
+  font-size: 1.02rem;
+  line-height: 1.45;
 }
 
 .posteriors {
@@ -165,37 +185,40 @@ a:hover {
 .posterior-list {
   list-style: none;
   margin: 0;
-  padding: 0 0 4px;
-  display: flex;
-  gap: 8px;
+  padding: 2px 2px 6px;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(78px, 1fr);
+  gap: 10px;
   overflow-x: auto;
   scrollbar-width: thin;
+  scroll-snap-type: x proximity;
 }
 
 .posterior-list li {
-  flex: 0 0 auto;
+  scroll-snap-align: start;
 }
 
 .tile {
   display: grid;
-  gap: 4px;
-  justify-items: start;
-  width: 78px;
+  gap: 5px;
+  width: 100%;
   padding: 0;
   border: 0;
   background: none;
   color: var(--ink-2);
   font: inherit;
-  font-size: 0.75rem;
-  line-height: 1.2;
+  font-stretch: 84%;
+  font-size: var(--step--1);
+  line-height: 1.15;
   text-align: left;
   cursor: pointer;
 }
 
 .tile canvas {
   display: block;
-  width: 78px;
-  height: 56px;
+  width: 100%;
+  aspect-ratio: 7 / 5;
   background: var(--sheet);
   outline: 1px solid var(--rule);
   outline-offset: -1px;
@@ -207,6 +230,7 @@ a:hover {
 
 .tile[aria-pressed="true"] {
   color: var(--ink);
+  font-weight: 600;
 }
 
 .tile[aria-pressed="true"] canvas {
@@ -218,8 +242,7 @@ a:hover {
 
 .layout {
   display: grid;
-  grid-template-columns: 260px minmax(0, 1fr);
-  min-height: calc(100vh - 140px);
+  grid-template-columns: 236px minmax(0, 1fr);
 }
 
 .index {
@@ -233,13 +256,11 @@ a:hover {
 }
 
 .group + .group {
-  margin-top: 18px;
+  margin-top: 16px;
 }
 
 .group h2 {
-  margin: 0 24px 6px;
-  font-family: var(--font-text);
-  font-weight: 500;
+  margin: 0 var(--gutter) 4px;
   font-style: italic;
   font-size: var(--step-1);
   color: var(--ink-2);
@@ -253,11 +274,11 @@ a:hover {
 
 .mbtn {
   display: grid;
-  grid-template-columns: 2.4em 1fr auto;
+  grid-template-columns: 1.7em 1fr auto;
   align-items: baseline;
   gap: 6px;
   width: 100%;
-  padding: 6px 24px;
+  padding: 5px var(--gutter) 5px calc(var(--gutter) - 3px);
   border: 0;
   border-left: 3px solid transparent;
   background: none;
@@ -274,22 +295,45 @@ a:hover {
 .mbtn[aria-pressed="true"] {
   border-left-color: var(--cerise);
   background: var(--sheet);
+  font-weight: 600;
 }
 
-.mbtn .num {
-  color: var(--muted);
-  font-size: var(--step--1);
-}
-
+.mbtn .num,
 .mbtn .tier {
   color: var(--muted);
-  font-size: 0.75rem;
+  font-stretch: 75%;
+  font-size: var(--step--1);
+  font-weight: 400;
+}
+
+.tier-key {
+  margin: 20px var(--gutter) 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--rule);
+  display: grid;
+  gap: 3px;
+  color: var(--muted);
+  font-size: var(--step--2);
+}
+
+.tier-key div {
+  display: grid;
+  grid-template-columns: 2.2em 1fr;
+}
+
+.tier-key dt {
+  font-stretch: 75%;
+  color: var(--ink-2);
+}
+
+.tier-key dd {
+  margin: 0;
 }
 
 /* ---------- Plate ---------- */
 
 .plate {
-  padding: 14px 24px 32px;
+  padding: 14px var(--gutter) 32px;
   min-width: 0;
 }
 
@@ -298,12 +342,11 @@ a:hover {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 10px;
-  margin-bottom: 12px;
 }
 
 .tbtn {
-  min-width: 4.5em;
-  padding: 6px 12px;
+  min-width: 4.4em;
+  padding: 6px 13px;
   border: 1px solid var(--rule);
   border-radius: 3px;
   background: var(--sheet);
@@ -318,13 +361,14 @@ a:hover {
 }
 
 .tbtn.primary {
+  min-width: 5.2em;
   background: var(--ink);
   border-color: var(--ink);
   color: var(--paper);
 }
 
 .speed,
-.compare-toggle {
+.check {
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -342,24 +386,104 @@ a:hover {
 }
 
 .speed output {
-  min-width: 6.5em;
+  min-width: 6.2em;
   color: var(--ink);
 }
 
-.compare-toggle input {
-  accent-color: var(--cobalt);
+.check input {
+  accent-color: var(--ink);
   width: 16px;
   height: 16px;
+  margin: 0;
 }
+
+/* Settings of the selected method, kept beside the playback controls so a change and its
+   effect on the map are in view together. */
+
+.settings {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 22px;
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-left: 3px solid var(--cerise);
+  background: var(--sheet);
+  font-size: var(--step--1);
+}
+
+.settings-for {
+  font-family: var(--font-text);
+  font-style: italic;
+  font-size: var(--step-0);
+  color: var(--cerise);
+}
+
+.params {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 26px;
+  flex: 1 1 auto;
+}
+
+.param {
+  color: var(--ink-2);
+}
+
+.param.range {
+  display: grid;
+  gap: 2px;
+  flex: 0 1 230px;
+  min-width: 170px;
+}
+
+.param .row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.param output {
+  color: var(--ink);
+}
+
+.param.range input {
+  width: 100%;
+  accent-color: var(--cerise);
+}
+
+.param.choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.param select {
+  padding: 4px 6px;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+}
+
+.param.check input {
+  accent-color: var(--cerise);
+}
+
+/* ---------- Sheets ---------- */
 
 .sheets {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 18px;
+  margin-top: 14px;
+  align-items: start;
 }
 
 .sheets.compare {
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 }
 
 .sheets:not(.compare) #sheet-ref {
@@ -367,7 +491,6 @@ a:hover {
 }
 
 .sheet {
-  position: relative;
   margin: 0;
   background: var(--sheet);
   /* Neatline: a thin outer rule and an inner rule, as on a printed map sheet. */
@@ -376,49 +499,45 @@ a:hover {
   padding: 5px;
 }
 
+.sheet-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 14px;
+  padding: 9px 12px 0;
+}
+
+.s-name {
+  font-family: var(--font-text);
+  font-style: italic;
+  font-size: var(--step-2);
+  line-height: 1.1;
+}
+
+#sheet-ref .s-name {
+  color: var(--cobalt);
+}
+
+#sheet-main .s-name {
+  color: var(--cerise);
+}
+
+.s-sub {
+  color: var(--muted);
+  font-stretch: 84%;
+  font-size: var(--step--1);
+}
+
 .sheet canvas {
   display: block;
   width: 100%;
   aspect-ratio: 1 / 1;
-  max-height: 72vh;
+  max-height: 70vh;
 }
 
 .sheets:not(.compare) .sheet canvas {
-  aspect-ratio: 4 / 3;
-}
-
-.cartouche {
-  position: absolute;
-  top: 14px;
-  left: 14px;
-  z-index: 1;
-  display: grid;
-  padding: 6px 10px 7px;
-  background: color-mix(in srgb, var(--sheet) 88%, transparent);
-  border: 1px solid var(--rule);
-  pointer-events: none;
-  max-width: calc(100% - 28px);
-}
-
-.c-name {
-  font-family: var(--font-text);
-  font-style: italic;
-  font-size: var(--step-2);
-  line-height: 1.05;
-  font-variation-settings: "opsz" 48;
-}
-
-#sheet-ref .c-name {
-  color: var(--cobalt);
-}
-
-#sheet-main .c-name {
-  color: var(--cerise);
-}
-
-.c-sub {
-  color: var(--ink-2);
-  font-size: 0.75rem;
+  aspect-ratio: 16 / 10;
 }
 
 .sheet-foot {
@@ -426,14 +545,14 @@ a:hover {
   justify-content: space-between;
   align-items: baseline;
   gap: 12px;
-  padding: 8px 8px 4px;
-  font-size: var(--step--1);
-  color: var(--ink-2);
+  padding: 2px 12px 9px;
+  min-height: 3.4em;
 }
 
 .phase {
   font-weight: 500;
   color: var(--ink);
+  text-wrap: balance;
 }
 
 .phase::before {
@@ -454,31 +573,159 @@ a:hover {
 .phase[data-tone="5"]::before { background: var(--red); }
 
 .tally {
+  flex: 0 0 auto;
   text-align: right;
+  color: var(--muted);
+  font-stretch: 84%;
+  font-size: var(--step--1);
 }
 
-/* ---------- Posterior note ---------- */
+/* The itinerary: a method's stages in order, drawn as stops on a route. */
+
+.itinerary {
+  list-style: none;
+  margin: 0;
+  padding: 10px 12px 10px;
+  border-top: 1px solid var(--rule);
+  display: flex;
+  overflow: hidden;
+  font-stretch: 75%;
+  font-size: var(--step--2);
+  color: var(--muted);
+}
+
+.itinerary li {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0 2px;
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  text-align: center;
+  line-height: 1.15;
+}
+
+/* The line to the next stop. */
+.itinerary li + li::before {
+  content: "";
+  position: absolute;
+  top: 5px;
+  right: 50%;
+  width: 100%;
+  border-top: 1px solid var(--rule);
+}
+
+.itinerary li[data-state="1"]::before,
+.itinerary li[data-state="2"]::before {
+  border-top-color: var(--contour);
+}
+
+.itinerary .stop {
+  position: relative;
+  z-index: 1;
+  width: 11px;
+  height: 11px;
+  border: 1.5px solid var(--rule);
+  border-radius: 50%;
+  background: var(--sheet);
+}
+
+.itinerary li[data-state="2"] .stop {
+  border-color: var(--contour);
+  background: var(--contour);
+}
+
+.itinerary li[data-state="1"] .stop {
+  border-color: var(--cerise);
+  background: var(--cerise);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--cerise) 22%, transparent);
+}
+
+.itinerary li[data-state="1"] {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.itinerary li[data-state="2"] {
+  color: var(--ink-2);
+}
+
+.itinerary li[data-state="3"] .label {
+  text-decoration: line-through;
+  text-decoration-color: var(--rule);
+}
+
+.itinerary li[data-state="3"] .stop {
+  border-style: dotted;
+}
+
+/* ---------- Key and posterior note ---------- */
+
+.map-key {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 4px 16px;
+  margin-top: 14px;
+}
+
+.map-key h2,
+.about-posterior h2,
+.lower h2 {
+  margin: 0;
+  font-size: var(--step-1);
+  font-weight: 600;
+}
+
+.legend {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 22px;
+  font-size: var(--step--1);
+  color: var(--ink-2);
+}
+
+.legend li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.legend .swatch {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 0;
+  border-top: 2.5px solid currentColor;
+}
+
+.legend .swatch.dashed {
+  border-top-style: dashed;
+}
+
+.key-note {
+  grid-column: 2;
+  margin: 2px 0 0;
+  max-width: 96ch;
+  color: var(--muted);
+  font-size: var(--step--1);
+}
 
 .about-posterior {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 4px 14px;
+  gap: 4px 16px;
   margin: 14px 0 0;
-  padding: 0 2px;
-}
-
-.about-posterior h2 {
-  margin: 0;
-  font-family: var(--font-text);
-  font-weight: 500;
-  font-size: var(--step-1);
 }
 
 .about-posterior p {
   margin: 0;
   flex: 1 1 40ch;
-  max-width: 78ch;
+  max-width: 84ch;
   color: var(--ink-2);
   font-family: var(--font-text);
   font-size: 1.02rem;
@@ -502,17 +749,14 @@ a:hover {
 .lower {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
-  gap: 32px;
-  margin-top: 24px;
+  gap: 36px;
+  margin-top: 22px;
   padding-top: 18px;
   border-top: 1px solid var(--rule);
 }
 
 .lower h2 {
-  margin: 0 0 10px;
-  font-family: var(--font-text);
-  font-weight: 500;
-  font-size: var(--step-1);
+  margin-bottom: 10px;
 }
 
 .readout-table {
@@ -527,12 +771,14 @@ a:hover {
   border-bottom: 1px solid var(--rule);
   text-align: right;
   font-weight: 400;
+  font-stretch: 88%;
 }
 
 .readout-table th:first-child,
 .readout-table td:first-child {
   text-align: left;
   color: var(--ink-2);
+  font-stretch: 100%;
 }
 
 .readout-table thead th {
@@ -558,30 +804,62 @@ a:hover {
 .convergence canvas {
   display: block;
   width: 100%;
-  height: 150px;
+  height: 170px;
 }
 
 .convergence figcaption,
 .keys {
-  margin-top: 6px;
+  margin: 6px 0 0;
   color: var(--muted);
-  font-size: 0.78rem;
+  font-size: var(--step--1);
   max-width: 70ch;
+}
+
+.keys b {
+  color: var(--ink-2);
+  font-weight: 600;
+}
+
+.glossary {
+  margin-top: 14px;
+  font-size: var(--step--1);
+  color: var(--ink-2);
+}
+
+.glossary summary {
+  cursor: pointer;
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.glossary dl {
+  margin: 8px 0 0;
+  max-width: 70ch;
+}
+
+.glossary dt {
+  margin-top: 8px;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.glossary dd {
+  margin: 0;
 }
 
 .method-notes .summary {
   margin: 0 0 10px;
   font-family: var(--font-text);
-  font-size: var(--step-1);
-  line-height: 1.4;
-  max-width: 60ch;
+  font-size: 1.2rem;
+  line-height: 1.38;
+  max-width: 58ch;
 }
 
 .method-notes .body {
   font-family: var(--font-text);
-  font-size: 1.02rem;
+  font-size: 1.03rem;
   line-height: 1.55;
-  max-width: 66ch;
+  max-width: 68ch;
   color: var(--ink-2);
 }
 
@@ -591,12 +869,12 @@ a:hover {
 
 .formula {
   margin: 12px 0;
-  padding: 8px 12px;
+  padding: 9px 14px;
   border-left: 2px solid var(--cerise);
   background: var(--sheet);
   font-family: var(--font-text);
   font-style: italic;
-  font-size: 1.05rem;
+  font-size: 1.08rem;
   overflow-x: auto;
 }
 
@@ -611,65 +889,9 @@ a:hover {
   color: var(--ink);
 }
 
-.params {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: 10px 24px;
-  margin: 14px 0;
-}
-
-.param {
-  display: grid;
-  gap: 4px;
-  font-size: var(--step--1);
-  color: var(--ink-2);
-}
-
-.param .row {
-  display: flex;
-  justify-content: space-between;
-}
-
-.param output {
-  color: var(--ink);
-}
-
-.param input {
-  width: 100%;
-  accent-color: var(--cerise);
-}
-
-.legend {
-  list-style: none;
-  margin: 12px 0 0;
-  padding: 0;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
-  gap: 6px 18px;
-  font-size: var(--step--1);
-  color: var(--ink-2);
-}
-
-.legend li {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.legend .swatch {
-  flex: 0 0 auto;
-  width: 18px;
-  height: 0;
-  border-top: 2px solid currentColor;
-}
-
-.legend .swatch.dashed {
-  border-top-style: dashed;
-}
-
 kbd {
   font: inherit;
-  font-size: 0.75rem;
+  font-size: var(--step--2);
   padding: 0 4px;
   border: 1px solid var(--rule);
   border-radius: 3px;
@@ -677,8 +899,15 @@ kbd {
   color: var(--ink);
 }
 
+.load-error {
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border-left: 3px solid var(--red);
+  background: var(--sheet);
+}
+
 .colophon {
-  padding: 16px 24px 28px;
+  padding: 16px var(--gutter) 28px;
   border-top: 1px solid var(--rule);
   color: var(--muted);
   font-size: var(--step--1);
@@ -686,22 +915,29 @@ kbd {
 
 .colophon p {
   margin: 0;
-  max-width: 90ch;
+  max-width: 96ch;
 }
 
 /* ---------- Narrow screens ---------- */
 
 @media (max-width: 1100px) {
   .lower {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
 @media (max-width: 900px) {
+  :root {
+    --gutter: 16px;
+    --step-3: 2.125rem;
+  }
+
   .masthead {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 12px;
-    padding: 16px 16px 12px;
+    padding-top: 16px;
+  }
+
+  .posterior-list {
+    grid-auto-columns: 84px;
   }
 
   .layout {
@@ -718,9 +954,10 @@ kbd {
   .method-index {
     position: static;
     display: flex;
-    gap: 16px;
+    gap: 18px;
     overflow-x: auto;
-    padding: 0 16px;
+    padding: 0 var(--gutter);
+    scrollbar-width: thin;
   }
 
   .group + .group {
@@ -730,6 +967,7 @@ kbd {
   .group h2 {
     margin: 0 0 4px;
     font-size: var(--step-0);
+    white-space: nowrap;
   }
 
   .group ol {
@@ -753,8 +991,16 @@ kbd {
     border-bottom-color: var(--cerise);
   }
 
+  .tier-key {
+    display: none;
+  }
+
   .plate {
-    padding: 12px 16px 24px;
+    padding: 12px var(--gutter) 24px;
+  }
+
+  .speed {
+    margin-left: 0;
   }
 
   .sheets.compare {
@@ -765,8 +1011,21 @@ kbd {
     aspect-ratio: 1 / 1;
   }
 
-  .colophon {
-    padding: 14px 16px 24px;
+  .itinerary {
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+
+  .itinerary li {
+    flex: 0 0 5.4em;
+  }
+
+  .map-key {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .key-note {
+    grid-column: 1;
   }
 }
 

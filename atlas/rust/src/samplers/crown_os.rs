@@ -23,7 +23,7 @@ use crate::core::{DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
 use crate::samplers::psis_is::engine_seed;
 use crate::scene::{flag, Ink, Scene};
-use crate::targets::{Target, TargetId};
+use crate::targets::{Target, TargetId, BOD_DAYS, BOD_DEMAND, BOD_SIGMA};
 use numenomics_algo::crown_os::{run_crown_os, CrownOsConfig, CrownOsRunOutput};
 use numenomics_core::cert::{CrownOsCell, CrownOsTargetSpec, GuaranteeLevel, Interval, IntervalBoundTarget, ProofInputs};
 use std::collections::VecDeque;
@@ -544,6 +544,19 @@ impl AtlasBox {
                 let (mx, my) = (3.0 * a.cos(), 3.0 * a.sin());
                 x.sub(N::c(mx)).half_sq(0.32).add(y.sub(N::c(my)).half_sq(0.32))
             })),
+            TargetId::Bod => {
+                let (t1, t2) = (x.exp(), y.exp());
+                let mut ss = N::c(0.0);
+                for (&t, &d) in BOD_DAYS.iter().zip(&BOD_DEMAND) {
+                    ss = ss.add(N::c(d).sub(t1.mul(N::c(1.0).sub(t2.k(-t).exp()))).sq());
+                }
+                ss.k(-0.5 / (BOD_SIGMA * BOD_SIGMA))
+                    .add(x.sub(N::civ(near(20.0f64.ln()))).half_sq(1.0))
+                    .add(y.sub(N::civ(near(0.5f64.ln()))).half_sq(1.5))
+            }
+            // The Gaussian-process marginal needs a Cholesky factor of a 34 × 34 kernel matrix;
+            // there is no interval enclosure for it here, so `self_check` fails and the sheet stops.
+            TargetId::Motorcycle => N::c(f64::NAN),
             TargetId::Fuzzed => self.fuzzed(x, y),
         }
     }
@@ -767,7 +780,13 @@ impl CrownOs {
             proposals: 0,
             last: None,
             draws: Draws::new(DrawKind::Exact),
-            error: (!ok).then(|| "interval model does not match this target".to_string()),
+            error: (!ok).then(|| {
+                if o.target.id == TargetId::Motorcycle {
+                    "no certified bounds for this posterior (its density needs a matrix factorisation)".to_string()
+                } else {
+                    "interval model does not match this target".to_string()
+                }
+            }),
         }
     }
 
@@ -880,6 +899,10 @@ impl Sampler for CrownOs {
         }
     }
 
+    fn halted(&self) -> bool {
+        self.stage == Stage::Failed
+    }
+
     fn phase(&self) -> Phase {
         match self.stage {
             Stage::Failed => Phase::new(format!("Stopped: {}", self.error.as_deref().unwrap_or("engine error")), Tone::Bad),
@@ -954,6 +977,13 @@ mod tests {
         let mut rng = Rng::new(17);
         for id in ALL_TARGETS {
             let t = AtlasBox::new(Target::new(id, 3));
+            if id == TargetId::Motorcycle {
+                // No interval model: the sheet must refuse it rather than certify nonsense.
+                assert!(!t.self_check());
+                let o = Oracle::new(Target::new(id, 3));
+                assert!(CrownOs::new(&o, [f64::NAN, f64::NAN]).halted());
+                continue;
+            }
             assert!(t.self_check(), "{}: rebuilt data drifted", id.key());
             for _ in 0..400 {
                 let w = [rng.uniform().powi(3), rng.uniform().powi(3)];

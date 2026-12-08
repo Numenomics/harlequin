@@ -30,7 +30,8 @@ fn every_method_runs_on_every_target() {
             let xyw = e.samples(5000);
             assert!(!xyw.is_empty() || e.sampler.halted(), "{m} on {t}: no samples");
             assert!(xyw.iter().all(|v| v.is_finite()), "{m} on {t}: non-finite sample");
-            assert!(e.evals() > 0.0, "{m} on {t}: no evaluations counted");
+            // A method that refuses a posterior outright may stop before its first evaluation.
+            assert!(e.evals() > 0.0 || e.sampler.halted(), "{m} on {t}: no evaluations counted");
             assert!(e.ess().is_finite() && e.ess() >= 0.0, "{m} on {t}: bad ESS");
             let ops = e.scene();
             let _ = e.scene_labels();

@@ -1,20 +1,38 @@
-//! Numenomics Cascade, driven by the real engine (`numenomics_algo::{transform, cascade}`).
+//! Numenomics Cascade v0.2 (Cascade v5.4), driven by the real engine
+//! (`numenomics_algo::{transform, cascade}`).
 //!
 //! The atlas does not re-implement any part of the method. It calls the engine and animates
 //! what comes back:
 //!
 //! - Phase 1 is one engine call (`build_frozen_transform`). Every oracle query it makes is
 //!   recorded, then replayed a few at a time. The replay is split into the engine's own
-//!   sub-phases (scout, funnel probe, charting, whitening, ridge shear) by comparing the query
-//!   log with two shadow builds on an uncounted copy of the target (funnel toggled, shear off).
-//!   The frozen `T = T_nc ∘ T_aff ∘ T_qtm` is drawn by applying the engine's `forward` map to a
-//!   regular z-grid.
+//!   sub-phases (scout, funnel probe, charting, whitening, basin audit, ridge shear). The scout,
+//!   funnel and shear boundaries come from comparing the query log with two shadow builds on an
+//!   uncounted copy of the target (funnel toggled, shear off). The whitening block is found by
+//!   its shape: the engine's Hessian stencil is `2d` queries at `mode ± h e_j` in the funnel's
+//!   `u` coordinates. Everything between the first whitening and the shear is the Phase 1D basin
+//!   audit, which whitens the modes it admits itself. The frozen `T = T_nc ∘ T_aff ∘ T_qtm` is
+//!   drawn by applying the engine's `forward` map to a regular z-grid.
 //! - Phase 2 calls `evaluate_routing_gate` and `select_cascade_route`. The pilot particles shown
 //!   are re-drawn from the engine's `DefensiveMixture` with the engine's own substream keys, so
-//!   they are the exact particles the gate scored; their densities come from the recorded queries.
-//! - Phase 3 steps the engine's per-particle and per-temperature functions one micro-step at a
-//!   time. Flattened NUTS has no per-transition API, so whole engine chains are run and their
-//!   draws replayed one per step.
+//!   they are the exact particles the gate scored; their densities come from the recorded queries
+//!   (`pilot_mismatch` measures the agreement and a test pins it to zero).
+//! - Phase 3 steps the engine's per-particle functions one micro-step at a time for the
+//!   importance routes. The chain routes (flattened NUTS, MAMS, Suwa–Todo pool) have no
+//!   per-transition API, so whole engine chains are run and their draws replayed one per step.
+//!   For the pool route the seven fresh `q₀` candidates of each transition are re-drawn from the
+//!   engine's substream, as for the gate pilot.
+//!
+//! Two places where the page shows less than the full driver (`run_cascade_local`), because the
+//! driver's versions are private to the engine:
+//!
+//! - Tempered SMC steps the engine's public per-particle kernels (`init_smc_prod_particle`,
+//!   `smc_prod_reweight_and_resample`, `mutate_smc_prod_particle`) on the pilot's frozen ladder.
+//!   The driver's production run is the waste-free variant of the same kernels, which keeps three
+//!   states per ancestor.
+//! - The chain routes run the engine's single-chain runners, one chain after another. The driver
+//!   runs its NUTS chains together with a pooled warmup metric, and adds a global `q₀`
+//!   independence move; neither is shown.
 //!
 //! All evaluations, including Phase 1, the gate and the Tier-1 pilot, go through the atlas
 //! `Oracle`. The shadow builds use a separate, uncounted oracle and exist only to label phases.
@@ -25,12 +43,13 @@ use crate::rng::Rng;
 use crate::scene::{Ink, Scene};
 use numenomics_algo::cascade::{
     evaluate_routing_gate, finalize_smc_particles, init_smc_prod_particle, mutate_smc_prod_particle,
-    run_flattened_nuts_chain, run_smc_pilot_local, run_tier0_particle, run_tier1_particle, select_cascade_route,
+    run_flattened_mams_chain, run_flattened_nuts_chain, run_smc_pilot_local, run_suwa_todo_pool_chain,
+    run_tier0_particle, run_tier1_particle, select_cascade_route,
     smc_prod_reweight_and_resample, CascadeConfig, CascadeRoute, DefensiveMixture, RoutingGate, SmcParticle, SmcPlan,
 };
 use numenomics_algo::transform::{
     build_frozen_transform, stage_chain_id, AffineWhitening, FlattenedEvaluator, FrozenTransform, FunnelTransform,
-    LocalChart, Phase1Options, QuadraticShear, STAGE_GATE_PILOT,
+    LocalChart, Phase1Options, QuadraticShear, STAGE_GATE_PILOT, STAGE_NUTS,
 };
 use numenomics_core::plan::InferencePlan;
 use numenomics_core::rng::{PhaseDomain, Substream};
@@ -45,9 +64,11 @@ const REVEAL_CHUNK: usize = 24;
 const PILOT_CHUNK: usize = 16;
 /// SMC production particles mutated per micro-step (twice as many are initialised).
 const SMC_CHUNK: usize = 32;
-/// One flattened-NUTS engine chain: warmup and kept draws.
+/// One engine chain (flattened NUTS, MAMS or Suwa–Todo pool): warmup and kept draws.
 const NUTS_WARMUP: usize = 300;
 const NUTS_DRAWS: usize = 500;
+/// Fresh `q₀` candidates per Suwa–Todo pool transition (the engine's `POOL_SIZE - 1`).
+const POOL_FRESH: usize = 7;
 /// Recent production particles kept for drawing.
 const RECENT: usize = 48;
 
@@ -105,12 +126,12 @@ fn phase1(o: &Oracle, seed: u64, funnel: bool, shear: bool) -> (Result<FrozenTra
 // Phase 1 trace, split into the engine's sub-phases
 // ============================================================================
 
-const SEGMENTS: [&str; 5] = ["Scout", "Funnel probe", "Charting (L-BFGS)", "Whitening", "Ridge shear"];
+const SEGMENTS: [&str; 6] = ["Scout", "Funnel probe", "Charting (L-BFGS)", "Whitening", "Basin audit", "Ridge shear"];
 
 struct Trace {
     q: Vec<Query>,
     /// End index (exclusive) of each segment in `SEGMENTS`.
-    ends: [usize; 5],
+    ends: [usize; 6],
 }
 
 fn same(a: &Query, b: &Query) -> bool {
@@ -122,12 +143,33 @@ fn close(a: &Query, b: &Query) -> bool {
     tol(a[0], b[0]) && tol(a[1], b[1])
 }
 
-/// Label the real query log with two uncounted shadow builds:
-/// - toggling the funnel probe changes the run right after the scout, so the common prefix is
-///   the scout; the toggled run's first chart query (a scout end point) marks where charting
-///   starts in the real log;
-/// - with the shear off, the real log minus the shadow log is the shear; the 4K queries before
-///   it are the Hessian whitening of the K charts.
+/// Whether four consecutive queries, in the funnel's `u` coordinates, are the engine's dense
+/// Hessian stencil around one centre: `c + h₀e₀, c − h₀e₀, c + h₁e₁, c − h₁e₁` with each `h` in
+/// the engine's `[1e-5, 1e-3]` range. L-BFGS iterates and audit ascents never line up like this.
+fn is_stencil(u: &[[f64; 2]]) -> bool {
+    if u.len() < 4 || !u[..4].iter().all(|p| finite2(*p)) {
+        return false;
+    }
+    let scale = 1.0 + u[..4].iter().flatten().fold(0.0_f64, |m, v| m.max(v.abs()));
+    let tol = 1e-8 * scale;
+    let pair = |a: [f64; 2], b: [f64; 2], j: usize| {
+        let h = 0.5 * (a[j] - b[j]);
+        (a[1 - j] - b[1 - j]).abs() <= tol && h > 0.9e-5 && h < 1.1e-3 * scale
+    };
+    let mid = |a: [f64; 2], b: [f64; 2]| [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
+    let (m0, m1) = (mid(u[0], u[1]), mid(u[2], u[3]));
+    pair(u[0], u[1], 0) && pair(u[2], u[3], 1) && (m0[0] - m1[0]).abs() <= tol && (m0[1] - m1[1]).abs() <= tol
+}
+
+/// Label the real query log:
+/// - toggling the funnel probe changes the run right after the scout, so the common prefix with
+///   a shadow build is the scout; the toggled run's first chart query (a scout end point) marks
+///   where charting starts in the real log;
+/// - with the shear off, the real log minus the shadow log is the shear;
+/// - charting ends at the first Hessian stencil (`is_stencil`). The engine whitens every mode it
+///   kept in one block, then runs the basin audit, so the run of stencils is the whitening and
+///   the rest up to the shear is the audit. Without an audit the stencils sit right before the
+///   shear (or the end) and the audit segment is empty.
 fn segment(o: &Oracle, seed: u64, funnel_on: bool, shear_on: bool, t: &FrozenTransform, q: Vec<Query>) -> Trace {
     let shadow = Oracle::new(o.target.clone());
     let (_, toggled) = phase1(&shadow, seed, !funnel_on, false);
@@ -140,9 +182,26 @@ fn segment(o: &Oracle, seed: u64, funnel_on: bool, shear_on: bool, t: &FrozenTra
         // Otherwise the real run's charting starts right after the scout.
         _ => scout_end,
     };
-    let shear_start = if shear_on { phase1(&shadow, seed, funnel_on, false).1.len().min(q.len()) } else { q.len() };
-    let whiten_start = shear_start.saturating_sub(4 * t.charts.len()).max(funnel_end);
-    Trace { ends: [scout_end, funnel_end, whiten_start, shear_start.max(whiten_start), q.len()], q }
+    let shear_start =
+        (if shear_on { phase1(&shadow, seed, funnel_on, false).1.len().min(q.len()) } else { q.len() }).max(funnel_end);
+    let u: Vec<[f64; 2]> = q[funnel_end..shear_start]
+        .iter()
+        .map(|p| {
+            let v = t.funnel.inverse(&p[..2]);
+            [v[0], v[1]]
+        })
+        .collect();
+    let (whiten_start, whiten_end) = match (0..u.len().saturating_sub(3)).find(|&i| is_stencil(&u[i..])) {
+        Some(i) => {
+            let mut j = i;
+            while j + 4 <= u.len() && is_stencil(&u[j..]) {
+                j += 4;
+            }
+            (funnel_end + i, funnel_end + j)
+        }
+        None => (shear_start, shear_start),
+    };
+    Trace { ends: [scout_end, funnel_end, whiten_start, whiten_end, shear_start, q.len()], q }
 }
 
 /// A plan the engine can always sample from, used only if Phase 1 itself errors.
@@ -154,6 +213,7 @@ fn fallback_transform(o: &Oracle) -> FrozenTransform {
         affine: AffineWhitening::identity(2),
         shear: QuadraticShear::identity(2),
         charts: vec![LocalChart { center: c.to_vec(), scale: AffineWhitening::identity(2), weight: 1.0, mode_lp: 0.0 }],
+        pathfinder_starts: Vec::new(),
         mode_converged: false,
         phase1_evals: 0,
         phase1_nonfinite: 0,
@@ -169,12 +229,27 @@ fn finite2(p: [f64; 2]) -> bool {
     p[0].is_finite() && p[1].is_finite()
 }
 
+/// Routes that run whole engine chains and replay their draws.
+fn is_chain_route(r: CascadeRoute) -> bool {
+    matches!(r, CascadeRoute::FlattenedNuts | CascadeRoute::MicrocanonicalMams | CascadeRoute::SuwaTodoPool)
+}
+
+fn shell_text(g: &RoutingGate) -> String {
+    if g.shell_inconclusive {
+        "inconclusive (no probe in support)".to_string()
+    } else {
+        format!("{:+.1} nats{}", g.shell_max_excess, if g.shell_flagged { " (flagged)" } else { "" })
+    }
+}
+
 fn route_name(r: CascadeRoute) -> &'static str {
     match r {
         CascadeRoute::Tier0DefensiveIS => "Tier-0 defensive IS",
         CascadeRoute::Tier1RadialJetPoU => "Tier-1 radial jet IS",
         CascadeRoute::TemperedSmc => "Tempered SMC",
         CascadeRoute::FlattenedNuts => "Flattened NUTS",
+        CascadeRoute::MicrocanonicalMams => "Flattened MAMS",
+        CascadeRoute::SuwaTodoPool => "Suwa–Todo pool",
     }
 }
 
@@ -209,12 +284,18 @@ struct Smc {
     last_log_z: Option<f64>,
 }
 
-struct NutsReplay {
+/// One engine chain at a time, replayed draw by draw.
+struct ChainReplay {
     queue: VecDeque<[f64; 2]>,
     chain: usize,
     divergences: u64,
     step_size: f64,
     path: Vec<f64>,
+    /// Suwa–Todo pool only: the fresh `q₀` candidates of the transition just replayed, `[θ₁, θ₂]*`.
+    pool: Vec<f64>,
+    /// Suwa–Todo pool only: transitions replayed, and how many moved to a fresh candidate.
+    pool_steps: u64,
+    pool_moves: u64,
 }
 
 pub struct Cascade {
@@ -238,19 +319,23 @@ pub struct Cascade {
     pilot: Vec<f64>,
     /// Best raw pilot log-weight; production weights are reported relative to it.
     pilot_lw_max: f64,
+    /// Largest gap between a re-drawn pilot particle and the point the engine queried.
+    pilot_mismatch: f64,
     shown_pilot: usize,
     shell: Vec<f64>,
-    tier1_probe: Vec<f64>,
+    /// Set when a forced SMC pilot failed the engine's checks and NUTS took over.
+    escalated: bool,
     route: Option<CascadeRoute>,
     // Phase 3
     particle: u64,
     recent: Vec<f64>,
     smc: Option<Smc>,
-    nuts: Option<NutsReplay>,
+    nuts: Option<ChainReplay>,
 }
 
 impl Cascade {
-    /// `params[0]`: route override (0 auto, 1 Tier-0 IS, 2 Tier-1 radial, 3 SMC, 4 NUTS).
+    /// `params[0]`: route override (0 auto, 1 Tier-0 IS, 2 Tier-1 radial, 3 SMC, 4 NUTS, 5 MAMS,
+    /// 6 Suwa–Todo pool).
     /// `params[1]`: 1 enables the funnel probe and ridge shear, 0 keeps only whitening.
     pub fn new(o: &Oracle, params: [f64; 2], rng: &mut Rng) -> Self {
         let force_route = match params[0].is_finite().then(|| params[0].round() as i64) {
@@ -258,6 +343,8 @@ impl Cascade {
             Some(2) => Some(CascadeRoute::Tier1RadialJetPoU),
             Some(3) => Some(CascadeRoute::TemperedSmc),
             Some(4) => Some(CascadeRoute::FlattenedNuts),
+            Some(5) => Some(CascadeRoute::MicrocanonicalMams),
+            Some(6) => Some(CascadeRoute::SuwaTodoPool),
             _ => None,
         };
         let transforms_on = !params[1].is_finite() || params[1] >= 0.5;
@@ -285,9 +372,10 @@ impl Cascade {
             gate: None,
             pilot: Vec::new(),
             pilot_lw_max: 0.0,
+            pilot_mismatch: 0.0,
             shown_pilot: 0,
             shell: Vec::new(),
-            tier1_probe: Vec::new(),
+            escalated: false,
             route: None,
             particle: 0,
             recent: Vec::new(),
@@ -380,6 +468,8 @@ impl Cascade {
                     let queried = z.iter().chain(&th).all(|v| v.is_finite()) && ld.is_finite();
                     let lp = if queried && k < log.len() {
                         k += 1;
+                        let gap = (log[k - 1][0] - th[0]).abs().max((log[k - 1][1] - th[1]).abs());
+                        self.pilot_mismatch = self.pilot_mismatch.max(gap);
                         log[k - 1][2]
                     } else {
                         f64::NEG_INFINITY
@@ -418,11 +508,11 @@ impl Cascade {
         let g = self.gate.as_ref().expect("gate");
         let tone = if g.tier0_passed { Tone::Good } else { Tone::Warning };
         let label = format!(
-            "Gate: k̂ = {:.2}, ESS/M = {:.2}, outer shells {:+.1} nats{}",
-            g.k_hat,
+            "Gate {}: safe k̂ = {:.2}, ESS/M = {:.2}, outer shells {}",
+            if g.tier0_passed { "passed" } else { "failed" },
+            g.k_hat_safe,
             g.min_eff,
-            g.shell_max_excess,
-            if g.shell_flagged { " (flagged)" } else { "" }
+            shell_text(g)
         );
         self.set_phase(label, tone);
         self.stage = Stage::Route;
@@ -433,15 +523,11 @@ impl Cascade {
         let t = self.transform.as_ref().expect("transform");
         let route = match &self.gate {
             Some(g) => {
-                let mut log = Vec::new();
                 let r = {
-                    let mut rec = Recorder { inner: NmxTarget::new(o).eval(), log: &mut log };
-                    let mut flat = FlattenedEvaluator::new(&mut rec, t);
+                    let mut e = NmxTarget::new(o).eval();
+                    let mut flat = FlattenedEvaluator::new(&mut e, t);
                     select_cascade_route(&mut flat, t, g, &self.plan, &self.config)
                 };
-                for p in &log {
-                    self.tier1_probe.extend_from_slice(&[p[0], p[1]]);
-                }
                 r.unwrap_or_else(|e| {
                     self.note = format!("route selection failed ({e}); defaulting to Tier-0");
                     CascadeRoute::Tier0DefensiveIS
@@ -458,13 +544,13 @@ impl Cascade {
 
     fn begin_route(&mut self, route: CascadeRoute) {
         self.route = Some(route);
-        self.draws = Draws::new(if route == CascadeRoute::FlattenedNuts { DrawKind::Markov } else { DrawKind::Weighted });
+        self.draws = Draws::new(if is_chain_route(route) { DrawKind::Markov } else { DrawKind::Weighted });
         self.recent.clear();
         self.stage = Stage::Produce;
-        let why = if self.config.force_route.is_some() {
+        let why = if self.escalated {
+            "escalated from SMC"
+        } else if self.config.force_route.is_some() {
             "forced"
-        } else if !self.tier1_probe.is_empty() {
-            "after the Tier-1 radial pilot"
         } else {
             "from the gate"
         };
@@ -487,6 +573,13 @@ impl Cascade {
             run_smc_pilot_local(&mut flat, t, &self.plan, &self.config)
         };
         match r {
+            // The engine only trusts a ladder that reached β = 1 with a healthy pilot (ESS,
+            // acceptance, diversity); anything else escalates to NUTS.
+            Ok(plan) if !plan.complete => {
+                self.note = "SMC pilot failed the engine's checks; escalated to flattened NUTS".to_string();
+                self.escalated = true;
+                self.begin_route(CascadeRoute::FlattenedNuts);
+            }
             Ok(plan) => {
                 let steps = plan.ladder.len() - 1;
                 self.set_phase(format!("SMC pilot froze a {steps}-step temperature ladder"), Tone::Secondary);
@@ -551,7 +644,9 @@ impl Cascade {
                 true
             }
             CascadeRoute::TemperedSmc => self.smc_step(o),
-            CascadeRoute::FlattenedNuts => self.nuts_step(o),
+            CascadeRoute::FlattenedNuts | CascadeRoute::MicrocanonicalMams | CascadeRoute::SuwaTodoPool => {
+                self.chain_step(o, route)
+            }
         }
     }
 
@@ -562,7 +657,7 @@ impl Cascade {
             return false;
         };
         let q0 = DefensiveMixture::new(t);
-        // Round 0 is exactly the engine's production run; later rounds use derived seeds.
+        // Round 0 uses the driver's production seed; later rounds use derived seeds.
         let seed = self.seed.wrapping_add(smc.round.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let n = smc.plan.n_prod;
         let steps = smc.plan.ladder.len() - 1;
@@ -646,45 +741,119 @@ impl Cascade {
         true
     }
 
-    fn nuts_step(&mut self, o: &Oracle) -> bool {
+    fn chain_step(&mut self, o: &Oracle, route: CascadeRoute) -> bool {
         let t = self.transform.as_ref().expect("transform");
-        let nuts = self.nuts.get_or_insert_with(|| NutsReplay {
+        let nuts = self.nuts.get_or_insert_with(|| ChainReplay {
             queue: VecDeque::new(),
             chain: 0,
             divergences: 0,
             step_size: f64::NAN,
             path: Vec::new(),
+            pool: Vec::new(),
+            pool_steps: 0,
+            pool_moves: 0,
         });
         if nuts.queue.is_empty() {
             let mut e = NmxTarget::new(o).eval();
-            match run_flattened_nuts_chain(&mut e, t, nuts.chain, NUTS_WARMUP, NUTS_DRAWS, self.seed, &self.config.nuts) {
+            let run = match route {
+                CascadeRoute::MicrocanonicalMams => {
+                    run_flattened_mams_chain(&mut e, t, nuts.chain, NUTS_WARMUP, NUTS_DRAWS, self.seed)
+                }
+                CascadeRoute::SuwaTodoPool => {
+                    run_suwa_todo_pool_chain(&mut e, t, nuts.chain, NUTS_WARMUP, NUTS_DRAWS, self.seed)
+                }
+                _ => run_flattened_nuts_chain(&mut e, t, nuts.chain, NUTS_WARMUP, NUTS_DRAWS, self.seed, &self.config.nuts),
+            };
+            match run {
                 Ok((out, _, _, _)) => {
                     nuts.chain += 1;
                     nuts.divergences += out.n_divergent;
                     nuts.step_size = out.final_step_size;
                     nuts.path.clear();
+                    nuts.pool.clear();
                     nuts.queue.extend(out.draws.chunks(2).map(|c| [c[0], c[1]]));
-                    let label = format!("Engine ran NUTS chain {} in z: {NUTS_WARMUP} warmup + {NUTS_DRAWS} draws", nuts.chain);
+                    let label = format!(
+                        "Engine ran {} chain {} in z: {NUTS_WARMUP} warmup + {NUTS_DRAWS} draws",
+                        route_name(route),
+                        nuts.chain
+                    );
                     self.set_phase(label, Tone::Secondary);
                     return false;
                 }
                 Err(err) => {
-                    self.fall_back("Flattened NUTS", err);
+                    self.fall_back(route_name(route), err);
                     return false;
                 }
             }
         }
+        let step = NUTS_DRAWS - nuts.queue.len();
         let th = nuts.queue.pop_front().expect("queued draw");
+        if route == CascadeRoute::SuwaTodoPool {
+            // The engine keys production transition `step` of chain `c` by this substream and
+            // draws its seven fresh candidates from q₀ first.
+            let q0 = DefensiveMixture::new(t);
+            let id = stage_chain_id(STAGE_NUTS, (nuts.chain - 1) as u32);
+            let mut s = Substream::new(self.seed, PhaseDomain::Production, id, step as u64);
+            nuts.pool.clear();
+            for _ in 0..POOL_FRESH {
+                let c = fwd(t, &q0.sample(&mut s));
+                if finite2(c) {
+                    nuts.pool.extend_from_slice(&c);
+                }
+            }
+            let m = nuts.path.len();
+            nuts.pool_steps += 1;
+            if m >= 2 && (nuts.path[m - 2] != th[0] || nuts.path[m - 1] != th[1]) {
+                nuts.pool_moves += 1;
+            }
+        }
         nuts.path.extend_from_slice(&th);
         if nuts.path.len() > 2 * RECENT {
             nuts.path.drain(..2);
         }
-        let label = format!("Flattened NUTS chain {}: draw {}/{NUTS_DRAWS}", nuts.chain, NUTS_DRAWS - nuts.queue.len());
+        let label = format!("{} chain {}: draw {}/{NUTS_DRAWS}", route_name(route), nuts.chain, step + 1);
         if finite2(th) {
             self.draws.push(th, 1.0);
         }
         self.set_phase(label, Tone::Active);
         true
+    }
+
+    /// The itinerary shown under the sheet: `(label, state)` with state 0 = ahead, 1 = now,
+    /// 2 = done, 3 = skipped (the engine spent no queries there).
+    fn itinerary(&self) -> Vec<(String, u8)> {
+        let mut out = Vec::with_capacity(9);
+        let frozen = !matches!(self.stage, Stage::Plan | Stage::Reveal);
+        for (i, name) in ["Scout", "Funnel probe", "Charting", "Whitening", "Basin audit", "Ridge shear"].iter().enumerate() {
+            let state = match &self.trace {
+                None => 0,
+                Some(tr) => {
+                    let start = if i == 0 { 0 } else { tr.ends[i - 1] };
+                    if tr.ends[i] == start {
+                        3
+                    } else if frozen || self.cursor >= tr.ends[i] {
+                        2
+                    } else if self.cursor >= start {
+                        1
+                    } else {
+                        0
+                    }
+                }
+            };
+            out.push((name.to_string(), state));
+        }
+        let gate = match self.stage {
+            Stage::Plan | Stage::Reveal | Stage::Frozen => 0,
+            Stage::Gate | Stage::Pilot(_) | Stage::Shell => 1,
+            _ => 2,
+        };
+        out.push(("Pilot gate".to_string(), gate));
+        let producing = matches!(self.stage, Stage::Produce) && self.route.is_some();
+        let routing = matches!(self.stage, Stage::Route | Stage::SmcPilot);
+        out.push(("Route".to_string(), if producing { 2 } else if routing { 1 } else { 0 }));
+        let last = self.route.filter(|_| producing).map_or("Production", route_name);
+        out.push((last.to_string(), u8::from(producing)));
+        out
     }
 
     // ---------------- Drawing ----------------
@@ -806,6 +975,7 @@ impl Cascade {
                         s.dots(Ink::Primary, &xy, 1.8, a);
                     }
                     3 => s.dots(Ink::Accept, &xy, 3.0, a),
+                    4 => s.dots(Ink::Frame, &xy, 2.0, a * 0.8),
                     _ => s.dots(Ink::Ghost, &xy, 2.4, a),
                 }
             }
@@ -865,10 +1035,10 @@ impl Sampler for Cascade {
             out.push(Metric::new("Phase 1 evals", t.phase1_evals.to_string()));
         }
         if let (Some(g), false) = (&self.gate, matches!(self.stage, Stage::Gate | Stage::Pilot(_))) {
-            out.push(Metric::new("Pilot k̂", format!("{:.2}", g.k_hat)));
+            out.push(Metric::new("Pilot k̂ (safe)", format!("{:.2} ({:.2})", g.k_hat, g.k_hat_safe)));
             out.push(Metric::new("Pilot ESS/M", format!("{:.2}", g.min_eff)));
-            let flag = if g.shell_flagged { " (flagged)" } else { "" };
-            out.push(Metric::new("Shell excess", format!("{:+.1} nats{flag}", g.shell_max_excess)));
+            out.push(Metric::new("Shell audit", shell_text(g)));
+            out.push(Metric::new("Tier-0 gate", if g.tier0_passed { "passed" } else { "failed" }));
         }
         match self.route {
             Some(CascadeRoute::Tier0DefensiveIS | CascadeRoute::Tier1RadialJetPoU) => {
@@ -885,10 +1055,19 @@ impl Sampler for Cascade {
                     }
                 }
             }
-            Some(CascadeRoute::FlattenedNuts) => {
+            Some(CascadeRoute::FlattenedNuts | CascadeRoute::MicrocanonicalMams) => {
                 if let Some(n) = &self.nuts {
                     out.push(Metric::new("Step size ε", format!("{:.3}", n.step_size)));
                     out.push(Metric::new("Divergences", n.divergences.to_string()));
+                }
+            }
+            Some(CascadeRoute::SuwaTodoPool) => {
+                if let Some(n) = &self.nuts {
+                    out.push(Metric::new("Pool", format!("current + {POOL_FRESH} fresh from q₀")));
+                    if n.pool_steps > 0 {
+                        let rate = 100.0 * n.pool_moves as f64 / n.pool_steps as f64;
+                        out.push(Metric::new("Moved to a fresh candidate", format!("{rate:.0}%")));
+                    }
                 }
             }
             None => {}
@@ -896,6 +1075,10 @@ impl Sampler for Cascade {
         if !self.note.is_empty() {
             out.push(Metric::new("Note", self.note.clone()));
         }
+    }
+
+    fn stages(&self) -> Vec<(String, u8)> {
+        self.itinerary()
     }
 
     fn scene(&self, s: &mut Scene) {
@@ -930,9 +1113,6 @@ impl Sampler for Cascade {
             let flagged = self.gate.as_ref().is_some_and(|g| g.shell_flagged);
             s.dots(if flagged { Ink::Reject } else { Ink::Ghost }, &self.shell, 2.6, 0.85);
         }
-        if producing && self.draws.is_empty() && !self.tier1_probe.is_empty() {
-            s.dots(Ink::Ghost, &self.tier1_probe, 1.8, 0.6);
-        }
         match self.route {
             Some(CascadeRoute::Tier0DefensiveIS | CascadeRoute::Tier1RadialJetPoU) => {
                 s.weighted_dots(Ink::Primary, &self.recent, 4.0, 1.0);
@@ -953,8 +1133,17 @@ impl Sampler for Cascade {
                     }
                 }
             }
-            Some(CascadeRoute::FlattenedNuts) => {
+            Some(CascadeRoute::FlattenedNuts | CascadeRoute::MicrocanonicalMams | CascadeRoute::SuwaTodoPool) => {
                 if let Some(n) = &self.nuts {
+                    let m = n.path.len();
+                    if m >= 2 && !n.pool.is_empty() {
+                        // The pool: every fresh candidate the engine weighed against the state.
+                        let at = [n.path[m - 2], n.path[m - 1]];
+                        let from = if m >= 4 { [n.path[m - 4], n.path[m - 3]] } else { at };
+                        let spokes: Vec<f64> = n.pool.chunks(2).flat_map(|c| [from[0], from[1], c[0], c[1]]).collect();
+                        s.segments(Ink::Focus, &spokes, 1.0, 0.35);
+                        s.dots(Ink::Focus, &n.pool, 3.2, 0.9);
+                    }
                     s.path(Ink::Secondary, &n.path, 1.4, 0.7);
                     let m = n.path.len();
                     if m >= 2 {
@@ -1015,15 +1204,39 @@ mod tests {
         for &id in &ALL_TARGETS {
             let (o, c) = run_until_route(id, 5);
             let tr = c.trace.as_ref().unwrap();
+            let t = c.transform().unwrap();
             assert!(tr.ends[0] > 0, "{id:?}: empty scout");
             assert!(tr.ends.windows(2).all(|w| w[0] <= w[1]), "{id:?}: {:?}", tr.ends);
-            assert_eq!(tr.ends[4], tr.q.len());
-            assert_eq!(tr.q.len(), c.transform().unwrap().phase1_evals, "{id:?}: query log vs engine count");
+            assert_eq!(tr.ends[5], tr.q.len());
+            assert_eq!(tr.q.len(), t.phase1_evals, "{id:?}: query log vs engine count");
             assert!(o.evals() as usize >= tr.q.len());
+            // The whitening block is whole Hessian stencils, and there is one whenever the
+            // engine's mode search converged (otherwise it may fall back to a diagonal fit).
+            let whitening = tr.ends[3] - tr.ends[2];
+            assert_eq!(whitening % 4, 0, "{id:?}: whitening is not whole stencils: {:?}", tr.ends);
+            if t.mode_converged {
+                assert!(whitening >= 4, "{id:?}: converged but no whitening stencil found: {:?}", tr.ends);
+            }
+            // An audit that admits a mode whitens it itself, so the first block can only be
+            // smaller than the final chart count.
+            assert!(whitening / 4 <= t.charts.len().max(1), "{id:?}: {:?} vs K = {}", tr.ends, t.charts.len());
         }
     }
 
-    // The routes below are the engine's own decisions at rev fd7b8b8 (see `routes_by_target`).
+    #[test]
+    fn gate_pilot_replay_is_what_the_engine_scored() {
+        for &id in &ALL_TARGETS {
+            let (_, c) = run_until_route(id, 5);
+            let g = c.gate.as_ref().unwrap();
+            assert_eq!(c.pilot.len(), 3 * g.m_gate, "{id:?}");
+            assert!(c.pilot_mismatch < 1e-9, "{id:?}: re-drawn pilot is {:.3e} off the engine's queries", c.pilot_mismatch);
+            // The engine then probes 32 shell points; whatever the log holds beyond the pilot is
+            // those (probes that leave the support are skipped by the flattened evaluator).
+            assert!(c.shell.len() / 2 <= 32, "{id:?}: {} shell probes", c.shell.len() / 2);
+        }
+    }
+
+    // The routes below are the engine's own decisions at v0.2 (see `routes_by_target`).
     #[test]
     fn simple_unimodal_targets_take_tier0() {
         for id in [TargetId::StiffGaussian, TargetId::Logistic] {
@@ -1035,25 +1248,85 @@ mod tests {
 
     #[test]
     fn separated_modes_get_one_chart_each() {
-        for (id, modes) in [(TargetId::FourModes, 4), (TargetId::RingOfEight, 2)] {
+        for (id, modes) in [(TargetId::FourModes, 4), (TargetId::RingOfEight, 8)] {
             let (_, c) = run_until_route(id, 11);
-            assert!(c.transform().unwrap().charts.len() >= modes, "{id:?}");
-            assert!(
-                matches!(c.route, Some(CascadeRoute::Tier0DefensiveIS | CascadeRoute::TemperedSmc)),
-                "{id:?}: {:?}",
-                c.route
-            );
+            assert!(c.transform().unwrap().charts.len() >= modes, "{id:?}: K = {}", c.transform().unwrap().charts.len());
         }
     }
 
     #[test]
     fn funnel_coupling_is_found() {
-        // On eight schools (θ₁, log τ) the engine's probe does not flag the funnel at this rev;
-        // it routes to flattened NUTS instead. Only Neal's funnel is asserted.
         let (_, c) = run_until_route(TargetId::Funnel, 11);
         let f = &c.transform().unwrap().funnel;
         assert_eq!(f.children.len(), 1, "no T_nc on the funnel");
         assert_eq!((f.children[0].parent_idx, f.children[0].child_idx), (1, 0));
+    }
+
+    fn forced(id: TargetId, route: f64, draws: usize) -> (Oracle, Cascade) {
+        let o = Oracle::new(Target::new(id, 1));
+        let mut rng = Rng::new(9);
+        let mut c = Cascade::new(&o, [route, f64::NAN], &mut rng);
+        let mut guard = 0;
+        while c.draws.len() < draws && guard < 200_000 {
+            c.step(&o, &mut rng);
+            guard += 1;
+        }
+        assert!(c.draws.len() >= draws, "{id:?} route {route}: {} draws after {guard} steps ({})", c.draws.len(), c.note);
+        (o, c)
+    }
+
+    #[test]
+    fn every_forced_route_produces_draws() {
+        for (code, route) in [
+            (1.0, CascadeRoute::Tier0DefensiveIS),
+            (2.0, CascadeRoute::Tier1RadialJetPoU),
+            (4.0, CascadeRoute::FlattenedNuts),
+            (5.0, CascadeRoute::MicrocanonicalMams),
+            (6.0, CascadeRoute::SuwaTodoPool),
+        ] {
+            let (_, c) = forced(TargetId::Banana, code, 200);
+            assert_eq!(c.route, Some(route), "{}", c.note);
+            let st = c.itinerary();
+            assert_eq!(st.len(), 9);
+            assert_eq!(st[8], (route_name(route).to_string(), 1));
+        }
+        let (_, c) = forced(TargetId::FourModes, 3.0, 200);
+        assert_eq!(c.route, Some(CascadeRoute::TemperedSmc), "{}", c.note);
+        // A pilot that fails the engine's checks escalates to flattened NUTS, and says so.
+        let (_, c) = forced(TargetId::Donut, 3.0, 200);
+        assert_eq!(c.route, Some(CascadeRoute::FlattenedNuts), "{}", c.note);
+        assert!(c.escalated);
+    }
+
+    #[test]
+    fn pool_candidates_are_the_engines() {
+        // Each replayed transition either stays or moves to one of the re-drawn q₀ candidates.
+        let o = Oracle::new(Target::new(TargetId::Banana, 1));
+        let mut rng = Rng::new(4);
+        let mut c = Cascade::new(&o, [6.0, f64::NAN], &mut rng);
+        let (mut prev, mut moves, mut seen) = (None::<[f64; 2]>, 0, 0);
+        for _ in 0..20_000 {
+            if !c.step(&o, &mut rng) {
+                continue;
+            }
+            let n = c.nuts.as_ref().unwrap();
+            let m = n.path.len();
+            let now = [n.path[m - 2], n.path[m - 1]];
+            if let Some(p) = prev {
+                if p != now {
+                    moves += 1;
+                    let hit = n.pool.chunks(2).any(|q| (q[0] - now[0]).abs() < 1e-9 && (q[1] - now[1]).abs() < 1e-9);
+                    assert!(hit, "draw {seen}: moved to {now:?}, not among the re-drawn candidates {:?}", n.pool);
+                }
+            }
+            // A new chain starts from its own state.
+            prev = (!n.queue.is_empty()).then_some(now);
+            seen += 1;
+            if seen >= 400 {
+                break;
+            }
+        }
+        assert!(moves > 50, "only {moves} moves in {seen} pool transitions");
     }
 
     fn tv_after(key: &str, n: u32) -> f64 {

@@ -17,10 +17,12 @@ pub enum TargetId {
     Logistic,
     Squiggle,
     RingOfEight,
+    Motorcycle,
+    Bod,
     Fuzzed,
 }
 
-pub const ALL_TARGETS: [TargetId; 12] = [
+pub const ALL_TARGETS: [TargetId; 14] = [
     TargetId::Banana,
     TargetId::Funnel,
     TargetId::EightSchools,
@@ -32,6 +34,8 @@ pub const ALL_TARGETS: [TargetId; 12] = [
     TargetId::StiffGaussian,
     TargetId::Logistic,
     TargetId::Squiggle,
+    TargetId::Motorcycle,
+    TargetId::Bod,
     TargetId::Fuzzed,
 ];
 
@@ -49,6 +53,8 @@ impl TargetId {
             Self::Logistic => "logistic",
             Self::Squiggle => "squiggle",
             Self::RingOfEight => "ring_of_eight",
+            Self::Motorcycle => "motorcycle",
+            Self::Bod => "bod",
             Self::Fuzzed => "fuzzed",
         }
     }
@@ -60,6 +66,112 @@ impl TargetId {
 
 const SCHOOL_Y: [f64; 8] = [28.0, 8.0, -3.0, 7.0, -1.0, 1.0, 18.0, 12.0];
 const SCHOOL_SIGMA: [f64; 8] = [15.0, 10.0, 16.0, 11.0, 9.0, 11.0, 10.0, 18.0];
+
+/// The motorcycle crash-test data (Silverman 1985; `MASS::mcycle`), every fourth of the 133
+/// observations: time after impact in ms and head acceleration in g.
+pub const MCYCLE_MS: [f64; 34] = [
+    2.4, 4.0, 7.8, 9.6, 11.0, 13.8, 14.6, 15.4, 15.6, 16.0, 16.2, 16.8, 17.6, 17.8, 19.4, 20.4, 22.0, 24.2, 25.0, 26.0,
+    27.0, 27.6, 28.6, 31.2, 33.4, 35.2, 35.6, 38.0, 40.4, 42.8, 44.4, 47.8, 53.2, 57.6,
+];
+pub const MCYCLE_G: [f64; 34] = [
+    0.0, -2.7, -2.7, -2.7, -5.4, 0.0, -9.3, -22.8, -40.2, -42.9, -61.7, -71.0, -85.6, -104.4, -85.6, -117.9, -123.1,
+    -95.1, -57.6, -5.4, -16.0, 4.0, 46.9, 8.1, 16.0, -16.0, 32.1, 10.7, -13.3, 0.0, 0.0, -14.7, -14.7, 10.7,
+];
+
+/// Biochemical oxygen demand (Bates and Watts 1988; R's `datasets::BOD`): days and mg/l.
+pub const BOD_DAYS: [f64; 6] = [1.0, 2.0, 3.0, 4.0, 5.0, 7.0];
+pub const BOD_DEMAND: [f64; 6] = [8.3, 10.3, 19.0, 16.0, 15.6, 19.8];
+
+/// Gaussian-process regression on the motorcycle data with a squared-exponential kernel,
+/// `y ~ N(0, α² (K_ρ + λ I))`. The latent curve is integrated out as usual, and so is the
+/// signal variance `α² ~ InvGamma(1, 1)`, which leaves an exact two-parameter posterior over
+/// the length-scale ρ (ms) and the noise-to-signal ratio λ.
+#[derive(Clone, Debug)]
+pub struct MotorcycleGp {
+    /// Standardised accelerations.
+    y: Vec<f64>,
+    /// Squared time differences, row-major.
+    d2: Vec<f64>,
+}
+
+impl MotorcycleGp {
+    fn new() -> Self {
+        let n = MCYCLE_MS.len();
+        let mean = MCYCLE_G.iter().sum::<f64>() / n as f64;
+        let sd = (MCYCLE_G.iter().map(|a| (a - mean).powi(2)).sum::<f64>() / (n as f64 - 1.0)).sqrt();
+        let y = MCYCLE_G.iter().map(|a| (a - mean) / sd).collect();
+        let mut d2 = vec![0.0; n * n];
+        for i in 0..n {
+            for j in 0..n {
+                d2[i * n + j] = (MCYCLE_MS[i] - MCYCLE_MS[j]).powi(2);
+            }
+        }
+        Self { y, d2 }
+    }
+
+    /// log p(log ρ, log λ | y), up to a constant. Priors: log ρ ~ N(log 5, 1), log λ ~ N(log 0.2, 1.5²).
+    fn log_prob(&self, log_rho: f64, log_lambda: f64) -> f64 {
+        let n = self.y.len();
+        let (rho, lambda) = (log_rho.exp(), log_lambda.exp());
+        if !(rho.is_finite() && lambda.is_finite() && rho > 0.0) {
+            return f64::NEG_INFINITY;
+        }
+        // Cholesky of A = K_ρ + (λ + jitter) I, in place in the lower triangle.
+        let inv = -0.5 / (rho * rho);
+        let mut l = vec![0.0; n * n];
+        let mut log_det = 0.0;
+        for i in 0..n {
+            for j in 0..=i {
+                let mut v = (self.d2[i * n + j] * inv).exp();
+                if i == j {
+                    v += lambda + 1e-9;
+                }
+                for k in 0..j {
+                    v -= l[i * n + k] * l[j * n + k];
+                }
+                if i == j {
+                    if !(v > 0.0) {
+                        return f64::NEG_INFINITY;
+                    }
+                    l[i * n + i] = v.sqrt();
+                    log_det += 2.0 * l[i * n + i].ln();
+                } else {
+                    l[i * n + j] = v / l[j * n + j];
+                }
+            }
+        }
+        // yᵀ A⁻¹ y = |L⁻¹ y|².
+        let mut quad = 0.0;
+        let mut w = vec![0.0; n];
+        for i in 0..n {
+            let mut v = self.y[i];
+            for k in 0..i {
+                v -= l[i * n + k] * w[k];
+            }
+            w[i] = v / l[i * n + i];
+            quad += w[i] * w[i];
+        }
+        let prior = -0.5 * (log_rho - 5.0f64.ln()).powi(2) - 0.5 * ((log_lambda - 0.2f64.ln()) / 1.5).powi(2);
+        -0.5 * log_det - (1.0 + 0.5 * n as f64) * (1.0 + 0.5 * quad).ln() + prior
+    }
+}
+
+/// Noise standard deviation of the BOD model in mg/l, fixed near the least-squares residual scale.
+pub const BOD_SIGMA: f64 = 2.5;
+
+/// The first-order BOD curve `demand = θ₁ (1 − exp(−θ₂ t))` with Gaussian noise of fixed scale
+/// `BOD_SIGMA`. Parameters on log scales with priors log θ₁ ~ N(log 20, 1), log θ₂ ~ N(log 0.5, 1.5²).
+fn bod_log_prob(log_t1: f64, log_t2: f64) -> f64 {
+    let (t1, t2) = (log_t1.exp(), log_t2.exp());
+    let mut s = 0.0;
+    for (&t, &y) in BOD_DAYS.iter().zip(&BOD_DEMAND) {
+        s += (y - t1 * (1.0 - (-t2 * t).exp())).powi(2);
+    }
+    if !s.is_finite() {
+        return f64::NEG_INFINITY;
+    }
+    -0.5 * s / (BOD_SIGMA * BOD_SIGMA) - 0.5 * (log_t1 - 20.0f64.ln()).powi(2) - 0.5 * ((log_t2 - 0.5f64.ln()) / 1.5).powi(2)
+}
 
 /// Random pushforward of a two-component Gaussian mixture through invertible layers,
 /// in the spirit of Bayes-AFL (Paper 03): the density is exact via change of variables.
@@ -170,15 +282,17 @@ pub struct Target {
     pub seed: u32,
     flow: Option<Flow>,
     logistic: Vec<[f64; 3]>,
+    gp: Option<MotorcycleGp>,
     bounds: [f64; 4],
 }
 
 impl Target {
     pub fn new(id: TargetId, seed: u32) -> Self {
-        let mut t = Self { id, seed, flow: None, logistic: Vec::new(), bounds: [0.0; 4] };
+        let mut t = Self { id, seed, flow: None, logistic: Vec::new(), gp: None, bounds: [0.0; 4] };
         match id {
             TargetId::Fuzzed => t.flow = Some(Flow::from_seed(seed)),
             TargetId::Logistic => t.logistic = logistic_data(),
+            TargetId::Motorcycle => t.gp = Some(MotorcycleGp::new()),
             _ => {}
         }
         t.bounds = t.compute_bounds();
@@ -198,6 +312,8 @@ impl Target {
             TargetId::Logistic => "Logistic regression",
             TargetId::Squiggle => "Squiggle",
             TargetId::RingOfEight => "Ring of eight",
+            TargetId::Motorcycle => "Motorcycle GP",
+            TargetId::Bod => "Oxygen demand",
             TargetId::Fuzzed => "Fuzzed posterior",
         }
     }
@@ -215,6 +331,8 @@ impl Target {
             TargetId::Logistic => "Two coefficients of a logistic regression on 16 points with a weak prior. Skewed where the data nearly separate.",
             TargetId::Squiggle => "A sine-shaped ridge. Curvature changes sign along the valley.",
             TargetId::RingOfEight => "Eight equal modes on a circle, far apart. A test of whether a method finds all of them.",
+            TargetId::Motorcycle => "Gaussian-process regression on the motorcycle crash-test data (every fourth of the 133 points). The curve and the signal variance are integrated out exactly, which leaves the kernel's length-scale against the noise-to-signal ratio.",
+            TargetId::Bod => "A saturating curve fitted to six oxygen-demand measurements. The data cannot tell a high ceiling approached slowly from a low one reached fast, so the posterior is a long bent ridge.",
             TargetId::Fuzzed => "A random invertible warp of a two-component mixture, generated like a Bayes-AFL test case. The density is exact. Reroll for a new one.",
         }
     }
@@ -224,13 +342,15 @@ impl Target {
             TargetId::Funnel => ("x", "log scale y"),
             TargetId::EightSchools => ("θ₁ / 10", "log τ"),
             TargetId::Logistic => ("β₁", "β₂"),
+            TargetId::Motorcycle => ("log length-scale ρ (ms)", "log noise-to-signal λ"),
+            TargetId::Bod => ("log ceiling θ₁", "log rate θ₂"),
             _ => ("x₁", "x₂"),
         }
     }
 
     /// Whether both axes share units (letterbox to equal aspect).
     pub fn equal_aspect(&self) -> bool {
-        !matches!(self.id, TargetId::EightSchools | TargetId::Funnel)
+        !matches!(self.id, TargetId::EightSchools | TargetId::Funnel | TargetId::Motorcycle | TargetId::Bod)
     }
 
     /// Viewport [xmin, xmax, ymin, ymax].
@@ -251,6 +371,8 @@ impl Target {
             TargetId::Logistic => [-1.5, 6.5, -6.0, 1.5],
             TargetId::Squiggle => [-6.0, 6.0, -4.0, 4.0],
             TargetId::RingOfEight => [-4.6, 4.6, -4.6, 4.6],
+            TargetId::Motorcycle => [0.2, 2.4, -4.4, 0.4],
+            TargetId::Bod => [2.4, 4.2, -2.9, 1.7],
             TargetId::Fuzzed => {
                 let flow = self.flow.as_ref().expect("fuzzed target has a flow");
                 let mut rng = Rng::new(7 + self.seed as u64);
@@ -290,6 +412,8 @@ impl Target {
             TargetId::Logistic => [0.5, -0.5],
             TargetId::Squiggle => [-3.0, 1.0],
             TargetId::RingOfEight => [3.0, 0.2],
+            TargetId::Motorcycle => [1.9, -0.8],
+            TargetId::Bod => [3.5, -1.7],
             TargetId::Fuzzed => {
                 let b = self.bounds;
                 [b[0] + 0.35 * (b[1] - b[0]), b[2] + 0.55 * (b[3] - b[2])]
@@ -370,6 +494,8 @@ impl Target {
                 }
                 acc
             }
+            TargetId::Motorcycle => self.gp.as_ref().map_or(f64::NEG_INFINITY, |g| g.log_prob(x, y)),
+            TargetId::Bod => bod_log_prob(x, y),
             TargetId::Fuzzed => self.flow.as_ref().map_or(f64::NEG_INFINITY, |f| f.log_prob(p)),
         }
     }

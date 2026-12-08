@@ -41,7 +41,7 @@ impl Engine {
         let mut rng = Rng::new(seed as u64 * 0x9E37_79B9 + 1);
         let sampler = samplers::build(method, &oracle, [p1, p2], &mut rng)
             .unwrap_or_else(|| samplers::build("hmc", &oracle, [p1, p2], &mut rng).unwrap());
-        let truth = truth_histogram(&oracle.target);
+        let truth = cached_truth(&oracle.target);
         Engine {
             oracle,
             rng,
@@ -145,6 +145,26 @@ impl Engine {
         }
     }
 
+    /// Histograms of all draws over the view: `bins` counts along x, then `bins` along y.
+    /// Weighted draws count by weight. Only draws inside the view on both axes count.
+    pub fn marginals(&self, bins: u32) -> Vec<f64> {
+        let n = bins as usize;
+        let mut h = vec![0.0; 2 * n];
+        let d = self.sampler.draws();
+        let b = self.oracle.target.bounds();
+        let weighted = d.kind == DrawKind::Weighted;
+        for p in d.xyw.chunks_exact(3) {
+            let i = ((p[0] - b[0]) / (b[1] - b[0]) * n as f64).floor();
+            let j = ((p[1] - b[2]) / (b[3] - b[2]) * n as f64).floor();
+            if i >= 0.0 && j >= 0.0 && i < n as f64 && j < n as f64 {
+                let w = if weighted { p[2].max(0.0) } else { 1.0 };
+                h[i as usize] += w;
+                h[n + j as usize] += w;
+            }
+        }
+        h
+    }
+
     /// Draw list of the sampler's machinery (see `scene.rs` for the format).
     /// Also captures the labels that `scene_labels` returns.
     pub fn scene(&mut self) -> Vec<f64> {
@@ -165,6 +185,17 @@ impl Engine {
         self.sampler.metrics(&mut out);
         out.iter()
             .map(|m| format!("{}\u{1f}{}", m.label, m.value))
+            .collect::<Vec<_>>()
+            .join("\u{1e}")
+    }
+
+    /// The method's stage itinerary as `label U+001F state` records joined by U+001E; empty for
+    /// methods without stages. States: 0 ahead, 1 now, 2 done, 3 skipped.
+    pub fn stages(&self) -> String {
+        self.sampler
+            .stages()
+            .iter()
+            .map(|(l, st)| format!("{l}\u{1f}{st}"))
             .collect::<Vec<_>>()
             .join("\u{1e}")
     }
@@ -194,6 +225,26 @@ impl Engine {
         }
         0.5 * hist.iter().zip(&self.truth).map(|(h, t)| (h / tot - t).abs()).sum::<f64>()
     }
+}
+
+thread_local! {
+    /// The last reference histogram, keyed by posterior. Restarting or changing a method keeps
+    /// the posterior, and the motorcycle density is too slow to re-grid on every restart.
+    static TRUTH: std::cell::RefCell<Option<(TargetId, u32, Vec<f64>)>> = const { std::cell::RefCell::new(None) };
+}
+
+fn cached_truth(t: &Target) -> Vec<f64> {
+    TRUTH.with(|c| {
+        let mut c = c.borrow_mut();
+        match &*c {
+            Some((id, seed, h)) if *id == t.id && *seed == t.seed => h.clone(),
+            _ => {
+                let h = truth_histogram(t);
+                *c = Some((t.id, t.seed, h.clone()));
+                h
+            }
+        }
+    })
 }
 
 fn truth_histogram(t: &Target) -> Vec<f64> {
