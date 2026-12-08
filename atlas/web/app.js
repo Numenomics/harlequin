@@ -1100,7 +1100,7 @@ function tick(ts) {
  * a time, so a stage that produces no draw (all of Cascade's planning) still gets its pause.
  */
 function nextDraw(p) {
-  if (p !== panels.main || !$('stage-pause').checked) {
+  if (p !== panels.main || !$('stage-pause').checked || !readStages().length) {
     p.engine.step_draws(1);
     return;
   }
@@ -1113,6 +1113,8 @@ function nextDraw(p) {
 
 /** With "Pause at each stage" on, stop as soon as the method moves to its next stage. */
 let lastStage = '';
+// Start from the stage showing when the box is ticked, not one remembered from earlier.
+$('stage-pause').addEventListener('change', () => { lastStage = ''; });
 function pauseAtStage() {
   if (!$('stage-pause').checked) return;
   const stages = readStages();
