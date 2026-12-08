@@ -700,7 +700,7 @@ function buildEngines() {
     panels.ref.engine = new Engine(state.target, state.targetSeed, 'nuts', state.seed + 7919, NaN, NaN);
   }
   $('sheets').classList.toggle('compare', refActive());
-  lastStage = '';
+  lastStage = stageSignature(readStages());
   sampleReadouts(true);
   renderAll();
 }
@@ -1114,7 +1114,7 @@ function nextDraw(p) {
 /** With "Pause at each stage" on, stop as soon as the method moves to its next stage. */
 let lastStage = '';
 // Start from the stage showing when the box is ticked, not one remembered from earlier.
-$('stage-pause').addEventListener('change', () => { lastStage = ''; });
+$('stage-pause').addEventListener('change', () => { lastStage = stageSignature(readStages()); });
 function pauseAtStage() {
   if (!$('stage-pause').checked) return;
   const stages = readStages();
