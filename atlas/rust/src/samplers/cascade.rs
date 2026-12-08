@@ -323,7 +323,8 @@ pub struct Cascade {
     pilot_mismatch: f64,
     shown_pilot: usize,
     shell: Vec<f64>,
-    tier1_probe: Vec<f64>,
+    /// Set when a forced SMC pilot failed the engine's checks and NUTS took over.
+    escalated: bool,
     route: Option<CascadeRoute>,
     // Phase 3
     particle: u64,
@@ -374,7 +375,7 @@ impl Cascade {
             pilot_mismatch: 0.0,
             shown_pilot: 0,
             shell: Vec::new(),
-            tier1_probe: Vec::new(),
+            escalated: false,
             route: None,
             particle: 0,
             recent: Vec::new(),
@@ -522,15 +523,11 @@ impl Cascade {
         let t = self.transform.as_ref().expect("transform");
         let route = match &self.gate {
             Some(g) => {
-                let mut log = Vec::new();
                 let r = {
-                    let mut rec = Recorder { inner: NmxTarget::new(o).eval(), log: &mut log };
-                    let mut flat = FlattenedEvaluator::new(&mut rec, t);
+                    let mut e = NmxTarget::new(o).eval();
+                    let mut flat = FlattenedEvaluator::new(&mut e, t);
                     select_cascade_route(&mut flat, t, g, &self.plan, &self.config)
                 };
-                for p in &log {
-                    self.tier1_probe.extend_from_slice(&[p[0], p[1]]);
-                }
                 r.unwrap_or_else(|e| {
                     self.note = format!("route selection failed ({e}); defaulting to Tier-0");
                     CascadeRoute::Tier0DefensiveIS
@@ -550,10 +547,10 @@ impl Cascade {
         self.draws = Draws::new(if is_chain_route(route) { DrawKind::Markov } else { DrawKind::Weighted });
         self.recent.clear();
         self.stage = Stage::Produce;
-        let why = if self.config.force_route.is_some() {
+        let why = if self.escalated {
+            "escalated from SMC"
+        } else if self.config.force_route.is_some() {
             "forced"
-        } else if !self.tier1_probe.is_empty() {
-            "after the Tier-1 radial pilot"
         } else {
             "from the gate"
         };
@@ -576,10 +573,11 @@ impl Cascade {
             run_smc_pilot_local(&mut flat, t, &self.plan, &self.config)
         };
         match r {
-            // The engine never jumps blindly to β = 1: an incomplete ladder escalates to NUTS.
+            // The engine only trusts a ladder that reached β = 1 with a healthy pilot (ESS,
+            // acceptance, diversity); anything else escalates to NUTS.
             Ok(plan) if !plan.complete => {
-                let beta = plan.ladder.last().copied().unwrap_or(0.0);
-                self.note = format!("SMC pilot ladder stopped at β = {beta:.3}; the engine escalates to flattened NUTS");
+                self.note = "SMC pilot failed the engine's checks; escalated to flattened NUTS".to_string();
+                self.escalated = true;
                 self.begin_route(CascadeRoute::FlattenedNuts);
             }
             Ok(plan) => {
@@ -659,7 +657,7 @@ impl Cascade {
             return false;
         };
         let q0 = DefensiveMixture::new(t);
-        // Round 0 is exactly the engine's production run; later rounds use derived seeds.
+        // Round 0 uses the driver's production seed; later rounds use derived seeds.
         let seed = self.seed.wrapping_add(smc.round.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let n = smc.plan.n_prod;
         let steps = smc.plan.ladder.len() - 1;
@@ -1115,9 +1113,6 @@ impl Sampler for Cascade {
             let flagged = self.gate.as_ref().is_some_and(|g| g.shell_flagged);
             s.dots(if flagged { Ink::Reject } else { Ink::Ghost }, &self.shell, 2.6, 0.85);
         }
-        if producing && self.draws.is_empty() && !self.tier1_probe.is_empty() {
-            s.dots(Ink::Ghost, &self.tier1_probe, 1.8, 0.6);
-        }
         match self.route {
             Some(CascadeRoute::Tier0DefensiveIS | CascadeRoute::Tier1RadialJetPoU) => {
                 s.weighted_dots(Ink::Primary, &self.recent, 4.0, 1.0);
@@ -1295,9 +1290,12 @@ mod tests {
             assert_eq!(st.len(), 9);
             assert_eq!(st[8], (route_name(route).to_string(), 1));
         }
-        // SMC either completes its ladder or, as in the engine, escalates to flattened NUTS.
         let (_, c) = forced(TargetId::FourModes, 3.0, 200);
-        assert!(matches!(c.route, Some(CascadeRoute::TemperedSmc | CascadeRoute::FlattenedNuts)), "{:?}", c.route);
+        assert_eq!(c.route, Some(CascadeRoute::TemperedSmc), "{}", c.note);
+        // A pilot that fails the engine's checks escalates to flattened NUTS, and says so.
+        let (_, c) = forced(TargetId::Donut, 3.0, 200);
+        assert_eq!(c.route, Some(CascadeRoute::FlattenedNuts), "{}", c.note);
+        assert!(c.escalated);
     }
 
     #[test]

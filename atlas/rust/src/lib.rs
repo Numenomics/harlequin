@@ -145,6 +145,26 @@ impl Engine {
         }
     }
 
+    /// Histograms of all draws over the view: `bins` counts along x, then `bins` along y.
+    /// Weighted draws count by weight. Only draws inside the view on both axes count.
+    pub fn marginals(&self, bins: u32) -> Vec<f64> {
+        let n = bins as usize;
+        let mut h = vec![0.0; 2 * n];
+        let d = self.sampler.draws();
+        let b = self.oracle.target.bounds();
+        let weighted = d.kind == DrawKind::Weighted;
+        for p in d.xyw.chunks_exact(3) {
+            let i = ((p[0] - b[0]) / (b[1] - b[0]) * n as f64).floor();
+            let j = ((p[1] - b[2]) / (b[3] - b[2]) * n as f64).floor();
+            if i >= 0.0 && j >= 0.0 && i < n as f64 && j < n as f64 {
+                let w = if weighted { p[2].max(0.0) } else { 1.0 };
+                h[i as usize] += w;
+                h[n + j as usize] += w;
+            }
+        }
+        h
+    }
+
     /// Draw list of the sampler's machinery (see `scene.rs` for the format).
     /// Also captures the labels that `scene_labels` returns.
     pub fn scene(&mut self) -> Vec<f64> {

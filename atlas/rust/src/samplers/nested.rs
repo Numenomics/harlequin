@@ -5,13 +5,17 @@
 //! target is the posterior cut off at the edges of the view (as for CROWN-OS*). Each iteration
 //! retires the live point with the lowest density `L*` as a weighted draw and replaces it by
 //! walking a copy of another live point inside the contour `L > L*`. The walk is a fixed number
-//! of Metropolis steps whose proposal uses the covariance of the live points, frozen for the
-//! iteration, with scale `2.38 / √d` as in the project (which mixes this walk with a stretch
+//! of Metropolis steps whose proposal uses the covariance of the other surviving live points,
+//! frozen for the iteration, with scale `2.38 / √d` as in the project (which mixes this walk with a stretch
 //! move). One micro-step is one step of the walk.
 //!
 //! The prior volume left after `i` iterations is taken as `X_i = exp(−i / N)`, so dead point `i`
 //! weighs `L_i (X_{i−1} − X_i)`. A run ends when the live points can add less than 0.1% to the
 //! evidence; they are then retired with weight `L X / N` each and a fresh run starts.
+//!
+//! Two approximations make this a tunable-accuracy method: the walk is finite, so the
+//! replacement is still correlated with the point it copied, and the volume uses its expected
+//! shrinkage, not a random one.
 
 use crate::core::{mat, Draws, DrawKind, Metric, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
@@ -111,28 +115,33 @@ impl Nested {
     fn begin_walk(&mut self, rng: &mut Rng) {
         let n = self.live.len();
         self.worst = (0..n).min_by(|&a, &b| self.live[a][2].total_cmp(&self.live[b][2])).unwrap_or(0);
-        // Proposal shape: the live points' covariance, frozen for this replacement.
+        let mut k = (rng.uniform() * (n - 1) as f64) as usize % (n - 1);
+        if k >= self.worst {
+            k += 1;
+        }
+        // Proposal shape: the covariance of the other survivors, frozen for this replacement.
+        // The walker's own starting point is left out, so the shape does not depend on where
+        // the walk starts and each step leaves the uniform law inside the contour unchanged.
+        let others = || self.live.iter().enumerate().filter(|&(i, _)| i != k && i != self.worst).map(|(_, l)| l);
+        let m = others().count().max(1) as f64;
         let (mut mx, mut my) = (0.0, 0.0);
-        for l in &self.live {
+        for l in others() {
             mx += l[0];
             my += l[1];
         }
-        mx /= n as f64;
-        my /= n as f64;
+        mx /= m;
+        my /= m;
         let mut c = [[0.0; 2]; 2];
-        for l in &self.live {
+        for l in others() {
             let d = [l[0] - mx, l[1] - my];
             c[0][0] += d[0] * d[0];
             c[0][1] += d[0] * d[1];
             c[1][1] += d[1] * d[1];
         }
-        let f = 2.38 * 2.38 / 2.0 / (n as f64 - 1.0).max(1.0);
+        let f = 2.38 * 2.38 / 2.0 / (m - 1.0).max(1.0);
         let cov = [[c[0][0] * f + 1e-12, c[0][1] * f], [c[0][1] * f, c[1][1] * f + 1e-12]];
-        self.chol = mat::chol(cov).unwrap_or([cov[0][0].sqrt(), 0.0, cov[1][1].sqrt()]);
-        let mut k = (rng.uniform() * (n - 1) as f64) as usize % (n - 1);
-        if k >= self.worst {
-            k += 1;
-        }
+        let chol = mat::chol(cov).unwrap_or([cov[0][0].sqrt(), 0.0, cov[1][1].sqrt()]);
+        self.chol = chol;
         self.walker = self.live[k];
         self.left = self.walk_steps;
         self.path.clear();

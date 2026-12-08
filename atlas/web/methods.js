@@ -22,7 +22,7 @@ export const METHODS = [
       { label: 'Funnel probe and ridge shear', type: 'toggle', def: 1 },
     ],
     summary: 'A black-box sampler that first learns the shape of the posterior, then picks the cheapest route that a pilot run says is safe.',
-    body: '<p>Phase 1 maps the posterior. A short scout finds the typical set. A probe looks for funnels, where one coordinate sets the scale of another, and undoes them by non-centring. Then the engine finds the modes and whitens each one. New in v0.2, a basin audit throws heavy-tailed starts far out from the known modes and climbs back; a start that does not return has found a mode the search missed. Last, a curved ridge is bent straight when a check says that helps. The grid on the map is this frozen transform <i>T</i>, applied to a square grid.</p><p>Phase 2 draws a pilot from a defensive mixture with heavy-tailed parts and scores it. Importance sampling is allowed only if a conservative Pareto <i>k̂</i> is below 0.5, the pilot is efficient, and probes on the outer shells find no missing mass. Otherwise the scores pick another route: a pool of independent candidates when the overlap is borderline, tempered SMC across several modes, a radial importance sampler, or NUTS in the flattened coordinates. Phase 3 runs that route with fresh draws and never switches route afterwards.</p><p>Use the route menu to force any of the six routes and see how each one copes with the same plan.</p>',
+    body: '<p>Phase 1 maps the posterior. A short scout finds the typical set. A probe looks for funnels, where one coordinate sets the scale of another, and undoes them by non-centring. Then the engine finds the modes and whitens each one. New in v0.2, a basin audit throws heavy-tailed starts far out from the known modes and climbs back; a start that does not return has found a mode the search missed. Last, a curved ridge is bent straight when a check says that helps. The grid on the map is this frozen transform <i>T</i>, applied to a square grid.</p><p>Phase 2 draws a pilot from a defensive mixture with heavy-tailed parts and scores it. Importance sampling is allowed only if a conservative Pareto <i>k̂</i> is below 0.5, the pilot is efficient, and probes on the outer shells find no missing mass. Otherwise the engine uses tempered SMC when there are several modes or the shell probes found missing mass, and NUTS in the flattened coordinates for the rest. Phase 3 runs that route with fresh draws. An SMC pilot that fails its own checks hands over to NUTS.</p><p>The engine has three more routes that it no longer picks by itself: a radial importance sampler, MAMS, and a pool of independent candidates. Use the route menu to force any of the six and see how each one copes with the same plan.</p>',
     formula: 'θ = T(z) = T<sub>nc</sub> ∘ T<sub>aff</sub> ∘ T<sub>qtm</sub>(z), &nbsp;log π̃(z) = log π(T(z)) + log |det DT(z)|',
     legend: [
       { ink: 'frame', label: 'Frozen transform T (warped grid); basin audit' },
@@ -231,13 +231,13 @@ export const METHODS = [
     ],
   },
   {
-    key: 'bps', name: 'Bouncy particle sampler', short: 'Bouncy particle', num: '01', group: 'harlequin', source: 'harlequin 01', tier: 'T2',
+    key: 'bps', name: 'Bouncy particle sampler', short: 'Bouncy particle', num: '01', group: 'harlequin', source: 'harlequin 01', tier: 'T3',
     params: [
       { label: 'Velocity refresh rate', min: 0, max: 4, step: 0.1, def: 1 },
       { label: 'Time between draws', min: 0.1, max: 2, step: 0.1, def: 0.5 },
     ],
     summary: 'A particle that flies in straight lines and bounces off the gradient. Nothing is ever rejected.',
-    body: '<p>The particle moves at constant velocity. Bounces happen at the events of a clock that runs fast when the particle is heading downhill and stops when it is heading uphill. At a bounce the velocity is mirrored in the gradient. Now and then the velocity is replaced altogether, which keeps the particle from tracing the same loop for ever.</p><p>The clock cannot be simulated directly, so candidate events are drawn from a faster clock and most are thrown away (the small grey dots). The faster clock needs an upper bound on the true rate. Here the sampler builds that bound itself: it probes the rate at both ends of a window (the dashed line), fits a curve through the probes, and takes its peak plus a margin. The fit is not a proof, so every candidate checks the bound and the readouts count violations.</p><p>Draws are the position at regular time intervals. This is a small version written for this page; the harlequin project fits a tighter bound from second-order probes.</p>',
+    body: '<p>The particle moves at constant velocity. Bounces happen at the events of a clock that runs fast when the particle is heading downhill and stops when it is heading uphill. At a bounce the velocity is mirrored in the gradient. Now and then the velocity is replaced altogether, which keeps the particle from tracing the same loop for ever.</p><p>The clock cannot be simulated directly, so candidate events are drawn from a faster clock and most are thrown away (the small grey dots). The faster clock needs an upper bound on the true rate. Here the sampler builds that bound itself: it probes the rate at both ends of a window (the dashed line), fits a curve through the probes, and takes its peak plus a margin. The fit is not a proof. Where the true rate rises above the bound, the particle bounces too rarely there and the draws are slightly off; that is why this sheet is marked approximate. Every candidate checks the bound and the readouts count the violations it sees.</p><p>Draws are the position at regular time intervals. This is a small version written for this page; the harlequin project fits a tighter bound from second-order probes.</p>',
     formula: 'λ(t) = max(0, −v · ∇log π(x + t v)), &nbsp;v′ = v − 2 (v·g) g / ‖g‖² at a bounce',
     legend: [
       { ink: 'primary', label: 'Flight path' },
@@ -250,7 +250,7 @@ export const METHODS = [
   {
     key: 'teleport', name: 'Mode teleportation', short: 'Teleportation', num: '09', group: 'harlequin', source: 'harlequin 09', tier: 'T2',
     params: [
-      { label: 'Share of moves that teleport', min: 0, max: 1, step: 0.05, def: 0.3 },
+      { label: 'Share of moves that teleport', min: 0, max: 0.9, step: 0.05, def: 0.3 },
       { label: 'HMC step size ε', min: 0.02, max: 0.6, step: 0.02, def: 0.15 },
     ],
     summary: 'A chain that jumps between modes by mirroring itself across the line halfway between two of them.',
@@ -265,14 +265,14 @@ export const METHODS = [
     ],
   },
   {
-    key: 'nested', name: 'Nested sampling', short: 'Nested sampling', num: '16', group: 'harlequin', source: 'harlequin 16', tier: 'T2',
+    key: 'nested', name: 'Nested sampling', short: 'Nested sampling', num: '16', group: 'harlequin', source: 'harlequin 16', tier: 'T3',
     params: [
       { label: 'Live points', min: 50, max: 400, step: 25, def: 150 },
       { label: 'Walk steps per replacement', min: 2, max: 30, step: 1, def: 12 },
     ],
     summary: 'A swarm of live points climbs the posterior by repeatedly throwing out its lowest member. The points thrown out, suitably weighted, are the draws.',
-    body: '<p>The live points start spread evenly over the view. Each iteration removes the one with the lowest density (ringed) and replaces it with a new point drawn from inside that point’s contour. Each removal shrinks the enclosed volume by a known factor on average, about 1/<i>N</i>, so the removed point can be given the weight of the thin shell it stood on: its density times the volume lost.</p><p>The hard part is drawing the replacement. Here a copy of another live point takes a fixed number of random-walk steps, each kept only if it stays inside the contour; the dashed ellipse is the step shape, taken from the spread of the live points. Summing the weights gives the evidence <i>Z</i> as a by-product. The view acts as a flat prior, so the answer is the posterior cut off at the edges of the view. This is a small version written for this page.</p>',
-    formula: 'w<sub>i</sub> = L<sub>i</sub> (X<sub>i−1</sub> − X<sub>i</sub>), &nbsp;X<sub>i</sub> = e<sup>−i/N</sup>, &nbsp;Z ≈ Σ w<sub>i</sub>',
+    body: '<p>The live points start spread evenly over the view. Each iteration removes the one with the lowest density (ringed) and replaces it with a new point drawn from inside that point’s contour. Each removal shrinks the enclosed volume by a known factor on average, about 1/<i>N</i>, so the removed point can be given the weight of the thin shell it stood on: its density times the volume lost.</p><p>The hard part is drawing the replacement. Here a copy of another live point takes a fixed number of random-walk steps, each kept only if it stays inside the contour; the dashed ellipse is the step shape, taken from the spread of the other live points. A short walk leaves the new point close to the one it copied, and the volume uses its average shrinkage, so the result is approximate; more live points and longer walks tighten it. Summing the weights and multiplying by the area <i>A</i> of the view gives the integral of the density over the view as a by-product. The view acts as a flat prior, so the answer is the posterior cut off at the edges of the view. This is a small version written for this page.</p>',
+    formula: 'w<sub>i</sub> = L<sub>i</sub> (X<sub>i−1</sub> − X<sub>i</sub>), &nbsp;X<sub>i</sub> = e<sup>−i/N</sup>, &nbsp;Z ≈ A Σ w<sub>i</sub>',
     legend: [
       { ink: 'frame', label: 'Live points; step shape' },
       { ink: 'reject', label: 'Lowest live point, about to leave' },

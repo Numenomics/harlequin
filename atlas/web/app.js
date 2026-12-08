@@ -412,24 +412,17 @@ function drawExactMarginals(ctx, f, dens) {
 }
 
 /** The draws' own marginals as stepped lines over the exact profiles. */
-function drawSampleMarginals(ctx, f, panel, xyw, kind) {
+function drawSampleMarginals(ctx, f, panel) {
   // A histogram of a handful of draws is noise, not a marginal: wait for enough to read.
-  if (xyw.length < 3 * 25) return;
+  if (panel.engine.sample_count() < 25) return;
   const dens = ensureDensity();
-  const [x0, x1, y0, y1] = dens.info.bounds;
-  const hx = new Float64Array(MARGINAL_BINS);
-  const hy = new Float64Array(MARGINAL_BINS);
+  // All draws, not only the points shown on the map: weighted methods spread their mass
+  // over the whole run.
+  const h = panel.engine.marginals(MARGINAL_BINS);
+  const hx = h.subarray(0, MARGINAL_BINS);
+  const hy = h.subarray(MARGINAL_BINS);
   let total = 0;
-  for (let k = 0; k < xyw.length; k += 3) {
-    const w = kind === 1 ? Math.max(0, xyw[k + 2]) : 1;
-    const i = Math.floor(((xyw[k] - x0) / (x1 - x0)) * MARGINAL_BINS);
-    const j = Math.floor(((xyw[k + 1] - y0) / (y1 - y0)) * MARGINAL_BINS);
-    // Count only draws inside the view on both axes, as the exact profiles do.
-    if (i < 0 || j < 0 || i >= MARGINAL_BINS || j >= MARGINAL_BINS) continue;
-    hx[i] += w;
-    hy[j] += w;
-    total += w;
-  }
+  for (const w of hx) total += w;
   if (!(total > 0)) return;
   const kx = stripScale(dens.mx, MARGINAL_BINS) / total;
   const ky = stripScale(dens.my, MARGINAL_BINS) / total;
@@ -498,7 +491,7 @@ function renderPanel(panel) {
   drawSamples(ctx, f, panel, xyw, kind);
   drawScene(ctx, f, panel);
   ctx.restore();
-  drawSampleMarginals(ctx, f, panel, xyw, kind);
+  drawSampleMarginals(ctx, f, panel);
 }
 
 function drawSamples(ctx, f, panel, xyw, kind) {
@@ -1077,8 +1070,7 @@ function tick(ts) {
     const t0 = performance.now();
     if (sp.draws) {
       for (let k = 0; k < sp.draws && state.running && performance.now() - t0 < FRAME_BUDGET_MS; k++) {
-        for (const p of activePanels()) p.engine.step_draws(1);
-        pauseAtStage();
+        for (const p of activePanels()) nextDraw(p);
       }
     } else {
       acc += (dt / 1000) * sp.hz;
@@ -1101,6 +1093,22 @@ function tick(ts) {
   }
   renderAll();
   requestAnimationFrame(tick);
+}
+
+/**
+ * Run a panel to its next draw. With "Pause at each stage" on, the main panel goes one move at
+ * a time, so a stage that produces no draw (all of Cascade's planning) still gets its pause.
+ */
+function nextDraw(p) {
+  if (p !== panels.main || !$('stage-pause').checked) {
+    p.engine.step_draws(1);
+    return;
+  }
+  const before = p.engine.draws_done();
+  for (let i = 0; i < 20000 && state.running && p.engine.draws_done() === before; i++) {
+    p.engine.step_micro();
+    pauseAtStage();
+  }
 }
 
 /** With "Pause at each stage" on, stop as soon as the method moves to its next stage. */

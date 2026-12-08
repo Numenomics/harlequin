@@ -47,7 +47,8 @@ impl Teleport {
         let mut draws = Draws::new(DrawKind::Markov);
         draws.push(q, 1.0);
         Self {
-            share: if params[0].is_finite() { params[0].clamp(0.0, 1.0) } else { 0.3 },
+            // Capped below 1: the mirror alone only ever revisits images of one point.
+            share: if params[0].is_finite() { params[0].clamp(0.0, 0.9) } else { 0.3 },
             eps: if params[1].is_finite() { params[1].clamp(0.01, 1.0) } else { 0.15 },
             centres,
             q,

@@ -25,8 +25,6 @@ pub struct Mams {
     queue: VecDeque<[f64; 2]>,
     last: Option<MamsChainOutput>,
     path: Vec<f64>,
-    moved: u64,
-    replayed: u64,
     draws: Draws,
     error: Option<String>,
     label: String,
@@ -50,8 +48,6 @@ impl Mams {
             queue: VecDeque::new(),
             last: None,
             path: Vec::new(),
-            moved: 0,
-            replayed: 0,
             draws: Draws::new(DrawKind::Markov),
             error: None,
             label: "Ready".into(),
@@ -85,13 +81,6 @@ impl Sampler for Mams {
             return false;
         }
         let th = self.queue.pop_front().expect("queued draw");
-        let n = self.path.len();
-        if n >= 2 {
-            self.replayed += 1;
-            if self.path[n - 2] != th[0] || self.path[n - 1] != th[1] {
-                self.moved += 1;
-            }
-        }
         self.path.extend_from_slice(&th);
         if self.path.len() > 2 * RECENT {
             self.path.drain(..2);
