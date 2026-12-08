@@ -1118,7 +1118,8 @@ $('stage-pause').addEventListener('change', () => { lastStage = stageSignature(r
 function pauseAtStage() {
   if (!$('stage-pause').checked) return;
   const stages = readStages();
-  if (!stages.length) return;
+  // Between two stages nothing is in progress: wait for the next one to start, so each stage pauses once.
+  if (!stages.some((st) => st[1] === '1')) return;
   const sig = stageSignature(stages);
   if (lastStage && sig !== lastStage) {
     setRunning(false);
