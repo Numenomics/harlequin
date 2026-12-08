@@ -41,7 +41,7 @@ impl Engine {
         let mut rng = Rng::new(seed as u64 * 0x9E37_79B9 + 1);
         let sampler = samplers::build(method, &oracle, [p1, p2], &mut rng)
             .unwrap_or_else(|| samplers::build("hmc", &oracle, [p1, p2], &mut rng).unwrap());
-        let truth = truth_histogram(&oracle.target);
+        let truth = cached_truth(&oracle.target);
         Engine {
             oracle,
             rng,
@@ -169,6 +169,17 @@ impl Engine {
             .join("\u{1e}")
     }
 
+    /// The method's stage itinerary as `label U+001F state` records joined by U+001E; empty for
+    /// methods without stages. States: 0 ahead, 1 now, 2 done, 3 skipped.
+    pub fn stages(&self) -> String {
+        self.sampler
+            .stages()
+            .iter()
+            .map(|(l, st)| format!("{l}\u{1f}{st}"))
+            .collect::<Vec<_>>()
+            .join("\u{1e}")
+    }
+
     /// Total variation distance between the (weighted) draws and the exact posterior,
     /// both binned on a 20x20 grid over the viewport. 0 is perfect, 1 is disjoint.
     pub fn tv_to_truth(&self) -> f64 {
@@ -194,6 +205,26 @@ impl Engine {
         }
         0.5 * hist.iter().zip(&self.truth).map(|(h, t)| (h / tot - t).abs()).sum::<f64>()
     }
+}
+
+thread_local! {
+    /// The last reference histogram, keyed by posterior. Restarting or changing a method keeps
+    /// the posterior, and the motorcycle density is too slow to re-grid on every restart.
+    static TRUTH: std::cell::RefCell<Option<(TargetId, u32, Vec<f64>)>> = const { std::cell::RefCell::new(None) };
+}
+
+fn cached_truth(t: &Target) -> Vec<f64> {
+    TRUTH.with(|c| {
+        let mut c = c.borrow_mut();
+        match &*c {
+            Some((id, seed, h)) if *id == t.id && *seed == t.seed => h.clone(),
+            _ => {
+                let h = truth_histogram(t);
+                *c = Some((t.id, t.seed, h.clone()));
+                h
+            }
+        }
+    })
 }
 
 fn truth_histogram(t: &Target) -> Vec<f64> {

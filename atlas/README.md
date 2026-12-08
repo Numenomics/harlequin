@@ -1,6 +1,6 @@
 # Inference Atlas
 
-An interactive page that runs Bayesian samplers on 2D posteriors, each beside NUTS, entirely in the browser. The samplers come from the [Numenomics papers](https://github.com/Numenomics/papers) and from the Cascade flagship in [`Numenomics/numenomics`](https://github.com/Numenomics/numenomics). The page compiles the real engine to WebAssembly and calls it; it does not re-implement the methods.
+An interactive page that runs Bayesian samplers on 2D posteriors, each beside NUTS, entirely in the browser. The samplers come from the [Numenomics papers](https://github.com/Numenomics/papers), from the Cascade flagship in [`Numenomics/numenomics`](https://github.com/Numenomics/numenomics) (engine v0.2, Cascade v5.4), and from the ideas in this repository. For the engine and paper methods the page compiles the real engine to WebAssembly and calls it; it does not re-implement them.
 
 Live: <https://numenomics-mcmc-viz.m0hawk.workers.dev>
 
@@ -8,7 +8,8 @@ Live: <https://numenomics-mcmc-viz.m0hawk.workers.dev>
 
 | Index | Method | Source | Engine code it calls |
 | :-- | :-- | :-- | :-- |
-| Flagship | Numenomics Cascade | `numenomics` | `numenomics_algo::{transform, cascade}` |
+| Engine | Numenomics Cascade | `numenomics` v0.2 | `numenomics_algo::{transform, cascade, mams}` |
+| Engine | Microcanonical sampler (MAMS) | `numenomics` v0.2 | `numenomics_algo::mams` |
 | 01 | Jet-IS | Paper 01 | `numenomics_algo::jet_sheaf` |
 | 02 | Krylov–Magnus HMC | Paper 02 | `numenomics_gpu::spatial_jit_km` (CPU path) |
 | 04 | Lévy-curl transport | Paper 04 | `numenomics_algo::levy_curl` |
@@ -19,19 +20,24 @@ Live: <https://numenomics-mcmc-viz.m0hawk.workers.dev>
 | 11 | Speculative parallel-in-time HMC | Paper 11 | `numenomics_gpu::speculative_hmc` (CPU path) |
 | 13 | MBAR path bridge | Paper 13 | `numenomics_algo::genbayes` |
 | 14 | Hurwitz-debiased PSIS | Paper 14 | `numenomics_algo::importance`, `numenomics_diag::psis` |
+| harlequin 01 | Bouncy particle sampler | [`projects/01`](../projects/01_auto_bounding_pdmp) | atlas's own 2D teaching version |
+| harlequin 09 | Mode teleportation | [`projects/09`](../projects/09_involutive_teleport) | atlas's own 2D teaching version |
+| harlequin 16 | Nested sampling | [`projects/16`](../projects/16_branchless_nested) | atlas's own 2D teaching version |
 | Baseline | NUTS, static HMC, random-walk Metropolis | — | atlas's own, so each leapfrog step can be shown |
 
 Paper 03 (Bayes-AFL) appears as the *Fuzzed posterior*: a random invertible warp of a mixture with an exact density. Papers 06, 09 and 12 compare models or bound expectations without drawing samples, so they have no sheet.
+
+The Cascade sheet follows the v0.2 driver stage by stage: scout, funnel probe, charting, whitening, basin audit, ridge shear, pilot gate, then one of six routes (Tier-0 defensive importance sampling, Tier-1 radial jet, Suwa–Todo pool, tempered SMC, flattened NUTS, MAMS). The route menu can force any of them. The engine's sticky Zig-Zag sampler needs a model with local factors, which a black-box 2D density does not have, so it has no sheet.
 
 Most engine entry points run a whole batch. Where that is so, the page runs the batch and then replays its output one step at a time; each module's doc comment says which parts of the picture are engine output and which are drawn by the atlas for illustration.
 
 ## Posteriors
 
-Banana, Neal's funnel, eight schools (θ₁ against log τ, everything else integrated out exactly), two moons, four modes, ring of eight, Student-t with ν = 1.8, donut, a stiff Gaussian (condition number 576), a 16-point logistic regression, squiggle, and the fuzzed posterior. Each is drawn with contours at the 50, 80, 95 and 99 % highest-density regions.
+Banana, Neal's funnel, eight schools (θ₁ against log τ, everything else integrated out exactly), two moons, four modes, ring of eight, Student-t with ν = 1.8, donut, a stiff Gaussian (condition number 576), a 16-point logistic regression, squiggle, the fuzzed posterior, and two posteriors from real data: a Gaussian-process fit to the motorcycle-crash data (log length-scale against log noise-to-signal, with the curve and the signal variance integrated out exactly) and a saturating-growth fit to six oxygen-demand measurements. Each is drawn with contours at the 50, 80, 95 and 99 % highest-density regions.
 
 ## Readouts
 
-Every density or gradient call, including those made inside the engine, goes through one counting oracle (`rust/src/core.rs`, adapted to the engine's traits in `rust/src/nmx.rs`), so *evaluations* means the same thing for every method. *Distance to posterior* is the total-variation distance between the (weighted) draws and the exact posterior, both binned on a 20 × 20 grid over the view.
+Every density or gradient call, including those made inside the engine, goes through one counting oracle (`rust/src/core.rs`, adapted to the engine's traits in `rust/src/nmx.rs`), so *evaluations* means the same thing for every method. *Distance to posterior* is the total-variation distance between the (weighted) draws and the exact posterior, both binned on a 20 × 20 grid over the view. The strips along the top and right of each map compare a histogram of the draws with the exact marginal. A method with several stages reports them through `Sampler::stages`, and the page draws them as an itinerary under the map.
 
 ## Layout
 
@@ -44,7 +50,7 @@ atlas/
 │       ├── core.rs     # Sampler trait, counting Oracle, draws, ESS, 2x2 helpers, mode search
 │       ├── nmx.rs      # Oracle -> numenomics DensityOracle/GradEvaluator/... adapter
 │       ├── scene.rs    # draw list: samplers describe their machinery, the page renders it
-│       ├── targets.rs  # the 12 posteriors
+│       ├── targets.rs  # the 14 posteriors
 │       ├── lib.rs      # wasm-bindgen Engine
 │       ├── tests.rs    # contract tests every method must pass on every posterior
 │       └── samplers/   # one module per method

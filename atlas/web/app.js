@@ -16,6 +16,9 @@ const SPEEDS = [
 ];
 const HPD_LEVELS = [0.5, 0.8, 0.95, 0.99];
 const GRID = 150;
+const THUMB_GRID = 64;
+const STRIP = 30;
+const MARGINAL_BINS = 44;
 const MAX_SHOWN = 2500;
 const READOUT_HZ = 5;
 const FRAME_BUDGET_MS = 14;
@@ -43,6 +46,7 @@ let targets = [];
 let methods = [];
 let palette = {};
 let densityCache = { key: '', lp: null, levels: null, info: null };
+const thumbCache = new Map();
 
 const panels = {
   ref: makePanel('ref', 'cobalt'),
@@ -139,17 +143,34 @@ function massAbove(lp) {
   return out;
 }
 
+/** Exact marginal densities on the grid, each scaled so its cells sum to 1. */
+function marginals(lp, n) {
+  const mx = new Float64Array(n);
+  const my = new Float64Array(n);
+  let total = 0;
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++) {
+      const p = Math.exp(lp[j * n + i]);
+      mx[i] += p;
+      my[j] += p;
+      total += p;
+    }
+  }
+  for (let i = 0; i < n; i++) {
+    mx[i] /= total;
+    my[i] /= total;
+  }
+  return { mx, my };
+}
+
+function makeDensity(target, seed, n) {
+  const lp = density_grid(target, seed, n, n);
+  return { key: `${target}:${seed}`, n, lp, levels: hpdLevels(lp), mass: massAbove(lp), info: parseInfo(target, seed), ...marginals(lp, n) };
+}
+
 function ensureDensity() {
   const key = `${state.target}:${state.targetSeed}`;
-  if (densityCache.key === key) return densityCache;
-  const lp = density_grid(state.target, state.targetSeed, GRID, GRID);
-  densityCache = {
-    key,
-    lp,
-    levels: hpdLevels(lp),
-    mass: massAbove(lp),
-    info: parseInfo(state.target, state.targetSeed),
-  };
+  if (densityCache.key !== key) densityCache = makeDensity(state.target, state.targetSeed, GRID);
   return densityCache;
 }
 
@@ -190,7 +211,7 @@ function contourSegments(lp, nx, ny, level, bounds) {
 // ---------------------------------------------------------------- geometry
 
 /** Plot rectangle in CSS pixels and world→pixel transform for a canvas. */
-function frame(w, h, info, margins = { l: 40, r: 12, t: 12, b: 30 }) {
+function frame(w, h, info, margins = { l: 40, r: STRIP + 14, t: STRIP + 12, b: 30 }) {
   const [x0, x1, y0, y1] = info.bounds;
   let pw = w - margins.l - margins.r;
   let ph = h - margins.t - margins.b;
@@ -229,20 +250,20 @@ function fmtTick(v, step) {
 // ---------------------------------------------------------------- background (the map)
 
 function drawMap(ctx, w, h, dens, compact = false) {
-  const { lp, levels, mass, info } = dens;
+  const { lp, levels, mass, info, n: G } = dens;
   const f = compact ? frame(w, h, info, { l: 2, r: 2, t: 2, b: 2 }) : frame(w, h, info);
   ctx.fillStyle = palette.sheet;
   ctx.fillRect(0, 0, w, h);
 
   // Relief: opacity falls with credible mass, so the core reads darkest.
-  const img = new ImageData(GRID, GRID);
+  const img = new ImageData(G, G);
   const [rr, rg, rb] = hexToRgb(palette.relief);
-  for (let j = 0; j < GRID; j++) {
-    for (let i = 0; i < GRID; i++) {
-      const k = j * GRID + i;
+  for (let j = 0; j < G; j++) {
+    for (let i = 0; i < G; i++) {
+      const k = j * G + i;
       const m = mass[k];
       const a = m >= 0.995 ? 0 : 0.40 * Math.pow(1 - m, 1.15) + 0.04;
-      const o = ((GRID - 1 - j) * GRID + i) * 4;
+      const o = ((G - 1 - j) * G + i) * 4;
       img.data[o] = rr;
       img.data[o + 1] = rg;
       img.data[o + 2] = rb;
@@ -250,8 +271,8 @@ function drawMap(ctx, w, h, dens, compact = false) {
     }
   }
   const tmp = document.createElement('canvas');
-  tmp.width = GRID;
-  tmp.height = GRID;
+  tmp.width = G;
+  tmp.height = G;
   tmp.getContext('2d').putImageData(img, 0, 0);
   ctx.save();
   ctx.imageSmoothingEnabled = true;
@@ -263,7 +284,7 @@ function drawMap(ctx, w, h, dens, compact = false) {
   const widths = compact ? [1, 0.8, 0.7, 0.5] : [1.6, 1.1, 0.9, 0.7];
   const labelSpots = [];
   levels.forEach((lev, li) => {
-    const segs = contourSegments(lp, GRID, GRID, lev, info.bounds);
+    const segs = contourSegments(lp, G, G, lev, info.bounds);
     ctx.strokeStyle = palette.contour;
     ctx.globalAlpha = compact ? 0.9 : 0.95 - li * 0.12;
     ctx.lineWidth = widths[li];
@@ -286,7 +307,7 @@ function drawMap(ctx, w, h, dens, compact = false) {
   if (compact) return f;
 
   // Contour labels, cartographic style: set on the line with a paper halo.
-  ctx.font = '500 11px "Instrument Sans", sans-serif';
+  ctx.font = '500 11px "Archivo", sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const placed = [];
@@ -307,7 +328,7 @@ function drawMap(ctx, w, h, dens, compact = false) {
   ctx.strokeRect(f.ox + 0.5, f.oy + 0.5, f.pw - 1, f.ph - 1);
   ctx.fillStyle = palette.muted;
   ctx.strokeStyle = palette.ink2;
-  ctx.font = '11px "Instrument Sans", sans-serif';
+  ctx.font = '11px "Archivo", sans-serif';
   const xs = niceStep(x1 - x0, Math.max(3, f.pw / 90));
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
@@ -330,7 +351,7 @@ function drawMap(ctx, w, h, dens, compact = false) {
   ctx.stroke();
 
   ctx.fillStyle = palette.ink2;
-  ctx.font = 'italic 13px "Newsreader", serif';
+  ctx.font = 'italic 13px "STIX Two Text", serif';
   ctx.textAlign = 'right';
   ctx.textBaseline = 'bottom';
   ctx.fillText(info.xLabel, f.ox + f.pw - 6, f.oy + f.ph - 6);
@@ -341,7 +362,98 @@ function drawMap(ctx, w, h, dens, compact = false) {
   ctx.textBaseline = 'top';
   ctx.fillText(info.yLabel, 0, 0);
   ctx.restore();
+  drawExactMarginals(ctx, f, dens);
   return f;
+}
+
+/** Height in pixels of one marginal cell, on the scale both the exact curve and the draws use. */
+function stripScale(m, bins) {
+  let peak = 0;
+  for (const v of m) peak = Math.max(peak, v);
+  // `m` has `m.length` cells summing to 1; a histogram with `bins` cells is that much taller.
+  return peak > 0 ? (STRIP - 4) / (peak * (m.length / bins) * 1.3) : 0;
+}
+
+/** The exact marginals as shaded profiles above and to the right of the map. */
+function drawExactMarginals(ctx, f, dens) {
+  const { mx, my, n } = dens;
+  const kx = stripScale(mx, MARGINAL_BINS) * (n / MARGINAL_BINS);
+  const ky = stripScale(my, MARGINAL_BINS) * (n / MARGINAL_BINS);
+  const base = f.oy - 4;
+  const left = f.ox + f.pw + 4;
+  ctx.fillStyle = palette.relief;
+  ctx.strokeStyle = palette.contour;
+  ctx.lineWidth = 1;
+  const profile = (move, line) => {
+    ctx.beginPath();
+    move();
+    line();
+    ctx.closePath();
+    ctx.globalAlpha = 0.22;
+    ctx.fill();
+    ctx.globalAlpha = 0.9;
+    ctx.stroke();
+  };
+  profile(
+    () => ctx.moveTo(f.ox, base),
+    () => {
+      for (let i = 0; i < n; i++) ctx.lineTo(f.ox + ((i + 0.5) / n) * f.pw, base - Math.min(STRIP, mx[i] * kx));
+      ctx.lineTo(f.ox + f.pw, base);
+    },
+  );
+  profile(
+    () => ctx.moveTo(left, f.oy + f.ph),
+    () => {
+      for (let j = 0; j < n; j++) ctx.lineTo(left + Math.min(STRIP, my[j] * ky), f.oy + f.ph - ((j + 0.5) / n) * f.ph);
+      ctx.lineTo(left, f.oy);
+    },
+  );
+  ctx.globalAlpha = 1;
+}
+
+/** The draws' own marginals as stepped lines over the exact profiles. */
+function drawSampleMarginals(ctx, f, panel, xyw, kind) {
+  // A histogram of a handful of draws is noise, not a marginal: wait for enough to read.
+  if (xyw.length < 3 * 25) return;
+  const dens = ensureDensity();
+  const [x0, x1, y0, y1] = dens.info.bounds;
+  const hx = new Float64Array(MARGINAL_BINS);
+  const hy = new Float64Array(MARGINAL_BINS);
+  let total = 0;
+  for (let k = 0; k < xyw.length; k += 3) {
+    const w = kind === 1 ? Math.max(0, xyw[k + 2]) : 1;
+    const i = Math.floor(((xyw[k] - x0) / (x1 - x0)) * MARGINAL_BINS);
+    const j = Math.floor(((xyw[k + 1] - y0) / (y1 - y0)) * MARGINAL_BINS);
+    // Count only draws inside the view on both axes, as the exact profiles do.
+    if (i < 0 || j < 0 || i >= MARGINAL_BINS || j >= MARGINAL_BINS) continue;
+    hx[i] += w;
+    hy[j] += w;
+    total += w;
+  }
+  if (!(total > 0)) return;
+  const kx = stripScale(dens.mx, MARGINAL_BINS) / total;
+  const ky = stripScale(dens.my, MARGINAL_BINS) / total;
+  const base = f.oy - 4;
+  const left = f.ox + f.pw + 4;
+  ctx.strokeStyle = palette[panel.inkVar];
+  ctx.lineWidth = 1.5;
+  ctx.lineJoin = 'miter';
+  ctx.beginPath();
+  ctx.moveTo(f.ox, base);
+  for (let i = 0; i < MARGINAL_BINS; i++) {
+    const y = base - Math.min(STRIP + 2, hx[i] * kx);
+    ctx.lineTo(f.ox + (i / MARGINAL_BINS) * f.pw, y);
+    ctx.lineTo(f.ox + ((i + 1) / MARGINAL_BINS) * f.pw, y);
+  }
+  ctx.lineTo(f.ox + f.pw, base);
+  ctx.moveTo(left, f.oy + f.ph);
+  for (let j = 0; j < MARGINAL_BINS; j++) {
+    const x = left + Math.min(STRIP + 2, hy[j] * ky);
+    ctx.lineTo(x, f.oy + f.ph - (j / MARGINAL_BINS) * f.ph);
+    ctx.lineTo(x, f.oy + f.ph - ((j + 1) / MARGINAL_BINS) * f.ph);
+  }
+  ctx.lineTo(left, f.oy);
+  ctx.stroke();
 }
 
 // ---------------------------------------------------------------- sheet rendering
@@ -377,19 +489,19 @@ function renderPanel(panel) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   const f = panel.frame;
 
+  const xyw = panel.engine.samples(MAX_SHOWN);
+  const kind = panel.engine.draw_kind();
   ctx.save();
   ctx.beginPath();
   ctx.rect(f.ox, f.oy, f.pw, f.ph);
   ctx.clip();
-  drawSamples(ctx, f, panel);
+  drawSamples(ctx, f, panel, xyw, kind);
   drawScene(ctx, f, panel);
   ctx.restore();
+  drawSampleMarginals(ctx, f, panel, xyw, kind);
 }
 
-function drawSamples(ctx, f, panel) {
-  const e = panel.engine;
-  const xyw = e.samples(MAX_SHOWN);
-  const kind = e.draw_kind();
+function drawSamples(ctx, f, panel, xyw, kind) {
   const color = palette[panel.inkVar];
   ctx.fillStyle = color;
   let wmax = 0;
@@ -551,7 +663,7 @@ function drawScene(ctx, f, panel) {
       case OP.LABEL: {
         const text = labels[ops[p + 2]] ?? '';
         const x = f.X(ops[p]) + 7, y = f.Y(ops[p + 1]) - 7;
-        ctx.font = '500 11.5px "Instrument Sans", sans-serif';
+        ctx.font = '500 11.5px "Archivo", sans-serif';
         ctx.textAlign = 'left';
         ctx.textBaseline = 'bottom';
         ctx.setLineDash([]);
@@ -595,6 +707,7 @@ function buildEngines() {
     panels.ref.engine = new Engine(state.target, state.targetSeed, 'nuts', state.seed + 7919, NaN, NaN);
   }
   $('sheets').classList.toggle('compare', refActive());
+  lastStage = '';
   sampleReadouts(true);
   renderAll();
 }
@@ -629,7 +742,35 @@ function sampleReadouts(force = false) {
     }
   }
   updateReadouts();
+  updateItinerary();
   drawConvergence();
+}
+
+/** Stages of the selected method as `[label, state]`; empty for methods without stages. */
+function readStages() {
+  const raw = panels.main.engine?.stages() ?? '';
+  return raw ? raw.split('\u001e').map((r) => r.split('\u001f')) : [];
+}
+
+/** The label of the stage in progress, or of the last one finished: changes when a stage ends. */
+function stageSignature(stages) {
+  const now = stages.find((s) => s[1] === '1');
+  return now ? now[0] : `after:${stages.filter((s) => s[1] === '2').length}`;
+}
+
+const STAGE_WORDS = { 0: 'ahead', 1: 'now', 2: 'done', 3: 'skipped' };
+
+function updateItinerary() {
+  const stages = readStages();
+  const ol = $('itinerary');
+  ol.hidden = stages.length === 0;
+  $('stage-pause-wrap').hidden = stages.length === 0;
+  const sig = stages.map((s) => s.join(':')).join('|');
+  if (ol.dataset.sig === sig) return;
+  ol.dataset.sig = sig;
+  ol.innerHTML = stages
+    .map(([label, st]) => `<li data-state="${st}"${st === '1' ? ' aria-current="step"' : ''}><span class="stop"></span><span class="label">${escapeHtml(label)}<span class="sr-only">, ${STAGE_WORDS[st] ?? ''}</span></span></li>`)
+    .join('');
 }
 
 function updateReadouts() {
@@ -681,7 +822,7 @@ function drawConvergence() {
   const ctx = canvas.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
-  const m = { l: 36, r: 10, t: 8, b: 22 };
+  const m = { l: 36, r: 14, t: 10, b: 22 };
   const series = activePanels().filter((p) => p.history.length > 0);
   let maxE = 100;
   for (const p of series) maxE = Math.max(maxE, p.history[p.history.length - 1][0]);
@@ -690,7 +831,7 @@ function drawConvergence() {
   const X = (e) => m.l + ((Math.log10(Math.max(e, 10)) - lx0) / (lx1 - lx0)) * (w - m.l - m.r);
   const Y = (tv) => m.t + (1 - tv) * (h - m.t - m.b);
 
-  ctx.font = '11px "Instrument Sans", sans-serif';
+  ctx.font = '11px "Archivo", sans-serif';
   ctx.fillStyle = palette.muted;
   ctx.strokeStyle = palette.rule;
   ctx.lineWidth = 1;
@@ -710,6 +851,7 @@ function drawConvergence() {
     const x = X(Math.pow(10, d));
     ctx.fillText(d <= 3 ? fmtInt(Math.pow(10, d)) : `10${superscript(d)}`, x, h - m.b + 5);
   }
+  const ends = [];
   for (const p of series) {
     ctx.strokeStyle = palette[p.inkVar];
     ctx.lineWidth = 1.8;
@@ -721,6 +863,27 @@ function drawConvergence() {
     ctx.beginPath();
     ctx.arc(X(e), Y(tv), 3, 0, Math.PI * 2);
     ctx.fill();
+    ends.push({ x: X(e), y: Y(tv), text: p.id === 'ref' ? 'NUTS' : describe(state.method).short, color: palette[p.inkVar] });
+  }
+  // Name each curve at its end; nudge the two labels apart when the curves finish together.
+  if (ends.length === 2 && Math.abs(ends[0].y - ends[1].y) < 13) {
+    const [hi, lo] = ends[0].y <= ends[1].y ? ends : [ends[1], ends[0]];
+    const mid = (hi.y + lo.y) / 2;
+    hi.y = mid - 6.5;
+    lo.y = mid + 6.5;
+  }
+  ctx.font = '600 11px "Archivo", sans-serif';
+  ctx.textBaseline = 'middle';
+  for (const l of ends) {
+    const right = l.x + 8 + ctx.measureText(l.text).width < w - 2;
+    ctx.textAlign = right ? 'left' : 'right';
+    const tx = right ? l.x + 7 : l.x - 7;
+    const ty = Math.min(h - m.b - 7, Math.max(m.t + 7, l.y - (right ? 0 : 9)));
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = palette.paper;
+    ctx.strokeText(l.text, tx, ty);
+    ctx.fillStyle = l.color;
+    ctx.fillText(l.text, tx, ty);
   }
 }
 
@@ -757,8 +920,9 @@ function drawThumbnails() {
   for (const btn of document.querySelectorAll('.tile')) {
     const key = btn.dataset.key;
     const seed = key === 'fuzzed' ? state.targetSeed : 1;
-    const lp = density_grid(key, seed, GRID, GRID);
-    const dens = { lp, levels: hpdLevels(lp), mass: massAbove(lp), info: parseInfo(key, seed) };
+    const id = `${key}:${seed}`;
+    if (!thumbCache.has(id)) thumbCache.set(id, makeDensity(key, seed, THUMB_GRID));
+    const dens = thumbCache.get(id);
     const c = btn.querySelector('canvas');
     const { w, h, dpr } = sizeCanvas(c);
     const ctx = c.getContext('2d');
@@ -785,7 +949,7 @@ function buildMethodIndex() {
       btn.className = 'mbtn';
       btn.dataset.key = m.key;
       btn.setAttribute('aria-pressed', String(m.key === state.method));
-      btn.title = `${m.name}${m.source ? `, ${m.source}` : ''}${m.tier ? `, exactness tier ${m.tier}` : ''}`;
+      btn.title = `${m.name}${m.source ? `, ${m.source}` : ''}`;
       btn.innerHTML = `<span class="num">${m.num ?? ''}</span><span class="name">${escapeHtml(m.short ?? m.name)}</span><span class="tier">${m.tier ?? ''}</span>`;
       btn.addEventListener('click', () => selectMethod(m.key));
       li.append(btn);
@@ -799,7 +963,7 @@ function buildMethodIndex() {
 function showMethodNotes() {
   const m = describe(state.method);
   $('main-name').textContent = m.name;
-  $('main-source').textContent = m.group === 'flagship' ? 'numenomics flagship' : m.source || '';
+  $('main-source').textContent = m.source || '';
   $('col-main').textContent = m.short ?? m.name;
   $('method-summary').textContent = m.summary;
   $('method-body').innerHTML = m.body;
@@ -811,22 +975,36 @@ function showMethodNotes() {
 
   const params = $('params');
   params.innerHTML = '';
+  $('settings').hidden = m.params.length === 0;
+  $('settings-for').textContent = `${m.short ?? m.name} settings`;
   const vals = state.params[m.key] ?? m.params.map((p) => p.def);
+  const commit = (k, value) => {
+    const cur = state.params[m.key] ?? m.params.map((q) => q.def);
+    cur[k] = value;
+    state.params[m.key] = cur;
+    buildEngines();
+  };
   m.params.forEach((p, k) => {
     const id = `param-${k}`;
     const wrap = document.createElement('label');
-    wrap.className = 'param';
     wrap.htmlFor = id;
-    wrap.innerHTML = `<span class="row"><span>${p.label}</span><output for="${id}">${vals[k]}</output></span><input id="${id}" type="range" min="${p.min}" max="${p.max}" step="${p.step}" value="${vals[k]}" />`;
-    const input = wrap.querySelector('input');
-    const out = wrap.querySelector('output');
-    input.addEventListener('input', () => (out.textContent = input.value));
-    input.addEventListener('change', () => {
-      const cur = state.params[m.key] ?? m.params.map((q) => q.def);
-      cur[k] = Number(input.value);
-      state.params[m.key] = cur;
-      buildEngines();
-    });
+    if (p.type === 'choice') {
+      wrap.className = 'param choice';
+      const opts = p.options.map(([v, text]) => `<option value="${v}"${v === vals[k] ? ' selected' : ''}>${escapeHtml(text)}</option>`).join('');
+      wrap.innerHTML = `<span>${escapeHtml(p.label)}</span><select id="${id}">${opts}</select>`;
+      wrap.querySelector('select').addEventListener('change', (ev) => commit(k, Number(ev.target.value)));
+    } else if (p.type === 'toggle') {
+      wrap.className = 'param check';
+      wrap.innerHTML = `<input id="${id}" type="checkbox"${vals[k] ? ' checked' : ''} /><span>${escapeHtml(p.label)}</span>`;
+      wrap.querySelector('input').addEventListener('change', (ev) => commit(k, ev.target.checked ? 1 : 0));
+    } else {
+      wrap.className = 'param range';
+      wrap.innerHTML = `<span class="row"><span>${escapeHtml(p.label)}</span><output for="${id}">${vals[k]}</output></span><input id="${id}" type="range" min="${p.min}" max="${p.max}" step="${p.step}" value="${vals[k]}" />`;
+      const input = wrap.querySelector('input');
+      const out = wrap.querySelector('output');
+      input.addEventListener('input', () => (out.textContent = input.value));
+      input.addEventListener('change', () => commit(k, Number(input.value)));
+    }
     params.append(wrap);
   });
 
@@ -898,14 +1076,16 @@ function tick(ts) {
     const sp = SPEEDS[state.speed];
     const t0 = performance.now();
     if (sp.draws) {
-      for (let k = 0; k < sp.draws && performance.now() - t0 < FRAME_BUDGET_MS; k++) {
+      for (let k = 0; k < sp.draws && state.running && performance.now() - t0 < FRAME_BUDGET_MS; k++) {
         for (const p of activePanels()) p.engine.step_draws(1);
+        pauseAtStage();
       }
     } else {
       acc += (dt / 1000) * sp.hz;
-      while (acc >= 1 && performance.now() - t0 < FRAME_BUDGET_MS) {
+      while (acc >= 1 && state.running && performance.now() - t0 < FRAME_BUDGET_MS) {
         for (const p of activePanels()) p.engine.step_micro();
         acc -= 1;
+        pauseAtStage();
       }
       if (acc > 4) acc = 0;
     }
@@ -921,6 +1101,20 @@ function tick(ts) {
   }
   renderAll();
   requestAnimationFrame(tick);
+}
+
+/** With "Pause at each stage" on, stop as soon as the method moves to its next stage. */
+let lastStage = '';
+function pauseAtStage() {
+  if (!$('stage-pause').checked) return;
+  const stages = readStages();
+  if (!stages.length) return;
+  const sig = stageSignature(stages);
+  if (lastStage && sig !== lastStage) {
+    setRunning(false);
+    sampleReadouts(true);
+  }
+  lastStage = sig;
 }
 
 function renderAll() {
@@ -1001,6 +1195,7 @@ function bindControls() {
     readPalette();
     for (const p of Object.values(panels)) p.bgKey = '';
     drawThumbnails();
+    drawConvergence();
     showMethodNotes();
   });
 }

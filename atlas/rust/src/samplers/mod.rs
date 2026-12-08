@@ -4,6 +4,7 @@
 use crate::core::{Oracle, Sampler};
 use crate::rng::Rng;
 
+pub mod bps;
 pub mod cascade;
 pub mod coalescence;
 pub mod crown_os;
@@ -12,15 +13,18 @@ pub mod inla;
 pub mod jet_is;
 pub mod krylov_magnus;
 pub mod levy_curl;
+pub mod mams;
 pub mod mbar;
+pub mod nested;
 pub mod nuts;
 pub mod psis_is;
 pub mod reparam_hmc;
 pub mod rwm;
 pub mod speculative;
+pub mod teleport;
 
 /// Every method key the page may request.
-pub const METHOD_KEYS: &[&str] = &["cascade", "nuts", "hmc", "rwm", "coalescence", "speculative", "jet_is", "crown_os", "levy_curl", "psis_is", "krylov_magnus", "reparam_hmc", "inla", "mbar"];
+pub const METHOD_KEYS: &[&str] = &["cascade", "nuts", "hmc", "rwm", "coalescence", "speculative", "jet_is", "crown_os", "levy_curl", "psis_is", "krylov_magnus", "reparam_hmc", "inla", "mbar", "mams", "bps", "teleport", "nested"];
 
 pub fn build(key: &str, o: &Oracle, params: [f64; 2], rng: &mut Rng) -> Option<Box<dyn Sampler>> {
     Some(match key {
@@ -38,6 +42,10 @@ pub fn build(key: &str, o: &Oracle, params: [f64; 2], rng: &mut Rng) -> Option<B
         "reparam_hmc" => Box::new(reparam_hmc::ReparamHmc::new(o, params)),
         "inla" => Box::new(inla::Inla::new(o, params)),
         "mbar" => Box::new(mbar::Mbar::new(o, params)),
+        "mams" => Box::new(mams::Mams::new(o, params, rng)),
+        "bps" => Box::new(bps::Bps::new(o, params, rng)),
+        "teleport" => Box::new(teleport::Teleport::new(o, params)),
+        "nested" => Box::new(nested::Nested::new(o, params, rng)),
         _ => return None,
     })
 }

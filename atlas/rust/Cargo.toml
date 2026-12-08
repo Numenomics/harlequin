@@ -11,10 +11,10 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 wasm-bindgen = "0.2.130"
 # The real engine. Pinned so the page and the engine move together; bump deliberately.
-numenomics-core = { git = "https://github.com/Numenomics/numenomics", rev = "fd7b8b80b4d8da7861b7134b6d8c40fd2e159691" }
-numenomics-diag = { git = "https://github.com/Numenomics/numenomics", rev = "fd7b8b80b4d8da7861b7134b6d8c40fd2e159691" }
-numenomics-algo = { git = "https://github.com/Numenomics/numenomics", rev = "fd7b8b80b4d8da7861b7134b6d8c40fd2e159691", default-features = false }
-numenomics-gpu = { git = "https://github.com/Numenomics/numenomics", rev = "fd7b8b80b4d8da7861b7134b6d8c40fd2e159691" }
+numenomics-core = { git = "https://github.com/Numenomics/numenomics", rev = "2d1ae5f9538ab3c7ea7faa3bb920f57b572e0933" }
+numenomics-diag = { git = "https://github.com/Numenomics/numenomics", rev = "2d1ae5f9538ab3c7ea7faa3bb920f57b572e0933" }
+numenomics-algo = { git = "https://github.com/Numenomics/numenomics", rev = "2d1ae5f9538ab3c7ea7faa3bb920f57b572e0933", default-features = false }
+numenomics-gpu = { git = "https://github.com/Numenomics/numenomics", rev = "2d1ae5f9538ab3c7ea7faa3bb920f57b572e0933" }
 
 [profile.release]
 opt-level = 3

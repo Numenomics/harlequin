@@ -183,6 +183,11 @@ pub trait Sampler {
     fn ess(&self) -> f64 {
         self.draws().ess()
     }
+    /// For a method that works through named stages in order: every stage with its state
+    /// (0 = ahead, 1 = now, 2 = done, 3 = skipped). The page draws it as an itinerary.
+    fn stages(&self) -> Vec<(String, u8)> {
+        Vec::new()
+    }
 }
 
 pub fn kish_ess(xyw: &[f64]) -> f64 {
