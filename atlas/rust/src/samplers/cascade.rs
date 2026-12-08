@@ -25,8 +25,9 @@ use crate::rng::Rng;
 use crate::scene::{Ink, Scene};
 use numenomics_algo::cascade::{
     evaluate_routing_gate, finalize_smc_particles, init_smc_prod_particle, mutate_smc_prod_particle,
-    run_flattened_nuts_chain, run_smc_pilot_local, run_tier0_particle, run_tier1_particle, select_cascade_route,
-    smc_prod_reweight_and_resample, CascadeConfig, CascadeRoute, DefensiveMixture, RoutingGate, SmcParticle, SmcPlan,
+    run_flattened_mams_chain, run_flattened_nuts_chain, run_smc_pilot_local, run_suwa_todo_pool_chain,
+    run_tier0_particle, run_tier1_particle, select_cascade_route, smc_prod_reweight_and_resample, CascadeConfig,
+    CascadeRoute, DefensiveMixture, RoutingGate, SmcParticle, SmcPlan,
 };
 use numenomics_algo::transform::{
     build_frozen_transform, stage_chain_id, AffineWhitening, FlattenedEvaluator, FrozenTransform, FunnelTransform,
@@ -154,6 +155,7 @@ fn fallback_transform(o: &Oracle) -> FrozenTransform {
         affine: AffineWhitening::identity(2),
         shear: QuadraticShear::identity(2),
         charts: vec![LocalChart { center: c.to_vec(), scale: AffineWhitening::identity(2), weight: 1.0, mode_lp: 0.0 }],
+        pathfinder_starts: Vec::new(),
         mode_converged: false,
         phase1_evals: 0,
         phase1_nonfinite: 0,
@@ -175,6 +177,8 @@ fn route_name(r: CascadeRoute) -> &'static str {
         CascadeRoute::Tier1RadialJetPoU => "Tier-1 radial jet IS",
         CascadeRoute::TemperedSmc => "Tempered SMC",
         CascadeRoute::FlattenedNuts => "Flattened NUTS",
+        CascadeRoute::MicrocanonicalMams => "Microcanonical MAMS",
+        CascadeRoute::SuwaTodoPool => "Suwa–Todo pool MCMC",
     }
 }
 
@@ -458,7 +462,15 @@ impl Cascade {
 
     fn begin_route(&mut self, route: CascadeRoute) {
         self.route = Some(route);
-        self.draws = Draws::new(if route == CascadeRoute::FlattenedNuts { DrawKind::Markov } else { DrawKind::Weighted });
+        let draw_kind = match route {
+            CascadeRoute::FlattenedNuts | CascadeRoute::MicrocanonicalMams | CascadeRoute::SuwaTodoPool => {
+                DrawKind::Markov
+            }
+            CascadeRoute::Tier0DefensiveIS | CascadeRoute::Tier1RadialJetPoU | CascadeRoute::TemperedSmc => {
+                DrawKind::Weighted
+            }
+        };
+        self.draws = Draws::new(draw_kind);
         self.recent.clear();
         self.stage = Stage::Produce;
         let why = if self.config.force_route.is_some() {
@@ -551,7 +563,9 @@ impl Cascade {
                 true
             }
             CascadeRoute::TemperedSmc => self.smc_step(o),
-            CascadeRoute::FlattenedNuts => self.nuts_step(o),
+            CascadeRoute::FlattenedNuts | CascadeRoute::MicrocanonicalMams | CascadeRoute::SuwaTodoPool => {
+                self.chain_step(o, route)
+            }
         }
     }
 
@@ -646,7 +660,7 @@ impl Cascade {
         true
     }
 
-    fn nuts_step(&mut self, o: &Oracle) -> bool {
+    fn chain_step(&mut self, o: &Oracle, route: CascadeRoute) -> bool {
         let t = self.transform.as_ref().expect("transform");
         let nuts = self.nuts.get_or_insert_with(|| NutsReplay {
             queue: VecDeque::new(),
@@ -657,19 +671,43 @@ impl Cascade {
         });
         if nuts.queue.is_empty() {
             let mut e = NmxTarget::new(o).eval();
-            match run_flattened_nuts_chain(&mut e, t, nuts.chain, NUTS_WARMUP, NUTS_DRAWS, self.seed, &self.config.nuts) {
+            let res = match route {
+                CascadeRoute::FlattenedNuts => run_flattened_nuts_chain(
+                    &mut e,
+                    t,
+                    nuts.chain,
+                    NUTS_WARMUP,
+                    NUTS_DRAWS,
+                    self.seed,
+                    &self.config.nuts,
+                ),
+                CascadeRoute::MicrocanonicalMams => {
+                    run_flattened_mams_chain(&mut e, t, nuts.chain, NUTS_WARMUP, NUTS_DRAWS, self.seed)
+                }
+                CascadeRoute::SuwaTodoPool => {
+                    run_suwa_todo_pool_chain(&mut e, t, nuts.chain, NUTS_WARMUP, NUTS_DRAWS, self.seed)
+                }
+                CascadeRoute::Tier0DefensiveIS | CascadeRoute::Tier1RadialJetPoU | CascadeRoute::TemperedSmc => {
+                    unreachable!("non-chain route passed to chain_step")
+                }
+            };
+            match res {
                 Ok((out, _, _, _)) => {
                     nuts.chain += 1;
                     nuts.divergences += out.n_divergent;
                     nuts.step_size = out.final_step_size;
                     nuts.path.clear();
                     nuts.queue.extend(out.draws.chunks(2).map(|c| [c[0], c[1]]));
-                    let label = format!("Engine ran NUTS chain {} in z: {NUTS_WARMUP} warmup + {NUTS_DRAWS} draws", nuts.chain);
+                    let label = format!(
+                        "Engine ran {} chain {} in z: {NUTS_WARMUP} warmup + {NUTS_DRAWS} draws",
+                        route_name(route),
+                        nuts.chain
+                    );
                     self.set_phase(label, Tone::Secondary);
                     return false;
                 }
                 Err(err) => {
-                    self.fall_back("Flattened NUTS", err);
+                    self.fall_back(route_name(route), err);
                     return false;
                 }
             }
@@ -679,7 +717,12 @@ impl Cascade {
         if nuts.path.len() > 2 * RECENT {
             nuts.path.drain(..2);
         }
-        let label = format!("Flattened NUTS chain {}: draw {}/{NUTS_DRAWS}", nuts.chain, NUTS_DRAWS - nuts.queue.len());
+        let label = format!(
+            "{} chain {}: draw {}/{NUTS_DRAWS}",
+            route_name(route),
+            nuts.chain,
+            NUTS_DRAWS - nuts.queue.len()
+        );
         if finite2(th) {
             self.draws.push(th, 1.0);
         }
@@ -885,9 +928,11 @@ impl Sampler for Cascade {
                     }
                 }
             }
-            Some(CascadeRoute::FlattenedNuts) => {
+            Some(CascadeRoute::FlattenedNuts | CascadeRoute::MicrocanonicalMams | CascadeRoute::SuwaTodoPool) => {
                 if let Some(n) = &self.nuts {
-                    out.push(Metric::new("Step size ε", format!("{:.3}", n.step_size)));
+                    if n.step_size.is_finite() {
+                        out.push(Metric::new("Step size ε", format!("{:.3}", n.step_size)));
+                    }
                     out.push(Metric::new("Divergences", n.divergences.to_string()));
                 }
             }
@@ -953,7 +998,7 @@ impl Sampler for Cascade {
                     }
                 }
             }
-            Some(CascadeRoute::FlattenedNuts) => {
+            Some(CascadeRoute::FlattenedNuts | CascadeRoute::MicrocanonicalMams | CascadeRoute::SuwaTodoPool) => {
                 if let Some(n) = &self.nuts {
                     s.path(Ink::Secondary, &n.path, 1.4, 0.7);
                     let m = n.path.len();
@@ -1023,7 +1068,7 @@ mod tests {
         }
     }
 
-    // The routes below are the engine's own decisions at rev fd7b8b8 (see `routes_by_target`).
+    // The routes below are the engine's own decisions at v0.2.0 / rev 29cee04 (see `routes_by_target`).
     #[test]
     fn simple_unimodal_targets_take_tier0() {
         for id in [TargetId::StiffGaussian, TargetId::Logistic] {
