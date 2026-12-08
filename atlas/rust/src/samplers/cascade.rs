@@ -5,10 +5,10 @@
 //!
 //! - Phase 1 is one engine call (`build_frozen_transform`). Every oracle query it makes is
 //!   recorded, then replayed a few at a time. The replay is split into the engine's own
-//!   sub-phases (scout, funnel probe, charting, whitening, ridge shear) by comparing the query
-//!   log with two shadow builds on an uncounted copy of the target (funnel toggled, shear off).
-//!   The frozen `T = T_nc ∘ T_aff ∘ T_qtm` is drawn by applying the engine's `forward` map to a
-//!   regular z-grid.
+//!   sub-phases (scout, funnel probe, charting/whitening/basin audit, ridge shear) by comparing
+//!   the query log with two shadow builds on an uncounted copy of the target (funnel toggled,
+//!   shear off). The frozen `T = T_nc ∘ T_aff ∘ T_qtm` is drawn by applying the engine's
+//!   `forward` map to a regular z-grid.
 //! - Phase 2 calls `evaluate_routing_gate` and `select_cascade_route`. The pilot particles shown
 //!   are re-drawn from the engine's `DefensiveMixture` with the engine's own substream keys, so
 //!   they are the exact particles the gate scored; their densities come from the recorded queries.
@@ -106,12 +106,17 @@ fn phase1(o: &Oracle, seed: u64, funnel: bool, shear: bool) -> (Result<FrozenTra
 // Phase 1 trace, split into the engine's sub-phases
 // ============================================================================
 
-const SEGMENTS: [&str; 5] = ["Scout", "Funnel probe", "Charting (L-BFGS)", "Whitening", "Ridge shear"];
+const SEGMENTS: [&str; 4] = [
+    "Scout",
+    "Funnel probe",
+    "Charting, whitening & basin audit",
+    "Ridge shear",
+];
 
 struct Trace {
     q: Vec<Query>,
     /// End index (exclusive) of each segment in `SEGMENTS`.
-    ends: [usize; 5],
+    ends: [usize; 4],
 }
 
 fn same(a: &Query, b: &Query) -> bool {
@@ -127,9 +132,9 @@ fn close(a: &Query, b: &Query) -> bool {
 /// - toggling the funnel probe changes the run right after the scout, so the common prefix is
 ///   the scout; the toggled run's first chart query (a scout end point) marks where charting
 ///   starts in the real log;
-/// - with the shear off, the real log minus the shadow log is the shear; the 4K queries before
-///   it are the Hessian whitening of the K charts.
-fn segment(o: &Oracle, seed: u64, funnel_on: bool, shear_on: bool, t: &FrozenTransform, q: Vec<Query>) -> Trace {
+/// - with the shear off, the real log minus the shadow log is the ridge shear; everything
+///   between the funnel probe and shear is charting, Hessian whitening, and the basin audit.
+fn segment(o: &Oracle, seed: u64, funnel_on: bool, shear_on: bool, q: Vec<Query>) -> Trace {
     let shadow = Oracle::new(o.target.clone());
     let (_, toggled) = phase1(&shadow, seed, !funnel_on, false);
     let scout_end = q.iter().zip(&toggled).take_while(|(a, b)| same(a, b)).count();
@@ -141,9 +146,9 @@ fn segment(o: &Oracle, seed: u64, funnel_on: bool, shear_on: bool, t: &FrozenTra
         // Otherwise the real run's charting starts right after the scout.
         _ => scout_end,
     };
-    let shear_start = if shear_on { phase1(&shadow, seed, funnel_on, false).1.len().min(q.len()) } else { q.len() };
-    let whiten_start = shear_start.saturating_sub(4 * t.charts.len()).max(funnel_end);
-    Trace { ends: [scout_end, funnel_end, whiten_start, shear_start.max(whiten_start), q.len()], q }
+    let shear_start =
+        if shear_on { phase1(&shadow, seed, funnel_on, false).1.len().min(q.len()) } else { q.len() }.max(funnel_end);
+    Trace { ends: [scout_end, funnel_end, shear_start, q.len()], q }
 }
 
 /// A plan the engine can always sample from, used only if Phase 1 itself errors.
@@ -321,7 +326,7 @@ impl Cascade {
             self.note = format!("engine Phase 1 failed ({e}); using an identity plan");
             fallback_transform(o)
         });
-        self.trace = Some(segment(o, self.seed, self.transforms_on, self.transforms_on, &t, q));
+        self.trace = Some(segment(o, self.seed, self.transforms_on, self.transforms_on, q));
         self.transform = Some(t);
         self.cursor = 0;
         self.stage = Stage::Reveal;
@@ -848,7 +853,6 @@ impl Cascade {
                         s.path(Ink::Primary, &xy, 1.0, a * 0.45);
                         s.dots(Ink::Primary, &xy, 1.8, a);
                     }
-                    3 => s.dots(Ink::Accept, &xy, 3.0, a),
                     _ => s.dots(Ink::Ghost, &xy, 2.4, a),
                 }
             }
@@ -928,15 +932,13 @@ impl Sampler for Cascade {
                     }
                 }
             }
-            Some(CascadeRoute::FlattenedNuts | CascadeRoute::MicrocanonicalMams | CascadeRoute::SuwaTodoPool) => {
+            Some(CascadeRoute::FlattenedNuts | CascadeRoute::MicrocanonicalMams) => {
                 if let Some(n) = &self.nuts {
-                    if n.step_size.is_finite() {
-                        out.push(Metric::new("Step size ε", format!("{:.3}", n.step_size)));
-                    }
+                    out.push(Metric::new("Step size ε", format!("{:.3}", n.step_size)));
                     out.push(Metric::new("Divergences", n.divergences.to_string()));
                 }
             }
-            None => {}
+            Some(CascadeRoute::SuwaTodoPool) | None => {}
         }
         if !self.note.is_empty() {
             out.push(Metric::new("Note", self.note.clone()));
@@ -1062,7 +1064,7 @@ mod tests {
             let tr = c.trace.as_ref().unwrap();
             assert!(tr.ends[0] > 0, "{id:?}: empty scout");
             assert!(tr.ends.windows(2).all(|w| w[0] <= w[1]), "{id:?}: {:?}", tr.ends);
-            assert_eq!(tr.ends[4], tr.q.len());
+            assert_eq!(tr.ends[3], tr.q.len());
             assert_eq!(tr.q.len(), c.transform().unwrap().phase1_evals, "{id:?}: query log vs engine count");
             assert!(o.evals() as usize >= tr.q.len());
         }
