@@ -6,7 +6,7 @@ Certified 1D-ray Taylor-model bound compilation for sticky piecewise-determinist
 | :--- | :--- |
 | Output | Correlated draws `mcmc_stream` on mixed Lebesgue + Dirac atomic measures (components at exactly `0.0` are Dirac atoms; per-coordinate sticky rate `kappa_i`, `0` = non-sticky) |
 | Exactness tier | `T2`, asymptotically exact + `T1`, certified zero-violation thinning bounds |
-| Status | PoC implementation. No measured harness results recorded; Colab allocation blocked. |
+| Status | PoC. One verification run after the fact (fresh Colab VM, `--no-log`): 16/17 checks pass, gate FAILS on the 2× wall-clock check. |
 | Score | fraction of harness checks passed per split |
 
 ## The idea
@@ -38,7 +38,7 @@ Sticky PDMP samplers can explore sparse models and insert exactly-zero component
 | In theory | `bar_lam(s) ≥ λ(s)` on `[0,h]`, `bar_lam(s) = max(0, a + b s)`, certified by `f(s) ≤ f(0) + f'(0)s + (h²/2) sup|f''|` + sound interval enclosure of `f''`. Sound conservative interval fallback. `t_pole` exact for `-n log x` barrier + velocity towards wall. `h*` minimizes the stated efficiency objective on `(0, d_wall/|v|)`. SBPS invariant measure `μ` above (Bierkens et al. 2023 Prop. B.1); exact Dirac atoms at `0` in sticky coordinates. Asymptotic exactness (T2); certified zero-violation thinning (T1). |
 | Where it can break | Deep expression graphs loosen 1D intervals (shorter horizons, more null events); interval arithmetic over-approximates (conservative, sound but loose); `sin`/`cos` enclosure conservative `[-1,1]`; first-order (not higher-order) Taylor model; no separate analytic stream for `1/g^p` (only log barrier) or non-coordinate `-n log g(x)`; `wall=0/positive-side` barrier forms only; pole-aware horizon applied in restricted synthetic form; scan-based event selection (not `O(log d)` heap); sticky atoms at `0` per coordinate only; sticky `κ` location-independent; refreshment prevents reducibility but slows mixing; log barrier requires `x_i - wall > 0`. |
 | What the harness checks | Certified scalar + per-component affine majorants, dense-scan **zero violations**; certified `f''` interval enclosure (`gate_t1_certified_bounds`); symbolic vs. JAX `f(0), f'(0), ∇Ψ`; `t_pole` hazard inversion + closed form + Monte-Carlo; `h*` vs. independent dense scan; `sample_poisson_affine` vs. numeric inversion; log barrier + pole parse + barrier removal; `t_pole` formula; dispatch; output shape + atomic `0` cells + `check_no_nans`; `MeteredTarget` budget + `check_no_nans`; spike-and-slab inclusion probability; spike-and-slab lower-tail quantiles; diagonal log-barrier Gamma lower-tail diagonal quantiles + positivity; multivariate Gaussian moments + SWD; baseline comparison + wall-clock. |
-| Measured | No Colab harness runs recorded; `results.tsv` contains only the header. Colab session creation was repeatedly refused (`HTTP 503`, `Allocation refused`) on CPU/L4/T4; no PASS/FAIL checks, accuracy numbers, or wall-clock comparisons are claimed as measured. |
+| Measured | The author could not get a Colab VM. A later verification run of this harness (fresh Colab VM, JAX on CPU, `--no-log`, so not in `results.tsv`) passed all 12 held-in checks, including 0 thinning-bound violations over 36,018 checks, and 4 of 5 held-out checks. It **failed** `baseline_comparison_and_wallclock_2x`: wall 1.90 s against 0.73 s for the hand-derived bound (ratio 2.61, limit 2), though the error was lower (0.0072 against 0.0261). Gate: FAIL. Wall 27.6 s. |
 
 ## Files
 
