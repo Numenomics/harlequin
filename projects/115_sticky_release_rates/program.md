@@ -37,10 +37,10 @@ on a small finite-range graph.  Separable Gaussian active-coordinate events are 
     $\mathcal H=\kappa_{\rm old}(T_{\rm old}-t)_+$,
     $T_{\rm new}=t+\mathcal H/\kappa_{\rm new}$
   - Equal release orientation probabilities; occupation-time marginals, pairwise inclusion, face masses, atomic time
-  - PDMP occupation-time marginals and pairwise inclusion against exhaustive truth; accuracy thresholds `max_marginal_err < .07`, `max_pairwise_err < .09`, `mask_tvd < .30`
-  - Finite outputs, `shared.gates.BudgetExceededError`, `check_no_nans`, `gate_tunable_stability`, `shared.gates.run_with_timeout`
-  - Event budget `<= 250,000`, rate-evaluation budget `<= 500,000`, wall-clock `<= 600 s`; full harness target `< ~10 min`
-- **Baseline**: single-site discrete Gibbs updates on inclusion indicators, same graph, coupling, field, $2^d$ exact target truth; no claim of matched wall-clock or evaluation budget.
+  - PDMP occupation-time accuracy against exhaustive truth on a heterogeneous 2x2 lattice (speeds 0.5-2, unequal slabs/atoms/fields, $J=0.6$, $T=60{,}000$): max marginal and pairwise error `< 0.02`, mask TVD `< 0.04`, relative error of $E[x_i^2\mid\eta_i]$ `< 0.05`; the same thresholds for the $J=h=0$ constant-$\kappa$ run
+  - Finite outputs, `shared.gates.BudgetExceededError`, `check_no_nans`, `shared.gates.run_with_timeout`
+  - Event budget `<= 2,000,000`, wall-clock `<= 600 s`
+- **Baseline**: single-site Gibbs on the collapsed inclusion masks (slabs integrated out), same graph, coupling, field and atoms, given the same wall-clock as the PDMP run.
 - **Conditions**: strictly positive reachable traces; $\kappa_i>0$; symmetric two-sided slab with density $p_i$ and $p_i(0)>0$; $s_i>0$; finite-range graph; equal release orientation; stationary face densities including normalizers; smooth restriction satisfies $U_{S\cup\{i\}}(x_S,0_i)=U_S(x_S)$; trace regularity, local integrability, irreducibility/reachability of all supported faces, positive release, no hard constraints or zero-trace faces, and non-explosion.  Separate reachability moves are needed for violations.
 
 ## Research Directions

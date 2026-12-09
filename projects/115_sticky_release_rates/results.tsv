@@ -1,3 +1,5 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-09T02:48:52+00:00	unknown	baseline	0.834629	0.834629	True	0.00	115 sticky release rates final cleaned PoC | baseline=single-site discrete Gibbs accuracy=0.834629
 2026-12-09T02:48:52+00:00	unknown	ok	1.000000	0.811128	True	0.49	115 sticky release rates final cleaned PoC | checks=9/9 poc_marginal_err=0.0492 poc_pairwise_err=0.0492 poc_mask_tvd=0.0905 baseline=single-site discrete Gibbs baseline_marginal_err=0.0292 baseline_pairwise_err=0.0344 invalidations_per_event=1.788 kappa_evals=485 log_density_evals=0
+2026-12-09T08:36:10+00:00	unknown	baseline	0.996207	0.996207	True	10.98	115 fix: speed-correct flip time, heterogeneous checks | single-site Gibbs on collapsed masks (matched wall-clock)
+2026-12-09T08:36:10+00:00	unknown	ok	1.000000	0.991647	True	30.98	115 fix: speed-correct flip time, heterogeneous checks | checks=8/8 marginal_err=0.0014 pairwise_err=0.0030 mask_tvd=0.0040 x2_rel_err=0.0128 events=205237 poc_wall=11.0s | baseline marginal_err=0.0008 pairwise_err=0.0008 mask_tvd=0.0022 sweeps=360099
