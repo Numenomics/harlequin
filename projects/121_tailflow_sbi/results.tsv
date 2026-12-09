@@ -1,3 +1,5 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-09T02:37:04+00:00	9f8ef9e	baseline	-0.077820	-0.124515	True	108.36	revised run | GaussianBaseFlow (Gaussian source, identical conditional rectified FM, identical budgets) hi_tail_base=0.2855 ho_tail_base=0.3401
 2026-12-09T02:37:04+00:00	9f8ef9e	poc	-0.081929	-0.180375	True	108.36	TailFlow-SBI: Student-t_nu=5.0 base conditional rectified FM + NLE ratio head + LC2ST + split-conformal + OOD/local-refine + prior-shift | hi_w1=0.0819 hi_w1_base=0.0778 hi_tail=0.1736 hi_tail_base=0.2855 ho_w1=0.1804 ho_w1_base=0.1245 ho_tail=0.2648 ho_tail_base=0.3401 checks=42/42
+2026-12-09T08:53:45+00:00	unknown	baseline	-0.050336	-0.230588	True	416.96	after review fixes | GaussianBaseFlow (same data, steps, ODE), mean of 3 seeds
+2026-12-09T08:53:45+00:00	unknown	gate_fail	-0.076036	-0.284357	False	416.96	after review fixes | TailFlow t_5 base, mean of 3 seeds | hi_w1=0.0760 hi_w1_base=0.0503 hi_tail=0.1910 hi_tail_base=0.3358 ho_w1=0.2844 ho_w1_base=0.2306 ho_tail=0.6350 ho_tail_base=0.8751 mf_w1=0.1633 sf400_w1=0.1626 lo_only_w1=0.2722 checks=20/24
