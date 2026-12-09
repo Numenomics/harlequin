@@ -58,8 +58,6 @@ import shared  # noqa: F401  # Ensures jax_enable_x64=True
 
 LogProbFn = Callable[[jax.Array], jax.Array]
 
-_D = 1e-8
-
 
 # ---------------------------------------------------------------------------
 # The structured t-PoE
@@ -141,7 +139,6 @@ class TPoe:
         scale: jnp.ndarray  # (n,)  sqrt(1+c_a/nu)
         log_det_lam: jnp.ndarray  # (n,)
         log_g: jnp.ndarray  # (n,), Feynman weight j/r in log space
-        c: jnp.ndarray  # (n,)
         lam: jnp.ndarray  # (n, d, d)
 
     def lift(self, alpha: jax.Array) -> "TPoe.Lift":
@@ -175,7 +172,7 @@ class TPoe:
         uu = self.u[None, :, None] * self.u[None, None, :]  # (1, d, d)
         lam = lam + uu
 
-        return TPoe.Lift(m=m, scale=jnp.sqrt(1.0 + c / self.nu), log_det_lam=log_det_lam, log_g=log_g, c=c, lam=lam)
+        return TPoe.Lift(m=m, scale=jnp.sqrt(1.0 + c / self.nu), log_det_lam=log_det_lam, log_g=log_g, lam=lam)
 
     def log_t_component(self, lift: "TPoe.Lift", theta: jax.Array) -> jax.Array:
         """log t_nu(theta_i; m_i, Sigma_i) for theta (n,d) and a lifted batch."""
@@ -184,21 +181,27 @@ class TPoe:
         log_det_sig = 2.0 * self.d * jnp.log(lift.scale) - lift.log_det_lam
         return self.log_c_nu() - 0.5 * log_det_sig - self.dof * jnp.log1p(delta / self.nu)
 
+    def sample_theta(self, lift: "TPoe.Lift", key: jax.Array) -> jnp.ndarray:
+        """Exact draws theta_i ~ t_nu(m_i, Sigma_i) given a lifted batch."""
+        k1, k2 = jax.random.split(key)
+        n = lift.m.shape[0]
+        z = jax.random.normal(k1, (n, self.d), dtype=jnp.float64)
+        # Gamma(nu/2, rate=1/2) == chi^2_nu.
+        chi = 2.0 * jax.random.gamma(k2, 0.5 * self.nu, shape=(n, 1))
+        # Lambda_a = diag + u u' is positive definite, so no jitter is needed; any
+        # jitter would make the sampler differ from the density used in the weights.
+        L = jnp.linalg.cholesky(lift.lam)
+        z_solved = jnp.linalg.solve(jnp.swapaxes(L, -1, -2), z[..., None])[..., 0]
+        return lift.m + lift.scale[:, None] * z_solved / jnp.sqrt(chi / self.nu)
+
     def sample_lift(
         self, key: jax.Array, n: int
     ) -> tuple[jnp.ndarray, jnp.ndarray, "TPoe.Lift"]:
         """Draw (alpha, theta) exactly from the normalised base r(alpha,theta)."""
-        k1, k2, k3 = jax.random.split(key, 3)
-        p = self.w * self.dof
-        alpha = jax.random.dirichlet(k1, p, shape=(n,))
+        k1, k2 = jax.random.split(key)
+        alpha = jax.random.dirichlet(k1, self.w * self.dof, shape=(n,))
         lift = self.lift(alpha)
-        z = jax.random.normal(k2, (n, self.d), dtype=jnp.float64)
-        # Gamma(nu/2, rate=1/2) == chi^2_nu.
-        chi = 2.0 * jax.random.gamma(k3, 0.5 * self.nu, shape=(n, 1))
-        L = jnp.linalg.cholesky(lift.lam + _D * jnp.eye(self.d)[None, :, :])
-        z_solved = jnp.linalg.solve(jnp.swapaxes(L, -1, -2), z[..., None])[..., 0]
-        theta = lift.m + lift.scale[:, None] * z_solved / jnp.sqrt(chi / self.nu)
-        return alpha, theta, lift
+        return alpha, self.sample_theta(lift, k2), lift
 
 
 # ---------------------------------------------------------------------------
@@ -241,11 +244,12 @@ def fit_t_poe(
 ) -> TPoe:
     """Fit a diagonal + rank-1 t-PoE from pilot draws.
 
-    Weighted k-means supplies locations, cluster masses and diagonal precisions;
-    a shared rank-1 direction is taken from the pooled residual covariance.
+    k-means supplies locations, cluster masses and diagonal precisions
+    ``tau_k = 1 / var_k``.  The shared rank-1 precision term ``u u'`` is the
+    leading positive eigenpair of ``inv(C) - diag(1 / diag(C))`` for the pooled
+    within-cluster covariance ``C``: the precision that the diagonal part misses.
     If ``target_grad`` is supplied, a few score-matching gradient steps refine
-    the expert locations using the target's own gradients (zero density calls
-    beyond the pilot gradient evaluations).
+    the expert locations using the target's own gradients at the pilot points.
     """
     pilot = np.asarray(pilot, dtype=np.float64)
     dim = pilot.shape[1]
@@ -259,29 +263,26 @@ def fit_t_poe(
         pts = pilot[labels == k]
         if len(pts) < 3:
             pts = pilot
-        cov = np.cov(pts, rowvar=False)
-        cov = np.atleast_2d(cov)
-        var = np.maximum(np.diag(cov), 1e-3)
-        tau[k] = 1.0 / var
         resid = pts - pts.mean(axis=0)
-        pooled += resid.T @ resid / max(len(pts), 1)
-    pooled /= K
+        cov = resid.T @ resid / len(pts)
+        tau[k] = 1.0 / np.maximum(np.diag(cov), 1e-3)
+        pooled += cov / K
 
     u_vec = np.zeros(dim, dtype=np.float64)
     if low_rank and dim >= 2:
-        vals, vecs = np.linalg.eigh(pooled)
-        eig = max(vals[-1] - np.median(vals), 0.0)
-        # Modest rank-1 strength: captures leading correlation without overfitting.
-        strength = np.sqrt(eig) / (1.0 + np.sqrt(eig))
-        u_vec = strength * vecs[:, -1]
+        missing = np.linalg.inv(pooled) - np.diag(1.0 / np.diag(pooled))
+        vals, vecs = np.linalg.eigh(0.5 * (missing + missing.T))
+        u_vec = np.sqrt(max(vals[-1], 0.0)) * vecs[:, -1]
 
     mu_j = jnp.asarray(centers)
     if target_grad is not None and ref_steps > 0:
         grads = np.asarray(
             [np.asarray(target_grad(jnp.asarray(x)), dtype=np.float64) for x in pilot]
         )
-        mu_j = _score_refine(mu_j, jnp.asarray(1.0 / tau), jnp.asarray(u_vec), jnp.asarray(w), jnp.asarray(pilot), jnp.asarray(grads), nu, ref_steps, step_size)
-        centers = np.asarray(mu_j, dtype=np.float64)
+        mu_j = _score_refine(
+            mu_j, jnp.asarray(tau), jnp.asarray(u_vec), jnp.asarray(w),
+            jnp.asarray(pilot), jnp.asarray(grads), nu, ref_steps, step_size,
+        )
 
     return TPoe(mu=mu_j, tau=jnp.asarray(tau), u=jnp.asarray(u_vec), w=jnp.asarray(w), nu=float(nu))
 
@@ -289,7 +290,10 @@ def fit_t_poe(
 def _score_poe(
     mu: jax.Array, tau: jax.Array, u: jax.Array, w: jax.Array, theta: jax.Array, nu: float
 ) -> jax.Array:
-    """Score of the t-PoE with fixed precisions, differentiated wrt mu."""
+    """Score grad_theta log q_poe at ``theta`` (n,d); ``tau`` are diagonal *precisions*.
+
+    grad log t_k = -(nu+d)/(nu+delta_k) * P_k (theta - mu_k), P_k = diag(tau_k) + u u'.
+    """
     diff = theta[None, :, :] - mu[:, None, :]  # (K, n, d)
     diag = jnp.sum(tau[:, None, :] * diff**2, axis=-1)
     lr = jnp.sum(diff * u[None, None, :], axis=-1) ** 2
@@ -301,7 +305,7 @@ def _score_poe(
 
 def _score_refine(
     mu: jax.Array,
-    tau_inv: jax.Array,
+    tau: jax.Array,
     u: jax.Array,
     w: jax.Array,
     pilot: jax.Array,
@@ -311,7 +315,7 @@ def _score_refine(
     step_size: float,
 ) -> jax.Array:
     def loss(m: jax.Array) -> jax.Array:
-        s_poe = _score_poe(m, tau_inv, u, w, pilot, nu)
+        s_poe = _score_poe(m, tau, u, w, pilot, nu)
         return jnp.mean(jnp.sum((s_poe - grads) ** 2, axis=-1))
 
     grad_fn = jax.jit(jax.grad(loss))
@@ -328,22 +332,22 @@ def _score_refine(
 # ---------------------------------------------------------------------------
 
 
-def bridge_run(
-    key: jax.Array,
-    poe: TPoe,
-    log_pi: LogProbFn,
-    n: int,
-    metered: object | None = None,
-) -> dict[str, jnp.ndarray]:
-    """Sample r -> j -> pi via the exact Feynman weight and PoE ratio."""
+def _eval(log_pi: LogProbFn, theta: jnp.ndarray) -> jnp.ndarray:
+    """Per-point target evaluation (keeps a MeteredTarget's call count exact)."""
+    return jnp.asarray([log_pi(jnp.asarray(x)) for x in np.asarray(theta)])
+
+
+def bridge_run(key: jax.Array, poe: TPoe, log_pi: LogProbFn, n: int) -> dict[str, jnp.ndarray]:
+    """Sample r -> j -> pi via the exact Feynman weight and PoE ratio.
+
+    Both incremental weights are applied to the same base draw with no move or
+    resampling in between, so this is one importance-sampling step on the
+    extended space with target pi(theta) j(alpha | theta).
+    """
     alpha, theta, lift = poe.sample_lift(key, n)
     log_w1 = lift.log_g  # rung 1: j/r
     log_q = poe.log_q(theta)  # closed-form unnormalised PoE marginal of j
-    if metered is not None:
-        log_pi_vals = jnp.asarray([metered.log_prob(jnp.asarray(x)) for x in np.asarray(theta)])
-    else:
-        log_pi_vals = jax.vmap(log_pi)(theta)
-    log_w2 = log_pi_vals - log_q  # rung 2
+    log_w2 = _eval(log_pi, theta) - log_q  # rung 2
     log_w = log_w1 + log_w2
     log_z = jax.scipy.special.logsumexp(log_w) - np.log(n)
     return {"alpha": alpha, "theta": theta, "log_w1": log_w1, "log_w2": log_w2, "log_w": log_w, "log_z": log_z}
@@ -365,30 +369,13 @@ def frozen_simplex_run(
     log_rho: jnp.ndarray,
     log_pi: LogProbFn,
     n: int,
-    metered: object | None = None,
 ) -> dict[str, jnp.ndarray]:
-    """Direct closed-form marginal mixture of conditional t densities (control)."""
-    k1, k2, k3 = jax.random.split(key, 3)
+    """IS from the closed-form mixture sum_m rho_m t(theta; m_alpha_m, Sigma_alpha_m) (control)."""
+    k1, k2 = jax.random.split(key)
     idx = jax.random.categorical(k1, log_rho, shape=(n,))
-    alpha = bank[idx]
-    lift = poe.lift(alpha)
-    z = jax.random.normal(k2, (n, poe.d), dtype=jnp.float64)
-    chi = 2.0 * jax.random.gamma(k3, 0.5 * poe.nu, shape=(n, 1))
-    L = jnp.linalg.cholesky(lift.lam + _D * jnp.eye(poe.d)[None, :, :])
-    z_solved = jnp.linalg.solve(jnp.swapaxes(L, -1, -2), z[..., None])[..., 0]
-    theta = lift.m + lift.scale[:, None] * z_solved / jnp.sqrt(chi / poe.nu)
-
-    # Mixture density: log q_fs(theta) = logsumexp_m [log rho_m + log t_m(theta)].
-    log_rho_b = log_rho[None, :]
-    # Evaluate every bank component at every drawn theta with a batched helper.
-    log_comp = _bank_log_t(poe, bank, theta)
-    log_q_fs = jax.scipy.special.logsumexp(log_rho_b + log_comp, axis=1)
-
-    if metered is not None:
-        log_pi_vals = jnp.asarray([metered.log_prob(jnp.asarray(x)) for x in np.asarray(theta)])
-    else:
-        log_pi_vals = jax.vmap(log_pi)(theta)
-    log_w = log_pi_vals - log_q_fs
+    theta = poe.sample_theta(poe.lift(bank[idx]), k2)
+    log_q_fs = jax.scipy.special.logsumexp(log_rho[None, :] + _bank_log_t(poe, bank, theta), axis=1)
+    log_w = _eval(log_pi, theta) - log_q_fs
     log_z = jax.scipy.special.logsumexp(log_w) - np.log(n)
     return {"theta": theta, "log_w": log_w, "log_z": log_z}
 
@@ -402,35 +389,16 @@ def _bank_log_t(poe: TPoe, bank: jnp.ndarray, theta: jnp.ndarray) -> jax.Array:
     return poe.log_c_nu() - 0.5 * log_det_sig[None, :] - poe.dof * jnp.log1p(delta / poe.nu)
 
 
-def direct_poe_run(
-    key: jax.Array,
-    poe: TPoe,
-    log_pi: LogProbFn,
-    n: int,
-    metered: object | None = None,
-) -> dict[str, jnp.ndarray]:
-    """Unpolished PoE VI: IS directly from the finite-simplex PoE sampler, no outer bridge.
+def unpolished_poe_draws(key: jax.Array, poe: TPoe, n: int, n_bank: int = 96) -> jnp.ndarray:
+    """Unpolished PoE VI: unweighted draws from the finite-simplex PoE sampler, no outer bridge.
 
-    This is the 'score matching alone' control: the weighted sample mass follows
-    the fitted expert weights and therefore inherits mode-weight blindness.
+    This is the 'score matching alone' control: its mode masses follow the
+    fitted expert weights and therefore inherit mode-weight blindness.
     """
-    bank, log_rho = frozen_simplex_bank(poe, key, n_bank=96)
-    k1, k2, k3 = jax.random.split(key, 3)
-    idx = jax.random.categorical(k1, log_rho, shape=(n,))
-    alpha = bank[idx]
-    lift = poe.lift(alpha)
-    z = jax.random.normal(k2, (n, poe.d), dtype=jnp.float64)
-    chi = 2.0 * jax.random.gamma(k3, 0.5 * poe.nu, shape=(n, 1))
-    L = jnp.linalg.cholesky(lift.lam + _D * jnp.eye(poe.d)[None, :, :])
-    z_solved = jnp.linalg.solve(jnp.swapaxes(L, -1, -2), z[..., None])[..., 0]
-    theta = lift.m + lift.scale[:, None] * z_solved / jnp.sqrt(chi / poe.nu)
-    if metered is not None:
-        log_pi_vals = jnp.asarray([metered.log_prob(jnp.asarray(x)) for x in np.asarray(theta)])
-    else:
-        log_pi_vals = jax.vmap(log_pi)(theta)
-    # Only target density, no PoE correction: weighted mass tracks fitted PoE weights.
-    log_w = log_pi_vals
-    return {"theta": theta, "log_w": log_w}
+    k_bank, k_idx, k_theta = jax.random.split(key, 3)
+    bank, log_rho = frozen_simplex_bank(poe, k_bank, n_bank=n_bank)
+    idx = jax.random.categorical(k_idx, log_rho, shape=(n,))
+    return poe.sample_theta(poe.lift(bank[idx]), k_theta)
 
 
 __all__ = [
@@ -439,5 +407,5 @@ __all__ = [
     "bridge_run",
     "frozen_simplex_bank",
     "frozen_simplex_run",
-    "direct_poe_run",
+    "unpolished_poe_draws",
 ]

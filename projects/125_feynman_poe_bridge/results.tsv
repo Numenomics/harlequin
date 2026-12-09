@@ -1,3 +1,5 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-09T01:56:58+00:00	unknown	baseline	-0.169168	-0.166935	True	85.94	two-rung Feynman-Dirichlet t-PoE bridge | bridge_hi=-0.1355 bridge_ho=-0.0806 simplex_hi=-0.1692 simplex_ho=-0.1669 mean_logZ=-0.0033 mean_CESS=0.087
 2026-12-09T01:56:58+00:00	unknown	poc	-0.135496	-0.080557	True	85.94	two-rung Feynman-Dirichlet t-PoE bridge | bridge_hi=-0.1355 bridge_ho=-0.0806 simplex_hi=-0.1692 simplex_ho=-0.1669 mean_logZ=-0.0033 mean_CESS=0.087
+2026-12-09T08:38:46+00:00	unknown	baseline	-0.111024	-0.018828	True	68.39	after review fixes | bridge_hi=-0.1384 bridge_ho=-0.0399 simplex_hi=-0.1110 simplex_ho=-0.0188 mean_logZ=-0.0376 mean_CESS=0.089
+2026-12-09T08:38:46+00:00	unknown	gate_fail	-0.138366	-0.039896	False	68.39	after review fixes | bridge_hi=-0.1384 bridge_ho=-0.0399 simplex_hi=-0.1110 simplex_ho=-0.0188 mean_logZ=-0.0376 mean_CESS=0.089

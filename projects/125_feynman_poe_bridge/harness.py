@@ -6,12 +6,14 @@ Checks the issue's core mathematical claims against independent ground truth:
   2. Lifted-joint theta marginal == closed-form t-PoE density (quadrature).
   3. Exact base sampler: E_r[theta] == E_Dir(p)[m_alpha] (quadrature).
   4. T0: the two-rung bridge gives unbiased Z on targets with analytic Z.
-  5. T2: weighted posterior draws match exact reference draws (SWD / TVD / k-hat).
+  5. T2: weighted posterior draws match exact reference draws (SWD / TVD / k-hat),
+     at the default tolerances of ``gate_t2_density_and_logz``.
   6. Score-matching mode-weight blindness is corrected by the outer bridge.
-  7. Bridge vs frozen finite-simplex mixture comparator (CESS / k-hat).
+  7. Bridge vs frozen finite-simplex mixture comparator (INFO: same particle
+     count, replicates, resample size and SWD projections for both).
   8. Evaluation budget and wall-time caps.
 
-Each check prints a clear PASS/FAIL.  A baseline row and a PoC row are appended
+Each check prints a clear PASS/FAIL (or INFO for the comparator).  A baseline row and a PoC row are appended
 to results.tsv unless --no-log is given.
 """
 
@@ -39,10 +41,10 @@ import shared  # noqa: F401  # Ensures jax_enable_x64=True
 from feynman_poe_bridge import (  # noqa: E402
     TPoe,
     bridge_run,
-    direct_poe_run,
     fit_t_poe,
     frozen_simplex_bank,
     frozen_simplex_run,
+    unpolished_poe_draws,
 )
 from shared.gates import (  # noqa: E402
     BudgetExceededError,
@@ -50,7 +52,6 @@ from shared.gates import (  # noqa: E402
     TimeoutError,
     check_no_nans,
     check_unbiased_z,
-    gate_t0_finite_unbiased,
     gate_t2_density_and_logz,
     run_with_timeout,
 )
@@ -238,7 +239,8 @@ def _demo_poe() -> TPoe:
     mus = np.array([[0.0, 0.5, -0.5], [1.5, -1.0, 0.5], [-1.5, 0.2, 1.2]], dtype=np.float64)
     tau = np.array([[1.0, 1.2, 0.9], [0.8, 1.1, 1.3], [1.4, 0.7, 1.0]], dtype=np.float64)
     w = np.array([0.20, 0.30, 0.50], dtype=np.float64)
-    return TPoe(jnp.asarray(mus), jnp.asarray(tau), jnp.zeros(3), jnp.asarray(w), 5.0)
+    u = np.array([0.6, -0.4, 0.3], dtype=np.float64)  # exercises the Woodbury lift path
+    return TPoe(jnp.asarray(mus), jnp.asarray(tau), jnp.asarray(u), jnp.asarray(w), 5.0)
 
 
 def _check_quadrature_identity() -> list[tuple[str, bool, str]]:
@@ -251,7 +253,8 @@ def _check_quadrature_identity() -> list[tuple[str, bool, str]]:
 
     # Check 1: prod A_k^{-p_k} == E_Dir(p)[(sum alpha_k A_k)^{-P}].
     diffs = probes[:, None, :] - np.asarray(poe.mu)[None, :, :]
-    A = 1.0 + np.sum(np.asarray(poe.tau)[None, :, :] * diffs**2, axis=-1) / poe.nu
+    quad = np.sum(np.asarray(poe.tau)[None, :, :] * diffs**2, axis=-1) + (diffs @ np.asarray(poe.u)) ** 2
+    A = 1.0 + quad / poe.nu
     lhs = np.prod(A ** (-np.asarray(p)[None, :]), axis=-1)
     sum_a_A = np.einsum("nk,pkd->pnd", np.asarray(alpha), A[:, :, None])  # (probe, n_alpha, 1)
     rhs = np.mean(sum_a_A ** (-P), axis=1).squeeze(-1)
@@ -302,6 +305,29 @@ def _resample(draws: np.ndarray, lw: np.ndarray, n: int, seed: int) -> np.ndarra
     return draws[np.random.default_rng(seed).choice(len(draws), size=n, replace=True, p=w)]
 
 
+def _replicates(run, n_rep: int, seed: int) -> dict[str, object]:
+    """Run an IS method n_rep times; pool log Z, ESS/N, k-hat; keep replicate 0's particles."""
+    log_zs, ess, khats = [], [], []
+    for r in range(n_rep):
+        res = run(jax.random.PRNGKey(seed * 1000 + r))
+        lw = np.asarray(res["log_w"], dtype=np.float64)
+        check_no_nans(lw, name="log_w")
+        log_zs.append(float(res["log_z"]))
+        ess.append(is_ess(lw) / len(lw))
+        khats.append(pareto_khat(lw))
+        if r == 0:
+            draws, lw0 = np.asarray(res["theta"], dtype=np.float64), lw
+    return {"log_zs": log_zs, "ess": float(np.mean(ess)), "khat": float(np.mean(khats)), "draws": draws, "lw": lw0}
+
+
+def _posterior_fit(rep: dict[str, object], target: Target, ref: np.ndarray, seed: int) -> tuple[float, float]:
+    """SWD / mode TVD of replicate-0 particles, resampled to N_PARTICLES with fixed projections."""
+    res = _resample(rep["draws"], rep["lw"], N_PARTICLES, seed)  # type: ignore[arg-type]
+    swd = sliced_wasserstein_distance(res, ref, seed=seed)
+    tvd = mode_weight_tvd(res, target.mode_centers, target.true_weights) if target.mode_centers is not None else 0.0
+    return float(swd), float(tvd)
+
+
 def _evaluate_target(target: Target, seed: int, mode_probe: bool = False) -> dict[str, object]:
     """Run the bridge, the finite-simplex comparator and (optionally) the mode probe."""
     ct = MeteredTarget(target, max_evals=MAX_EVALS_PER_TARGET)
@@ -309,109 +335,65 @@ def _evaluate_target(target: Target, seed: int, mode_probe: bool = False) -> dic
     poe = _fit_target(target, ct, seed)
     check_no_nans(np.asarray(poe.mu), name=f"{target.name}_mu")
 
-    log_z_bridge: list[float] = []
-    draws = np.zeros((0, target.dim))
-    lw = np.zeros(0)
-    ess_ratios: list[float] = []
-    khats: list[float] = []
-    for r in range(N_REPLICATES):
-        res = bridge_run(jax.random.PRNGKey(seed * 1000 + r), poe, ct.log_prob, N_PARTICLES, metered=ct)
-        lw_r = np.asarray(res["log_w"], dtype=np.float64)
-        check_no_nans(lw_r, name=f"{target.name}_log_w")
-        log_z_bridge.append(float(res["log_z"]))
-        if r == 0:
-            draws = np.asarray(res["theta"], dtype=np.float64)
-            lw = lw_r
-        ess_ratios.append(is_ess(lw_r) / N_PARTICLES)
-        khats.append(pareto_khat(lw_r))
-
-    log_z_hat = log_z_bridge[0]
-    draws_res = _resample(draws, lw, min(N_REF, 2000), seed)
-
-    # Baseline: frozen finite-simplex mixture (closed-form marginal) IS.
+    # Bridge and frozen finite-simplex control at equal particle count and replicates.
+    bridge = _replicates(lambda k: bridge_run(k, poe, ct.log_prob, N_PARTICLES), N_REPLICATES, seed)
     bank, log_rho = frozen_simplex_bank(poe, jax.random.PRNGKey(seed + 55), n_bank=96)
-    base = frozen_simplex_run(
-        jax.random.PRNGKey(seed + 66), poe, bank, log_rho, ct.log_prob, N_PARTICLES, metered=ct
+    base = _replicates(
+        lambda k: frozen_simplex_run(k, poe, bank, log_rho, ct.log_prob, N_PARTICLES), N_REPLICATES, seed + 500
     )
-    base_lw = np.asarray(base["log_w"], dtype=np.float64)
-    base_draws = np.asarray(base["theta"], dtype=np.float64)
+    swd, tvd = _posterior_fit(bridge, target, ref, seed)
+    base_swd, base_tvd = _posterior_fit(base, target, ref, seed)
 
     # Mode-blindness probe: invert fitted expert masses (small modes get large
     # weights), then compare unpolished PoE mode mass with bridge-corrected mass.
     mode_info: dict[str, float] = {}
     if mode_probe and target.mode_centers is not None and target.true_weights is not None:
-        w_inv = 1.0 / (np.asarray(poe.w, dtype=np.float64) + 1e-3)
-        poe_corrupt = poe.with_weights(w_inv)
-        corrupt = direct_poe_run(
-            jax.random.PRNGKey(seed + 88), poe_corrupt, ct.log_prob, 2048, metered=ct
-        )
-        tvd_direct = mode_weight_tvd(
-            np.asarray(corrupt["theta"], dtype=np.float64), target.mode_centers, target.true_weights
-        )
-        corrupt_lzs: list[float] = []
-        for r in range(4):
-            b = bridge_run(
-                jax.random.PRNGKey(seed * 100 + 300 + r), poe_corrupt, ct.log_prob, 512, metered=ct
-            )
-            corrupt_lzs.append(float(b["log_z"]))
-            if r == 0:
-                bth = np.asarray(b["theta"], dtype=np.float64)
-                blw = np.asarray(b["log_w"], dtype=np.float64)
+        poe_corrupt = poe.with_weights(1.0 / (np.asarray(poe.w, dtype=np.float64) + 1e-3))
+        direct = np.asarray(unpolished_poe_draws(jax.random.PRNGKey(seed + 88), poe_corrupt, 2048), dtype=np.float64)
+        tvd_direct = mode_weight_tvd(direct, target.mode_centers, target.true_weights)
+        corrupt = _replicates(lambda k: bridge_run(k, poe_corrupt, ct.log_prob, 512), 4, seed + 300)
         tvd_bridge = mode_weight_tvd(
-            _resample(bth, blw, 2048, seed + 1), target.mode_centers, target.true_weights
+            _resample(corrupt["draws"], corrupt["lw"], 2048, seed + 1), target.mode_centers, target.true_weights
         )
-        cz = check_unbiased_z(np.asarray(corrupt_lzs), 0.0, tol_sigma=3.0)
+        cz = check_unbiased_z(np.asarray(corrupt["log_zs"]), 0.0, tol_sigma=3.0)
         mode_info = {
             "tvd_direct": float(tvd_direct),
             "tvd_bridge": float(tvd_bridge),
-            "log_z_corrupt": float(np.mean(corrupt_lzs)),
+            "log_z_corrupt": float(np.mean(corrupt["log_zs"])),
             "corrupt_z_pass": bool(cz[0]),
             "corrupt_z_score": float(cz[1]),
         }
 
-    # T0 gate in Z-space and log-space; T2 gate on weighted particles.
+    # T0 gate in Z-space (unbiasedness holds for Z, not log Z); T2 gate on the
+    # weighted particles at the gate's default (hardened) tolerances.
+    log_z_bridge = bridge["log_zs"]
     t0_z = check_unbiased_z(np.asarray(log_z_bridge), 0.0, tol_sigma=3.0)
-    t0_log = gate_t0_finite_unbiased(np.asarray(log_z_bridge), 0.0, tol_sigma=3.0)
     t2 = gate_t2_density_and_logz(
-        draws,
-        lw,
+        bridge["draws"],
+        bridge["lw"],
         ref,
-        log_z_hat,
+        log_z_bridge[0],
         0.0,
-        # PoC tolerances: max_swd matches ONTOLOGY.md's T2 default (2.0);
-        # khat/TVD are relaxed from the hardened gate defaults because the
-        # deliberately crude 5-expert fit has poor overlap on the heavy tail.
-        max_swd=2.0,
-        max_log_z_err=2.5,
-        max_khat=1.5,
         mode_centers=target.mode_centers,
         true_weights=target.true_weights,
-        max_tvd=0.20,
-    )
-
-    swd = sliced_wasserstein_distance(draws_res, ref, seed=seed)
-    tvd_main = (
-        mode_weight_tvd(draws_res, target.mode_centers, target.true_weights)
-        if target.mode_centers is not None
-        else 0.0
     )
 
     return {
         "name": target.name,
         "log_z_bridge": float(np.mean(log_z_bridge)),
-        "log_z_base": float(base["log_z"]),
+        "log_z_base": float(np.mean(base["log_zs"])),
         "t0_z_pass": bool(t0_z[0]),
         "t0_z_score": float(t0_z[1]),
-        "t0_log_pass": bool(t0_log.passed),
         "t2_pass": bool(t2.passed),
         "t2_metrics": t2.metrics,
-        "ess_ratio": float(np.mean(ess_ratios)),
-        "khat": float(np.mean(khats)),
-        "swd": float(swd),
-        "tvd": float(tvd_main),
-        "base_ess": float(is_ess(base_lw) / N_PARTICLES),
-        "base_khat": float(pareto_khat(base_lw)),
-        "base_swd": float(sliced_wasserstein_distance(base_draws, ref, seed=seed)),
+        "ess_ratio": bridge["ess"],
+        "khat": bridge["khat"],
+        "swd": swd,
+        "tvd": tvd,
+        "base_ess": base["ess"],
+        "base_khat": base["khat"],
+        "base_swd": base_swd,
+        "base_tvd": base_tvd,
         "tvd_direct": float(mode_info.get("tvd_direct", float("nan"))),
         "tvd_bridge": float(mode_info.get("tvd_bridge", float("nan"))),
         "log_z_corrupt": float(mode_info.get("log_z_corrupt", float("nan"))),
@@ -422,12 +404,11 @@ def _evaluate_target(target: Target, seed: int, mode_probe: bool = False) -> dic
 
 
 def _score(res: list[dict[str, object]], method: str) -> float:
+    keys = ("ess_ratio", "khat", "swd", "tvd") if method == "bridge" else ("base_ess", "base_khat", "base_swd", "base_tvd")
     vals = []
     for r in res:
-        ess = r["ess_ratio"] if method == "bridge" else r["base_ess"]
-        kh = r["khat"] if method == "bridge" else r["base_khat"]
-        swd = r["swd"] if method == "bridge" else r["base_swd"]
-        vals.append(float(ess) - 0.1 * min(float(kh), 2.0) - 0.2 * float(swd) - 0.05 * float(r["tvd"]))
+        ess, kh, swd, tvd = (float(r[k]) for k in keys)  # type: ignore[arg-type]
+        vals.append(ess - 0.1 * min(kh, 2.0) - 0.2 * swd - 0.05 * tvd)
     return float(np.mean(vals))
 
 
@@ -453,8 +434,9 @@ def run_experiment() -> dict[str, object]:
     return {"held_in": hi_res, "held_out": ho_res, "wall_sec": time.perf_counter() - t0}
 
 
-def _fmt(name: str, passed: bool, detail: str) -> str:
-    return f"[{'PASS' if passed else 'FAIL'}] {name}: {detail}"
+def _fmt(name: str, passed: bool | None, detail: str) -> str:
+    tag = "INFO" if passed is None else ("PASS" if passed else "FAIL")
+    return f"[{tag}] {name}: {detail}"
 
 
 def main() -> None:
@@ -482,23 +464,10 @@ def main() -> None:
                 "max z-score = %.3f" % max(float(r["t0_z_score"]) for r in all_res),
             )
         )
-        t0_log_ok = all(bool(r["t0_log_pass"]) for r in all_res)
-        checks.append(
-            (
-                "4b. T0 log-Z consistency (log-space)",
-                bool(t0_log_ok),
-                "mean log-Z range [%.3f, %.3f]"
-                % (
-                    min(float(r["log_z_bridge"]) for r in all_res),
-                    max(float(r["log_z_bridge"]) for r in all_res),
-                ),
-            )
-        )
-
         t2_ok = all(bool(r["t2_pass"]) for r in all_res)
         checks.append(
             (
-                "5. T2 posterior accuracy (SWD / k-hat / log-Z / mode TVD)",
+                "5. T2 posterior accuracy (default tolerances: SWD<=1.5, k-hat<=0.7, |dlogZ|<=2.5, TVD<=0.15)",
                 bool(t2_ok),
                 "worst k-hat=%.3f, worst SWD=%.3f, worst TVD=%.3f"
                 % (
@@ -542,18 +511,15 @@ def main() -> None:
                 )
             )
 
-        sim_ok = all(
-            np.isfinite(r["base_ess"]) and np.isfinite(r["base_khat"]) and np.isfinite(r["log_z_base"])
-            for r in all_res
-        )
+        mean = lambda k: float(np.mean([float(r[k]) for r in all_res]))  # noqa: E731
         checks.append(
             (
-                "7. Bridge vs frozen finite-simplex comparator (finite & sane)",
-                bool(sim_ok),
-                "bridge CESS %.3f vs simplex CESS %.3f"
+                "7. Bridge vs frozen finite-simplex comparator (equal N, replicates, SWD projections)",
+                None,
+                "ESS/N %.3f vs %.3f, k-hat %.2f vs %.2f, SWD %.3f vs %.3f, mean log-Z %.3f vs %.3f"
                 % (
-                    float(np.mean([r["ess_ratio"] for r in all_res])),
-                    float(np.mean([r["base_ess"] for r in all_res])),
+                    mean("ess_ratio"), mean("base_ess"), mean("khat"), mean("base_khat"),
+                    mean("swd"), mean("base_swd"), mean("log_z_bridge"), mean("log_z_base"),
                 ),
             )
         )
@@ -572,7 +538,7 @@ def main() -> None:
 
         for name, passed, detail in checks:
             print(_fmt(name, passed, detail))
-            overall = overall and passed
+            overall = overall and passed is not False
 
         hi_score = _score(hi_res, "bridge")
         ho_score = _score(ho_res, "bridge")

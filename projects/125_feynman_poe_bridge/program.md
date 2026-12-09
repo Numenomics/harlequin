@@ -39,10 +39,10 @@ gives an unbiased $\hat Z$ with no $Z_{\mathrm{PoE}}$ evaluation, and weighted d
   - Feynman identity + lifted marginal vs dense Sobol simplex quadrature ($<2\times10^{-2}$ log error).
   - Exact base sampler mean vs Dirichlet quadrature ($L_2 < 0.08$).
   - `T0`: replicate $\hat Z$ consistent with analytic $Z$ in $Z$-space (`check_unbiased_z`, 3 SE).
-  - `T2`: `gate_t2_density_and_logz` (SWD $\le 1.5$, $\log\hat Z$ error $\le 2.5$, $\hat k\le 1.0$, mode TVD $\le 0.15$).
+  - `T2`: `gate_t2_density_and_logz` at its default tolerances (SWD $\le 1.5$, $\log\hat Z$ error $\le 2.5$, $\hat k\le 0.7$, mode TVD $\le 0.15$).
   - Mode-weight correction: deliberately inverted expert masses must raise direct-PoE mode TVD above 0.08 and the bridge must bring it below 0.15.
   - Evals $\le 60{,}000$ per target; wall $\le 540$ s.
-- **Baseline**: frozen finite-simplex mixture control (pilot simplex bank + closed-form mixture of conditional t densities), matched particle count.
+- **Baseline**: frozen finite-simplex mixture control (pilot simplex bank + closed-form mixture of conditional t densities), matched particle count, replicate count, resample size and SWD projections.
 
 ## Research directions (full issue, beyond this PoC)
 
