@@ -1,3 +1,5 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-09T00:53:07+00:00	b7b0fd4	baseline	0.835872	1.058114	True	0.64	SNIS baseline matched to randomized mean work | SNIS baseline hi_mse=1.196e-03 ho_mse=1.093e-02
 2026-12-09T00:53:43+00:00	b7b0fd4	keep	5.768093	0.600709	True	6.87	Randomized bracket telescoping (rho=1, gamma=2.5); negative control from idealized near-singular sequence | checks=17/17 hi_s=2.01 hi_r=1.00 hi_mse=1.39e-08 hi_work=122.7 ho_s=1.64 ho_r=1.00 ho_mse=3.27e-02 ho_work=7.7 neg_s=0.20 neg_r=1.00
+2026-12-09T08:51:16+00:00	unknown	baseline	8.065192	7.844108	True	3.61	midpoint-rule quadrature at matched work: hi_mse=7.05e-11 (work 122) ho_mse=2.05e-09 (work 7) | SNIS at matched work: hi_mse=1.23e-03 score=0.819 ho_mse=1.06e-02 score=1.070
+2026-12-09T08:51:16+00:00	unknown	ok	5.768093	2.757695	True	3.61	after review fixes | checks=16/16 hi_s=2.01 hi_r=1.00 hi_mse=1.39e-08 hi_work=122.7 hi_p99_work=384 ho_s=1.65 ho_r=1.00 ho_mse=2.28e-04 ho_work=7.7 ho_p99_work=24 neg_s=0.27 neg_r=1.00

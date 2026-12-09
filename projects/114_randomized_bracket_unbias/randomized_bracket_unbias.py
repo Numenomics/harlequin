@@ -5,19 +5,19 @@ Implements the Rhee-Glynn single-term randomized telescoping estimator
     H = a_0 + Delta_L / p_L,        Delta_l = a_l - a_{l-1},
 
 on top of a deterministic interval-arithmetic bracket engine for the normalized
-posterior ratio mu = int h f / int f, plus the event-probability (uniform-U)
-variant that refines until a fixed uniform draw falls outside the bracket.
+posterior ratio mu = int h f / int f, plus the Bernoulli-factory event variant
+for mu in [0, 1]: draw U once, refine until U leaves the bracket, and return the
+indicator 1[U < mu], which is then decided exactly.
 
-The bracket engine uses second-order panel enclosures: for a panel [x0, x1] of
-width w, with g = h f,
+The bracket engine uses the midpoint-rule panel enclosure: for a panel [x0, x1]
+of width w, with g = h f,
 
-    int_panel g  in  w g(c) +/- (w^2 / 2) sup_panel |g'|,
+    int_panel g  in  w g(c) +/- (w^3 / 24) sup_panel |g''|,
 
-where the value at the midpoint c and the derivative enclosure come from
-forward-mode interval automatic differentiation.  For a smooth integrand the
-panel error is O(w^3) per panel and O(w^2) in total, so the bracket midpoint
-converges at rate s = 2.  For a density with a square-root kink the panel that
-contains the kink dominates with O(w^{3/2}) per panel and O(w^{3/2}) in total,
+intersected with the plain enclosure w g([x0, x1]).  The midpoint value and the
+curvature enclosure come from forward-mode interval automatic differentiation.
+For a smooth integrand the total width is O(w^2), so s = 2.  For a density with
+a square-root kink the kink panel's plain enclosure dominates with O(w^{3/2}),
 so s = 1.5.  With n_l = 2^(rho l) panels the bracket cost is O(2^(rho l)),
 i.e. work exponent r = rho.
 
@@ -247,8 +247,12 @@ class Jet:
         return Jet(v, 0.5 * (self.der * inv), 0.5 * (self.der2 * inv) - 0.25 * ((self.der * self.der) * (inv * inv * inv)))
 
     def abs(self) -> "Jet":
+        # On a box containing the kink |x|'' is a Dirac mass: the curvature is unbounded.
         s = self.val.sign()
-        return Jet(self.val.abs(), self.der * s, self.der2 * s)
+        d2 = self.der2 * s
+        kink = (self.val.lo < 0.0) & (self.val.hi > 0.0)
+        d2 = Interval(np.where(kink, -np.inf, d2.lo), np.where(kink, np.inf, d2.hi))
+        return Jet(self.val.abs(), self.der * s, d2)
 
     def __pow__(self, p: float) -> "Jet":
         if float(p) == 0.5:
@@ -418,7 +422,11 @@ def single_term_replicates(
     p: np.ndarray,
     n_rep: int,
 ) -> Replicates:
-    """Rhee-Glynn single-term estimator H = a_0 + Delta_L / p_L with work for levels L-1 and L."""
+    """Rhee-Glynn single-term estimator H = a_0 + Delta_L / p_L with work for levels L-1 and L.
+
+    ``p`` has finite support 1..lmax, so every draw is computable (nothing is
+    censored) and H is exactly unbiased for a_lmax, within half the cap width of mu.
+    """
     lmax = int(len(p))
     a = np.array([lv.mid for lv in levels[: lmax + 1]])
     work = np.array([lv.work for lv in levels[: lmax + 1]], dtype=np.float64)
@@ -427,71 +435,61 @@ def single_term_replicates(
     delta = a[draws] - a[draws - 1]
     values = a[0] + delta / p[draws - 1]
     works = work[draws] + work[draws - 1]
-    censored = draws == lmax
-    return Replicates(values, works, draws, censored)
+    return Replicates(values, works, draws, np.zeros(n_rep, dtype=bool))
 
 
-def event_replicates(
-    key: jax.Array,
-    levels: list[BracketLevel],
-    n_rep: int,
-) -> Replicates:
-    """Event-probability variant: draw U once, refine until U leaves the bracket.
+def _unit_clipped(levels: list[BracketLevel]) -> tuple[np.ndarray, np.ndarray]:
+    """Bracket ends intersected with [0, 1] (valid when h takes values in [0, 1])."""
+    lo = np.clip([lv.lo for lv in levels], 0.0, 1.0)
+    hi = np.clip([lv.hi for lv in levels], 0.0, 1.0)
+    return lo, hi
 
-    H = a_0 + sum_{l=1}^{tau} Delta_l / width_{l-1}, where tau is the first level
-    whose bracket excludes U (or the cap).  Because the brackets are nested,
-    P(tau >= l) = width_{l-1}, so E[H] = mu exactly and
-    E[work] = work_0 + sum_{l>=1} work_l * width_{l-1}, finite iff s > r.
+
+def event_replicates(key: jax.Array, levels: list[BracketLevel], n_rep: int) -> Replicates:
+    """Bernoulli-factory event variant for mu in [0, 1].
+
+    Draw U ~ Unif(0, 1) once and build levels 0, 1, ... until U leaves the
+    (nested, [0, 1]-clipped) bracket; then 1[U < mu] = 1[U < lo] is known
+    exactly, so E[H] = P(U < mu) = mu.  Level l is built iff U lies in bracket
+    l-1, so P(build l) = width_{l-1} and E[work] = work_0 + sum_l work_l width_{l-1},
+    finite iff s > r.  A replicate whose U is still inside the cap bracket is
+    censored; its value 1[U < a_cap] is off by at most the cap width.
     """
-    lmax = len(levels) - 1
-    a = np.array([lv.mid for lv in levels])
-    w = np.array([lv.width for lv in levels])
-    work = np.array([lv.work for lv in levels], dtype=np.float64)
-
+    lo, hi = _unit_clipped(levels)
+    mid = 0.5 * (lo + hi)
+    work = np.cumsum([lv.work for lv in levels]).astype(np.float64)
     u = np.asarray(jax.random.uniform(key, (n_rep,), dtype=jnp.float64))
-    values = np.full(n_rep, a[0])
-    works = np.full(n_rep, work[0])
-    tau = np.zeros(n_rep, dtype=np.int64)
-    inside0 = (u >= levels[0].lo) & (u <= levels[0].hi)
-    stopped = ~inside0
-    for ell in range(1, lmax + 1):
-        add = ~stopped
-        values = np.where(add, values + (a[ell] - a[ell - 1]) / w[ell - 1], values)
-        works = np.where(add, works + work[ell], works)
-        tau = np.where(add, ell, tau)
-        inside = (u >= levels[ell].lo) & (u <= levels[ell].hi)
-        stopped = stopped | (add & ~inside)
-    censored = (~stopped) & (tau == lmax)
-    return Replicates(values, works, tau, censored)
+    inside = (u[:, None] >= lo[None, :]) & (u[:, None] <= hi[None, :])  # (n_rep, L+1), nested
+    tau = np.sum(inside, axis=1)  # first level whose bracket excludes U (== L+1 when censored)
+    censored = tau == len(levels)
+    tau_c = np.minimum(tau, len(levels) - 1)
+    values = np.where(censored, u < mid[-1], u < lo[tau_c]).astype(np.float64)
+    return Replicates(values, work[tau_c], tau_c, censored)
 
 
-def expected_event_work(levels: list[BracketLevel], upto: int | None = None) -> np.ndarray:
-    """Truncated E[work] = work_0 + sum_{l=1}^{K} work_l * width_{l-1} (a deterministic diagnostic)."""
-    k = len(levels) - 1 if upto is None else int(upto)
-    cum = np.empty(k + 1)
-    cum[0] = float(levels[0].work)
-    for ell in range(1, k + 1):
-        cum[ell] = cum[ell - 1] + float(levels[ell].work) * float(levels[ell - 1].width)
-    return cum
-
-
-def tail_sums(levels: list[BracketLevel], gamma: float) -> tuple[np.ndarray, np.ndarray]:
-    """Partial work and variance sums for the single-term estimator.
-
-    work_tail(K) = sum_{l=K}^{lmax} p_l work_l   (finite iff gamma > r)
-    var_tail(K)  = sum_{l=K}^{lmax} Delta_l^2 / p_l (finite iff gamma < 2 s)
-    Returns cumulative-from-K arrays for K = 1..lmax.
-    """
-    lmax = len(levels) - 1
-    p = geometric_probs(gamma, lmax)
-    a = np.array([lv.mid for lv in levels])
+def expected_event_work(levels: list[BracketLevel]) -> np.ndarray:
+    """Truncated E[work] up to each cap K: work_0 + sum_{l=1}^{K} work_l * width_{l-1} ([0, 1]-clipped)."""
+    lo, hi = _unit_clipped(levels)
     work = np.array([lv.work for lv in levels], dtype=np.float64)
-    delta = a[1:] - a[:-1]
-    work_terms = p * work[1:]
-    var_terms = delta**2 / p
-    work_tail = np.cumsum(work_terms[::-1])[::-1]
-    var_tail = np.cumsum(var_terms[::-1])[::-1]
-    return work_tail, var_tail
+    return np.cumsum(np.concatenate([[work[0]], work[1:] * (hi - lo)[:-1]]))
+
+
+def term_slopes(levels: list[BracketLevel], gamma: float, min_level: int = 2) -> tuple[float, float]:
+    """log2 growth rates of the series terms p_l work_l and Delta_l^2 / p_l, p_l ∝ 2^(-gamma l).
+
+    The work series E[W] is summable iff the first slope (= r - gamma) is negative,
+    and Var(H) is finite iff the second (= gamma - 2 s) is negative.  Slopes are
+    least-squares fits over levels >= ``min_level`` with Delta_l above the float floor.
+    """
+    ell = np.arange(1, len(levels))
+    a = np.array([lv.mid for lv in levels])
+    work = np.array([lv.work for lv in levels], dtype=np.float64)[1:]
+    delta = np.abs(np.diff(a))
+    log2_p = -gamma * ell  # unnormalized; normalization does not change slopes
+    keep = (ell >= min_level) & (delta > 1e-14)
+    work_slope = np.polyfit(ell[keep], log2_p[keep] + np.log2(work[keep]), 1)[0]
+    var_slope = np.polyfit(ell[keep], 2 * np.log2(delta[keep]) - log2_p[keep], 1)[0]
+    return float(work_slope), float(var_slope)
 
 
 # ---------------------------------------------------------------------------
@@ -566,5 +564,5 @@ __all__ = [
     "single_term_replicates",
     "event_replicates",
     "expected_event_work",
-    "tail_sums",
+    "term_slopes",
 ]

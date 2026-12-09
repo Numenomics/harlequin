@@ -1,12 +1,12 @@
 # 114 · Randomized Bracket-Level Unbiasing of Normalized Posterior Functionals
 
-Exact finite-sample unbiased estimation of a normalized posterior functional $\mu = \int h f / \int f$ by randomizing the refinement level of a deterministic ratio bracket: the Rhee–Glynn single-term telescoping estimator $H = a_0 + \Delta_L / p_L$, plus the event-probability (uniform-$U$) variant, with explicit $(s, r)$ finite-variance / finite-work regimes.
+Exact finite-sample unbiased estimation of a normalized posterior functional $\mu = \int h f / \int f$ by randomizing the refinement level of a deterministic ratio bracket: the Rhee–Glynn single-term telescoping estimator $H = a_0 + \Delta_L / p_L$, plus the Bernoulli-factory event variant, with explicit $(s, r)$ finite-variance / finite-work regimes.
 
 | | |
 | :--- | :--- |
 | Output | Scalar functional estimates with replicate diagnostics (`functional`) |
 | Exactness tier | `T0`, finite-sample unbiased |
-| Status | PoC. 17/17 harness checks on Colab. Smooth family $s=2.01 > r=1$, T0 $z=0.50$; rough family $s=1.64 > r=1$, T0 $z=1.05$ |
+| Status | PoC. 16/16 harness checks on Colab. Unbiasedness and the $(s,r)$ regimes hold; at matched work, deterministic midpoint quadrature beats the randomized estimator by 2–5 orders of magnitude in MSE |
 | Score | $-\log_{10}(\mathrm{MSE}(H)\cdot\overline{W})$. Higher is better |
 
 ## The idea
@@ -21,14 +21,15 @@ $$\mathbb{E}[W] = \sum_\ell p_\ell W_\ell < \infty \quad (r < \gamma), \qquad \m
 
 so a finite-variance, finite-work regime exists exactly when $r < 2s$.
 
-`randomized_bracket_unbias.py` supplies (i) a deterministic ratio-bracket engine over forward-mode **interval** automatic differentiation, (ii) the single-term estimator, (iii) the event variant, and (iv) a censoring-safe resumable replicate logger.
+`randomized_bracket_unbias.py` supplies (i) a deterministic ratio-bracket engine over forward-mode **interval** automatic differentiation, (ii) the single-term estimator, (iii) the Bernoulli-factory event variant, and (iv) a censoring-safe resumable replicate logger.
 
 ## Mechanism
 
 - **Ratio brackets.** For a panel $[x_0,x_1]$ of width $w$ and $g = hf$, the engine uses the second-order Taylor enclosure $\int g \in w\,g(c) \pm \tfrac{w^3}{24}\sup|g''|$ when the curvature interval is finite, and intersects it with the plain enclosure $w\,g([x_0,x_1])$. On the panel where $g''$ is unbounded (a kink) only the plain enclosure is finite. The numerator and denominator enclosures are divided only when the denominator lower bound is verified positive.
 - **Levels.** Level $\ell$ uses $n_\ell = 2^{\rho\ell}$ uniform panels, so per-level target work is $W_\ell = 2n_\ell = O(2^{\rho\ell})$ and $r = \rho$.
-- **Single-term estimator.** $p_\ell \propto 2^{-\gamma\ell}$ on $\ell = 1..L_{\max}$; the work of a replicate counts levels $L$ and $L-1$ (constructing the predecessor).
-- **Event-probability variant.** Draw $U \sim \mathrm{Unif}(0,1)$ once, refine while $U$ stays inside the nested bracket, and return $a_0 + \sum_{\ell=1}^{\tau}\Delta_\ell / w_{\ell-1}$. Since $\mathbb{P}(\tau \ge \ell) = w_{\ell-1}$, this is unbiased and $\mathbb{E}[W] = W_0 + \sum_{\ell\ge1} W_\ell w_{\ell-1}$, finite iff $s > r$.
+- **Single-term estimator.** $p_\ell \propto 2^{-\gamma\ell}$ on $\ell = 1..L_{\max}$; the work of a replicate counts levels $L$ and $L-1$ (constructing the predecessor). With finite support nothing is censored; $H$ is unbiased for $a_{L_{\max}}$, within half the cap width of $\mu$.
+- **Event variant (Bernoulli factory, $\mu\in[0,1]$).** Draw $U \sim \mathrm{Unif}(0,1)$ once, build levels while $U$ stays inside the nested, $[0,1]$-clipped bracket, and return $\mathbf{1}[U < \mu]$, which is decided exactly once $U$ leaves the bracket. Level $\ell$ is built with probability $w_{\ell-1}$, so $\mathbb{E}[W] = W_0 + \sum_{\ell\ge1} W_\ell w_{\ell-1}$, finite iff $s > r$. If $U$ is still inside the cap bracket the replicate is censored and logged as such.
+- **Kink-safe jets.** On a box containing the kink of $\lvert x\rvert$ the second-derivative enclosure is unbounded (a Dirac mass), which forces the plain enclosure on that panel.
 
 ## Guarantees
 
@@ -36,33 +37,32 @@ so a finite-variance, finite-work regime exists exactly when $r < 2s$.
 | :--- | :--- |
 | In theory | Exact unbiasedness of $H$ whenever the midpoint sequence converges absolutely; finite variance and finite expected work in the explicit $r < \gamma < 2s$ regime; the event variant has finite expected work iff $s > r$. A cap $L_{\max}$ makes $H$ unbiased for $a_{L_{\max}}$ instead of $\mu$, with residual bias at most half the cap width. |
 | Where it can break | Float64 interval arithmetic without outward rounding gives numerical, not machine-certified, brackets; the precision floor limits $L_{\max}$. Sharp near-singularities inflate interval enclosures, so the *certified* convergence exponent can look better than the true one. Heavy-tailed $H$ makes empirical variance unreliable at small replicate counts. |
-| What the harness checks | 33 brackets contain $\mu$ (`gate_t1_certified_bounds`, 0 violations) and all denominator lower bounds are $>0$; measured $s$ and $r$ with $2s>r$; `gate_t0_finite_unbiased` (`tol_sigma=3`) on 4000 single-term replicates for both held-in and held-out families; work and variance tail sums both decreasing in the valid regime; in the negative control ($2s \le r$) both tail ratios exceed 1 for some $\gamma$; event variant T0 and finite truncated work when $s>r$, geometric growth when $s<r$; cap residual within the cap width; logger resumes without dropping censored rows. |
-| Measured | Smooth family: $s=2.014$ (analytic 2), $r=1.000$, T0 $z=0.499$, $\mathrm{MSE}=1.39\times10^{-8}$ at mean work 122.7, zero censoring. Rough family: $s=1.642$ (analytic 1.5), $r=1.000$, T0 $z=1.050$, $\mathrm{MSE}=3.27\times10^{-2}$ at mean work 7.7. Negative control: idealized $s=0.202$, so $2s=0.404 \le r=1$; work and variance term ratios are both 1.23 at $\gamma=0.7$. Event variant: smooth truncated $\mathbb{E}[W]=32.5$ vs empirical 32.8, T0 $z=0.199$; negative control grows $1.75\times$ per level. Wall time 6.87 s. |
+| What the harness checks | Three families with closed-form $\mu$ (cross-checked by 50-digit decimal and dense quadrature): `smooth_cosine` (held in), `rough_sqrt_kink` with the kink at $1/3$, off the dyadic grid and without symmetry (held out), and a near-singular negative control. 33 brackets contain $\mu$ (`gate_t1_certified_bounds`) with positive denominator bounds; measured $s$, $r$; `gate_t0_finite_unbiased` on 4000 single-term replicates per family; log-slopes of the series terms $p_\ell W_\ell$ and $\Delta_\ell^2/p_\ell$ both negative at $\gamma=2.5$; on the idealized negative-control sequence ($2s \le r$) no $\gamma$ on a grid over $[0,3]$ makes both negative; event variant T0 with empirical mean work matching $\mathbb{E}[W]$, and on the negative control empirical work that keeps growing with the cap; logger resumed mid-run gives a log identical to an uninterrupted one, censored rows included. Baselines at matched work: midpoint-rule quadrature and SNIS. |
+| Measured | Colab, 3.6 s. Smooth: $s=2.014$ (analytic 2), $r=1.000$, T0 $z=0.50$, MSE $1.39\times10^{-8}$ at mean work 122.7, p99 work 384; summable for $\gamma \in [1.1, 3.0]$ on the grid. Rough: $s=1.647$ (analytic 1.5), T0 $z=1.24$, MSE $2.28\times10^{-4}$ at mean work 7.7, p99 work 24. Negative control: idealized $s=0.27$ (analytic 0.2, pre-asymptotic), $2s=0.54 \le r=1$; no valid $\gamma$. Event variant: smooth $z=0.55$, work 32.8 vs $\mathbb{E}[W]=32.5$; rough $z=0.14$, work 12.8 vs 12.8; negative control mean work 143 / 1133 / 8481 at caps 8 / 12 / 16 (theory 146 / 1104 / 9082), 2.1% censored at cap 16. |
 
 ## Baseline comparison
 
-SNIS at matched mean work ($-\log_{10}(\mathrm{MSE}\cdot n)$):
+At matched mean work; score $-\log_{10}(\mathrm{MSE}\cdot \overline{W})$:
 
-| Family | SNIS | Randomized telescoping |
-| :--- | :--- | :--- |
-| smooth (`smooth_cosine`) | MSE $1.20\times10^{-3}$, $n=122$, score 0.836 | MSE $1.39\times10^{-8}$, mean work 122.7, score 5.768 |
-| rough (`rough_sqrt_kink`) | MSE $1.09\times10^{-2}$, $n=8$, score 1.058 | MSE $3.27\times10^{-2}$, mean work 7.7, score 0.601 |
+| Family | Midpoint-rule quadrature | SNIS | Randomized telescoping |
+| :--- | :--- | :--- | :--- |
+| smooth | MSE $7.05\times10^{-11}$ ($n=122$), score **8.07** | MSE $1.23\times10^{-3}$, score 0.82 | MSE $1.39\times10^{-8}$, score 5.77 |
+| rough | MSE $2.05\times10^{-9}$ ($n=7$), score **7.84** | MSE $1.06\times10^{-2}$, score 1.07 | MSE $2.28\times10^{-4}$, score 2.76 |
 
-The smooth family clearly favors the unbiased randomized estimator. On the rough family SNIS wins, but at $n=8$ matched-work SNIS is itself extremely noisy and biased, so this comparison is weak; the randomized estimator is still T0-consistent there.
+The randomized estimator removes bias exactly and beats SNIS, but on these 1-D families plain quadrature at the same work is far more accurate: its bias is much smaller than the randomized estimator's variance. This is the limit the issue itself names ("direct quadrature can beat randomization for a single query"). Unbiasedness pays off only when many independent replicates are averaged or combined downstream, which this PoC does not test.
 
 ## Scope of this PoC
 
 - Only one-dimensional test families on $[0,1]$; no posterior targets from `shared/targets.py` and no coupled MCMC (#10) comparison.
 - Interval arithmetic is float64 without outward rounding: the brackets are numerical enclosures, not machine-certified ones. Arbitrary precision and exact residual termination are replaced by a hard cap plus a residual-bias bound.
-- The negative control $2s \le r$ is studied on the **idealized** bracket sequence (midpoint sums with exact residual widths from the closed-form primitive, $\varepsilon = 2^{-40}$). For bounded densities, interval enclosures cannot certify $s<1$, so the certified bracket measures $s=1.56$ and masks the failure; this masking is itself reported.
-- The resumable logger is implemented and exercised by a resumption check, but the main replicate runs are in-memory. No replicate hit the level cap, so censoring is zero in the logged runs; the logger preserves censored rows if any occur.
-- Baseline is SNIS only; direct deterministic quadrature at the same work is reported implicitly through the bracket levels.
+- The negative control $2s \le r$ is studied on the **idealized** bracket sequence (midpoint-rule ratio $\int x f/\int f$ with exact residual widths from the closed-form primitive, $\varepsilon = 2^{-40}$, intersected level by level so it is nested). For bounded densities, interval enclosures cannot certify $s<1$, so the certified bracket measures $s=1.56$ and masks the failure; this masking is itself reported.
+- The resumable logger is exercised by an interrupt-and-resume check on event replicates (which include censored ones); the main replicate runs are in-memory. Work is counted in target evaluations, not wall-clock latency, and there are no hard deadlines.
 
 ## Files
 
-- `randomized_bracket_unbias.py`: interval/Jet AD, bracket engine, single-term and event estimators, tail-sum diagnostics, and the resumable replicate logger. Mutable.
-- `harness.py`: three test families with analytic $\mu$, references (closed form, 50-digit decimal, graded dense quadrature), valid-regime and negative-control checks, T0 gates, and score. Fixed.
+- `randomized_bracket_unbias.py`: interval/Jet AD, bracket engine, single-term and Bernoulli-factory event estimators, series-slope diagnostics, and the resumable replicate logger. Mutable.
+- `harness.py`: three test families with analytic $\mu$, references (closed form, 50-digit decimal, graded dense quadrature), valid-regime and negative-control checks, T0 gates, baselines and score. Fixed.
 - `program.md`: research brief.
-- `results.tsv`: baseline and PoC rows from the Colab runs (the runner has no git metadata, so the source commit SHA was filled into the `git_commit` column).
+- `results.tsv`: baseline and PoC rows from Colab runs. The 2026-12-09T00:53 rows predate the review fixes (SNIS baseline, symmetric rough family); the 08:51 rows are current (`git_commit` is `unknown` because the runner has no git checkout).
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).
