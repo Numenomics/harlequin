@@ -2,13 +2,13 @@
 
 A 125-idea Bayesian inference showroom and taxonomy ([`ONTOLOGY.md`](ONTOLOGY.md)), built in JAX, BlackJAX, and `uv`. Each folder under `projects/` holds one self-contained prototype, a verification harness, and a README describing the math, guarantees, and failure modes.
 
-**Live sampler showroom: [Inference Atlas](https://numenomics-mcmc-viz.m0hawk.workers.dev)**. Every Numenomics paper sampler and the Cascade flagship, running in your browser on 12 posteriors, each beside NUTS.
+**Live sampler showroom: [Inference Atlas](https://numenomics-mcmc-viz.m0hawk.workers.dev)**. Every Numenomics paper sampler and the Cascade flagship, running in your browser on 17 posteriors, each beside NUTS.
 
 > **Scope:** `shared/` is frozen as a lightweight prototype verification harness for this catalog. Real-posterior benchmarks, Frontier cases, GPU workloads, and leaderboard evaluation live in [`Numenomics/apin`](https://github.com/Numenomics/apin).
 
 ## Inference Atlas
 
-[`atlas/`](atlas/README.md) is the interactive showroom: samplers from the Numenomics papers and the Numenomics Cascade flagship, running the real `numenomics` engine compiled to WebAssembly on twelve 2D posteriors, each beside NUTS. Live at [numenomics-mcmc-viz.m0hawk.workers.dev](https://numenomics-mcmc-viz.m0hawk.workers.dev).
+[`atlas/`](atlas/README.md) is the interactive showroom: samplers from the Numenomics papers and the Numenomics Cascade flagship, running the real `numenomics` engine compiled to WebAssembly on seventeen 2D posteriors, each beside NUTS. Live at [numenomics-mcmc-viz.m0hawk.workers.dev](https://numenomics-mcmc-viz.m0hawk.workers.dev).
 
 ## Catalog overview
 

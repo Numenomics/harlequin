@@ -23,7 +23,9 @@ use crate::core::{DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
 use crate::samplers::psis_is::engine_seed;
 use crate::scene::{flag, Ink, Scene};
-use crate::targets::{Target, TargetId, BOD_DAYS, BOD_DEMAND, BOD_SIGMA};
+use crate::targets::{
+    Target, TargetId, BOD_DAYS, BOD_DEMAND, BOD_SIGMA, COMB_SIGMA, COMB_T, COMB_Y, FAITHFUL_MIN, MIXTURE_SIGMA, SPIKE_SLAB,
+};
 use numenomics_algo::crown_os::{run_crown_os, CrownOsConfig, CrownOsRunOutput};
 use numenomics_core::cert::{CrownOsCell, CrownOsTargetSpec, GuaranteeLevel, Interval, IntervalBoundTarget, ProofInputs};
 use std::collections::VecDeque;
@@ -553,6 +555,23 @@ impl AtlasBox {
                 ss.k(-0.5 / (BOD_SIGMA * BOD_SIGMA))
                     .add(x.sub(N::civ(near(20.0f64.ln()))).half_sq(1.0))
                     .add(y.sub(N::civ(near(0.5f64.ln()))).half_sq(1.5))
+            }
+            TargetId::Mixture => {
+                let mut lp = x.sub(N::c(3.5)).half_sq(1.5).add(y.sub(N::c(3.5)).half_sq(1.5));
+                for &d in &FAITHFUL_MIN {
+                    lp = lp.add(N::c(d).sub(x).half_sq(MIXTURE_SIGMA).lae(N::c(d).sub(y).half_sq(MIXTURE_SIGMA)));
+                }
+                lp
+            }
+            TargetId::SpikeSlab => mixture(SPIKE_SLAB.iter().map(|&(w, mx, my, s)| {
+                N::civ(near((w / (s * s)).ln())).add(x.sub(N::c(mx)).half_sq(s)).add(y.sub(N::c(my)).half_sq(s))
+            })),
+            TargetId::Comb => {
+                let mut ss = N::c(0.0);
+                for (&t, &d) in COMB_T.iter().zip(&COMB_Y) {
+                    ss = ss.add(N::c(d).sub(y.mul(x.k(std::f64::consts::TAU * t).sin())).sq());
+                }
+                ss.k(-0.5 / (COMB_SIGMA * COMB_SIGMA)).add(x.sub(N::c(0.75)).half_sq(0.35)).add(y.half_sq(1.0))
             }
             // The Gaussian-process marginal needs a Cholesky factor of a 34 × 34 kernel matrix;
             // there is no interval enclosure for it here, so `self_check` fails and the sheet stops.

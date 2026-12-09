@@ -33,7 +33,7 @@ Most engine entry points run a whole batch. Where that is so, the page runs the 
 
 ## Posteriors
 
-Banana, Neal's funnel, eight schools (θ₁ against log τ, everything else integrated out exactly), two moons, four modes, ring of eight, Student-t with ν = 1.8, donut, a stiff Gaussian (condition number 576), a 16-point logistic regression, squiggle, the fuzzed posterior, and two posteriors from real data: a Gaussian-process fit to the motorcycle-crash data (log length-scale against log noise-to-signal, with the curve and the signal variance integrated out exactly) and a saturating-growth fit to six oxygen-demand measurements. Each is drawn with contours at the 50, 80, 95 and 99 % highest-density regions.
+Banana, Neal's funnel, eight schools (θ₁ against log τ, everything else integrated out exactly), two moons, four modes, ring of eight, Student-t with ν = 1.8, donut, a stiff Gaussian (condition number 576), a 16-point logistic regression, squiggle, spike and slab (a needle and a broad Gaussian with half the mass each), a frequency comb (frequency against amplitude of a sinusoid read five times, once per time unit, so every alias is a mode), the fuzzed posterior, and three posteriors from real data: a Gaussian-process fit to the motorcycle-crash data (log length-scale against log noise-to-signal, with the curve and the signal variance integrated out exactly), a saturating-growth fit to six oxygen-demand measurements, and the two means of a mixture fitted to Old Faithful eruption lengths, which has two mirror-image modes (label switching). Each is drawn with contours at the 50, 80, 95 and 99 % highest-density regions.
 
 ## Readouts
 
@@ -50,7 +50,7 @@ atlas/
 │       ├── core.rs     # Sampler trait, counting Oracle, draws, ESS, 2x2 helpers, mode search
 │       ├── nmx.rs      # Oracle -> numenomics DensityOracle/GradEvaluator/... adapter
 │       ├── scene.rs    # draw list: samplers describe their machinery, the page renders it
-│       ├── targets.rs  # the 14 posteriors
+│       ├── targets.rs  # the 17 posteriors
 │       ├── lib.rs      # wasm-bindgen Engine
 │       ├── tests.rs    # contract tests every method must pass on every posterior
 │       └── samplers/   # one module per method
