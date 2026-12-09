@@ -5,8 +5,9 @@ Mechanisms implemented here (see README.md "Scope of this PoC" for what is not):
 1. Heavy-tailed conditional rectified flow matching.  Source ``x0 ~ t_nu(0, I)``
    (``nu > 4``), target ``x1 ~ p(theta | y)``, ``x_t = (1 - t) x0 + t x1``, regress
    ``v(x_t, t, y)`` onto ``x1 - x0``; sample by Euler steps of ``dx/dt = v``.  The
-   log density of a draw is tracked exactly through the Euler map
-   (``log q = log p0(x0) - sum_k log|det(I + dt J_v)|``).  ``GaussianBaseFlow`` is
+   log density of a draw is tracked through the Euler map
+   (``log q = log p0(x0) - sum_k log|det(I + dt J_v)|``); this is the exact density of the
+   discrete sampler only if every Euler step is injective, which is not enforced.  ``GaussianBaseFlow`` is
    the identical model with an ``N(0, I)`` source.
 2. Multi-fidelity control-variate training.  With coupled simulator pairs
    ``(y_H, y_L)`` sharing ``theta`` and noise, the loss
@@ -154,7 +155,7 @@ class ConditionalRectifiedFlow:
         return jnp.mean(jnp.square(self.vector_field(params, x_t, t, c) - (x1 - x0)))
 
     def sample(self, params: Params, c: Array, key: Array, *, with_logq: bool = False):
-        """One draw per context row ``c`` (n, cond_dim); optionally the exact log q of each draw."""
+        """One draw per context row ``c`` (n, cond_dim); optionally the change-of-variables log q of each draw (exact if each Euler step is injective)."""
         c = jnp.asarray(c, dtype=jnp.float64)
         n = c.shape[0]
         dt = 1.0 / self.n_steps
@@ -169,7 +170,7 @@ class ConditionalRectifiedFlow:
         def body(carry, k):
             x, logq = carry
             t = k * dt
-            if with_logq:  # exact log-det of the Euler map x -> x + dt v(x)
+            if with_logq:  # log-det of the Euler map x -> x + dt v(x); omits other preimages if the step folds
                 logq = logq - jnp.linalg.slogdet(eye + dt * jac(x, t, c))[1]
             return (x + dt * self.vector_field(params, x, jnp.full((n,), t), c), logq), None
 

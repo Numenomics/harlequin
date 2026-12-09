@@ -13,7 +13,7 @@ Source proposal: GitHub issue #19.
 ## Setup
 
 - **Track**: simulation-based inference; heavy tails, multi-fidelity, prior shift.
-- **Representation**: `implicit_generator` (with an exact per-draw log density)
+- **Representation**: `implicit_generator` (with a per-draw change-of-variables log density)
   + `certified_audit` calibration; exactness T4 + T5.
 - **Mutable file**: `tailflow_sbi.py`
 - **Immutable files**: `harness.py`, `shared/*`
@@ -26,7 +26,7 @@ Source proposal: GitHub issue #19.
 
 1. **Student-t base flow matching.** ``x0 ~ t_nu``, ``x_t = (1-t) x0 + t x1``,
    regress ``v(x_t, t, y)`` onto ``x1 - x0``; Euler sampling with the exact
-   log-determinant of each Euler step, so every draw has an exact log q.
+   log-determinant of each Euler step, so every draw has a change-of-variables log q (exact only if each step is injective).
 2. **Multi-fidelity control variate.** Loss ``L_lo(low pool) + [L_hi - L_lo](coupled pairs)``;
    its gradient is unbiased for the high-fidelity objective.
 3. **Likelihood-ratio head** (classifier on joint vs shuffled pairs), used for

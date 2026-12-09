@@ -4,7 +4,7 @@ Conditional rectified flow matching for simulation-based inference with a Studen
 
 | | |
 | :--- | :--- |
-| Output | Conditional posterior draws with an exact per-draw $\log q$ (`implicit_generator`) + `certified_audit` calibration |
+| Output | Conditional posterior draws with a per-draw change-of-variables $\log q$ (`implicit_generator`) + `certified_audit` calibration |
 | Exactness tier | `T4` projection / generalization + `T5` split-conformal coverage |
 | Status | PoC. Score $-W_1$: -0.076 held-in / -0.284 held-out (Gaussian-base baseline -0.050 / -0.231). 20 of 24 checks pass; the held-out accuracy bars, multi-fidelity training and TSNPE truncation safety fail |
 | Score | $-\overline{W_1}$ to the quadrature posterior, mean over observations and 3 training seeds. Higher is better |
@@ -13,7 +13,7 @@ Conditional rectified flow matching for simulation-based inference with a Studen
 
 Gaussian-source flows have exponentially thin tails, so a flow that must reach polynomial posterior tails has to stretch its source a lot. `tailflow_sbi.py` implements:
 
-1. **Student-$t_\nu$ base flow matching.** $x_0\sim t_\nu(0,I)$, $x_t=(1-t)x_0+t\,x_1$, regress $v(x_t,t,y)$ onto $x_1-x_0$, sample by Euler steps. The log density of each draw is exact for the discrete sampler: $\log q = \log p_0(x_0) - \sum_k \log\lvert\det(I + \Delta t\,J_v)\rvert$.
+1. **Student-$t_\nu$ base flow matching.** $x_0\sim t_\nu(0,I)$, $x_t=(1-t)x_0+t\,x_1$, regress $v(x_t,t,y)$ onto $x_1-x_0$, sample by Euler steps. The log density of each draw is $\log q = \log p_0(x_0) - \sum_k \log\lvert\det(I + \Delta t\,J_v)\rvert$. That is the exact density of the discrete sampler only if every Euler step is injective; nothing enforces this (a step can fold where $1 + \Delta t\,v' < 0$), so it is checked empirically below.
 2. **Multi-fidelity control variate.** With coupled pairs $(y_H, y_L)$ that share $\theta$ and the simulator's Gaussian draw, the loss $L_L(\text{low pool}) + [L_H - L_L](\text{coupled pairs})$ has an unbiased gradient for the high-fidelity objective ($\mathbb{E}[g_H] = \mathbb{E}[g_L] + \mathbb{E}[g_H - g_L]$).
 3. **Prior-free ratio head.** A classifier on joint vs shuffled $(\theta, y)$ pairs; its logit estimates $\log p(y\mid\theta) - \log p(y)$. It drives
    - *prior shift with zero retraining*: random-walk Metropolis on $p_{\text{new}}(\theta)\,r(y_{\text{obs}},\theta)$, warm-started from $q$;
@@ -48,7 +48,7 @@ Colab CPU, 417 s, `results.tsv` rows of 2026-12-09T08:53. 20 / 24 checks pass.
 - **TSNPE:** $W_1$ at $y=6$ improves 0.604 → 0.506 with 500 new simulations, and held-in $W_1$ for that seed improves 0.055 → 0.036. The truncation region $[-1.70, 9.31]$ holds 0.99863 of the true posterior, short of the 0.999 bar (FAIL): the region comes from an under-dispersed $q$, so the refined posterior is slightly truncated.
 - **Prior shift:** $W_1$ 0.042 after correction vs 0.450 without, with no retraining or new simulations; MH acceptance 0.76.
 - **Calibration:** split-conformal coverage 0.8945 (exact 0.9002); CQR coverage 0.9165 at target 0.90 (raw flow quantiles 0.8845); C2ST at $y_{\text{obs}}=0.8$: accuracy 0.524.
-- **Exact $\log q$:** within 3.3% of a 200k-draw histogram in 30 central bins.
+- **Change-of-variables $\log q$:** within 3.3% of a 200k-draw histogram in 30 central bins.
 
 An earlier version of this PoC reported 42/42 passing checks. About half of them could not fail (path-geometry identities, the control-variate identity checked against itself, a `GateResult` used as a boolean, budget constants, shape checks). Its posterior was light-tailed (Gaussian prior), its local refinement trained on $q$-proposal simulations without correction, and its OOD threshold was set from the OOD score itself. Those checks and code paths are gone.
 
@@ -63,7 +63,7 @@ An earlier version of this PoC reported 42/42 passing checks. About half of them
 
 ## Files
 
-- `tailflow_sbi.py`: Student-$t$ source, conditional rectified flow with exact $\log q$, single- and multi-fidelity flow matching, ratio head, synthetic target and quadrature truth, conformal / CQR / C2ST, OOD scores, TSNPE refinement, prior-shift MCMC. Mutable.
+- `tailflow_sbi.py`: Student-$t$ source, conditional rectified flow with change-of-variables $\log q$, single- and multi-fidelity flow matching, ratio head, synthetic target and quadrature truth, conformal / CQR / C2ST, OOD scores, TSNPE refinement, prior-shift MCMC. Mutable.
 - `harness.py`: the checks above; appends baseline and PoC rows to `results.tsv`. Fixed.
 - `program.md`: research brief.
 - `results.tsv`: baseline and PoC runs (rows before 2026-12-09T08:53 come from the earlier, light-tailed version).

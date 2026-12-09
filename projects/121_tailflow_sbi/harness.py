@@ -7,7 +7,7 @@ dense-quadrature posterior (exact quantiles, no Monte Carlo).
 Every check compares the method against independent ground truth or against
 a named baseline at an identical budget:
 
-- sampler and log-density code vs scipy; the flow's exact Euler-map log q vs a
+- sampler and log-density code vs scipy; the flow's Euler-map log q vs a
   histogram of its own draws;
 - Student-t base flow vs ``GaussianBaseFlow`` (same data, steps, ODE) on
   extreme-quantile error, over ``N_SEEDS`` seeds;
@@ -241,7 +241,7 @@ def run_trained_checks() -> dict:
               f"extreme-quantile err t-base={m[f'tailflow_{sp}_tail']:.4f} vs Gaussian={m[f'gaussian_{sp}_tail']:.4f} "
               f"(t-base better in {wins}/{N_SEEDS} seeds)")
 
-    # ---- exact log q of the Euler map vs a histogram of the flow's own draws ----
+    # ---- change-of-variables log q of the Euler map vs a histogram of the flow's own draws ----
     x, logq = flow_t.sample_at(params_t0, Y_OBS, 200_000, jax.random.fold_in(k_eval, 999), with_logq=True)
     x, q = np.asarray(x)[:, 0], np.exp(np.asarray(logq))
     edges = np.quantile(x, np.linspace(0.05, 0.95, 31))
