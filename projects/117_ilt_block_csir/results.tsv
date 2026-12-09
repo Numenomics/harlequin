@@ -1,3 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-09T01:35:11+00:00	10483fc	baseline	0.000000	0.000000	False	3.81	0/4 checks pass | raw chart, plain Laplace, one-shot global IS, uniform allocation
 2026-12-09T02:14:10+00:00	10483fc	keep	1.000000	1.000000	True	29.23	19/19 checks pass | wall chart 0.503->1.000 log-concave, ILT exact K=0/1/5, SIR block ESS 0.862 vs global log-eff -39.46 at N=250
+2026-12-09T08:37:50+00:00	unknown	ok	1.000000	1.000000	True	37.83	fixed Newton direction, SoftAbs floor, HMC kernel; measured global IS | 19/19 checks pass

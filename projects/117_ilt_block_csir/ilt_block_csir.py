@@ -8,12 +8,12 @@ This module implements the central pieces of the ILT proposal (GitHub issue #15)
    mapped to R with an exact, monotone bijection and an exact log-Jacobian.
 2. ``build_ilt`` -- the implicit Laplace transport
        T_phi(eps) = x_hat_K(phi) + L(phi)^{-T} eps,
-   where x_hat_K is K (damped) Newton steps and L L^T = SoftAbs(H).  It is an
+   where x_hat_K is K Newton ascent steps on log p and L L^T = SoftAbs(H).  It is an
    exact bijection for every K and every Hessian sign pattern, with
        log |det D T_phi| = - sum_j log L_jj.
 3. ``FrozenILT`` -- the linearised variant: after warm-up the anchor is
-   linearised in phi and L is frozen.  Still an exact bijection per phi, but it
-   costs zero third derivatives.
+   linearised in phi and L is frozen.  Still an exact bijection per phi, and a
+   new phi needs no Hessian (so no third derivatives under autodiff).
 4. ``block_conditional_sir`` -- per-block SIR with a heavy-tailed Student-t
    proposal and the incumbent state in the candidate pool, plus the
    Rao-Blackwellised mean and the chi-square diagnostic.
@@ -30,7 +30,6 @@ from typing import Callable, Sequence
 
 import jax
 import jax.numpy as jnp
-import numpy as np
 from jax.scipy.special import gammaln
 
 import shared  # noqa: F401  # Ensures jax_enable_x64=True
@@ -143,22 +142,27 @@ def log_concavity_fraction(
 # =============================================================================
 
 
-def softabs_factor(hessian: Array, floor: float = 1e-4) -> Array:
-    """Lower Cholesky factor L of SoftAbs(H) with an eigenvalue floor.
+def _softabs_eigen(lam: Array, floor: float) -> Array:
+    """SoftAbs eigenvalue map f(lam) = lam * coth(lam / floor).
 
-    SoftAbs maps eigenvalues through the even function f(lam) = lam / tanh(lam)
-    (f -> 1 + lam^2/3 near zero), which is strictly positive for every real lam.
+    Even and smooth, f(0) = floor, f(lam) >= max(|lam|, floor), and
+    f(lam) -> |lam| once |lam| >> floor.
+    """
+    t = lam / floor
+    small = jnp.abs(t) < 1e-6
+    safe = jnp.where(small, 1.0, t)
+    return floor * jnp.where(small, 1.0 + t**2 / 3.0, safe / jnp.tanh(safe))
+
+
+def softabs_factor(hessian: Array, floor: float = 1e-4) -> Array:
+    """Lower Cholesky factor L of SoftAbs(H), whose eigenvalues are floored at ``floor``.
+
+    ``floor`` plays the role of the block's prior precision.
     """
     hess = 0.5 * (hessian + jnp.swapaxes(hessian, -1, -2))
     lam, q = jnp.linalg.eigh(hess)
-    abs_lam = jnp.abs(lam)
-    small = abs_lam < 1e-6
-    safe = jnp.where(small, 1.0, abs_lam)
-    f = jnp.where(small, 1.0 + abs_lam**2 / 3.0, safe / jnp.tanh(safe))
-    f = jnp.maximum(f, floor)
-    mat = (q * f[None, :]) @ q.T
-    mat = 0.5 * (mat + mat.T)
-    return jnp.linalg.cholesky(mat)
+    mat = (q * _softabs_eigen(lam, floor)[None, :]) @ q.T
+    return jnp.linalg.cholesky(0.5 * (mat + mat.T))
 
 
 def newton_anchor(
@@ -166,19 +170,22 @@ def newton_anchor(
     x0: Array,
     n_steps: int,
     max_step: float = 2.0,
-    damping: float = 1e-6,
+    floor: float = 1e-6,
 ) -> Array:
-    """K damped Newton steps on log_prob, with a trust-region cap on the step."""
+    """K Newton ascent steps on log p, with a trust-region cap on the step length.
+
+    The step is ``x - H^{-1} g`` for H, g the Hessian and gradient of log p.
+    H's eigenvalues are replaced by ``-max(|lam|, floor)`` (saddle-free Newton),
+    which is exactly Newton where H is negative definite and stays an ascent
+    direction elsewhere.
+    """
     x0 = jnp.asarray(x0, dtype=jnp.float64)
-    d = x0.shape[-1]
-    eye = jnp.eye(d, dtype=jnp.float64)
 
     def step(x: Array, _: None) -> tuple[Array, None]:
         g = jax.grad(log_prob)(x)
-        h = jax.hessian(log_prob)(x)
-        delta = jnp.linalg.solve(h + damping * eye, g)
-        norm = jnp.linalg.norm(delta)
-        delta = delta * jnp.minimum(1.0, max_step / jnp.maximum(norm, 1e-12))
+        lam, q = jnp.linalg.eigh(jax.hessian(log_prob)(x))
+        delta = q @ ((q.T @ g) / jnp.maximum(jnp.abs(lam), floor))
+        delta = delta * jnp.minimum(1.0, max_step / jnp.maximum(jnp.linalg.norm(delta), 1e-12))
         return x + delta, None
 
     x_hat, _ = jax.lax.scan(step, x0, None, length=int(n_steps))
@@ -201,9 +208,6 @@ class ILT:
 
     def inverse(self, x: Array) -> Array:
         return self.L.T @ (x - self.x_hat)
-
-    def log_abs_det_forward(self) -> Array:
-        return self.log_det
 
 
 def build_ilt(
@@ -232,7 +236,6 @@ class FrozenILT:
     J: Array
     L: Array
     log_det: Array
-    n_hessian_per_eval: int = 0
 
     def anchor(self, phi: Array) -> Array:
         return self.x_bar + self.J @ (phi - self.phi_bar)
@@ -300,15 +303,14 @@ def block_conditional_sir(
     k = int(n_candidates)
     if k < 2:
         raise ValueError("n_candidates must be at least 2 to include the incumbent.")
-    keys = jax.random.split(key, n_blocks)
+    keys = jax.random.split(key, 2 * n_blocks)
 
     rb_means = []
     chi2 = []
     ess = []
     new_x = []
     for i, lp in enumerate(log_targets):
-        ki = keys[i]
-        fresh = loc[i] + scale[i] * jax.random.t(ki, df, shape=(k - 1,))
+        fresh = loc[i] + scale[i] * jax.random.t(keys[2 * i], df, shape=(k - 1,))
         pool = jnp.concatenate([x_current[i][None], fresh], axis=0)
         log_w = jax.vmap(lambda z: lp(z) - student_t_log_prob(z, loc[i], scale[i], df))(pool)
         log_w = log_w - jax.scipy.special.logsumexp(log_w)
@@ -317,7 +319,7 @@ def block_conditional_sir(
         ess_i = 1.0 / s2
         chi2_i = k * s2 - 1.0
         rb_i = jnp.sum(w * pool)
-        idx = jax.random.categorical(ki, log_w)
+        idx = jax.random.categorical(keys[2 * i + 1], log_w)
         new_x.append(pool[idx])
         rb_means.append(rb_i)
         chi2.append(chi2_i)
@@ -347,12 +349,13 @@ def block_conditional_sir_batched(
     pool at once.  This is the parallel form used by sampler A.
     """
     k = int(n_candidates)
+    k_prop, k_pick = jax.random.split(key)
     x_current = jnp.asarray(x_current)
     loc = jnp.asarray(loc)
     scale = jnp.asarray(scale)
     extra = x_current.shape[1:]
     shape = (x_current.shape[0], k - 1) + extra
-    fresh = loc[:, None] + scale[:, None] * jax.random.t(key, df, shape=shape)
+    fresh = loc[:, None] + scale[:, None] * jax.random.t(k_prop, df, shape=shape)
     pool = jnp.concatenate([x_current[:, None], fresh], axis=1)
 
     loc_b = loc.reshape((loc.shape[0],) + (1,) * (len(extra) + 1))
@@ -365,7 +368,7 @@ def block_conditional_sir_batched(
     ess = 1.0 / s2
     chi2 = k * s2 - 1.0
     rb = jnp.sum(w * pool, axis=tuple(range(1, pool.ndim)))
-    idx = jax.random.categorical(key, log_w, axis=1)
+    idx = jax.random.categorical(k_pick, log_w, axis=1)
     gather = jnp.broadcast_to(idx.reshape((idx.shape[0], 1) + (1,) * len(extra)), (idx.shape[0], 1) + extra)
     new_x = jnp.take_along_axis(pool, gather, axis=1)[:, 0]
     return new_x, {"rb_mean": rb, "chi2": chi2, "ess": ess}
@@ -389,26 +392,22 @@ def hmc_on_phi(
     n_leapfrog: int = 8,
     step_size: float = 0.1,
 ) -> tuple[Array, Array]:
-    """One Metropolis-corrected HMC step on phi (R^m) for a scalar potential."""
-    d = phi.shape[-1]
-    k_init, k_run, k_acc = jax.random.split(key, 3)
-    p0 = jax.random.normal(k_init, phi.shape, dtype=jnp.float64)
-    log_h0 = -potential(phi) - 0.5 * jnp.sum(p0**2)
+    """One Metropolis-corrected leapfrog HMC step on phi (R^m) for a scalar potential."""
+    k_mom, k_acc = jax.random.split(key)
+    grad_u = jax.grad(potential)
+    p0 = jax.random.normal(k_mom, phi.shape, dtype=jnp.float64)
 
     def leap(state: tuple[Array, Array], _: None) -> tuple[tuple[Array, Array], None]:
         q, p = state
-        p_half = p - 0.5 * step_size * jax.grad(potential)(q)
-        q_new = q + step_size * p_half
-        p_new = p_half - 0.5 * step_size * jax.grad(potential)(q_new)
-        return (q_new, p_new), None
+        p = p - 0.5 * step_size * grad_u(q)
+        q = q + step_size * p
+        p = p - 0.5 * step_size * grad_u(q)
+        return (q, p), None
 
-    eps = jax.random.normal(k_run, phi.shape, dtype=jnp.float64)
-    (phi_new, p_new), _ = jax.lax.scan(leap, (phi, p0 + 0.5 * step_size * eps), None, length=int(n_leapfrog))
-    p_new = p_new - 0.5 * step_size * eps
-    log_h1 = -potential(phi_new) - 0.5 * jnp.sum(p_new**2)
-    accept = jnp.log(jax.random.uniform(k_acc, dtype=jnp.float64)) < (log_h1 - log_h0)
-    phi_out = jnp.where(accept, phi_new, phi)
-    return phi_out, accept
+    (phi_new, p_new), _ = jax.lax.scan(leap, (phi, p0), None, length=int(n_leapfrog))
+    log_acc = (potential(phi) + 0.5 * jnp.sum(p0**2)) - (potential(phi_new) + 0.5 * jnp.sum(p_new**2))
+    accept = jnp.log(jax.random.uniform(k_acc, dtype=jnp.float64)) < log_acc
+    return jnp.where(accept, phi_new, phi), accept
 
 
 def sampler_a(
@@ -440,7 +439,7 @@ def sampler_a(
             lp_x = make_log_prob_x_given_phi(ph)
             ilt = build_ilt(lp_x, x0, n_newton, floor)
             x = ilt.forward(eps)
-            return -(log_joint_phi_x(ph, x) + ilt.log_abs_det_forward())
+            return -(log_joint_phi_x(ph, x) + ilt.log_det)
 
         phi_new, _ = hmc_on_phi(k_hmc, phi, potential, n_leapfrog, hmc_step)
         log_prob_x = make_log_prob_x_given_phi(phi_new)
