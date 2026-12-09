@@ -1,0 +1,3 @@
+timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
+2026-12-09T01:27:18+00:00	unknown	baseline	-0.208245	-0.222241	True	47.09	Laplace-t mode/Hessian baseline, df=5, defensive lambda=0.1 | chi2=0.225 base=0.225 shift=0.270 rho05=0.228 t0_z=0.09 swd=0.0235 evals=54369
+2026-12-09T01:28:42+00:00	unknown	keep	-0.205171	-1.253905	True	60.39	CAP factor-level amortized Student-t mixture, sampler-cost training, defensive SIR, self-distillation | chi2=0.187 base=0.225 shift=1.335 rho05=4.258 t0_z=0.72 swd=0.0285 evals=54369
