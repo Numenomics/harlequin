@@ -1,0 +1,7 @@
+timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
+2026-12-09T09:08:02+00:00	unknown	baseline	nan	0.600000	False	21.84	124 fix: per-clock reflections, live pole-aware horizon, compiled ray Taylor model | hand-derived constant bounds, fixed horizon | failed=gamma_log_barrier_quantiles,coupled_log_barrier_2d
+2026-12-09T09:08:02+00:00	unknown	gate_fail	0.888889	0.500000	False	21.84	124 fix: per-clock reflections, live pole-aware horizon, compiled ray Taylor model | checks=11/15 failed=evaluation_budget_metered,spike_slab_inclusion,coupled_log_barrier_2d,correlated_gaussian_moments_swd
+2026-12-09T09:38:41+00:00	unknown	baseline	nan	0.800000	False	68.22	124 fix v2: budget test below usage, 4x longer sampling runs | hand-derived constant bounds, fixed horizon | failed=gamma_log_barrier_quantiles
+2026-12-09T09:38:41+00:00	unknown	ok	1.000000	1.000000	True	68.22	124 fix v2: budget test below usage, 4x longer sampling runs | checks=15/15 failed=none
+2026-12-09T13:45:30+00:00	unknown	baseline	nan	0.800000	False	55.48	sol-loop S1: stop the segment at the certified horizon | hand-derived constant bounds, fixed horizon | failed=gamma_log_barrier_quantiles
+2026-12-09T13:45:30+00:00	unknown	ok	1.000000	1.000000	True	55.48	sol-loop S1: stop the segment at the certified horizon | checks=15/15 failed=none

@@ -1,0 +1,3 @@
+timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
+2026-12-09T09:15:56+00:00	unknown	baseline	-0.000869	-0.001469	True	81.24	two-colour chromatic Gibbs at the Zig-Zag's wall time | checks=11/11 bit_identical_256=True events=9813 rounds/window=7.0 wall windowed/sequential=4.4/3.1s | separable incl err ZZ=0.0028 Gibbs=0.0009 | lattice RMSE ZZ=0.0235 Gibbs=0.0015 at 18.6s
+2026-12-09T09:15:56+00:00	unknown	keep	-0.002777	-0.023533	True	81.24	windowed sticky Zig-Zag | checks=11/11 bit_identical_256=True events=9813 rounds/window=7.0 wall windowed/sequential=4.4/3.1s | separable incl err ZZ=0.0028 Gibbs=0.0009 | lattice RMSE ZZ=0.0235 Gibbs=0.0015 at 18.6s
