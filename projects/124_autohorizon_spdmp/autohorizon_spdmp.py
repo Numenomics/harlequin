@@ -1126,15 +1126,16 @@ def sticky_bps(
             return min(h, h_star)
         return min(h, t_wall * (1.0 - 1e-9))  # never let a bound segment touch a wall
 
-    def sample_thinned(h: float) -> tuple[float, np.ndarray | None]:
-        """First accepted remainder event in [0, h] (relative time) and its gradient."""
+    def sample_thinned(h: float) -> tuple[float, np.ndarray | None, float]:
+        """First accepted remainder event in [0, h'] (relative time), its gradient, and h' <= h,
+        the horizon actually certified (build_bound may halve h)."""
         a, b, h = build_bound(h)
         t = 0.0
         vf = v_flow()
         while True:
             dt = sample_poisson_affine(a + b * t, b, h - t, rng)
             if dt is None:
-                return INF, None
+                return INF, None, h
             t += dt
             stats.n_thinning_candidates += 1
             bound_val = max(0.0, a + b * t)
@@ -1144,7 +1145,7 @@ def sticky_bps(
             if lam > bound_val * (1.0 + 1e-9) + 1e-12:
                 stats.n_bound_violations += 1
             if rng.uniform() * bound_val <= lam:
-                return t, g
+                return t, g, h
             stats.n_thinning_rejections += 1
 
     def advance(dt: float) -> None:
@@ -1177,9 +1178,11 @@ def sticky_bps(
                 t_b = pole_event_time(dist, spd, bar.n, float(rng.exponential()))
                 events.append((t_b, bar.coordinate, "barrier"))
                 t_bar = min(t_bar, t_b)
-        t_rem, g = sample_thinned(min(h, t_bar))
+        h_req = min(h, t_bar)
+        t_rem, g, h_cert = sample_thinned(h_req)
         events.append((t_rem, -1, "reflect"))
-        events.append((h, -1, "none"))
+        # Remainder events beyond h_cert were not simulated: stop there and rebuild the bound.
+        events.append((h if h_cert >= h_req else h_cert, -1, "none"))
         dt, i, kind = min(events, key=lambda e: e[0])
         advance(max(0.0, dt))
         if kind == "none":
