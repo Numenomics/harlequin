@@ -1,53 +1,67 @@
 # 113 · Exact Prefix-Integral Marginalization of Ordered Cutpoints Across Empty Ordinal Categories
 
-Exact integrated mass and i.i.d. backward restoration of the whole ordered cutpoint block in an Albert–Chib cumulative ordinal model, even when several consecutive categories are empty and their cutpoints share one feasible gap. A piecewise-polynomial prefix-integral operator on a data-derived breakpoint grid replaces the slow random walk of scalar truncated-Gibbs cutpoint updates.
+This PoC computes the exact mass of the whole ordered cutpoint block in an Albert–Chib cumulative ordinal model and draws i.i.d. block samples given the utilities. The method covers runs of empty categories whose cutpoints share one feasible window.
 
 | | |
 | :--- | :--- |
-| Output | Exact block integral + conditional CDFs (`functional`) composing into i.i.d. block draws (`mcmc_stream`) |
-| Exactness tier | `T0` for the conditional block integral and backward draws; `T2` for the sampler as an exact block-Gibbs sweep given utilities |
-| Status | PoC. Score -0.000000 held-in / -0.014588 held-out, baseline -5.000000 / -0.017354 |
-| Score | $-\text{rel.err}_{\text{block mass}} - \text{KS}_{\text{sampler}}$ (both lower-is-better errors negated). Higher is better |
+| Output | Exact block integral + conditional CDFs (`functional`) composing into i.i.d. block draws |
+| Exactness tier | `T0` for the block integral and backward draws given utilities; `T2` for the block update inside a Gibbs sweep |
+| Status | PoC. 7/7 checks pass. The block mass is exact to $\le 6\times10^{-16}$ relative error. Per unit of wall time, scalar truncated Gibbs gives 60–800× more effective samples than the backward sampler. |
+| Score | Held-in: $-$relative block-mass error on config (8 cutpoints, 5 empty categories), degree-3 prior: PoC −3e-16, baseline (importance sampling, same wall time) −0.283. Held-out: $\log_{10}$ ESS/s on (12, 9): PoC 1.72, baseline (scalar Gibbs) 3.52. Higher is better |
 
 ## The idea
 
-Given latent utilities $v_i$, cutpoint $c_j$ is confined to $[L_j, U_j]$, where $L_j$ is the largest utility at or below category $j$ and $U_j$ is the smallest utility above $j$. With a bounded-support ordered product prior $p(c)\propto \mathbf{1}_{c_1<\dots<c_m}\prod_j b_j(c_j)\mathbf{1}_{[L_j,U_j]}(c_j)$, define $w_j=b_j\mathbf{1}_{[L_j,U_j]}$ and
+Given utilities $v$ and labels $y$, $c_j\in[L_j,U_j]$ with $L_j=\max\{v_i:y_i\le j\}$ and $U_j=\min\{v_i:y_i>j\}$. Empty categories give several cutpoints the same window. The prior is an ordered product prior on the anchored support [0, 1], $p(c)\propto\mathbf 1_{c_1<\dots<c_m}\prod_j b_j(c_j)$, where each $b_j$ is a fixed Bernstein polynomial on [0, 1]. With $w_j=b_j\mathbf 1_{[L_j,U_j]}$:
 
-$$H_0(t)=1,\qquad H_j(t)=\int_{-\infty}^{t} w_j(s)\,H_{j-1}(s)\,ds .$$
+$$H_0=1,\qquad H_j(t)=\int_0^t w_j(s)H_{j-1}(s)\,ds .$$
 
-`empty_ordinal_cutpoints.py` evaluates $H_j$ as an exact piecewise polynomial on the union of all window endpoints. Three things follow:
-
-1. **Block mass**: $H_m(+\infty)$ is the exact integrated cutpoint mass — including the case where $r$ consecutive empty categories give $r$ cutpoints one common window $[L, U]$, for which the uniform-prior mass is $(\Delta)^m/m!$ rather than the naive $\prod_j (U_j-L_j)$.
-2. **Conditional CDFs**: because $H_j$ is the antiderivative of the backward weight, $P(c_j\le s \mid c_j<c_{j+1})=H_j(s)/H_j(c_{j+1})$, no extra integration.
-3. **Exact backward restoration**: draw $c_m,\dots,c_1$ in reverse by inverting $H_j$ on the piece containing the quantile, capped at the realised successor. Every draw is i.i.d. from the exact conditional, so there is no burn-in, no MH acceptance step, and no mixing loss when empty categories squeeze the cutpoints together.
-
-Weights are Bernstein polynomials of degree 0–3 on each cutpoint's own window (degree 0 = uniform), which keeps every $H_j$ a bounded-degree piecewise polynomial and avoids high-degree cancellation on the tested sizes.
+Each $H_j$ is a piecewise polynomial on the breakpoints $\{0,1\}\cup\{L_j,U_j\}$. $H_m(1)$ is the block mass, and $H_j(s)/H_j(c_{j+1})$ is the conditional CDF of $c_j$. Inverting it for $j=m,\dots,1$ gives exact i.i.d. block draws.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | The forward recursion is exactly $\int_{c_1<\dots<c_m}\prod_j w_j(c_j)\,dc$; $H_j$ is monotone so inverse-CDF backward sampling is exact. Enforcing $c_j<c_{j+1}$ through the realised successor gives a valid exact block-Gibbs sweep. |
-| Where it can break | Requires an anchored, normalizable product prior across cutpoints; a dependent gap prior (e.g. $\exp(-\lambda(c_{j+1}-c_j))$) invalidates the 1D recursion. Very high polynomial degrees / very many breakpoints risk cancellation without higher-precision local bases. Location/scale anchoring is assumed, not fitted. |
-| What the harness checks | Analytic ordered volumes ($1/m!$, $m=2,3,4,6$), an exact-arithmetic `Fraction` recursion, and dense breakpoint-aligned midpoint quadrature on block masses (empty-gap and degree 0–3 sweep), threshold CDFs, and a rare-gap marginal probability; sampler support/ordering, KS against exact conditional CDFs, and `shared.gates` T0 (`z=0.42`), T2 start invariance (`SWD=0.0032`), T3 boundedness. Named baseline: independent-window product mass + scalar truncated Gibbs, with ESS compared in both empty-gap and all-occupied regimes. Budget $\le 4{,}000{,}000$ work units, wall $\le 240$ s. |
-| Measured (2026-12-09 Colab CPU, last run) | Empty-gap block mass $1.358729167\times10^{-4}$ vs quadrature $1.358729275\times10^{-4}$ (rel err `8.0e-8`); degree 0–3 rel errs `8.0e-8`–`8.2e-8`; max CDF err `3.0e-8`; rare-gap $P(c_3\in[0.40,0.45])=0.1628$ (quadrature) vs `0.1603` (4,000 draws). Backward sampler: 0 ordering/support violations, max KS `0.0146`. Baseline product estimator overcounts by `5.00` (6×); Gibbs ESS `544` vs block ESS `3720` on the empty gap. All-occupied case: Gibbs ESS `1589` vs block `3711` — scalar draws are competitive there. Dependent-prior control: product `0.1667` vs true `0.0907` (`84%` apart). Wall `11.31` s, `743,044` work units, 15/15 checks PASS. |
+| In theory | The recursion equals $\int_{c_1<\dots<c_m}\prod_j w_j$. Backward inversion samples the exact conditional. |
+| Where it can break | Needs a product prior with fixed anchoring. A dependent gap prior such as $e^{-\lambda(c_{j+1}-c_j)}$ couples consecutive cutpoints, and the one-dimensional recursion no longer applies; it would need a recursion over pairs. High degree or many breakpoints could lose precision (not seen up to piecewise degree 48 here). |
+| What the harness checks | Ordered volume $1/m!$. Mass against an exact rational (`Fraction`) recursion for configs (m, r) ∈ {(5,0), (5,2), (8,5), (12,9)} with prior degree 0 and 3. Mass, CDFs and a rare event against independent midpoint quadrature, with the prior evaluated in Bernstein form. Backward draws: ordering and support, CDF against exact conditional CDFs, and an interval probability against quadrature. An importance-sampling mass estimate is unbiased around the exact mass (`gate_t0_finite_unbiased(...).passed`). The scalar Gibbs baseline samples the same law. |
+
+## Measured (Colab CPU, wall 8 s)
+
+- **Precision sweep.** Relative error against exact rational arithmetic is 0 to $6.2\times10^{-16}$ on all 8 (config, degree) cases, including 10 cutpoints sharing one window with a degree-3 prior.
+- **Quadrature.** Mass relative difference $1.6\times10^{-6}$ and CDF difference $5\times10^{-7}$; both are quadrature error. Rare event $P(c_8\le L+0.05)$: exact $1.7388\times10^{-7}$ vs quadrature $1.7394\times10^{-7}$. Monte Carlo would need about $6\times10^8$ draws for 10% error.
+- **Sampler.** Max CDF error 0.0126 (n = 4000). Interval probability: draws 0.1880 vs quadrature 0.1806 (SE 0.0061).
+- **Mass at equal wall time** (one operator build, 1.7 ms). Exact relative error $3\times10^{-16}$; importance sampling with 4000 draws has mean relative error 0.283.
+- **Sampling cost.** Uniform prior, one chain. Every block draw rebuilds the operator, because in a full sampler the utilities change every sweep.
+
+| m | empty r | ESS/draw block | ESS/sweep Gibbs | ms per block draw | ms per Gibbs sweep | ESS/s block | ESS/s Gibbs |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 5 | 0 | 0.91 | 0.949 | 3.87 | 0.0050 | 236 | 191,709 |
+| 5 | 2 | 1.00 | 0.331 | 3.74 | 0.0051 | 268 | 65,308 |
+| 8 | 5 | 0.83 | 0.110 | 6.97 | 0.0081 | 120 | 13,508 |
+| 12 | 9 | 0.66 | 0.039 | 12.60 | 0.0119 | 52 | 3,288 |
+
+Gibbs mixing worsens fast as empty categories grow: ESS per sweep falls from 0.95 to 0.04. The block draws are i.i.d. by construction. Their ESS/draw values below 1 are noise in `min_ess`, which takes the minimum over all coordinates: a shuffled i.i.d. sample scores 0.80–0.94. Still, a Gibbs sweep is about 1000× cheaper than an operator rebuild plus a 60-step bisection in numpy. So Gibbs wins on ESS per second in every tested case, by 60× at (12, 9). Gibbs ESS/s falls about 3.5× per added group of three empty categories, so a crossover would need far longer empty runs or a compiled block sampler. The exact operator's clear advantages are the block mass and tail probabilities. It beats importance sampling by 15 orders of magnitude in error at equal time and gives rare-event probabilities that sampling cannot reach.
+
+### Changes in this revision
+
+- **Data-dependent prior (confirmed).** The Bernstein prior was defined on each cutpoint's own window $[L_j,U_j]$, so it changed with the utilities. The harness's "independent" quadrature copied the same definition. The prior is now fixed on [0, 1].
+- **Unfair ESS comparison (confirmed).** The old check compared 4000 i.i.d. draws with 1800 Gibbs sweeps, ignored cost, and gated on `ess_block > 1.2*ess_gibbs`. The headline mass baseline was the ordering-blind product $\prod_j(U_j-L_j)$, a strawman (rel. err 5.0). Now the comparison is ESS per second with equal accounting, plus importance sampling for the mass at equal wall time.
+- **Removed checks that could not fail.** T2 "start invariance" between two i.i.d. batches, T3 boundedness of values in [0, 1], probit category probabilities summing to 1, the "occupied case" check that passed when ESS was finite, and a dependent-prior "negative control" that never ran the method.
+- **Rewritten in numpy.** Per-call JAX compilation made each new window configuration slow. Windows now come from utilities (`windows_from_utilities`). The exact rational reference now covers polynomial priors.
 
 ## Scope of this PoC
 
-This is the central mechanism only; the following issue deliverables are simplified or omitted:
-
-- **Anchored support is fixed to $[0,1]$** with the product-prior normalizing constant reported as the block mass (folded into absolute evidence conceptually, not combined into a full marginal likelihood).
-- **Windows are built from idealised utilities** supplied directly to the operator. There is no fitted cumulative-link model, no collapsed-MH step on utilities, and no end-to-end joint ordinal posterior chain. `T2` is claimed for the block sweep conditional on utilities, not for an untested full chain.
-- **Weight family** is uniform plus degree 0–3 Bernstein polynomials. Stable bases at high degree/many breakpoints are not stress-tested; the issue's finite-precision-vs-degree sweep is limited to these four degrees on $m=5$.
-- **Baseline** is the named "independent-window product + scalar truncated Gibbs" estimator on uniform weights. The "direct cumulative-link likelihoods" comparison is reduced to a probit category-probability normalization check; raw per-draw wall time is reported but not used as a gate (scalar Gibbs is cheaper per sweep when windows are disjoint).
-- **Synthetic scale**: $m\le 6$, small hand-built configurations, no real data or large-$m$ rare-event study. The dependent-gap limitation is demonstrated by a negative control (analytic + quadrature), not by implementing an alternative dependent-prior integrator.
-- The harness reuses the catalog's `held_in_score`/`held_out_score` columns, redefining them as negative block-mass relative error (empty-gap suite) and negative sampler KS. The commit field is `unknown` because the Colab VM has no git checkout; the numbers are from the real logged run in `results.tsv`.
+- The block update is not embedded in a full ordinal sampler: no utility updates, no collapsed MH step, and no fitted cumulative-link model.
+- The anchoring to [0, 1] is assumed, and the prior normaliser is not folded into an evidence.
+- The scalar Gibbs baseline covers the uniform prior only.
+- Synthetic utilities, at most 12 cutpoints, Bernstein degree at most 3.
+- Dependent gap priors are documented above as a limit, not implemented.
 
 ## Files
 
-- `empty_ordinal_cutpoints.py`: breakpoint-grid polynomial builder, prefix-integral operator, exact conditional CDFs, backward i.i.d. sampler, and scalar truncated-Gibbs baseline. Mutable.
-- `harness.py`: analytic / Fraction / dense-quadrature ground truth, degree and empty-category sweeps, sampler and gate checks, ESS comparison, and scoring. Fixed.
+- `empty_ordinal_cutpoints.py`: windows from utilities, prefix operator, conditional CDFs, backward sampler, scalar Gibbs baseline.
+- `harness.py`: exact rational and quadrature references, checks, cost comparison, scores.
 - `program.md`: research brief.
-- `results.tsv`: baseline row plus PoC row from real Colab runs.
+- `results.tsv`: baseline and PoC rows from the Colab run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

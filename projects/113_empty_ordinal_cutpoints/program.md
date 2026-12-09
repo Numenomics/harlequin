@@ -1,43 +1,28 @@
-# 113: Integrate and Reconstruct Ordered Cutpoints Across Empty Ordinal Categories (Proposal A3)
+# 113: Integrate and Reconstruct Ordered Cutpoints Across Empty Ordinal Categories
 
-You are researching **exact prefix-integral marginalization of an entire ordered cutpoint block** in an Albert–Chib cumulative ordinal model, and **exact backward conditional restoration** of the cutpoints, with emphasis on consecutive empty categories that share a common feasible gap.
+You are researching **exact prefix-integral marginalization of an ordered cutpoint block** (GitHub issue #11, proposal A3) in an Albert–Chib cumulative ordinal model, and exact backward restoration of the cutpoints, with emphasis on runs of empty categories whose cutpoints share one feasible window.
 
 ## Setup
 
-- **Issue**: Numenomics/harlequin #11 (A3, Astra–Fable–Neon Council).
-- **Track**: Cumulative-link / ordinal latent-variable inference.
-- **Representation**: `functional` (exact block integral + conditional CDFs) composing into `mcmc_stream` (i.i.d. block draws).
-- **Exactness tier**: `T0` for the conditional integral and backward draws; `T2` for the block sweep as an exact Gibbs update conditional on utilities.
-- **Mutable file**: `empty_ordinal_cutpoints.py`
-- **Immutable files**: `harness.py`, `shared/*`
-- **Suites (synthetic)**:
-  - Empty-gap: 5 cutpoints, two occupied windows `[0.05,0.12]`, `[0.18,0.25]` followed by three empty categories sharing `[0.30,0.85]`.
-  - All-occupied: 5 disjoint windows, included so that the case where scalar draws can win is reported honestly.
+- **Representation**: `functional` (block mass + conditional CDFs) composing into i.i.d. block draws.
+- **Exactness**: `T0` for the block integral and backward draws given the utilities; `T2` for the block update inside a Gibbs sweep.
+- **Mutable file**: `empty_ordinal_cutpoints.py`. **Fixed**: `harness.py`, `shared/*`.
+- **Data**: windows from synthetic utilities (`windows_from_utilities`), configs (cutpoints, consecutive empty categories) = (5,0), (5,2), (8,5), (12,9).
+- **Prior**: ordered product prior on the anchored support [0, 1]; each $b_j$ a fixed Bernstein polynomial on [0, 1] (degree 0 = uniform, degree 3 tested). The prior does not depend on the data.
 
 ## Method
 
-1. **Feasible windows**: $L_j=\max\{v_i:y_i\le j\}$, $U_j=\min\{v_i:y_i>j\}$; intersect with an anchored support $[0,1]$ for identifiability.
-2. **Prefix recursion**: $H_0(t)=1$, $H_j(t)=\int_{-\infty}^t w_j(s)H_{j-1}(s)\,ds$, with $w_j=b_j\mathbf{1}_{[L_j,U_j]}$ represented as a Bernstein polynomial on the shared breakpoint grid. $H_m(+\infty)$ is the exact block mass.
-3. **Conditional CDF**: $P(c_j\le s\mid c_j<c_{j+1})=H_j(s)/H_j(c_{j+1})$ — the same $H_j$ gives CDFs for free.
-4. **Backward restoration**: sample $c_m,\dots,c_1$ by inverting $H_j$ on the polynomial piece containing the quantile, capped by the realised successor. No MH step, no burn-in.
-5. **Baseline**: independent-window product mass $\prod_j(U_j-L_j)$ (ignores ordering) plus scalar truncated-Gibbs sweeps of one cutpoint at a time.
+1. $L_j=\max\{v_i:y_i\le j\}$, $U_j=\min\{v_i:y_i>j\}$, $w_j=b_j\mathbf 1_{[L_j,U_j]}$.
+2. $H_0=1$, $H_j(t)=\int_0^t w_j H_{j-1}$, piecewise polynomial on the breakpoints; block mass $H_m(1)$.
+3. $P(c_j\le s\mid c_{j+1})=H_j(s)/H_j(c_{j+1})$; sample $c_m,\dots,c_1$ by inversion.
 
-## Metric & Gates
+## Metric & gates
 
-- **Score** (higher is better): $-\text{rel.err}_{\text{block mass}} - \text{KS}_{\text{sampler}}$; reported in the catalog's `held_in_score` / `held_out_score` columns.
-- **Checks**:
-  - Analytic ordered volume $1/m!$ for equal windows ($m=2,3,4,6$).
-  - Exact-arithmetic `Fraction` prefix recursion on rational windows.
-  - Independent dense midpoint quadrature on a breakpoint-aligned grid for block mass (including degree 0–3 Bernstein sweep) and threshold CDFs.
-  - Rare-gap marginal probability $P(c_3\in[0.40,0.45])$ by the reverse tail recursion vs 4,000 backward draws.
-  - Sampler ordering/support, KS against exact conditional CDFs, `shared.gates` T0/T2/T3 gates.
-  - Baseline comparison: product-estimator error and min-ess of backward draws vs scalar Gibbs, in both empty-gap and all-occupied regimes.
-  - Negative control: dependent gap prior $\exp(-\lambda(c_2-c_1))$ breaks the product recursion.
-  - Budget $\le 4{,}000{,}000$ work units, wall $\le 240$ s, timeout 600 s.
-- **Compute**: run the harness on a fresh Google Colab VM via `colab_harness.py`; this workstation is under load.
+- Checks: ordered volume $1/m!$; mass vs exact rational arithmetic on every config and degree; mass, CDFs and a rare event vs independent quadrature; backward sampler vs exact CDFs and quadrature; importance-sampling mass unbiased around the exact value; Gibbs baseline targets the same law.
+- Scores: held-in $-$relative mass error on (8,5), degree 3 (baseline: importance sampling at equal wall time); held-out $\log_{10}$ ESS/s on (12,9) (baseline: scalar truncated Gibbs, one chain; the block sampler rebuilds the operator for every draw).
 
-## Research Directions
+## Directions
 
-- Replace the uniform-window product baseline inside a collapsed MH step on utilities, turning the exact block sweep into a full ordinal posterior update.
-- Extend the local basis beyond Bernstein degree 3 (Legendre / validated quadrature) and test cancellation at large $m$ in higher precision.
-- Derive a dependent-gap integrator (e.g. a 2D Markov recursion over consecutive gaps) and compare it with the product-prior operator on the same empty-category sweep.
+- Embed the block update in a full ordinal sampler with utility updates and a collapsed MH step.
+- A compiled sampler (the per-draw cost here is Python/numpy overhead).
+- A dependent-gap prior via a two-dimensional recursion over consecutive gaps.
