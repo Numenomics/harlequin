@@ -1,45 +1,26 @@
-"""AutoHorizon-SPDMP: certified 1D-ray Taylor thinning + pole-aware horizons + Sticky BPS.
+"""AutoHorizon-SPDMP: certified 1D-ray Taylor thinning, pole-aware horizons, Sticky BPS.
 
-Proof-of-concept implementation for Harlequin proposal N4 (issue #22).
+PoC for Harlequin proposal N4 (issue #22).
 
-Core pieces
------------
-1. ``Expr``: a tiny symbolic expression DAG (add / mul / exp / log / sin / cos /
-   sqrt / pow / div) with symbolic differentiation, interval evaluation and
-   JAX evaluation.  Serves as the Factor-Graph IR leaf machinery.
-2. ``FactorGraph``: sum-of-factors potential IR.  Factors whose entire
-   expression matches ``-n * log(x_i - wall)`` (analytic log barrier) are
-   removed from the ordinary Poisson-rate scan and handled as *exact*
-   barrier event streams; factors matching ``1 / g(x)**p`` or ``g(x)**(-p)``
-   are flagged as exploding poles for pole-aware horizon truncation.
-3. ``ray_taylor_affine_majorant``: 1D first-order Taylor-model enclosure on
-   ``s in [0, h]`` along a ray ``x + s v``.  Returns a certified affine
-   majorant ``bar_lam(s) = max(0, a + b s)`` for the Poisson rate
-   ``lam(s) = (v . grad Psi_rem(x + s v))_+`` (scalar) or per-coordinate
-   ``lam_i(s) = (v_i d_i Psi(x + s v))_+``;  certified via a sound interval
-   enclosure of ``f''`` obtained by symbolic second differentiation + interval
-   arithmetic, ``|f(s) - f(0) - f'(0) s| <= f''([0,h]) h^2 / 2``.
-4. ``pole_event_time`` / ``sample_barrier_events``: exact event time for an
-   analytic log barrier ``-n log(x_i - wall)`` with velocity towards the
-   wall.  Sampling ``E ~ Exp(1)``,
-   ``t_pole = ((x_i - wall) / |v_i|) * (1 - exp(-E / n))``.
-   Zero horizon magic constant.
-5. ``pole_aware_horizon``: optimal finite horizon
-   ``h* = argmin_{h in (0, d_wall/|v|)} (1 + lam_rem_bar(h) h) / E[min(h, tau)]``
-   for non-analytic remainders, numeric quadrature + grid + refinement.
-6. ``dispatch``: factor-graph dependency analysis; dense / non-factorizing
-   potentials auto-dispatch to global-clock **Sticky Bouncy Particle Sampler**
-   (SBPS); sparse factorizations would dispatch to sticky Zig-Zag.
-7. ``sticky_bps``: Sticky Bouncy Particle Sampler (Bierkens et al. 2023,
-   App. B.1) on mixed Lebesgue + Dirac-at-0 atomic measures
-   ``mu(dx) = C exp(-Psi(x)) prod_i (dx_i + (1/kappa_i) delta_0(dx_i))``
-   with kappa_i = 0 for non-sticky coordinates.  Single vector-velocity
-   reflection clock + per-coordinate stick / unstick scheduling
-   (simple scan here; a heap gives O(log d); see README Scope).
-   Per-segment Poisson thinning on certified affine majorants for the
-   *non-barrier* rate, exact barrier streams, sticky events, refreshment.
+1. ``Expr``: scalar expression DAG with symbolic differentiation, interval
+   evaluation and JAX evaluation; ``FactorGraph`` sums factors into Psi.
+2. Barrier parsing: factors ``-n log(x_i - wall)`` become exact event clocks
+   and leave the thinned remainder Psi_rem; ``1 / (x_i - wall)**p`` factors are
+   flagged as poles so that no bound segment reaches their wall.
+3. ``RayTaylorModel``: f(s) = v . grad Psi_rem(x + s v) is differentiated
+   symbolically once per potential; along each ray the remainder of the
+   first-order Taylor model is enclosed by interval evaluation of f'' on
+   [0, h], giving a certified majorant max(0, a + b s).
+4. ``pole_event_time``: exact barrier event, t = (d / |v_i|)(1 - exp(-E / n)).
+   ``pole_aware_horizon``: h* = argmin (1 + lam_rem_bar(h) h) / E[min(h, tau)]
+   on (0, d_wall / |v|), used by the sampler when a wall is in reach.
+5. ``dispatch``: classifies a factor graph as dense (``sticky_bps``) or sparse
+   (``sticky_zigzag``); only Sticky BPS is implemented.
+6. ``sticky_bps``: Sticky Bouncy Particle Sampler (Bierkens et al. 2023,
+   App. B.1) with a remainder clock and one exact clock per barrier, each
+   reflecting off its own gradient.
 
-Float64 through ``import shared`` (JAX x64 enabled).
+Float64 through ``import shared``.
 """
 
 from __future__ import annotations
@@ -53,6 +34,7 @@ import jax.numpy as jnp
 import numpy as np
 
 import shared  # noqa: F401  # Ensures jax_enable_x64=True
+from shared.gates import BudgetExceededError
 
 # ---------------------------------------------------------------------------
 # Interval arithmetic
@@ -72,10 +54,6 @@ class Interval:
     def point(x: float) -> "Interval":
         x = float(x)
         return Interval(x, x)
-
-    @staticmethod
-    def hull(a: float, b: float) -> "Interval":
-        return Interval(min(float(a), float(b)), max(float(a), float(b)))
 
     def __add__(self, other: "Interval") -> "Interval":
         other = _as_interval(other)
@@ -154,9 +132,6 @@ class Interval:
     def abs_max(self) -> float:
         m = max(abs(self.lo), abs(self.hi))
         return m if math.isfinite(m) else INF
-
-    def contains(self, x: float, tol: float = 0.0) -> bool:
-        return self.lo - tol <= x <= self.hi + tol
 
 
 class PoleInDomain(Exception):
@@ -762,12 +737,6 @@ class FactorGraph:
             out = out + f.expr
         return out
 
-    def psi_rem_jax(self) -> Callable[[jax.Array], jax.Array]:
-        return psi_jax_from_expr(self.psi_rem_expr(), self.dim)
-
-    def psi_jax(self) -> Callable[[jax.Array], jax.Array]:
-        return psi_jax_from_expr(self.psi_expr(), self.dim)
-
     # -- dependency analysis --------------------------------------------------
     def adjacency(self) -> np.ndarray:
         """Coordinate adjacency from factor scopes."""
@@ -780,10 +749,6 @@ class FactorGraph:
                         adj[i, j] = True
                         adj[j, i] = True
         return adj
-
-    def dispatch(self, density_threshold: float = 0.35, degree_threshold: float | None = None) -> str:
-        """Auto-dispatch: 'sticky_bps' when dense / non-factorizing, else 'sticky_zigzag'."""
-        return dispatch(graph=self, density_threshold=density_threshold, degree_threshold=degree_threshold)
 
     def sticky_kappa(self) -> np.ndarray:
         if self.kappa is None:
@@ -829,28 +794,80 @@ def dispatch(
 
 @dataclass(frozen=True)
 class AffineBound:
-    """Certified affine majorant bar_lam(s) = max(0, a + b s) on s in [0, h]."""
+    """Certified majorant bar_lam(s) = max(0, a + b s) on s in [0, h]."""
 
     a: float
     b: float
     h: float
-    certified_remainder: float        # rho with f(s) <= f(0) + f'(0) s + rho ; a = f(0) + rho
     f0: float
     f1: float
     f2_range: Interval
-    method: str = "first_order_taylor_model_interval_f2"
-    sound: bool = True
+    method: str  # taylor1_interval_f2 | constant_interval | unbounded
 
     def __call__(self, s: float | np.ndarray) -> float | np.ndarray:
-        s_arr = np.asarray(s, dtype=np.float64)
-        out = np.maximum(0.0, self.a + self.b * s_arr)
+        out = np.maximum(0.0, self.a + self.b * np.asarray(s, dtype=np.float64))
         return float(out) if out.ndim == 0 else out
 
-    def inner_affine(self, s: float) -> float:
-        return self.a + self.b * s
+    @property
+    def sound(self) -> bool:
+        return math.isfinite(self.a) and math.isfinite(self.b)
 
     def sup(self) -> float:
         return max(0.0, self.a, self.a + self.b * self.h)
+
+
+class RayTaylorModel:
+    """BPS rate along a ray, compiled once per potential.
+
+    Each coordinate x_j is replaced by ``p_j + q_j s`` with symbolic ray origin
+    ``p`` and direction ``q``, so f(s) = q . grad Psi(p + q s) (or the single
+    component q_i d_i Psi) and its first two s-derivatives are differentiated
+    symbolically once.  Per ray only point values of p, q are plugged in; the
+    remainder enclosure evaluates f'' with s as the single interval variable.
+    """
+
+    def __init__(self, psi_expr: Expr, dim: int, component: int | None = None) -> None:
+        self.dim = dim
+        s = V("s")
+        mapping = {f"x{j}": V(f"p{j}") + V(f"q{j}") * s for j in range(dim)}
+        coords = range(dim) if component is None else (int(component),)
+        f: Expr = C(0.0)
+        for j in coords:
+            f = f + V(f"q{j}") * subs(diff(psi_expr, f"x{j}"), mapping)
+        self.f, self.f1, self.f2 = f, diff(f, "s"), diff(f, "s", 2)
+
+    def bound(self, x0: np.ndarray, v: np.ndarray, h: float, pad: float = 1e-9) -> AffineBound:
+        """a = f(0) + (h^2/2) sup|f''([0,h])| + pad, b = f'(0); constant interval fallback."""
+        env = {f"p{j}": float(x0[j]) for j in range(self.dim)}
+        env.update({f"q{j}": float(v[j]) for j in range(self.dim)})
+        f0 = eval_expr(self.f, {**env, "s": 0.0})
+        f1 = eval_expr(self.f1, {**env, "s": 0.0})
+        ienv = {k: Interval.point(val) for k, val in env.items()}
+        ienv["s"] = Interval(0.0, float(h))
+        f2 = Interval(-INF, INF)
+        try:
+            f2 = eval_interval(self.f2, ienv)
+            rho = 0.5 * h * h * f2.abs_max()
+            if math.isfinite(rho):
+                return AffineBound(f0 + rho + pad, f1, h, f0, f1, f2, "taylor1_interval_f2")
+            hi = eval_interval(self.f, ienv).hi  # sound constant majorant of f on [0, h]
+            if math.isfinite(hi):
+                return AffineBound(hi + pad, 0.0, h, f0, f1, f2, "constant_interval")
+        except (PoleInDomain, ValueError, OverflowError, ZeroDivisionError):
+            pass
+        return AffineBound(INF, 0.0, h, f0, f1, f2, "unbounded")
+
+
+_MODEL_CACHE: dict[tuple[int, int, int | None], tuple[Expr, RayTaylorModel]] = {}
+
+
+def ray_taylor_model(psi_expr: Expr, dim: int, component: int | None = None) -> RayTaylorModel:
+    key = (id(psi_expr), dim, component)
+    hit = _MODEL_CACHE.get(key)
+    if hit is None or hit[0] is not psi_expr:
+        hit = (psi_expr, RayTaylorModel(psi_expr, dim, component))
+        _MODEL_CACHE[key] = hit
+    return hit[1]
 
 
 def ray_taylor_affine_majorant(
@@ -859,123 +876,11 @@ def ray_taylor_affine_majorant(
     v: np.ndarray,
     h: float,
     component: int | None = None,
-    v_flow_mask: np.ndarray | None = None,
     pad: float = 1e-9,
 ) -> AffineBound:
-    """Certified affine majorant for a 1D ray Poisson rate on ``s in [0, h]``.
-
-    ``component=None``: scalar BPS rate ``f(s) = (v_active . grad Psi(x + s v_flow))_+``
-    inside; majorant bounds ``f(s)`` itself (positive part handled by max(0, a + b s)).
-    ``component=i``: per-coordinate rate ``f(s) = (v_i d_i Psi(x + s v_flow))``.
-
-    Returns ``AffineBound(a, b, h)`` with certified ``max(0, a + b s) >= lam(s)``,
-    where ``a = f(0) + rho``, ``b = f'(0)``, ``rho = h^2/2 sup_{[0,h]} |f''(s)|``,
-    remainder certified by symbolic 2nd differentiation + interval arithmetic.
-    """
+    """Certified affine majorant of (v . grad Psi(x0 + s v))^+ (or of component i) on [0, h]."""
     x0 = np.asarray(x0, dtype=np.float64).ravel()
-    v = np.asarray(v, dtype=np.float64).ravel()
-    dim = x0.shape[0]
-    if h <= 0.0:
-        return AffineBound(a=pad, b=0.0, h=0.0, certified_remainder=0.0, f0=0.0, f1=0.0, f2_range=Interval.point(0.0))
-
-    if v_flow_mask is None:
-        v_flow = v
-    else:
-        v_flow = v * np.asarray(v_flow_mask, dtype=bool)
-
-    x_vars = [V(f"x{j}") for j in range(dim)]
-    s_var = V("s")
-    shifted = [C(float(x0[j])) + C(float(v_flow[j])) * s_var for j in range(dim)]
-    mapping = {f"x{j}": shifted[j] for j in range(dim)}
-
-    psi_vars = [V(f"x{j}") for j in range(dim)]
-    _ = psi_vars  # (documentation aid)
-
-    if component is None:
-        terms: list[Expr] = []
-        for j in range(dim):
-            vj = float(v_flow[j])
-            if vj == 0.0:
-                continue
-            dpsi_dxj = diff(psi_expr, f"x{j}")
-            terms.append(C(vj) * subs(dpsi_dxj, mapping))
-        f_expr: Expr = C(0.0)
-        for t in terms:
-            f_expr = f_expr + t
-    else:
-        i = int(component)
-        vi = float(v_flow[i])
-        dpsi_dxi = diff(psi_expr, f"x{i}")
-        f_expr = C(vi) * subs(dpsi_dxi, mapping)
-
-    f1_expr = diff(f_expr, "s")
-    f2_expr = diff(f_expr, "s", 2)
-
-    env0 = {"s": 0.0}
-    f0 = eval_expr(f_expr, env0)
-    f1 = eval_expr(f1_expr, env0)
-
-    sound = True
-    f2_range = Interval.point(0.0)
-    try:
-        f2_range = eval_interval(f2_expr, {"s": Interval(0.0, float(h))})
-        if not (math.isfinite(f2_range.lo) and math.isfinite(f2_range.hi)):
-            sound = False
-    except (PoleInDomain, ValueError, OverflowError, ZeroDivisionError):
-        sound = False
-
-    if sound:
-        m2 = f2_range.abs_max()
-        if not math.isfinite(m2):
-            sound = False
-        else:
-            rho = 0.5 * float(h) * float(h) * m2
-            a = f0 + rho + pad
-            b = f1
-            if not (math.isfinite(a) and math.isfinite(b) and math.isfinite(rho)):
-                sound = False
-            else:
-                return AffineBound(
-                    a=a,
-                    b=b,
-                    h=float(h),
-                    certified_remainder=rho,
-                    f0=f0,
-                    f1=f1,
-                    f2_range=f2_range,
-                    method="first_order_taylor_model_interval_f2",
-                    sound=True,
-                )
-
-    # Fallback: sound constant majorant via direct interval evaluation of f on [0,h].
-    try:
-        f_range = eval_interval(f_expr, {"s": Interval(0.0, float(h))})
-        a_const = f_range.hi + pad
-        if not math.isfinite(a_const):
-            a_const = INF
-        return AffineBound(
-            a=a_const,
-            b=0.0,
-            h=float(h),
-            certified_remainder=INF,
-            f0=f0,
-            f1=f1,
-            f2_range=f2_range,
-            method="fallback_constant_interval",
-            sound=math.isfinite(a_const),
-        )
-    except (PoleInDomain, ValueError, OverflowError, ZeroDivisionError):
-        return AffineBound(
-            a=INF,
-            b=0.0,
-            h=float(h),
-            certified_remainder=INF,
-            f0=f0,
-            f1=f1,
-            f2_range=f2_range,
-            method="failed_unbounded",
-            sound=False,
-        )
+    return ray_taylor_model(psi_expr, x0.size, component).bound(x0, np.asarray(v, dtype=np.float64).ravel(), h, pad)
 
 
 # ---------------------------------------------------------------------------
@@ -984,199 +889,99 @@ def ray_taylor_affine_majorant(
 
 
 def pole_event_time(x_dist: float, speed: float, n: float, E: float) -> float:
-    """Event time for potential barrier ``-n log x`` with velocity towards wall.
+    """First event of the barrier -n log x moving towards the wall.
 
-    ``x_dist``: distance to wall (x_i - wall > 0); ``speed`` = |v_i| > 0;
-    ``n``: barrier coefficient; ``E`` ~ Exp(1).
-
-    ``t_pole = (x_dist / speed) * (1 - exp(-E / n))``
-
-    Cumulative barrier hazard ``H(t) = n log(x_dist / (x_dist - speed * t)) = E``.
+    The rate is n speed / (x_dist - speed s); its hazard
+    n log(x_dist / (x_dist - speed t)) equals E at
+    t_pole = (x_dist / speed) (1 - exp(-E / n)), always before the wall.
     """
-    if x_dist <= 0.0:
-        raise ValueError("x_dist must be positive")
-    if speed <= 0.0:
-        raise ValueError("speed must be positive")
-    if n <= 0.0:
-        raise ValueError("n must be positive")
+    if x_dist <= 0.0 or speed <= 0.0 or n <= 0.0:
+        raise ValueError("x_dist, speed and n must be positive")
     return (x_dist / speed) * (1.0 - math.exp(-E / n))
 
 
 def pole_cumulative_hazard(t: float, x_dist: float, speed: float, n: float) -> float:
-    """H(t) = ∫_0^t n speed / (x_dist - speed u) du = n log(x_dist/(x_dist - speed t))."""
     inside = x_dist - speed * t
-    if inside <= 0.0:
-        return INF
-    return n * math.log(x_dist / inside)
-
-
-# Alias matching issue naming
-t_pole = pole_event_time
+    return INF if inside <= 0.0 else n * math.log(x_dist / inside)
 
 
 def sample_poisson_affine(a: float, b: float, h: float, rng: np.random.Generator) -> float | None:
-    """First event time in [0, h] for inhomogeneous Poisson rate r(s)=max(0, a + b s).
+    """First event in [0, h] of a Poisson process with rate max(0, a + b s), or None.
 
-    Returns ``None`` when no event occurs in [0, h].  Exact inversion of the
-    cumulative hazard ``H(t) = ∫_0^t max(0, a + b u) du`` against ``E ~ Exp(1)``.
+    Exact inversion of H(t) = int_0^t max(0, a + b u) du = E ~ Exp(1).
     """
     if h <= 0.0:
         return None
-    a = float(a)
-    b = float(b)
-
-    def H(t: float) -> float:
-        # ∫_0^t max(0, a + b u) du
-        if t <= 0.0:
-            return 0.0
-        if b == 0.0:
-            return max(0.0, a) * t
-        # breakpoint s0 = -a/b where a + b u = 0
-        s0 = -a / b
-        if b > 0.0:
-            lo = max(0.0, s0)
-            if t <= lo:
-                return 0.0
-            # ∫_{lo}^t (a + b u) du
-            return a * (t - lo) + 0.5 * b * (t * t - lo * lo)
-        else:
-            hi = min(t, s0) if s0 > 0.0 else 0.0
-            if hi <= 0.0:
-                return 0.0
-            # a + b u > 0 for u < s0; integrate 0..hi
-            return a * hi + 0.5 * b * (hi * hi)
-
-    total = H(h)
-    if total <= 0.0:
+    s0 = 0.0
+    if a < 0.0:
+        if b <= 0.0:
+            return None
+        s0, a = -a / b, 0.0  # rate is zero until s0
+    E = float(rng.exponential())
+    disc = a * a + 2.0 * b * E
+    if disc < 0.0:  # decreasing rate whose total mass is below E
         return None
-    E = float(rng.exponential(1.0))
-    if E >= total:
+    denom = a + math.sqrt(disc)
+    if denom <= 0.0:
         return None
-    # bisection invert H
-    lo, hi = 0.0, float(h)
-    for _ in range(200):
-        mid = 0.5 * (lo + hi)
-        if H(mid) < E:
-            lo = mid
-        else:
-            hi = mid
-    return 0.5 * (lo + hi)
+    t = s0 + 2.0 * E / denom
+    return t if t < h else None
 
 
-def numeric_integral(fn: Callable[[float], float], lo: float, hi: float, n: int = 400) -> float:
-    """Trapezoidal numeric quadrature (independent reference helper)."""
-    if hi <= lo:
-        return 0.0
-    xs = np.linspace(lo, hi, n + 1)
-    ys = np.array([fn(float(x)) for x in xs], dtype=np.float64)
-    return float(np.trapezoid(ys, xs)) if hasattr(np, "trapezoid") else float(np.trapz(ys, xs))  # noqa
-
-
-def expected_min_h_tau(
-    h: float,
-    lam_total: Callable[[float], float],
-    n_steps: int = 400,
-) -> float:
-    """E[min(h, tau)] for event time tau with rate lam_total(s) on [0, h].
-
-    E[min(h,tau)] = ∫_0^h P(tau > s) ds = ∫_0^h exp(-Λ(s)) ds,
-    Λ(s) = ∫_0^s lam_total(u) du.  Numeric quadrature (fine grid).
-    """
+def expected_min_h_tau(h: float, lam_total: Callable[[np.ndarray], np.ndarray], n_steps: int = 64) -> float:
+    """E[min(h, tau)] = int_0^h exp(-Lambda(s)) ds for an event clock of rate lam_total (vectorised)."""
     if h <= 0.0:
         return 0.0
-    m = max(8, n_steps)
-    xs = np.linspace(0.0, h, m + 1)
-    dx = h / m
-    lam_vals = np.array([max(0.0, float(lam_total(float(x)))) for x in xs], dtype=np.float64)
-    # cumulative trapezoidal hazard
-    cum = np.concatenate([[0.0], np.cumsum(0.5 * (lam_vals[:-1] + lam_vals[1:]) * dx)])
-    survival = np.exp(-cum)
-    integral = float(np.trapezoid(survival, xs)) if hasattr(np, "trapezoid") else float(np.trapz(survival, xs))  # noqa
-    return integral
+    s = np.linspace(0.0, h, n_steps + 1)
+    lam = np.maximum(0.0, np.asarray(lam_total(s), dtype=np.float64))
+    lam = np.where(np.isfinite(lam), lam, 1e300)
+    cum = np.concatenate([[0.0], np.cumsum(0.5 * (lam[:-1] + lam[1:]) * np.diff(s))])
+    return float(np.trapezoid(np.exp(-cum), s))
 
 
 def pole_aware_horizon(
     h_max: float,
     lam_rem_bound: Callable[[float], float],
-    lam_barrier: Callable[[float], float],
-    n_grid: int = 240,
-    n_quad: int = 240,
-    refine: bool = True,
-) -> tuple[float, dict[str, float]]:
-    """Optimal finite horizon for non-analytic remainders (Bierkens §4.4).
+    lam_barrier: Callable[[np.ndarray], np.ndarray],
+    n_grid: int = 24,
+    n_quad: int = 64,
+    n_refine: int = 30,
+) -> tuple[float, float]:
+    """h* = argmin_{h in (0, h_max)} (1 + lam_rem_bar(h) h) / E[min(h, tau)].
 
-    ``h* = argmin_{h in (0, h_max)}  (1 + lam_rem_bar(h) h) / E[min(h, tau)]``
-
-    ``lam_rem_bound(h)``: certified bound on non-analytic remaining rate on
-    [0, h];  ``lam_barrier(s)``: exact analytic event rate (e.g. log-barrier
-    stream rate at time s);  ``h_max = d_wall / |v|``.
-
-    We read ``lam_rem_bar(h)`` as the horizon-dependent remaining-rate bound
-    returned by the certified 1D Taylor bounder, and evaluate ``E[min(h,tau)]``
-    under total rate ``lam_total(s) = lam_barrier(s) + lam_rem_bound(h)``
-    (conservative), scanning a dense grid then refining.
+    ``lam_rem_bound(h)`` is the certified sup of the remaining (non-analytic)
+    rate on [0, h]; tau is the first event of lam_barrier(s) + lam_rem_bound(h).
+    The objective is the expected cost (one bound plus expected thinning
+    candidates) per unit of simulated time.  Grid search, then golden section.
+    Returns (h*, objective(h*)).
     """
-    if h_max <= 0.0 or not math.isfinite(h_max):
-        return 0.0, {"objective": INF}
-
-    def lam_total(s: float, lam_rem: float) -> float:
-        return max(0.0, lam_barrier(s)) + max(0.0, lam_rem)
+    if not (0.0 < h_max < INF):
+        return h_max, INF
 
     def objective(h: float) -> float:
         lam_rem = max(0.0, float(lam_rem_bound(h)))
-        denom = expected_min_h_tau(h, lambda s: lam_total(s, lam_rem), n_steps=n_quad)
-        denom = max(denom, 1e-12)
-        return (1.0 + lam_rem * h) / denom
+        denom = expected_min_h_tau(h, lambda s: lam_barrier(s) + lam_rem, n_quad)
+        return (1.0 + lam_rem * h) / max(denom, 1e-300)
 
-    eps = max(1e-9, h_max * 1e-6)
-    lo = eps
-    hi = h_max - eps
-    if hi <= lo:
-        return 0.5 * h_max, {"objective": objective(0.5 * h_max)}
-
-    grid = np.linspace(lo, hi, n_grid)
-    vals = np.array([objective(float(h)) for h in grid], dtype=np.float64)
-    vals = np.where(np.isfinite(vals), vals, np.inf)
+    grid = np.linspace(h_max / n_grid, h_max * (1.0 - 1e-9), n_grid)
+    vals = [objective(float(h)) for h in grid]
     k = int(np.argmin(vals))
-    h_star = float(grid[k])
-
-    if refine:
-        # golden-section refinement inside bracketing cell
-        a = float(grid[max(k - 1, 0)])
-        b = float(grid[min(k + 1, len(grid) - 1)])
-        gr = (math.sqrt(5.0) - 1.0) / 2.0
-        c = b - gr * (b - a)
-        d = a + gr * (b - a)
-        fc = objective(c)
-        fd = objective(d)
-        for _ in range(60):
-            if not (math.isfinite(fc) and math.isfinite(fd)):
-                break
-            if fc > fd:
-                a = c
-                c = d
-                fc = fd
-                d = a + gr * (b - a)
-                fd = objective(d)
-            else:
-                b = d
-                d = c
-                fd = fc
-                c = b - gr * (b - a)
-                fc = objective(c)
-            if abs(b - a) < 1e-12 * max(1.0, h_max):
-                break
-        h_ref = 0.5 * (a + b)
-        f_ref = objective(h_ref)
-        if math.isfinite(f_ref) and f_ref <= vals[k]:
-            h_star = h_ref
-
-    return h_star, {
-        "objective": objective(h_star),
-        "h_max": h_max,
-        "grid_best": float(grid[k]),
-        "grid_min_objective": float(vals[k]),
-    }
+    lo, hi = float(grid[max(k - 1, 0)]) if k > 0 else 1e-9 * h_max, float(grid[min(k + 1, n_grid - 1)])
+    gr = (math.sqrt(5.0) - 1.0) / 2.0
+    c, d = hi - gr * (hi - lo), lo + gr * (hi - lo)
+    fc, fd = objective(c), objective(d)
+    for _ in range(n_refine):
+        if fc > fd:
+            lo, c, fc = c, d, fd
+            d = lo + gr * (hi - lo)
+            fd = objective(d)
+        else:
+            hi, d, fd = d, c, fc
+            c = hi - gr * (hi - lo)
+            fc = objective(c)
+    h_ref = 0.5 * (lo + hi)
+    f_ref = objective(h_ref)
+    return (h_ref, f_ref) if f_ref <= vals[k] else (float(grid[k]), float(vals[k]))
 
 
 # ---------------------------------------------------------------------------
@@ -1197,8 +1002,8 @@ class SBPSStats:
     n_thinning_rejections: int = 0
     n_bound_violations: int = 0
     n_grad_evals: int = 0
-    n_barrier_components: int = 0
-    wall_sec: float = 0.0
+    n_pole_aware_horizons: int = 0
+    n_horizon_halvings: int = 0
 
 
 @dataclass
@@ -1207,554 +1012,212 @@ class SBPSState:
     x: np.ndarray
     v: np.ndarray
     stuck: np.ndarray  # bool per coordinate
-    unstick_due: np.ndarray  # absolute time per stuck coordinate; inf when active
+    unstick_due: np.ndarray  # absolute unstick time; inf when active
     next_refresh: float
 
 
-def _half_normal(rng: np.random.Generator) -> float:
-    return abs(float(rng.normal()))
-
-
-def _reflect(v_active_vec: np.ndarray, g_active_vec: np.ndarray) -> np.ndarray:
-    """Contour reflection on active components (Bierkens App. B.1)."""
-    norm2 = float(np.dot(g_active_vec, g_active_vec))
-    if norm2 <= 1e-300:
-        return v_active_vec
-    dot_vg = float(np.dot(v_active_vec, g_active_vec))
-    return v_active_vec - 2.0 * (dot_vg / norm2) * g_active_vec
+def _reflect(v: np.ndarray, g: np.ndarray) -> np.ndarray:
+    norm2 = float(g @ g)
+    return v if norm2 <= 1e-300 else v - 2.0 * (float(v @ g) / norm2) * g
 
 
 def sticky_bps(
-    psi_fn: Callable[[jax.Array], jax.Array],
+    grad_rem_fn: Callable[[np.ndarray], np.ndarray],
     x0: np.ndarray,
     kappa: np.ndarray | float,
     t_total: float = 100.0,
     burn_in: float = 10.0,
     sample_dt: float = 0.5,
-    v0: np.ndarray | None = None,
     horizon: float = 1.0,
     refresh_rate: float = 0.1,
     seed: int = 0,
-    psi_grad_fn: Callable[[jax.Array], jax.Array] | None = None,
-    psi_rem_fn: Callable[[jax.Array], jax.Array] | None = None,
-    psi_rem_grad_fn: Callable[[jax.Array], jax.Array] | None = None,
-    psi_expr: Expr | None = None,
     psi_rem_expr: Expr | None = None,
     log_barriers: Iterable[LogBarrierInfo] = (),
     poles: Iterable[PoleInfo] = (),
-    bound_mode: str = "autohorizon",   # 'autohorizon' | 'constant_hand' | 'constant_global'
+    bound_mode: str = "autohorizon",
     hand_bound_fn: Callable[[SBPSState, float], tuple[float, float]] | None = None,
-    hand_rate_bound: float | None = None,
     pole_aware: bool = False,
     safety_pad: float = 1e-9,
     max_events: int = 5_000_000,
-    track_violations: bool = True,
-    track_grad_counts: bool = False,
 ) -> tuple[np.ndarray, SBPSStats]:
-    """Sticky Bouncy Particle Sampler on mixed Lebesgue + Dirac-at-0 atomic measure.
+    """Sticky BPS targeting mu(dx) = C exp(-Psi(x)) prod_i (dx_i + delta_0(dx_i) / kappa_i).
 
-    Target  mu(dx) = C exp(-Psi(x)) prod_i ( dx_i + (1/kappa_i) delta_0(dx_i) ),
-    kappa_i = 0 disables stickiness in coordinate i.
+    Psi = Psi_rem + sum of analytic coordinate log barriers.  The event rate is
+    the superposition of two clocks, each with its own reflection:
 
-    ``bound_mode='autohorizon'`` uses ``ray_taylor_affine_majorant`` on
-    ``psi_rem_expr`` (full Psi minus analytic log barriers) for certified
-    affine majorants; requires symbolic ``psi_rem_expr`` / ``psi_expr``.
-    ``bound_mode='constant_hand'`` uses caller-supplied hand-derived
-    ``hand_bound_fn(state, h) -> (a, b=0)`` constant bound or scalar
-    ``hand_rate_bound``; horizon fixed.  ``bound_mode='constant_global'``
-    uses a global scalar bound ``hand_rate_bound``.
+    * remainder clock, rate (v_a . grad_a Psi_rem)^+, simulated by thinning a
+      certified affine bound; it reflects v_a off grad_a Psi_rem;
+    * barrier clock of -n log(x_i - wall), rate n |v_i| / (x_i - wall) while
+      v_i < 0, sampled exactly by ``pole_event_time``; its gradient is along
+      e_i, so the reflection flips v_i.
 
-    Returns ``(draws, stats)``; draws shape (n_samples, d); components at
-    exactly 0.0 represent Dirac atoms.  Snapshots every ``sample_dt`` time
-    units after ``burn_in``.  Output representation: mcmc_stream on
-    mixed Lebesgue + Dirac atomic measures.
+    ``bound_mode='autohorizon'`` builds the bound with ``RayTaylorModel`` on
+    ``psi_rem_expr``; ``'constant_hand'`` calls ``hand_bound_fn(state, h)``.
+    With ``pole_aware`` the horizon towards a wall is ``pole_aware_horizon``.
+    kappa_i = 0 makes coordinate i non-sticky; a stuck coordinate unsticks at
+    rate kappa_i |v_i|.  Returns snapshots every ``sample_dt`` after
+    ``burn_in`` (``t_total`` time units); exact zeros are Dirac atoms.
     """
     rng = np.random.default_rng(seed)
     x = np.asarray(x0, dtype=np.float64).ravel().copy()
-    dim = x.shape[0]
-
-    if psi_grad_fn is None:
-        psi_grad_fn = jax.jit(jax.grad(psi_fn))
-    psi_grad = psi_grad_fn
-    if psi_rem_fn is None:
-        psi_rem_fn = psi_fn
-    if psi_rem_grad_fn is None:
-        psi_rem_grad_fn = jax.jit(jax.grad(psi_rem_fn))
-    psi_rem_grad = psi_rem_grad_fn
-
-    kappa_arr = np.asarray(kappa, dtype=np.float64).ravel()
-    if kappa_arr.size == 1:
-        kappa_arr = np.repeat(kappa_arr, dim)
-    if kappa_arr.shape[0] != dim:
-        raise ValueError("kappa size mismatch")
-    kappa_arr = np.maximum(kappa_arr, 0.0)
-    sticky_mask = kappa_arr > 0.0
-
+    dim = x.size
+    kappa_arr = np.maximum(np.broadcast_to(np.asarray(kappa, dtype=np.float64), (dim,)).copy(), 0.0)
+    sticky = kappa_arr > 0.0
     barriers = list(log_barriers)
-    pole_list = list(poles)
-    walls: list[tuple[int, float]] = []
+    walls = sorted({(b.coordinate, b.wall) for b in barriers} | {(p.coordinate, p.wall) for p in poles if p.coordinate is not None})
+    if bound_mode == "autohorizon":
+        if psi_rem_expr is None:
+            raise ValueError("bound_mode='autohorizon' needs psi_rem_expr")
+        model = ray_taylor_model(psi_rem_expr, dim)
+    elif bound_mode != "constant_hand" or hand_bound_fn is None:
+        raise ValueError("bound_mode must be 'autohorizon' or 'constant_hand' with hand_bound_fn")
     for b in barriers:
-        walls.append((int(b.coordinate), float(b.wall)))
-    for p in pole_list:
-        if p.coordinate is not None:
-            walls.append((int(p.coordinate), float(p.wall)))
-    # de-duplicate walls
-    walls = sorted(set(walls))
+        if x[b.coordinate] <= b.wall:
+            raise ValueError(f"x0[{b.coordinate}] must lie inside the log barrier")
 
-    if psi_rem_expr is None:
-        psi_rem_expr = psi_expr
-
-    # sanity domain check
-    if any(b.coordinate == i and x[b.coordinate] <= b.wall for b in barriers for i in [b.coordinate]):
-        # nudge inside domain
-        for b in barriers:
-            i = int(b.coordinate)
-            if x[i] <= b.wall:
-                x[i] = b.wall + 1e-3
-
-    if v0 is None:
-        v = rng.normal(size=dim)
-    else:
-        v = np.asarray(v0, dtype=np.float64).ravel().copy()
-    norm_v0 = np.linalg.norm(v)
-    if norm_v0 < 1e-12:
-        v = rng.normal(size=dim)
-
-    stuck = np.zeros(dim, dtype=bool)
-    unstick_due = np.full(dim, np.inf, dtype=np.float64)
-    if refresh_rate > 0.0:
-        next_refresh = float(rng.exponential(1.0 / refresh_rate))
-    else:
-        next_refresh = np.inf
-
-    state = SBPSState(t=0.0, x=x, v=v, stuck=stuck, unstick_due=unstick_due, next_refresh=next_refresh)
+    state = SBPSState(
+        t=0.0,
+        x=x,
+        v=rng.normal(size=dim),
+        stuck=np.zeros(dim, dtype=bool),
+        unstick_due=np.full(dim, INF),
+        next_refresh=float(rng.exponential(1.0 / refresh_rate)) if refresh_rate > 0 else INF,
+    )
     stats = SBPSStats()
 
-    def grad_full(xv: np.ndarray) -> np.ndarray:
-        stats.n_grad_evals += 1
-        g = np.asarray(psi_grad(jnp.asarray(xv, dtype=jnp.float64)), dtype=np.float64).ravel()
-        if not np.all(np.isfinite(g)):
-            g = np.nan_to_num(g, nan=0.0, posinf=1e12, neginf=-1e12)
-        return g
+    def v_flow() -> np.ndarray:
+        return np.where(state.stuck, 0.0, state.v)
 
     def grad_rem(xv: np.ndarray) -> np.ndarray:
-        g = np.asarray(psi_rem_grad(jnp.asarray(xv, dtype=jnp.float64)), dtype=np.float64).ravel()
-        if not np.all(np.isfinite(g)):
-            g = np.nan_to_num(g, nan=0.0, posinf=1e12, neginf=-1e12)
-        return g
+        stats.n_grad_evals += 1
+        return np.array(grad_rem_fn(xv), dtype=np.float64).ravel()
 
-    def active_mask() -> np.ndarray:
-        return ~state.stuck
+    def wall_time(i: int, wall: float) -> float:
+        dist, vi = state.x[i] - wall, state.v[i]
+        return dist / -vi if (not state.stuck[i] and vi < 0.0 and dist > 0.0) else INF
 
-    def v_flow() -> np.ndarray:
-        return state.v * active_mask()
+    def build_bound(h: float) -> tuple[float, float, float]:
+        """(a, b, h') with a certified bound on [0, h'], halving h until the enclosure is finite."""
+        for _ in range(60):
+            if bound_mode == "constant_hand":
+                a, b = hand_bound_fn(state, h)  # type: ignore[misc]
+                return a + safety_pad, b, h
+            bd = model.bound(state.x, v_flow(), h, safety_pad)
+            if bd.sound:
+                return bd.a, bd.b, h
+            h *= 0.5
+            stats.n_horizon_halvings += 1
+        raise PoleInDomain("no finite certified bound even on a tiny horizon")
 
-    def lam_rem_at(s: float) -> float:
+    def choose_horizon(h: float) -> float:
+        wall_limits = [wall_time(i, w) for i, w in walls]
+        t_wall = min(wall_limits, default=INF)
+        if pole_aware and bound_mode == "autohorizon" and t_wall < h:
+            # A wall is in reach before the default horizon: minimise cost per unit time.
+            lam_barrier: Callable[[np.ndarray], np.ndarray] = lambda s: np.zeros_like(s)  # noqa: E731
+            for bar in barriers:
+                if wall_time(bar.coordinate, bar.wall) < INF:
+                    dist, spd, n = state.x[bar.coordinate] - bar.wall, -state.v[bar.coordinate], bar.n
+                    lam_barrier = lambda s, d=dist, sp=spd, n=n: n * sp / np.maximum(d - sp * s, 1e-300)  # noqa: E731
+                    break
+            xv, vf = state.x.copy(), v_flow()
+            h_star, _ = pole_aware_horizon(t_wall, lambda hh: model.bound(xv, vf, hh, safety_pad).sup(), lam_barrier)
+            stats.n_pole_aware_horizons += 1
+            return min(h, h_star)
+        return min(h, t_wall * (1.0 - 1e-9))  # never let a bound segment touch a wall
+
+    def sample_thinned(h: float) -> tuple[float, np.ndarray | None]:
+        """First accepted remainder event in [0, h] (relative time) and its gradient."""
+        a, b, h = build_bound(h)
+        t = 0.0
         vf = v_flow()
-        xs = state.x + s * vf
-        xs[state.stuck] = 0.0
-        g = grad_rem(xs)
-        dot = float(np.dot(vf, g))
-        return max(0.0, dot)
-
-    def time_to_stick() -> tuple[float, int | None]:
-        best = INF
-        which: int | None = None
-        for i in range(dim):
-            if state.stuck[i] or not sticky_mask[i]:
-                continue
-            xi = state.x[i]
-            vi = state.v[i]
-            if abs(vi) < 1e-12:
-                continue
-            if xi > 0.0 and vi < 0.0:
-                dt = xi / (-vi)
-            elif xi < 0.0 and vi > 0.0:
-                dt = (-xi) / vi
-            elif xi == 0.0:
-                continue
-            else:
-                continue
-            if dt < best:
-                best = dt
-                which = i
-        return best, which
-
-    def time_to_unstick() -> tuple[float, int | None]:
-        best = INF
-        which: int | None = None
-        for i in range(dim):
-            if not state.stuck[i] or kappa_arr[i] <= 0.0:
-                continue
-            due = state.unstick_due[i]
-            dt = max(0.0, due - state.t)
-            if dt < best:
-                best = dt
-                which = i
-        return best, which
-
-    def wall_distance_limit(h: float) -> float:
-        """Truncate horizon before any pole / barrier hyperplane inside domain."""
-        h_max = h
-        for i, wall_val in walls:
-            if i < 0 or i >= dim:
-                continue
-            if state.stuck[i]:
-                continue
-            dist = state.x[i] - wall_val
-            if dist <= 1e-12:
-                h_max = min(h_max, 1e-12)
-                continue
-            vi = state.v[i]
-            if vi < 0.0:  # towards wall (decreasing)
-                t_wall = dist / (-vi)
-                h_max = min(h_max, max(0.0, t_wall * (1.0 - 1e-12)))
-        return max(0.0, h_max)
-
-    def sample_barrier_events() -> tuple[float, int | None]:
-        """First event time across analytic log-barrier component streams."""
-        best = INF
-        which: int | None = None
-        for b in barriers:
-            i = int(b.coordinate)
-            if i < 0 or i >= dim or state.stuck[i]:
-                continue
-            xi_dist = state.x[i] - float(b.wall)
-            if xi_dist <= 1e-12:
-                continue
-            vi = state.v[i]
-            if vi >= 0.0:
-                continue  # not moving towards wall
-            speed = -vi
-            n = float(b.n)
-            if n <= 0.0:
-                continue
-            E = float(rng.exponential(1.0))
-            dt = pole_event_time(xi_dist, speed, n, E)
-            if dt < best:
-                best = dt
-                which = i
-        return best, which
-
-    def build_bound(h: float) -> tuple[float, float]:
-        """Certified affine majorant A + B s on [0,h] for lambda_rem."""
-        if h <= 1e-15:
-            return 1e-9, 0.0
-        if bound_mode == "autohorizon":
-            if psi_rem_expr is None:
-                raise ValueError("bound_mode='autohorizon' requires psi_rem_expr (symbolic potential)")
-            vf = v_flow()
-            xs = state.x.copy()
-            xs[state.stuck] = 0.0
-            bound = ray_taylor_affine_majorant(
-                psi_expr=psi_rem_expr,
-                x0=xs,
-                v=vf,
-                h=h,
-                component=None,
-                pad=safety_pad,
-            )
-            if not math.isfinite(bound.a):
-                # sound conservative fallback
-                a = max(0.0, lam_rem_at(0.0)) + safety_pad
-                return a, 0.0
-            return max(0.0, bound.a), bound.b
-        if bound_mode == "constant_hand":
-            if hand_bound_fn is not None:
-                a, b = hand_bound_fn(state, h)
-                return float(a) + safety_pad, float(b)
-            if hand_rate_bound is None:
-                raise ValueError("constant_hand requires hand_bound_fn or hand_rate_bound")
-            return float(hand_rate_bound) + safety_pad, 0.0
-        if bound_mode == "constant_global":
-            if hand_rate_bound is None:
-                raise ValueError("constant_global requires hand_rate_bound")
-            return float(hand_rate_bound) + safety_pad, 0.0
-        raise ValueError(f"Unknown bound_mode {bound_mode!r}")
-
-    def choose_horizon(remaining: float) -> float:
-        h = min(float(horizon), float(remaining))
-        # pole-aware horizon when requested and a wall is in reach
-        if pole_aware and h > 0.0:
-            wall_limits: list[float] = []
-            for i, wall_val in walls:
-                if state.stuck[i]:
-                    continue
-                dist = state.x[i] - wall_val
-                vi = state.v[i]
-                if dist > 1e-12 and vi < 0.0:
-                    wall_limits.append((dist / (-vi)) * (1.0 - 1e-9))
-            h_max = min([h] + wall_limits) if wall_limits else h
-            # Non-analytic remainders present?
-            if h_max > 1e-12 and psi_rem_expr is not None and bound_mode == "autohorizon":
-                try:
-                    def lam_rem_bound_fn(hh: float) -> float:
-                        a, b = build_bound(hh) if False else (0.0, 0.0)
-                        # rebuild bound on [0, hh]
-                        vf = v_flow()
-                        xs = state.x.copy()
-                        xs[state.stuck] = 0.0
-                        bd = ray_taylor_affine_majorant(psi_rem_expr, xs, vf, hh, component=None, pad=safety_pad)
-                        return max(0.0, bd.a, bd.a + bd.b * hh)
-
-                    # which log barrier stream is active? pick first incoming wall
-                    lam_barrier_fn: Callable[[float], float] = lambda s: 0.0
-                    for b in barriers:
-                        i = int(b.coordinate)
-                        if state.stuck[i]:
-                            continue
-                        xi_dist = state.x[i] - float(b.wall)
-                        vi = state.v[i]
-                        if xi_dist > 1e-12 and vi < 0.0:
-                            speed = -vi
-                            n = float(b.n)
-                            x_dist = xi_dist
-
-                            def lam_barrier_fn(s: float, _x=x_dist, _v=speed, _n=n) -> float:
-                                inside = _x - _v * s
-                                if inside <= 1e-12:
-                                    return INF
-                                return _n * _v / inside
-
-                            break
-                    h_star, _info = pole_aware_horizon(
-                        h_max=h_max,
-                        lam_rem_bound=lam_rem_bound_fn,
-                        lam_barrier=lam_barrier_fn,
-                        n_grid=48,
-                        n_quad=48,
-                        refine=True,
-                    )
-                    if math.isfinite(h_star) and h_star > 1e-12:
-                        h = min(h, h_star)
-                except (PoleInDomain, ValueError, OverflowError, ZeroDivisionError):
-                    pass
-        h = wall_distance_limit(h)
-        return max(0.0, h)
+        while True:
+            dt = sample_poisson_affine(a + b * t, b, h - t, rng)
+            if dt is None:
+                return INF, None
+            t += dt
+            stats.n_thinning_candidates += 1
+            bound_val = max(0.0, a + b * t)
+            g = grad_rem(state.x + t * vf)
+            g[state.stuck] = 0.0
+            lam = max(0.0, float(vf @ g))
+            if lam > bound_val * (1.0 + 1e-9) + 1e-12:
+                stats.n_bound_violations += 1
+            if rng.uniform() * bound_val <= lam:
+                return t, g
+            stats.n_thinning_rejections += 1
 
     def advance(dt: float) -> None:
-        if dt <= 0.0:
-            return
-        am = active_mask()
-        state.x[am] = state.x[am] + dt * state.v[am]
-        if state.stuck.any():
-            state.x[state.stuck] = 0.0
+        state.x = state.x + dt * v_flow()
         state.t += dt
 
-    def do_reflect() -> None:
-        stats.n_reflect += 1
-        am = active_mask()
-        if not am.any():
-            return
-        g = grad_full(state.x)
-        idx = np.flatnonzero(am)
-        g_alpha = g[idx]
-        v_alpha = state.v[idx].copy()
-        state.v[idx] = _reflect(v_alpha, g_alpha)
+    def stick_event() -> tuple[float, int]:
+        best, which = INF, -1
+        for i in np.flatnonzero(sticky & ~state.stuck):
+            xi, vi = state.x[i], state.v[i]
+            if xi * vi < 0.0 and -xi / vi < best:
+                best, which = -xi / vi, int(i)
+        return best, which
 
-    def do_reflect_barrier() -> None:
-        stats.n_reflect_barrier += 1
-        stats.n_reflect += 1
-        am = active_mask()
-        if not am.any():
-            return
-        g = grad_full(state.x)
-        idx = np.flatnonzero(am)
-        state.v[idx] = _reflect(state.v[idx].copy(), g[idx])
-
-    def do_stick(i: int) -> None:
-        stats.n_stick += 1
-        state.x[i] = 0.0
-        state.stuck[i] = True
-        ki = kappa_arr[i]
-        vi_abs = abs(state.v[i])
-        if ki > 0.0 and vi_abs > 1e-12:
-            rate = ki * vi_abs
-            state.unstick_due[i] = state.t + float(rng.exponential(1.0 / rate))
-        else:
-            state.unstick_due[i] = np.inf
-
-    def do_unstick(i: int) -> None:
-        stats.n_unstick += 1
-        state.stuck[i] = False
-        state.x[i] = 0.0
-        state.unstick_due[i] = np.inf
-
-    def do_refresh() -> None:
-        stats.n_refresh += 1
-        am = active_mask()
-        idx_active = np.flatnonzero(am)
-        idx_stuck = np.flatnonzero(~am)
-        if idx_active.size:
-            state.v[idx_active] = rng.normal(size=idx_active.size)
-        for i in idx_stuck:
-            s = 1.0 if state.v[i] >= 0.0 else -1.0
-            state.v[i] = s * _half_normal(rng)
-        # reschedule pending unstick times for stuck components: rate kappa_i |v_i|
-        for i in idx_stuck:
-            ki = kappa_arr[i]
-            vi_abs = abs(state.v[i])
-            if ki > 0.0 and vi_abs > 1e-12:
-                remaining = max(0.0, state.unstick_due[i] - state.t)
-                _ = remaining
-                # Reset independent exponential with new rate (memoryless reschedule);
-                rate = ki * vi_abs
-                state.unstick_due[i] = state.t + float(rng.exponential(1.0 / rate))
-            else:
-                state.unstick_due[i] = np.inf
-        if refresh_rate > 0.0:
-            state.next_refresh = state.t + float(rng.exponential(1.0 / refresh_rate))
-        else:
-            state.next_refresh = np.inf
-
-    def sample_thinned_rem(h: float) -> float | None:
-        """Sample first event time in [0,h] for lambda_rem via affine thinning."""
-        if h <= 1e-15:
-            return None
-        a, b = build_bound(h)
-        if not math.isfinite(a):
-            return None
-        a = max(0.0, float(a))
-        b = float(b)
-        t = 0.0
-        # sup check: bound valid on [0,h]; inner affine a + b s
-        while True:
-            stats.n_thinning_candidates += 1
-            tau_rel = sample_poisson_affine(a + b * t, b, h - t, rng)
-            if tau_rel is None:
-                return None
-            t += tau_rel
-            if t >= h:
-                return None
-            bound_val = max(0.0, a + b * t)
-            if bound_val <= 1e-15:
-                # no bound mass at this time; continue (shouldn't happen)
-                continue
-            actual = lam_rem_at(t)
-            stats_checks = track_violations
-            if stats_checks and actual > bound_val + 1e-7 * (1.0 + bound_val):
-                stats.n_bound_violations += 1
-            u = float(rng.uniform())
-            if u <= actual / bound_val:
-                return t
-            stats.n_thinning_rejections += 1
-            if stats.n_thinning_candidates > max_events:
-                return None
-
-    def simulate_segment(h_cap: float) -> str:
-        """Simulate next event or advance by h_cap; returns event name."""
+    def segment(h_cap: float) -> None:
         stats.n_segments += 1
-        if h_cap <= 0.0:
-            return "none"
+        # Scheduled clocks: stick (x_i reaches 0), unstick, refreshment.
+        events = [(*stick_event(), "stick")]
+        if state.stuck.any():
+            i = int(np.argmin(np.where(state.stuck, state.unstick_due, INF)))
+            events.append((state.unstick_due[i] - state.t, i, "unstick"))
+        events.append((state.next_refresh - state.t, -1, "refresh"))
+        # The horizon is chosen before the barrier clocks are drawn: h* accounts
+        # for them only through E[min(h, tau)].
+        h = choose_horizon(min(horizon, h_cap, min(e[0] for e in events)))
+        t_bar = INF
+        for bar in barriers:
+            if wall_time(bar.coordinate, bar.wall) < INF:
+                dist, spd = state.x[bar.coordinate] - bar.wall, -state.v[bar.coordinate]
+                t_b = pole_event_time(dist, spd, bar.n, float(rng.exponential()))
+                events.append((t_b, bar.coordinate, "barrier"))
+                t_bar = min(t_bar, t_b)
+        t_rem, g = sample_thinned(min(h, t_bar))
+        events.append((t_rem, -1, "reflect"))
+        events.append((h, -1, "none"))
+        dt, i, kind = min(events, key=lambda e: e[0])
+        advance(max(0.0, dt))
+        if kind == "none":
+            return
+        stats.n_events += 1
+        if stats.n_events > max_events:
+            raise BudgetExceededError(f"sticky_bps: more than {max_events} events")
+        if kind == "reflect":
+            stats.n_reflect += 1
+            state.v = np.where(state.stuck, state.v, _reflect(v_flow(), g))  # type: ignore[arg-type]
+        elif kind == "barrier":
+            stats.n_reflect_barrier += 1
+            state.v[i] = -state.v[i]
+        elif kind == "stick":
+            stats.n_stick += 1
+            state.x[i] = 0.0
+            state.stuck[i] = True
+            state.unstick_due[i] = state.t + rng.exponential() / (kappa_arr[i] * abs(state.v[i]))
+        elif kind == "unstick":
+            stats.n_unstick += 1
+            state.stuck[i] = False
+            state.unstick_due[i] = INF
+        else:  # refresh: active v ~ N(0, I); stuck components keep their sign
+            stats.n_refresh += 1
+            mag = np.abs(rng.normal(size=dim))
+            state.v = np.where(state.stuck, np.sign(state.v) * mag, rng.normal(size=dim))
+            for k in np.flatnonzero(state.stuck):
+                state.unstick_due[k] = state.t + rng.exponential() / (kappa_arr[k] * abs(state.v[k]))
+            state.next_refresh = state.t + rng.exponential(1.0 / refresh_rate)
 
-        # ---- scheduled event times ---------------------------------------
-        sched_dt, sched_kind, sched_i = INF, None, None
-        dt_s, i_s = time_to_stick()
-        if dt_s < sched_dt:
-            sched_dt, sched_kind, sched_i = dt_s, "stick", i_s
-        dt_u, i_u = time_to_unstick()
-        if dt_u < sched_dt:
-            sched_dt, sched_kind, sched_i = dt_u, "unstick", i_u
-        if state.next_refresh - state.t < sched_dt:
-            sched_dt = max(0.0, state.next_refresh - state.t)
-            sched_kind = "refresh"
-            sched_i = None
-
-        # ---- horizon -------------------------------------------------------
-        h_request = min(float(horizon), float(h_cap))
-        if sched_kind is not None:
-            h_request = min(h_request, sched_dt)
-        h = choose_horizon(h_request)          # applies pole-aware + wall truncation
-        h = wall_distance_limit(h)
-        h = max(0.0, min(h, float(h_cap)))
-        if sched_kind is not None:
-            h = min(h, sched_dt)
-        if h <= 1e-15:
-            # force progress towards a scheduled event / wall slip
-            h = min(1e-12, float(h_cap))
-
-        # ---- analytic barrier streams --------------------------------------
-        barrier_dt, barrier_coord = sample_barrier_events()
-        h_eff = min(h, barrier_dt)
-
-        # ---- ordinary certified-affine thinning stream ----------------------
-        rem_dt_rel = sample_thinned_rem(h_eff)
-        rem_dt = rem_dt_rel if rem_dt_rel is not None else INF
-
-        # ---- first event ----------------------------------------------------
-        sched_dt_eff = sched_dt if sched_kind is not None else INF
-        dt = min(rem_dt, barrier_dt, sched_dt_eff, h, float(h_cap))
-        dt = max(0.0, float(dt))
-        advance(dt)
-
-        eps = 1e-9
-        if rem_dt != INF and rem_dt == dt:
-            do_reflect()
-            stats.n_events += 1
-            return "reflect"
-        if rem_dt != INF and abs(rem_dt - dt) < eps and rem_dt <= barrier_dt + eps and rem_dt <= h + eps:
-            do_reflect()
-            stats.n_events += 1
-            return "reflect"
-        if barrier_dt != INF and barrier_dt == dt:
-            do_reflect_barrier()
-            stats.n_events += 1
-            return "reflect_barrier"
-        if barrier_dt != INF and abs(barrier_dt - dt) < eps and barrier_dt <= rem_dt + eps and barrier_dt <= h + eps:
-            do_reflect_barrier()
-            stats.n_events += 1
-            return "reflect_barrier"
-        if sched_kind == "stick" and sched_i is not None and abs(sched_dt - dt) < eps:
-            do_stick(sched_i)
-            stats.n_events += 1
-            return "stick"
-        if sched_kind == "unstick" and sched_i is not None and abs(sched_dt - dt) < eps:
-            do_unstick(sched_i)
-            stats.n_events += 1
-            return "unstick"
-        if sched_kind == "refresh" and abs(sched_dt - dt) < eps:
-            do_refresh()
-            stats.n_events += 1
-            return "refresh"
-        return "advance"
-
-    # ---- snapshot collection ----------------------------------------------
-    n_samples_total = max(1, int(math.ceil(t_total / sample_dt)))
-    draws = np.zeros((n_samples_total, dim), dtype=np.float64)
-    t_end = float(t_total)
-    sample_times = [k * sample_dt for k in range(n_samples_total)]
-    n_collected = 0
-
-    # burn-in
-    t_burn_end = float(burn_in)
-    while state.t < t_burn_end:
-        remaining = t_burn_end - state.t
-        simulate_segment(remaining)
-        if stats.n_events + stats.n_segments > max_events:
-            break
-
-    sample_idx = 0
-    t0_wall = __import__("time").perf_counter()
-    while sample_idx < len(sample_times) and stats.n_events + stats.n_segments < max_events:
-        t_target = t_burn_end + sample_times[sample_idx]
-        # advance to next sample time
+    n_samples = max(1, int(math.ceil(t_total / sample_dt)))
+    draws = np.zeros((n_samples, dim))
+    for k in range(n_samples):
+        t_target = burn_in + k * sample_dt
         while state.t < t_target - 1e-12:
-            remaining = t_target - state.t
-            simulate_segment(remaining)
-        # record snapshot
-        xs = state.x.copy()
-        xs[np.abs(xs) < 0.0] = 0.0
-        xs[state.stuck] = 0.0
-        draws[n_collected] = xs
-        n_collected += 1
-        sample_idx += 1
-    stats.wall_sec = __import__("time").perf_counter() - t0_wall
-    _ = t_end
-
-    out = draws[: max(1, n_collected)]
-    # drop samples exactly at... keep atoms at 0
-    out[np.abs(out) < 1e-15] = 0.0
-    return out, stats
+            segment(t_target - state.t)
+        draws[k] = np.where(state.stuck, 0.0, state.x)
+    return draws, stats
 
 
 # ---------------------------------------------------------------------------
@@ -1762,31 +1225,17 @@ def sticky_bps(
 # ---------------------------------------------------------------------------
 
 
-def sticky_bps_from_factor_graph(
-    graph: FactorGraph,
-    x0: np.ndarray | None = None,
-    **kwargs,
-) -> tuple[np.ndarray, SBPSStats]:
-    """Run SBPS on a FactorGraph, auto-wiring symbolic rate scan + barriers."""
-    dim = graph.dim
-    psi_expr = graph.psi_expr()
-    psi_rem_expr = graph.psi_rem_expr()
-    psi_fn = graph.psi_jax()
-    psi_rem_fn = graph.psi_rem_jax()
-    barriers = [LogBarrierInfo(b.coordinate, b.n, b.wall, b.side) for b in graph.log_barrier_terms()]
-    poles = graph.pole_terms()
+def jax_grad_fn(psi_expr: Expr, dim: int) -> Callable[[np.ndarray], np.ndarray]:
+    """Jitted JAX gradient of a symbolic potential, as a NumPy function."""
+    grad = jax.jit(jax.grad(psi_jax_from_expr(psi_expr, dim)))
+    return lambda x: np.asarray(grad(jnp.asarray(x, dtype=jnp.float64)))
 
-    if x0 is None:
-        x0 = np.zeros(dim, dtype=np.float64) + 0.1
-        # keep inside positive barriers
-        for b in barriers:
-            i = int(b.coordinate)
-            x0[i] = b.wall + 1.0
-    kappa = kwargs.pop("kappa", graph.sticky_kappa())
-    kwargs.setdefault("psi_expr", psi_expr)
-    kwargs.setdefault("psi_rem_expr", psi_rem_expr)
-    kwargs.setdefault("psi_rem_fn", psi_rem_fn)
-    kwargs.setdefault("log_barriers", barriers)
-    kwargs.setdefault("poles", poles)
-    kwargs.setdefault("bound_mode", "autohorizon")
-    return sticky_bps(psi_fn=psi_fn, x0=np.asarray(x0, dtype=np.float64), kappa=kappa, **kwargs)
+
+def sticky_bps_from_factor_graph(graph: FactorGraph, x0: np.ndarray, **kwargs) -> tuple[np.ndarray, SBPSStats]:
+    """Run SBPS on a FactorGraph: barriers become exact clocks, the rest is thinned."""
+    psi_rem = graph.psi_rem_expr()
+    kwargs.setdefault("kappa", graph.sticky_kappa())
+    kwargs.setdefault("psi_rem_expr", psi_rem)
+    kwargs.setdefault("log_barriers", graph.log_barrier_terms())
+    kwargs.setdefault("poles", graph.pole_terms())
+    return sticky_bps(jax_grad_fn(psi_rem, graph.dim), np.asarray(x0, dtype=np.float64), **kwargs)

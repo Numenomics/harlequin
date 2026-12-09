@@ -20,7 +20,7 @@ $\mu(dx) = C e^{-\Psi(x)} \prod_i \bigl(dx_i + \tfrac{1}{\kappa_i}\delta_0(dx_i)
 - **Factor-graph IR**: scalar expression DAG factors in coordinates $x_0..x_{d-1}$; per-coordinate sticky rates $\kappa_i$ (`0` = non-sticky).
 - **Targets (synthetic, verified against independent ground truth)**:
   - Held-in math: scalar + per-component Taylor soundness on synthetic potentials; certified remainder; symbolic vs. JAX derivatives; analytic log barrier; exploding pole; $t_{\text{pole}}$; $h^*$; affine Poisson sampling; dispatch; budgets.
-  - Held-out distributional: product spike-and-slab Gaussian slab inclusion + lower-tail quantiles; 1D diagonal log-barrier Gamma (Cholesky-style $x>0$, potential $\theta x - n \log x$, exploding $-n/x$ pole) lower-tail diagonal quantiles; multivariate Gaussian; baseline + wall-clock.
+  - Held-out distributional: product spike-and-slab inclusion + quantiles; 1D log-barrier Gamma ($\theta x - n\log x$) lower-tail quantiles; 2D coupled barrier ($\theta x_0 - n\log x_0 + (x_1-\rho x_0)^2/2$, exact Gamma x Gaussian moments); correlated 3D Gaussian; wall-clock vs hand-derived bounds.
 
 ## Metric & Gates
 - **Primary Metric** (higher is better): fraction of harness checks passed per split.
@@ -34,10 +34,10 @@ $\mu(dx) = C e^{-\Psi(x)} \prod_i \bigl(dx_i + \tfrac{1}{\kappa_i}\delta_0(dx_i)
 - **Pole-aware horizon**: for non-analytic remaining rate bound $\bar\lambda_{\text{rem}}(h)$, wall limit $d_{\text{wall}}/|v|$, analytic barrier rate $\lambda_{\text{bar}}(s)$,
   $h^* = \arg\min_{h \in (0, d_{\text{wall}}/|v|)} \dfrac{1 + \bar\lambda_{\text{rem}}(h)\,h}{\mathbb{E}[\min(h,\tau)]}$,
   checked against independent dense scan.
-- **Exploding pole terms**: `1 / (x_i - wall)**p` or `(x_i - wall)**(-p)` factors flagged; horizon truncated before any pole hyperplane; pole-aware horizon mode optional.
+- **Exploding pole terms**: `1 / (x_i - wall)**p` or `(x_i - wall)**(-p)` factors flagged; no bound segment reaches a pole hyperplane; in PoC mode the sampler uses $h^*$ whenever a wall is within the default horizon.
 - **Dispatch**: dependency analysis on factor scopes; dense / non-factorizing potentials (high edge density, high max degree, large factors, full-coordinate factors) return `sticky_bps`; sparse factorizations return `sticky_zigzag`.
-- **SBPS event rules** (Bierkens et al. 2023 App. B.1): reflection rate $\lambda = (\langle v, \nabla\Psi\rangle_\alpha)^+$; contour reflection on active components $v_\alpha \mapsto v_\alpha - 2\frac{\langle\nabla\Psi, v\rangle_\alpha}{\|\nabla\Psi\|_\alpha^2}(\nabla\Psi)_\alpha$; per-coordinate stick at $x_i = 0$ when hitting; unstick at rate $\kappa_i |v_i|$; unstick restores original velocity direction; refreshment at rate $\lambda_{\text{ref}}$; active components $v_i \sim N(0,1)$; stuck components renew velocity magnitude keeping sign.
-- **Evaluation budgets**: `shared.gates.MeteredTarget` wrapping; `check_no_nans`; `check_unbiased_z` / `gate_t1_certified_bounds` reuse; `BudgetExceededError`; per-run budget cap.
+- **SBPS event rules** (Bierkens et al. 2023 App. B.1): the rate is split into a thinned remainder clock $(\langle v, \nabla\Psi_{\rm rem}\rangle_\alpha)^+$, which reflects $v_\alpha \mapsto v_\alpha - 2\frac{\langle\nabla\Psi_{\rm rem}, v\rangle_\alpha}{\|\nabla\Psi_{\rm rem}\|_\alpha^2}(\nabla\Psi_{\rm rem})_\alpha$, and one exact clock per coordinate barrier, which flips $v_i$ (its gradient is along $e_i$); per-coordinate stick at $x_i = 0$ when hitting; unstick at rate $\kappa_i |v_i|$; unstick restores original velocity direction; refreshment at rate $\lambda_{\text{ref}}$; active components $v_i \sim N(0,1)$; stuck components renew velocity magnitude keeping sign.
+- **Evaluation budgets**: `shared.gates.MeteredTarget` counts exactly one gradient per thinning candidate (reflections reuse it) and stops a run at its budget with `BudgetExceededError`; `check_no_nans`; `gate_t1_certified_bounds` on the $f''$ enclosure.
 - **Baseline**: *Sticky BPS + hand-derived constant `LinearRateBound` + fixed `bound_horizon`* (mode `baseline`), vs. PoC *AutoHorizon certified affine + pole-aware* (mode `poc`); compare accuracy + wall-clock; acceptance check `wall_poc <= 2 * wall_base`, issue criterion wall-clock within $2\times$ of hand-derived bounds.
 
 ## Research Directions (issue N4 deliverables mapping)

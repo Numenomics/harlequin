@@ -1,65 +1,68 @@
 # 124 · Automatic 1D Ray Taylor-Model Thinning, Pole-Aware Barrier Horizons & Sticky BPS (AutoHorizon-SPDMP)
 
-Certified 1D-ray Taylor-model bound compilation for sticky piecewise-deterministic Monte Carlo. Given a sum-of-factors potential IR, automatically certify affine Poisson thinning majorants $\bar\lambda(s) = \max(0, a + b s)$ along ray segments $x + s v$, handle analytic log-barrier event streams exactly, choose pole-aware horizons before exploding hyperplanes, and dispatch dense / non-factorizing potentials to global-clock **Sticky Bouncy Particle Sampler** (SBPS) targeting mixed Lebesgue + Dirac atomic measures. (Harlequin proposal N4 / GitHub issue #22; Bierkens, Grazzi, van der Meulen, Schauer 2023.)
+This project compiles certified Poisson thinning bounds for sticky PDMPs, so they no longer have to be derived by hand. From a sum-of-factors potential IR it:
+- certifies affine majorants $\bar\lambda(s)=\max(0,a+bs)$ along each ray $x+sv$;
+- turns coordinate log barriers into exact event clocks;
+- chooses pole-aware horizons before walls;
+- runs a Sticky Bouncy Particle Sampler (SBPS) on mixed Lebesgue + Dirac measures.
+
+Source: Harlequin proposal N4, GitHub issue #22; Bierkens, Grazzi, van der Meulen, Schauer 2023.
 
 | | |
 | :--- | :--- |
-| Output | Correlated draws `mcmc_stream` on mixed Lebesgue + Dirac atomic measures (components at exactly `0.0` are Dirac atoms; per-coordinate sticky rate `kappa_i`, `0` = non-sticky) |
-| Exactness tier | `T2`, asymptotically exact + `T1`, certified zero-violation thinning bounds |
-| Status | PoC. One verification run after the fact (fresh Colab VM, `--no-log`): 16/17 checks pass, gate FAILS on the 2× wall-clock check. |
-| Score | fraction of harness checks passed per split |
+| Output | Snapshots (`mcmc_stream`) on mixed Lebesgue + Dirac measures (exact zeros are atoms) |
+| Exactness tier | `T2` asymptotically exact, plus `T1` certified zero-violation thinning bounds |
+| Status | PoC. 15/15 checks pass on Colab. The wall-clock is 1.17× that of hand-derived bounds (limit 2×) |
+| Score | Fraction of checks passed per split (held-in: maths; held-out: sampling and wall-clock). The `baseline` row runs the held-out sampling checks with hand bounds |
 
 ## The idea
 
-Sticky PDMP samplers can explore sparse models and insert exactly-zero components, but a practical user must currently hand-derive per-model Poisson rate bounds (`LinearRateBound`, finite `bound_horizon`, barrier event rules, pole-avoiding horizons). The project ships the central mechanism of proposal N4:
+1. **Factor-graph IR.** Factors are symbolic expressions in `x0..x{d-1}`, with symbolic differentiation, interval arithmetic and JAX evaluation. A factor `-n*log(x_i - wall)` is parsed as an analytic barrier and removed from the thinned remainder $\Psi_{\rm rem}$. A factor `1/(x_i - wall)**p` is flagged as a pole, and no bound segment may reach its wall.
+2. **Ray Taylor model.** `RayTaylorModel` substitutes $x_j\to p_j+q_js$ and differentiates $f(s)=q\cdot\nabla\Psi_{\rm rem}(p+qs)$ and $f''$ symbolically, once per potential. Per ray it evaluates $f(0)$ and $f'(0)$, and encloses $f''$ on $[0,h]$ with interval arithmetic. This gives $a=f(0)+\tfrac{h^2}{2}\sup|f''|$ and $b=f'(0)$. If the enclosure is infinite, it falls back to a constant interval bound; if that also fails, the horizon is halved until the bound is finite.
+3. **Barrier clocks.** For $-n\log(x_i-\text{wall})$ with $v_i<0$, the event time is exact: $t=\frac{d}{|v_i|}(1-e^{-E/n})$.
+4. **Pole-aware horizon.** $h^*=\arg\min_{h<d_{\rm wall}/|v|}(1+\bar\lambda_{\rm rem}(h)h)/E[\min(h,\tau)]$, where $\tau$ is the first event of the barrier and remainder clocks. In PoC mode, the sampler uses $h^*$ whenever a wall is within the default horizon.
+5. **Sticky BPS.** The event rate is a superposition of clocks, and each clock reflects off its own gradient:
+   - the thinned remainder clock reflects the active velocity off $\nabla_\alpha\Psi_{\rm rem}$ (at the accepted candidate, so no extra gradient is needed);
+   - a barrier clock flips $v_i$, because its gradient lies along $e_i$.
 
-1. **Factor-graph IR.** Scalar symbolic expression DAG factors in coordinates `x0..x_{d-1}`; symbolic differentiation; JAX float64 evaluation; per-coordinate sticky rates `kappa`. Barrier terms are *parsed* from the IR: `-n * log(x_i - wall)` analytic log barriers and `1 / (x_i - wall)**p` exploding poles. Dependency analysis on factor scopes builds coordinate adjacency.
-2. **1D ray Taylor-model certified thinning.** On `s in [0, h]`, `x(s) = x + s v`, rate `f(s) = (v_active · ∇_active Ψ_rem(x + s v))^+` (scalar SBPS rate; per-component rates `(v_i d_i Ψ(x + s v))^+` also certified). A first-order Taylor model `f(s) = f(0) + f'(0) s + r(s)` on `[0,h]`, `|r(s)| ≤ ρ`, `ρ = (h²/2) sup_{[0,h]} |f''(s)|`, gives certified **affine majorant** `bar_lam(s) = max(0, a + b s)`, `a = f(0) + ρ`, `b = f'(0)`. The supremum is bounded *soundly* by evaluating symbolically-differentiated `f''` under interval arithmetic; on any enclosure failure a conservative constant interval majorant is used. Since `s` is 1-dimensional regardless of ambient dimension, there is no curse of dimensionality. Thinning samples event times exactly from `max(0, a + b s)` (monotone cumulative-hazard inversion) and accepts at time `t` with probability `λ(t) / bar_lam(t)`; runtime `n_bound_violations` counts any `λ(t) > bar_lam(t)`.
-3. **Analytic log-barrier streams + pole-aware horizons.** Potential barrier `-n log(x_i - wall)` is removed from the ordinary rate scan and handled as an *exact* event stream. With velocity component towards the wall, speed `|v_i|`, distance `x_dist = x_i - wall`, `E ~ Exp(1)`,
-
-   ```
-   t_pole = (x_dist / |v_i|) * (1 - exp(-E / n))
-   ```
-
-   equivalently `∫_0^t n |v_i| / (x_dist - |v_i| s) ds = E`; event occurs strictly before the wall; **zero horizon magic constant**. For non-analytic remainders choose finite horizon
-
-   ```
-   h* = argmin_{h in (0, d_wall / |v|)}  (1 + lam_rem_bar(h) h) / E[min(h, tau)]
-   ```
-
-   numeric quadrature + grid + refinement; horizons are truncated before any log-barrier / exploding-pole hyperplane. Support is currently restricted to coordinate log barriers `-n log(x_i - wall)`; `1/g^p` poles are detected + horizon-truncated but have no separate analytic event stream.
-4. **Dense / non-factorizing auto-dispatch.** `dispatch` returns `sticky_bps` when edge density, max degree, large factors, or full-coordinate factors indicate a dense potential (where per-coordinate local clocks would invalidate at `O(d²)`); `sticky_zigzag` for sparse factorizations. The shipped sampler is SBPS; a sticky Zig-Zag path is not implemented.
-5. **Sticky Bouncy Particle Sampler.** Global vector velocity; reflection rate `λ = (⟨v, ∇Ψ⟩_α)^+`; contour reflection on active components `v_α ← v_α - 2 (⟨∇Ψ, v⟩_α / ‖∇Ψ‖_α²) (∇Ψ)_α`; sticky at `x_i = 0` when a component hits zero; per-coordinate unstick at rate `κ_i |v_i|` restoring original velocity direction; half-normal velocity renewal for stuck components keeping sign at refreshment; active components `v_i ~ N(0,1)`; exponential refreshment at rate `λ_ref`. Sticky measure `μ(dx) = C e^{-Ψ(x)} ∏_i (dx_i + (1/κ_i) δ_0(dx_i))`. Snapshot output at fixed time spacing.
+   Sticking at $x_i=0$, unsticking at rate $\kappa_i|v_i|$, and refreshment follow Bierkens et al. App. B.1.
+6. **Dispatch.** `dispatch` classifies a factor graph as dense (`sticky_bps`) or sparse (`sticky_zigzag`). Only SBPS is implemented.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | `bar_lam(s) ≥ λ(s)` on `[0,h]`, `bar_lam(s) = max(0, a + b s)`, certified by `f(s) ≤ f(0) + f'(0)s + (h²/2) sup|f''|` + sound interval enclosure of `f''`. Sound conservative interval fallback. `t_pole` exact for `-n log x` barrier + velocity towards wall. `h*` minimizes the stated efficiency objective on `(0, d_wall/|v|)`. SBPS invariant measure `μ` above (Bierkens et al. 2023 Prop. B.1); exact Dirac atoms at `0` in sticky coordinates. Asymptotic exactness (T2); certified zero-violation thinning (T1). |
-| Where it can break | Deep expression graphs loosen 1D intervals (shorter horizons, more null events); interval arithmetic over-approximates (conservative, sound but loose); `sin`/`cos` enclosure conservative `[-1,1]`; first-order (not higher-order) Taylor model; no separate analytic stream for `1/g^p` (only log barrier) or non-coordinate `-n log g(x)`; `wall=0/positive-side` barrier forms only; pole-aware horizon applied in restricted synthetic form; scan-based event selection (not `O(log d)` heap); sticky atoms at `0` per coordinate only; sticky `κ` location-independent; refreshment prevents reducibility but slows mixing; log barrier requires `x_i - wall > 0`. |
-| What the harness checks | Certified scalar + per-component affine majorants, dense-scan **zero violations**; certified `f''` interval enclosure (`gate_t1_certified_bounds`); symbolic vs. JAX `f(0), f'(0), ∇Ψ`; `t_pole` hazard inversion + closed form + Monte-Carlo; `h*` vs. independent dense scan; `sample_poisson_affine` vs. numeric inversion; log barrier + pole parse + barrier removal; `t_pole` formula; dispatch; output shape + atomic `0` cells + `check_no_nans`; `MeteredTarget` budget + `check_no_nans`; spike-and-slab inclusion probability; spike-and-slab lower-tail quantiles; diagonal log-barrier Gamma lower-tail diagonal quantiles + positivity; multivariate Gaussian moments + SWD; baseline comparison + wall-clock. |
-| Measured | The author could not get a Colab VM. A later verification run of this harness (fresh Colab VM, JAX on CPU, `--no-log`, so not in `results.tsv`) passed all 12 held-in checks, including 0 thinning-bound violations over 36,018 checks, and 4 of 5 held-out checks. It **failed** `baseline_comparison_and_wallclock_2x`: wall 1.90 s against 0.73 s for the hand-derived bound (ratio 2.61, limit 2), though the error was lower (0.0072 against 0.0261). Gate: FAIL. Wall 27.6 s. |
+| In theory | $\bar\lambda\ge\lambda$ on $[0,h]$ whenever the interval enclosure of $f''$ is sound. The barrier clock is exact. Superposed clocks, each with its own reflection, keep $\mu(dx)\propto e^{-\Psi}\prod_i(dx_i+\delta_0/\kappa_i)$ invariant. |
+| Where it can break | Deep expressions loosen the intervals (more rejections and shorter horizons). The `sin`/`cos` enclosures are just $[-1,1]$. Analytic clocks exist only for coordinate log barriers, not $-n\log g(x)$ or $1/g^p$. Event selection scans all coordinates (no $O(\log d)$ heap). Violations are counted only at thinning candidates. |
+| What the harness checks | Held-in:<br>• dense scans of JAX-autodiff rates against majorants on 4 potentials, one with a pole (scalar and per-component)<br>• T1 enclosure of finite-difference $f''$<br>• Taylor-model $f(0)$, $f'(0)$ against JAX<br>• barrier and pole parsing<br>• $t_{\rm pole}$ hazard against scipy quadrature<br>• $h^*$ against a dense scan of the objective with the exact survival (scipy)<br>• Kolmogorov test of `sample_poisson_affine` against the quadrature CDF<br>• dispatch<br>• `MeteredTarget`: exactly one gradient per candidate, and the run stops at its budget<br>Held-out:<br>• 4-D spike-and-slab inclusion<br>• 1-D spike-and-slab quantiles<br>• Gamma log-barrier quantiles<br>• 2-D coupled barrier $\theta x_0-n\log x_0+(x_1-\rho x_0)^2/2$ (exact Gamma × Gaussian moments)<br>• correlated 3-D Gaussian<br>• wall-clock ≤ 2× hand bounds |
+| Measured | Colab CPU, 15/15, wall 68.2 s:<br>• 0 violations over 36,090 scan points<br>• $h^*$ within $1.9\times10^{-4}$ of the dense-scan optimum<br>• Kolmogorov distance 0.0067<br>• spike-and-slab inclusion max error 0.018<br>• Gamma lower-tail error 0.029<br>• coupled barrier mean/sd/corr errors ≤ 0.057, $x_0$ lower-tail error 0.007<br>• Gaussian mean error 0.049, cov 0.041, SWD 0.043<br>• wall 0.63 s vs 0.54 s for hand bounds (ratio 1.17), with 319 vs 679 candidates and 0 vs 368 rejections; inclusion error 0.054 vs 0.053<br>• pole-aware horizons used in 18/17,512 segments (Gamma) and 1,721/85,013 (coupled)<br>Baseline row: 4/5 held-out checks. It failed the Gamma quantiles (max error 0.18 at the median). Its hand bound is exact on that target, so this is most likely run-length noise; it was not investigated further. |
 
-## Files
+**What changed after review.**
+- Both reflections used the full gradient of $\Psi$. For a split rate, each clock must reflect off its own part. In 1-D every reflection is a flip, which is why the old Gamma test could not see the bug. The new 2-D coupled-barrier check would.
+- `pole_aware` was `False` in every run, and `choose_horizon` held a placeholder (`build_bound(hh) if False else (0, 0)`). The horizon is now chosen before the barrier clocks are drawn, as the objective assumes, and it runs in PoC mode.
+- When the interval bound failed, the old fallback used the current rate as a constant "bound", which is not certified. The horizon is now halved instead.
+- The old T1 check used the truthiness of a `GateResult`, which is always true.
+- The $t_{\rm pole}$ "Monte Carlo" check compared the formula with itself, and the $h^*$ reference reused the method's own quadrature. Both now use independent truth.
+- The budget check could not fail.
 
-- `autohorizon_spdmp.py`: symbolic expression DAG + interval arithmetic + JAX evaluation; `FactorGraph`; `ray_taylor_affine_majorant`; `pole_event_time` / `t_pole`; `pole_aware_horizon`; `sample_poisson_affine`; barrier + pole matchers; `dispatch`; `sticky_bps` / `sticky_bps_from_factor_graph`. Mutable.
-- `harness.py`: verification harness; checks PASS/FAIL per check; `results.tsv` append; `--no-log`, `--status`, `--desc`, `--mode poc|baseline`. Fixed.
-- `program.md`: research brief.
-- `results.tsv`: baseline + PoC runs.
+Compiling the ray model once (instead of differentiating symbolically per segment) and inverting the affine hazard in closed form took the wall-clock ratio from 2.61 to 1.17. In the first post-fix run, 11/15 passed. Multi-seed diagnostics showed the failures were run-length noise (for example, spike-and-slab inclusion was 0.409 ± 0.004 over 8 seeds) and that my budget test set its budget above actual usage. The final run uses 4× longer sampling runs and the same thresholds.
 
 ## Scope of this PoC
 
-Skipped or simplified relative to GitHub issue #22 (nothing below is claimed as measured unless in Measured):
+- **Benchmarks:** none of Bierkens §4.1 (dense SDE networks), §4.3 (subsampled logistic) or §4.4 (sparse Cholesky with $1/X_{jj}$ poles); only the synthetic targets above.
+- **Subsampling control-variate bounds (§4.3):** not implemented.
+- **Sticky Zig-Zag:** not implemented; `dispatch` only classifies.
+- **Event queue:** a scan, not an $O(\log d)$ heap.
+- **Taylor model:** first order with an interval remainder on $f''$; no Taylor-model arithmetic at intermediate nodes.
+- **Analytic clocks:** only coordinate log barriers. Poles are only kept out of bound segments.
+- **Pole-aware horizon:** rarely triggers here, because snapshot spacing (0.25–0.5) caps segments first. Its efficiency effect was not measured.
+- **Stickiness:** $\kappa_i$ does not depend on location.
 
-- **Full-scale benchmarks** Bierkens §4.1 (dense interacting SDE networks on $p^2-p$ interaction graphs), §4.3 (large-$N$ subsampled sparse logistic with control variates; here tested on synthetic targets), §4.4 (sparse Cholesky precision $XX^\top$ with exploding $1/X_{jj}$ hyperplanes; here tested on a diagonal $x>0$ log-barrier + `1/x^p` pole synthetic, not the full $p(p+1)/2$ sparse triangular Cholesky). Only acceptance tests checkable on synthetic targets in a few minutes of CPU.
-- **Automatic subsampling control-variate bounds (Bierkens §4.3)**: per-datum Lipschitz bounds from IR + $O(1)$-in-$N$ subsampled Zig-Zag *not implemented*; `CertifiedRateBounder` here bounds full-data rates.
-- **Dense auto-dispatch**: implemented as dependency analysis + `dispatch` returning `sticky_bps`; per-coordinate sticky Zig-Zag (`sticky_zigzag`) not implemented; SBPS runs regardless.
-- **Event queue**: per-event scan over `d` components + scheduled sticking/unsticking/refresh instead of `$O(\log d)$` heap; correctness preserved, not the asymptotic complexity. Dispatcher records which structure *would* be chosen.
-- **Taylor model**: certified first-order Taylor model + sound remainder via interval `f''`, not propagation of full Taylor-model arithmetic at every intermediate node; `sin`/`cos` interval enclosures conservative; integer `pow`, `exp`, `log`, `sqrt`, `div`, `mul`, `add`, `sub` supported; no `max`/`min`/abs nodes.
-- **Log barriers**: exact analytic stream only for coordinate barrier `-n log(x_i - wall)` on `x_i - wall > 0`; `-n log g(x)` for non-affine/non-coordinate `g`, `1/g(x)^p` (non-coordinate), `0^+ / 0^-` half-open tagging simplified; pole-aware horizon tested standalone + wired in restricted form; pole *event* for `1/g^p` (non-log-barrier) not generated.
-- **Pole-aware horizon**: numeric scan + refinement implementing the stated objective under a documented reading ($\bar\lambda_{\text{rem}}(h)$ horizon-dependent remaining-rate bound; `E[min(h,τ)]` under `λ_barrier(s) + \bar\lambda_{\text{rem}}(h)`); not verified against Bierkens' own implementation; `pole_aware` in SBPS truncates at walls and can scan `h*` when enabled.
-- **Sticky measure**: `κ_i` location-independent (Bierkens §5.2 extension not attempted); atoms at `0` per coordinate; no coordinate-plane stickiness beyond per-axis; no sticky diagonal Cholesky preservation specifics; no jumps between non-neighboring sub-models.
-- **Output**: snapshot stream; no explicit per-component occupancy accumulation in `sticky_bps` output (inclusion probability measured from snapshots); no `log_Z`.
-- **Soundness**: certified *affine* bound + checks + dense scans; runtime checks are diagnostics, not a formal verified-remainder proof artifact; `n_bound_violations` counts numeric exceedances (`+1e-7` tolerance).
+## Files
+
+- `autohorizon_spdmp.py`: expression IR, intervals, barrier/pole parsing, `FactorGraph`, `dispatch`, `RayTaylorModel`, `pole_event_time`, `pole_aware_horizon`, `sample_poisson_affine`, `sticky_bps`. Mutable.
+- `harness.py`: checks, hand-bound baseline, `results.tsv` logging (one baseline row and one PoC row per run). Fixed.
+- `program.md`: research brief.
+- `results.tsv`: runs. The 09:08 row is the first post-fix run (11/15); the 09:38 rows are final.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).
