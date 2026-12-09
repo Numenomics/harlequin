@@ -1,182 +1,69 @@
 # 112 · Count-Vector Orbit-Mass Estimation under Broken Exchangeability
 
-Exact inference on labeled discrete configurations can be reparametrized onto
-*count orbits*.  Partition labeled configurations $z$ into exact orbits
-$\mathcal{O}_n$ sharing the same count vector $n$.  The partition is exact
-whether or not the likelihood breaks exchangeability.  The quotient density
-
-$$F(x,n) \;=\; \sum_{z \in \mathcal{O}_n} f(x,z)$$
-
-aggregates exactly over labelings sharing counts.  A nonnegative unbiased
-orbit-sum estimator draws $m$ labeled assignments $z_1,\dots,z_m$ i.i.d. from a
-normalized full-support assignment distribution $r_n(z \mid x)$ on
-$\mathcal{O}_n$:
-
-$$\widehat{F}(x,n) \;=\; \frac{1}{m}\sum_{j=1}^{m} \frac{f(x,z_j)}{r_n(z_j \mid x)},
-\qquad \mathbb{E}\bigl[\widehat{F}(x,n)\bigr] = F(x,n).$$
-
-Pseudo-marginal Metropolis–Hastings runs on extended state $(x,n,z_{1:m})$
-(discrete-only PoC: $(n,z_{1:m})$): any valid proposal on $(x,n)$; auxiliary
-pool refreshed for proposed $(x,n)$; acceptance uses
-$\widehat{F}_{\text{prop}}/\widehat{F}_{\text{cur}}$; **on rejection retain the
-old auxiliary pool**; retained $(x,n)$ marginal has stationary density
-$\propto F(x,n)$.  Conditional on retained $(x,n,z_{1:m})$, restore labeled
-configuration $z_j$ in proportion to its summand
-$f(x,z_j)/r_n(z_j \mid x)$; then $z_j \sim P(z \mid x,n)=f(x,z)/F(x,n)$;
-labeled joint stationary $P(x,z)=f(x,z)/F_{\text{total}}$ exactly.
-
-Two within-orbit assignment proposals (both normalized, full-support,
-batchable):
-
-1. **uniform combinatorial proposal**: $r_n(z \mid x) = 1/|\mathcal{O}_n|$
-   (here $|\mathcal{O}_n| = \binom{N}{n}$; K-ary multinomial in general;
-   products over groups factor).
-2. **pilot-tilted normalized assignment proposal**:
-   $r_n(z \mid x) = (1-\varepsilon)\,\mathrm{pilot}(z) + \varepsilon/|\mathcal{O}_n|$,
-   $\mathrm{pilot}(z) = f(x,z)/F(x,n)$; pilot mass per labeling gathered in a pilot
-   phase; $\varepsilon>0$ preserves full support.  In the $\varepsilon\to0$
-   pilot-tilted limit $r_n \propto f$ $\Rightarrow$ zero within-orbit weight
-   variance; under exact exchangeability pilot-tilted reduces to uniform.
-   **PoC builds pilot weights exactly on small orbits** with $\varepsilon=10^{-3}$;
-   huge orbits would estimate $\mathrm{pilot}(z)$ from pilot draws.
-
-**Exact exchangeability.**  If $f(x,z)$ is invariant under permutations of
-labels (within groups), then $f(x,z) = F(x,n)/|\mathcal{O}_n|$ for every
-$z \in \mathcal{O}_n$.  With uniform $r_n$, every per-draw weight
-$w_j = f(z_j)/r_n(z_j) = F(x,n)$ a.s.; within-orbit weight variance is zero;
-$m=1$ is exact; $|\mathcal{O}_n|\,f(x,z_1) = F(x,n)$ a.s.;
-$\widehat{F}=F$; conditional $P(z\mid x,n)=\mathrm{Uniform}(\mathcal{O}_n)$.
-
-**Orbit partition.**  Binary case $z \in \{0,1\}^N$, count $n=\sum_i z_i$,
-$n \in \{0,\dots,N\}$; $\mathcal{O}_n = \{z : \sum_i z_i = n\}$;
-$|\mathcal{O}_n| = \binom{N}{n}$; multiplicities sum to $2^N$.  General
-K-ary count vectors $n \in \mathbb{N}_0^K$, $\sum_k n_k = N$;
-$|\mathcal{O}_n| = N! / \prod_k n_k!$; disjoint cover of all $K^N$
-labelings.  Multi-group products factor.  Here: one group, scalar $n$, binary
-$z$; verified exactly on $N=8$ (all $256$ labelings).
+Labeled binary configurations $z\in\{0,1\}^N$ split into exact orbits $\mathcal{O}_n=\{z:\sum_i z_i=n\}$ with $|\mathcal{O}_n|=\binom{N}{n}$. A pseudo-marginal chain moves on the count $n$, estimates the orbit mass $F(n)=\sum_{z\in\mathcal{O}_n}f(z)$ without enumeration, and restores a labeled draw from the auxiliary pool. The restored labeled stream targets $f(z)/\sum_z f(z)$ exactly, whether or not $f$ is exchangeable.
 
 | | |
 | :--- | :--- |
-| Output | Restored labeled joint draws (`mcmc_stream`); count-orbit chain + conditional label restoration |
-| Exactness tier | `T0` conditional orbit-sum estimator given $(x,n)$; `T2` asymptotically exact joint chain under irreducibility + proper support |
-| Status | PoC. *Score / measured numbers below are from real harness runs.* |
-| Score | `-(inclusion_max_err + count_tvd + label_tvd)`; higher better. `held_in`=δ0 exchangeability; `held_out`=δ4 broken exchangeability. Baseline `labeled_gibbs`. |
+| Output | Restored labeled draws (`mcmc_stream`) |
+| Exactness tier | `T0` for the orbit-sum estimator given $n$; `T2` for the joint chain |
+| Status | PoC. 17/17 checks pass. Score −0.237 held-in / −0.147 held-out; baseline (locally balanced flips) −0.168 / −0.094. The orbit chain loses to locally balanced flips at every tested symmetry-breaking strength. |
+| Score | $-(\text{inclusion max err} + \text{count TVD} + \text{labeling TVD})$ at a matched budget of 8000 evaluations, mean of 3 seeds. Held-in: δ = 0 (exchangeable). Held-out: δ = 4. Higher is better |
 
 ## The idea
 
-Count-vector quotienting helps exactly when many distinguishable labeled
-configurations share counts: instead of paying per-labeling moves, the chain
-moves in sufficient count space and *samples* within-orbit mass with an unbiased
-estimator.  Broken exchangeability does **not** invalidate the orbit partition
-or unbiasedness; it only inflates within-orbit weight variance.  Conditional
-label restoration recovers exact per-labeling probabilities from count-level
-samples.  **Count moves jump across many Hamming flips in a single step**
-(measured per-step Hamming jump; e.g. orbit mean … vs labeled Gibbs mean …).
+Draw $z_1,\dots,z_m$ i.i.d. from a normalized full-support $r_n$ on $\mathcal{O}_n$. Then $\widehat F(n)=\frac1m\sum_j f(z_j)/r_n(z_j)$ is nonnegative and unbiased. Metropolis–Hastings on $(n, z_{1:m})$ with the symmetric proposal $n\to n\pm1$ accepts with $\widehat F_{\text{prop}}/\widehat F_{\text{cur}}$ and keeps the old pool on rejection. Picking $z_j$ with probability proportional to $f(z_j)/r_n(z_j)$ gives a labeled draw with conditional law $f(z)/F(n)$.
 
-**Known limits** (issue; checked in sweep where testable):
-- If a single labeling carries nearly all mass in a huge orbit, uniform $r_n$
-  suffers high weight variance; pilot-tilted proposals + weight-variance
-  monitoring (`weight_rel_var`) are required.  Measured at small $N$.
-- If counts are nearly as numerous as labelings, quotienting buys little.
-- **Crossover strength** δ* where the quotient loses at matched evaluation
-  budget against `labeled_gibbs` + `locally_balanced_flips`, sweeping
-  within-group symmetry-breaking strength δ; reported if in grid; negative
-  result valid.
+`orbit_mass.py` provides two choices of $r_n$:
+
+1. **Uniform**, $r_n=1/\binom{N}{n}$. Under exact exchangeability every weight equals $F(n)$, so $m=1$ is exact.
+2. **Tilted**, a conditional-Bernoulli law $r_n(z)=e^{\theta_n\cdot z}/e_n(e^{\theta_n})$ ($e_n$ is the elementary symmetric polynomial). It is normalized and full-support for any finite $\theta_n$, and it is sampled and evaluated by an $O(Nn)$ dynamic program, so it does not need the orbit to be enumerable. A pilot phase fits $\theta_n=\operatorname{logit}\hat\pi_n$ from 32 uniform draws per orbit (self-normalized inclusion estimates). The pilot's evaluations are charged to the same budget. The fitted law is then frozen, so $\widehat F$ stays unbiased.
+
+The synthetic target is $\log f(z)=\delta\,v\cdot z$ with $v_i=i/N$, $N=8$. δ = 0 is exactly exchangeable. Large δ makes the all-ones labeling dominate. The target is log-linear, so the conditional-Bernoulli family contains $f/F$ on each orbit. This is a favourable case for the tilted proposal.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | Exact orbit partition + multiplicities; exact $F(x,n)$; nonnegative unbiased $\widehat{F}$ for any normalized full-support $r_n$; pseudo-marginal MH preserves $F(x,n)$ stationary; conditional restoration yields exact $P(z\mid x,n)$; zero within-orbit weight variance at exact exchangeability + uniform $r_n$; $m=1$ exact; both proposals full-support; evaluation budgets; no NaNs. Broken exchangeability changes within-orbit weight variance, not exactness. |
-| Where it can break | Full support violated ($r_n(z)=0$ where $f(z)>0$); $F(x,n)=0$ orbits; a single labeling dominates a huge orbit + uniform $r_n$ ⇒ high variance; counts nearly as numerous as labelings ⇒ little quotienting; pilot-tilted weights poorly estimated on huge orbits; slow count mixing; no claims for K-ary/multi-group/$x$ in this PoC. |
-| What the harness checks | (1) exact enumeration + orbit multiplicities + masses, disjoint cover, broken exchangeability; (2) **zero within-orbit weight variance at exact exchangeability + uniform $r_n$**, $m=1$, $|\mathcal{O}_n|f=F$, conditional restoration Uniform($\mathcal{O}_n$); **unbiasedness** `gate_t0_finite_unbiased` vs exactly enumerated $F(n)$, uniform + pilot-tilted, exact + broken; (3) pilot-tilted normalization, full support, variance reduction, exactness; (4) conditional restoration $P(z\mid n)=f(z)/F(n)$; (5) pseudo-marginal stationary == exact inclusion + count + per-labeling + dominant-labeling + orbit masses, δ0 + δ1, uniform + pilot-tilted; rejection retains pool; proposal symmetry; `F=0`; budget `BudgetExceededError`; `check_no_nans`; `check_normalized_weights`; reproducibility; **symmetry-breaking sweep** δ=0…16 vs `labeled_gibbs` + `locally_balanced_flips` (GWG k=1-3, issue #12); matched evaluation budget; inclusion/count/label; wall time; Hamming; weight variance; dominant-labeling; single-labeling-dominates; **crossover strength**. All `[PASS]/[FAIL]`. |
-| Measured | *(from harness runs; see below)* |
+| In theory | $\widehat F$ is unbiased and nonnegative for any normalized full-support $r_n$. The pseudo-marginal chain keeps $F(n)$ invariant. Restoration gives $f(z)/F(n)$. |
+| Where it can break | High weight variance when one labeling dominates a huge orbit and $r_n$ misses it. A poor pilot (too few draws) makes the tilted proposal worse than uniform. When counts are nearly as many as labelings, quotienting gains nothing. |
+| What the harness checks | Truth is exact enumeration of all 256 labelings. Checks: orbit partition and multiplicities; zero weight variance and exact $m=1$ at δ = 0; unbiasedness of $\widehat F$ (`gate_t0_finite_unbiased`, using its `.passed` field) for uniform and tilted $r_n$ at δ = 1 and 4; tilted $r_n$ sums to 1 on each orbit and its sampler matches its density; label restoration; chain inclusion / count / labeling error at δ = 0, 1 (uniform) and δ = 4 (tilted); pool retention on rejection; budget; reproducibility. |
+| Measured | 17/17 checks pass (Colab CPU, wall 117 s). Unbiasedness z-scores 0.05–1.78. The tilted law cuts $\mathrm{Var}(w)/E[w]^2$ at δ = 4 from 5.29 to 2.65. |
 
-## Measured
+## Sweep at matched budget
 
-*Real harness run* on Google Colab (JAX CPU, fresh VM, `colab_harness.py`; `N=8`, `m=4`, `2^N=256`; matched *scheduled* evaluation budget `8000` per method per δ; symmetric `walk` count proposal; fixed seeds per δ; **25/25 checks PASS**; total wall `64.46s`).
+Each method gets 8000 log-density evaluations per δ (gradients count as evaluations). Labeled Gibbs pays one evaluation per site update (it caches $\log f$ of the current state). Locally balanced flips (issue #12, Gibbs-with-Gradients $k=1..3$) pays 2 per step. The orbit chains run until the budget is spent; the tilted chain pays its pilot from the same budget. Mean combined error over 3 seeds:
 
-Sweep metric `combined_err = inclusion_max_err + count_tvd + label_tvd`.  `orbit` = pseudo-marginal orbit chain, uniform `r_n`; `orbit-pilot` = pilot-tilted `r_n`; `Gibbs` = `labeled_gibbs`; `LBF` = `locally_balanced_flips` (k=1-3 GWG + exact MH, issue #12).  Wall time at matched budget in seconds.  `w_var u→p` = within-orbit per-draw relative weight variance `Var(w_j)/E[w_j]^2`, uniform `u` → pilot-tilted `p`, at `n=N/2`.  `dom` = exact dominant-labeling probability; `n_eff` = exact effective number of labelings; `Hamming` = mean per-step Hamming jump orbit vs Gibbs.  Actual evaluations are printed by harness; scheduled matching does not force equal actual totals when invalid count proposals are rejected; pilot-tilted includes pilot-table evaluations in actual totals.
+| δ | orbit (uniform) | orbit (tilted) | labeled Gibbs | locally balanced flips | $\mathrm{Var}(w)/E[w]^2$ uniform → tilted, $n=4$ | dominant labeling prob. |
+|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 0.258 | 0.237 | 0.269 | **0.168** | 0.000 → 0.374 | 0.004 |
+| 0.25 | 0.254 | 0.293 | 0.298 | **0.173** | 0.011 → 0.209 | 0.007 |
+| 0.5 | 0.232 | 0.262 | 0.265 | **0.165** | 0.046 → 0.266 | 0.011 |
+| 1 | 0.257 | 0.227 | 0.280 | **0.174** | 0.189 → 0.611 | 0.025 |
+| 2 | 0.201 | 0.211 | 0.218 | **0.113** | 0.725 → 0.339 | 0.083 |
+| 4 | 0.144 | 0.147 | 0.120 | **0.094** | 4.586 → 0.733 | 0.275 |
+| 8 | 0.057 | 0.056 | 0.068 | **0.047** | 12.33 → 15.66 | 0.596 |
+| 16 | 0.018 | 0.031 | 0.026 | **0.015** | 44.48 → 0.661 | 0.862 |
 
-| δ | orbit | orbit-pilot | Gibbs | LBF | orbit wall | Gibbs wall | LBF wall | w_var u→p | dom | n_eff | Hamming o/G |
-|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 0.00 | 0.247 | 0.281 | 0.468 | 0.173 | 1.14 | 1.45 | 2.48 | 0.000→0.000 | 0.004 | 256.0 | 3.47 / 4.05 |
-| 0.25 | 0.237 | 0.190 | 0.445 | 0.188 | 1.11 | 1.03 | 2.42 | 0.012→0.000 | 0.007 | 249.7 | 3.35 / 4.13 |
-| 0.50 | 0.247 | 0.232 | 0.416 | 0.168 | 1.10 | 1.42 | 2.66 | 0.064→0.000 | 0.011 | 232.2 | 3.30 / 3.81 |
-| 1.00 | 0.253 | 0.220 | 0.396 | 0.159 | 1.08 | 1.06 | 2.37 | 0.176→0.000 | 0.025 | 177.2 | 2.91 / 3.63 |
-| 2.00 | 0.206 | 0.171 | 0.303 | 0.126 | 1.07 | 1.36 | 2.83 | 0.967→0.000 | 0.083 | 77.3 | 2.37 / 2.94 |
-| 4.00 | 0.130 | 0.106 | 0.160 | 0.090 | 1.02 | 1.01 | 2.40 | 4.644→0.000 | 0.275 | 15.9 | 1.18 / 1.64 |
-| 8.00 | 0.059 | 0.042 | 0.103 | 0.040 | 0.86 | 1.15 | 3.57 | 25.27→0.000 | 0.596 | 3.7 | 0.50 / 0.71 |
-| 16.00 | 0.030 | 0.050 | 0.033 | 0.021 | 0.91 | 1.02 | 2.41 | 12.69→0.000 | 0.862 | 1.6 | 0.15 / 0.28 |
+- At matched evaluations, an orbit chain beats labeled Gibbs at every δ except 4. Neither orbit chain beats locally balanced flips at any δ, so there is no win-then-lose crossover in the grid. The issue's question "where does the quotient lose" has the answer "everywhere on this target, against #12".
+- The 32-draw pilot helps where the within-orbit weight variance is large (δ = 2, 4, 16). At small δ it fits noise and is worse than uniform. At δ = 8 it misses the high-mass labelings and is also worse.
+- Mean Hamming distance between successive recorded draws (orbit / Gibbs / flips): 3.32 / 3.99 / 1.74 at δ = 0 and 0.15 / 0.25 / 0.15 at δ = 16. One orbit step costs $m=4$ evaluations, one Gibbs sweep 8, one flip step 2.
+- Wall times at matched budget are 0.8–1.0 s for the orbit chains and Gibbs and 1.7 s for flips (Python per-evaluation overhead, CPU).
 
-Pilot-tilted `r_n` is built *exactly* on these small orbits: `r_n(z) = (1-floor) f(z)/F + floor/K`, `floor=1e-3`, so `r_n(z) ≈ f(z)/F`; per-draw weights `w_j=f(z_j)/r_n(z_j)` are nearly constant; printed pilot relative variance rounds to `0.000`.  Uniform `w_var` grows with within-orbit symmetry breaking.  Separate check at δ=1, `m=64`, `n=N/2`: `w_uniform_rel_var=0.2181`, `w_pilot_rel_var≈0.0000`.  Exactly-zero variance requires `r_n(z) ∝ f(z)` on `O_n` (i.e. `floor→0`); measured mixture has `floor=1e-3`.
-
-**Exactness checks** (real output):
-- Orbit multiplicities `|O_n|=C(8,n)=[1,8,28,56,70,56,28,8,1]`, total `2^8=256`; disjoint cover; per-orbit membership.  Broken-exchangeability orbit masses reproduced; max orbit err `1.14e-13`; `F_total=sum F_orbit=3579.636924`.  At δ=0 `F_orbit=C(8,n)`, `F_total=256`, `F(n)=C(8,n)`, conditional `P(z|n)=Uniform(O_n)`.
-- **Zero within-orbit weight variance** at exact exchangeability + uniform `r_n`: `F=3.712345`; `F_hat_m1=3.712345`; `w_m1=3.712345`; `|O_n| f(z_1)=3.712345`; `F_hat=F`; exhaustive `var=0`; random `max_var=0`; all per-draw weights equal; `m=1` exact.  Conditional restoration Uniform(`O_n`) TVD `0.0482` (K=70,R=6000); conditional `P(z|n)=f(z)/F(n)` TVD `0.0443`, max err `0.0049`.
-- **Unbiasedness** `E[F_hat]=F(n)`, `F_hat≥0`, `m=4`, `R=400`, `gate_t0_finite_unbiased`, uniform + pilot-tilted, exact + broken exchangeability.  Broken δ=1, `n=4`, `K=70`, `F_true=728.924887`: uniform `mean(F_hat)=729.283`, `SE=7.752`, `z=0.046`; pilot-tilted `mean(F_hat)=728.905`, `SE=0.0086`, `z=2.36`.  Exact exchangeability `F_true=F_hat=K`, `SE=0`, `z=0`.
-- **Pseudo-marginal stationary** N=8, m=4, n_steps=6000, burn=1000, `walk`, `count=0..N`, full enumeration truth.
-  - δ=0 uniform: inclusion `0.0274`, count TVD `0.0350`, count mean `4.105` vs `4`, label TVD `0.1000`, combined `0.1624`, dominant `0.0032` vs `0.0039`, accept `0.732`, evals `23892`; count dist vs `C(N,n)/2^N` TVD `0.0350`.
-  - δ=1 uniform: inclusion `0.0182`, count TVD `0.0217`, label TVD `0.0961`, combined `0.1360`, accept `0.709`, evals `23668`, dominant `0.0258` vs `0.0251`.
-  - δ=1 pilot-tilted: inclusion `0.0179`, count TVD `0.0197`, label TVD `0.0896`, combined `0.1273`, accept `0.715`, evals `23980`, dominant `0.0274`.
-- **Rejection/pool, proposals, budget, NaN, reproducibility** checks passed.  Reject-all test keeps counts at `n=4`, accept `0`.  Pilot-tilted `sum=1`, `min_p=4.798e-3`, `floor=1e-3`, `K=70`.  Budget `BudgetExceededError`; `check_no_nans`; `check_normalized_weights`; same seed reproducibility.
-- **Scores.** `held_in_score=-0.246896` (δ=0 orbit); `held_out_score=-0.129945` (δ=4 orbit); `labeled_gibbs` baseline `held_in=-0.468344`, `held_out=-0.160170`.  `DELTA_STRONG=4`.
-- **Crossover.** No δ in grid has *any* orbit proposal (uniform or pilot-tilted) strictly beating *both* `labeled_gibbs` and `locally_balanced_flips` at matched scheduled evaluation budget.  `first_winning`: none; `crossover_after_winning`: none; `first_losing=0`; harness `crossover_strength` prints `0` when no win occurred, which is *not* a win-then-lose crossover.  Orbit (esp. pilot-tilted) often beats `labeled_gibbs`; `orbit-pilot` vs `LBF` closest at δ=8 (`0.0416` vs `0.0403`, LBF ahead) and δ=4 (`0.106` vs `0.0898`); LBF leads at tested points.  At δ=16 orbit-pilot `0.0498`, LBF `0.0212`, orbit uniform `0.0304`; orbit uniform beats Gibbs `0.0332` but not LBF.  Single labeling dominates at δ=8,16 (`dominant_labeling_prob>0.5`); at δ=16 `dominant_labeling_prob=0.862`, `n_eff=1.6`; δ→∞ dominant labeling `z=all-ones`.  Known limits not contradicted; no efficiency claim beyond tested regime.
-
-
-## Files
-
-- `orbit_mass.py`: orbit enumeration; orbit partition; orbit-size multiplicities;
-  uniform + pilot-tilted full-support proposals on $\mathcal{O}_n$; batched
-  f evaluation; orbit-sum estimator; conditional label restoration; symmetric
-  count proposals; pseudo-marginal MH `orbit_pmh`; `labeled_gibbs`;
-  `locally_balanced_flips`; synthetic broken-exchangeability targets; exact
-  distribution; metrics.  JAX float64 (`import shared`). Mutable.
-- `harness.py`: checks + symmetry-breaking sweep + baselines + scoring +
-  `results.tsv`. CLI `--status`, `--desc/--notes`, `--no-log`, `--quick`.
-  `results.tsv` columns: timestamp, git_commit, status, held_in_score,
-  held_out_score, gate_pass, wall_sec, notes. Fixed.
-- `program.md`: research brief.
-- `results.tsv`: baseline row + PoC row from real harness runs.
+Before this revision the harness reported 25/25 checks and a crossover "δ* = 0". Its four unbiasedness checks tested the truthiness of a `GateResult` object, so they could not fail. Labeled Gibbs was charged 2N evaluations per sweep instead of N. The "pilot-tilted" proposal was built by enumerating every orbit exactly (an oracle). The orbit chain spent only part of its budget at large δ.
 
 ## Scope of this PoC
 
-- **Discrete-only**: no continuous external parameters $x$; no $x$ proposals;
-  `conditional_x` hook reserved.  Everything checked on synthetic discrete
-  targets; continuous-parameter cases are shown in math but untested.
-- **Binary, single-group**: scalar count $n$; binary $z \in \{0,1\}^N$;
-  $N=8$.  K-ary count vectors, repeated ordinal labels, multi-group products,
-  per-group counts not executed; K-ary/multinomial + per-group factorization
-  documented.
-- **Synthetic target**: log-linear broken-exchangeability
-  $\log f(z;δ) = a \sum_i z_i + δ \sum_i v_i z_i$ with fixed distinct
-  $v_i = i/N$; δ = within-group symmetry-breaking strength; δ=0 exact
-  exchangeability; δ→∞ single labeling dominates.  Regimes named in the issue
-  (grouped variable selection with near-replicate covariates, repeated ordinal
-  labels, occupancy with small within-group perturbations) not instantiated;
-  no real covariates.
-- **Pilot-tilted proposal**: pilot weights per labeling built *exactly* on
-  small orbits (enumerate $\mathcal{O}_n$, evaluate $f$, normalize, mix
-  uniform floor); no pilot MCMC / pilot-tilted estimation on huge orbits; no
-  batching benchmarks on GPU/SIMD (method evaluates batches; timing on CPU;
-  optional Colab GPU not used); no timing claims beyond measured wall time.
-- **Matching**: matched *scheduled* evaluation budget per method per δ
-  (actual evaluations printed; `labeled_gibbs` per sweep $2N$; locally
-  balanced flips ~1 log-density + 1 gradient; orbit $m$ per proposal;
-  orbit actual evaluations can vary with rejected invalid count proposals);
-  wall time at matched budget; **not** wall-time-to-fixed-error curves;
-  accuracy-at-matched-budget crossover, not evals-to-fixed-error.
-- **Sweep**: one seed family per δ; $m=4$; symmetric `walk` count proposal
-  ($n \to n \pm 1$, invalid boundary proposals rejected); `uniform`-count
-  proposal implemented; no $x$; no oracle-pilot; no occupancy/ordinal.
-- **Baselines**: `labeled_gibbs` (single-site scan; named baseline); locally
-  balanced flips = GWG k=1-3 informed multi-flip + exact MH (issue #12)
-  reimplemented in-project, not imported; `k`-probabilities 0.45/0.35/0.20;
-  sharpness 0.65; clipped logits; not checked against project 12 outputs.
-- **Not** claiming results not measured; negative crossover results reported
-  plainly; no proof of irreducibility; no K-ary multinomial executed; no
-  multi-group; no near-replicate covariate matrix.
+- Discrete only: no continuous parameters $x$ and no $x$ moves.
+- One group of $N=8$ binary labels. K-ary count vectors and multiple groups are not implemented.
+- One synthetic log-linear target. The issue's regimes (grouped variable selection with near-replicate covariates, repeated ordinal labels, occupancy models) are not instantiated.
+- Error at a matched evaluation budget, not wall time to a fixed error. No GPU or SIMD batching.
+- The pilot fit is a simple logit of self-normalized inclusion estimates. It does not moment-match the conditional-Bernoulli law and does not adapt its size.
 
-## Tiers and output types
+## Files
+
+- `orbit_mass.py`: orbits, uniform and conditional-Bernoulli $r_n$ with pilot fit, orbit-sum estimator, label restoration, pseudo-marginal chain, labeled Gibbs, locally balanced flips, synthetic target, exact enumeration and metrics.
+- `harness.py`: checks, δ sweep, scores, `results.tsv`.
+- `program.md`: research brief.
+- `results.tsv`: baseline and PoC rows from the Colab run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).
