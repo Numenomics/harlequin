@@ -9,17 +9,18 @@ You are researching **MegaKernel Surrogate-SMC** — tempered SMC whose inner mu
 - **Immutable files**: `harness.py`, `shared/*`
 - **Suites**:
   - Held-in: `bimodal_gauss_2d` (two well-separated modes), `corr_gauss_6d` (correlated Gaussian linear model) — exact analytical $\log Z$ and exact reference draws
-  - Held-out: `student_t_5d` (heavy-tailed target, $\log Z$ by 1-D quadrature), `funnel_6d` (Neal funnel, heterogeneous curvature / phase-transition stress test)
+  - Held-out: `student_t_5d` (Student-$t_8$ likelihood under a Gaussian prior, $\log Z$ by 1-D quadrature), `funnel_6d` (Neal funnel as the exact posterior, $Z = 1$; heterogeneous-curvature stress test)
 
 ## Metric & Gates
 - **Primary Metric** (higher is better): `-|mean logZ - logZ_true| - 0.5 * SWD`
 - **Hard Gate** (per target):
   - Surrogate quality: mean gradient $R^2$ above the per-target floor
-  - $\hat{Z}$ consistency: $|\overline{\log\hat{Z}} - \log Z_{\text{true}}| \le$ tolerance and pull $\le 3$
-  - Posterior accuracy: SWD against exact reference draws $\le$ tolerance
-  - Efficiency: surrogate SWD $\le$ exact-SMC SWD at $\le 0.6\times$ the exact-oracle evaluations
-  - Surrogate-family consistency: quadratic and $t$-PoE stage-frozen surrogates agree (SWD $\le 0.6$)
-  - $K$ fallback: on the funnel the oracle-free adaptation reaches $K \le 2$
+  - $\hat{Z}$ consistency: $|\overline{\log\hat{Z}} - \log Z_{\text{true}}| \le$ tolerance and the $Z$-space z-score $\le 3$
+  - Posterior accuracy: SWD against exact reference draws $\le 20\%$ of the prior-to-posterior SWD
+  - Efficiency: surrogate SWD $\le$ exact-SMC SWD at the same number of exact-oracle evaluations
+  - $t$-PoE family: the same SWD bar (quadratic-vs-$t$-PoE cloud SWD reported)
+  - $K$ rule: on the funnel the oracle-free adaptation reaches $K \le 2$; on the Gaussian it keeps $K > 2$
+  - Single chain: on the bimodal target, SMC SWD $\le$ single-chain DA-MCMC SWD on the same posterior and exact budget
 - **Baseline**: standard tempered SMC with exact preconditioned-MALA mutation (4 steps/rung) on the same fixed ladder.
 
 ## Research Directions

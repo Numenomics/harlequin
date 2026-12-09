@@ -6,7 +6,7 @@ Tempered SMC whose inner mutation kernel is compiled entirely onto a stage-froze
 | :--- | :--- |
 | Output | Weighted particles `(N, D)` + `log_weights` + `log_Z_hat` (`weighted_particles`) |
 | Exactness tier | `T2`, asymptotically exact (`T0` unbiased $\hat{Z}$ on a frozen ladder) |
-| Status | PoC. Score -0.122 held-in / -8.074 held-out (the held-out score is dominated by the funnel stress test). 9 of 21 checks fail, mostly on the heavy-tailed and funnel targets |
+| Status | PoC. Score -0.093 held-in / -0.304 held-out (the baseline row is -SWD of exact MALA SMC at 3.8x the exact budget: -0.110 / -0.155). 4 of 23 checks fail: equal-budget efficiency on two targets, the t-PoE SWD bar on the bimodal target, and the funnel surrogate $R^2$ floor |
 | Score | $-\|\overline{\log\hat Z} - \log Z_{\text{true}}\| - 0.5\,\text{SWD}$. Higher is better |
 
 ## The idea
@@ -18,7 +18,7 @@ On an expensive oracle, tempered SMC throws away the dense geometric information
 3. **One batched exact evaluation + exact DA filter.** All $N$ proposals are evaluated in a single batched call, then filtered with
 $$\alpha_{\text{DA}}(\theta\to\theta^*) = \min\!\Big(1, \exp\big(\beta_t[(\ell-\tilde\ell_t)(\theta^*) - (\ell-\tilde\ell_t)(\theta)]\big)\Big).$$
 Because $\tilde\ell_t$ is independent of stage $t$'s mutation RNG, the inner kernel is exactly $\tilde\pi_\beta$-invariant and the filter makes the composite kernel exactly $\pi_\beta$-invariant.
-4. **Waste-free recycling + $K$ adaptation.** Rejected exact evaluations are recycled Rao–Blackwellized, $(1-\alpha)$ on the previous state and $\alpha$ on the proposal, instead of being discarded. $K$ and the step size adapt across rungs from oracle-free quantities only (surrogate gradient $R^2$ and the previous rung's DA acceptance), so exactness is untouched and $K$ drops to 1 when the surrogate degrades.
+4. **Recycling + $K$ adaptation.** The DA accept/reject step is replaced by its Rao–Blackwellized version: both states are kept with weights $(1-\alpha)$ and $\alpha$, then $N$ are resampled from the $2N$. $K$ and the step size adapt across rungs from oracle-free quantities only (surrogate gradient $R^2$ and the previous rung's DA acceptance), so exactness is untouched and $K$ drops to 1 when the surrogate degrades.
 
 ## Tricks
 
@@ -26,16 +26,17 @@ Because $\tilde\ell_t$ is independent of stage $t$'s mutation RNG, the inner ker
 - **Proper-surrogate projection.** Clipping the fitted Hessian eigenvalues to a negative floor (in whitened units) prevents a noisy fit from producing an improper surrogate whose mode lies far outside the cloud.
 - **Heavy-tailed $t$-PoE.** Positive Student-$t$ experts around farthest-point centres give polynomial tails and a bounded gradient, a more robust alternative to the quadratic when the cloud spans very different curvature.
 - **Oracle-free adaptation.** $K$, the step size and the whitening scale are functions of the frozen fit and of the previous rung only, which is exactly the condition the delayed-acceptance argument needs.
-- **Rao–Blackwellized recycling.** A rejected exact evaluation still carries information: the $2N$ augmented set with weights $w_i(1-\alpha_i)$ and $w_i\alpha_i$ has the same weighted expectation as the accepted set and a much higher effective size.
+- **Rao–Blackwellized recycling.** A rejected exact evaluation still carries information: the $2N$ augmented set with weights $w_i(1-\alpha_i)$ and $w_i\alpha_i$ has the same weighted expectation as the post-MH cloud. The gain over plain accept/reject is not measured here.
+- **Symmetric score-matching design.** The quadratic is parameterized by one coefficient per pair $j \le k$, so the value rows and the gradient rows of the solve describe the same symmetric $A$.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | For a surrogate frozen within a rung, the composite kernel (surrogate HMC + exact DA filter) is exactly $\pi_\beta$-invariant; hence the SMC weights give an unbiased $Z$ estimate on a frozen ladder and the particle cloud converges to the exact posterior as $N\to\infty$ (`T2`). |
+| In theory | For a surrogate frozen within a rung, the composite kernel ($K$ repeats of one reversible surrogate HMC kernel + exact DA filter) is exactly $\pi_\beta$-invariant; hence the SMC weights give an unbiased $\hat Z$ on a frozen ladder and the cloud converges to the exact posterior as $N\to\infty$ (`T2`). Unbiasedness is in $Z$; by Jensen $\mathbb{E}[\log\hat Z] \le \log Z$. |
 | Where it can break | Across abrupt phase transitions $\tilde\ell_t$ lags, $\bar\alpha_{\text{DA}}$ drops and the method degenerates toward $K=1$; a single quadratic loses fidelity in $d\gtrsim 200$ and on strongly non-Gaussian geometry such as the funnel neck. A delayed-acceptance filter can only *reject* a bad proposal, never repair it, so a surrogate whose support is narrower than the target's tails under-disperses the cloud. |
-| What the harness checks | Per target: surrogate gradient $R^2$ above a floor; $\|\overline{\log\hat Z}-\log Z_{\text{true}}\|$ and $Z$-space unbiasedness across replicates; SWD against exact reference draws; efficiency (SWD no worse than exact tempered SMC at the *same* number of exact evaluations); the $t$-PoE variant's SWD; on the funnel, $K$ fallback to $\le 2$; on the bimodal target, SWD better than a single-chain DA-MCMC at a comparable budget. |
-| Measured | 21 checks, 12 PASS / 9 FAIL (`gate_pass = False`), Colab CPU, 139 s wall, $N=512$. `bimodal_2d`: SWD 0.351, mode TVD 0.044, $\log Z$ error 0.001, surrogate $R^2$ 0.55. `corr_gauss_6d`: SWD 0.073, $\log Z$ error 0.031, $R^2$ 0.97. `student_t_5d`: SWD 1.39, $\log Z$ error 0.077 ($Z$-space $z=3.25$), $R^2$ 0.92. `funnel_6d`: whitened SWD 1.63, $\log\hat Z=14.56$ vs 0, $R^2=-8.04$, $K$ fell to 1, DA acceptance 0.92. Budget-matched efficiency: PASS on `corr_gauss_6d` (0.073 vs 0.077) and `funnel_6d` (1.63 vs 1.73), FAIL on `bimodal_2d` (0.351 vs 0.246) and `student_t_5d` (1.39 vs 1.26). |
+| What the harness checks | Four targets with analytic or quadrature $\log Z$ and exact reference draws: `bimodal_gauss_2d`, `corr_gauss_6d` (held in), `student_t_5d` (Student-$t_8$ likelihood, Gaussian prior), `funnel_6d` (the likelihood is funnel / prior, so the posterior is exactly the normalized Neal funnel and $Z=1$) (held out). Per target: surrogate gradient $R^2$ floor; $\|\overline{\log\hat Z}-\log Z\|$ and a $Z$-space z-score over 5 replicates; SWD $\le 20\%$ of the prior-to-posterior SWD (so a method that barely moves the prior fails); efficiency (SWD no worse than exact tempered SMC at the *same* number of exact evaluations); $t$-PoE SWD under the same bar; $K$ drops to $\le 2$ on the funnel and stays $> 2$ on the Gaussian; on the bimodal target, SWD better than single-chain DA-MCMC on the same posterior at the same exact budget. |
+| Measured | 23 checks, 19 PASS / 4 FAIL (`gate_pass = False`), Colab CPU, 239 s, $N=512$, 16 rungs, 8704 exact evaluations per run. `bimodal_gauss_2d`: SWD 0.282 (bar 0.313), mode TVD 0.040, $\log Z$ error 0.013, $R^2$ 0.53. `corr_gauss_6d`: SWD 0.064 (bar 0.087), $\log Z$ error 0.001, $R^2$ 0.97, final $K=12$. `student_t_5d`: SWD 0.109 (bar 0.198), $\log Z$ error 0.008. `funnel_6d`: whitened SWD 0.254, $\overline{\log\hat Z} = -0.417$ vs 0 ($Z$-space $z=2.58$), $R^2$ 0.021 (floor 0.05, FAIL), $K$ fell to 1. Equal-budget efficiency vs exact MALA SMC: PASS on `corr_gauss_6d` (0.064 vs 0.076) and `funnel_6d` (0.254 vs 0.287), FAIL on `bimodal_gauss_2d` (0.282 vs 0.179) and `student_t_5d` (0.109 vs 0.101). $t$-PoE: FAIL on `bimodal_gauss_2d` (0.357 vs bar 0.313), PASS elsewhere. Single-chain DA-MCMC on the bimodal target: SWD 0.771, mode TVD 0.137 (SMC wins). |
 
 ## Scope of this PoC
 
@@ -43,25 +44,28 @@ Implemented faithfully:
 - Stage-frozen surrogate fitted only from the stage $t-1$ cloud $(θ_i, \ell_i, \nabla\ell_i)$, in both the quadratic and $t$-PoE families, via one weighted ridge / score-matching linear solve.
 - Fused inner kernel run entirely on the surrogate bridge (JAX-jitted HMC), with a single batched exact oracle evaluation per rung and the exact delayed-acceptance filter.
 - Oracle-free $K$ and step-size adaptation, and Rao–Blackwellized recycling of rejected exact evaluations.
-- Tempered-SMC driver, an exact tempered-SMC baseline (preconditioned MALA), and a single-chain DA-MCMC baseline; four synthetic targets with analytic or quadrature ground truth.
+- Tempered-SMC driver on a fixed ladder, an exact tempered-SMC baseline (preconditioned MALA), and a single-chain DA-MCMC baseline on the same posterior (adapts its surrogate during the first quarter of the budget, then freezes it, so the kept draws come from an exact chain); four synthetic targets with analytic or quadrature ground truth.
 
 Simplified or skipped (and why):
 - **ChEES-HMC → plain HMC** with a fixed leapfrog count (3). ChEES's adaptation machinery is orthogonal to the DA argument and would not change the exactness or the qualitative efficiency result.
 - **GPU-resident / Vulkan mega-kernel → JAX on CPU.** The "device-resident" aspect is a performance claim, not a mathematical one; the runs above are CPU.
 - **Waste-free sub-chain retention (Dau & Chopin) → RB recycling.** In this architecture the scarce resource is the exact oracle, and the recycling step is the waste-free mechanism that acts on it. Full sub-chain recycling of surrogate states would also need an exact correction per retained state.
 - **Stiff-ODE and hierarchical-GLM benchmarks → synthetic targets only.** Those targets have no exact ground truth in a few minutes of compute; the task's acceptance test 2 is only partially covered.
-- **Adaptive $K$ is a heuristic**, not a derived optimal-control rule; the issue's "principled $K$ adaptation" is only sketched.
+- **Adaptive $K$ is a heuristic**, not a derived optimal-control rule; the issue's "principled $K$ adaptation" is only sketched. The funnel is a curvature stress test, not a phase transition between adjacent rungs.
+- **No ESS/exact-eval or wall-clock speedup measurement.** Efficiency is SWD at an equal exact-evaluation budget.
+- **The surrogate $R^2$ is in-sample** (computed on the cloud it was fitted to).
 
 ## Good to know
 
-- The exact-invariance claim held up: on the Gaussian linear model every check passes, and on the bimodal target the posterior, mode weights and $\log Z$ are all accurate. The delayed-acceptance construction is sound.
-- The **efficiency** claim did **not** hold up at these scales: at an identical exact-evaluation budget, exact preconditioned MALA is as good or better on 2 of 4 targets. In low dimension one exact gradient step is very informative, so reusing one batched evaluation across $K$ surrogate steps does not buy accuracy here. The surrogate method does win on the funnel (1.63 vs 1.73) and ties on the Gaussian.
-- The **heavy-tailed / funnel** cases expose the real failure mode: a surrogate that cannot represent the target's tails yields an under-dispersed cloud, and the DA filter cannot repair it, only reject it. On the funnel the $Z$ estimate is unbiased in $Z$ but useless in $\log$ ($\log\hat Z=14.6$ with a $Z$-space $z$ of 1.0). This is the regime the issue itself flags as a known limit.
-- `results.tsv` rows were produced by the Colab run; `git_commit` is `unknown` because the Colab sandbox has no git checkout.
+- An earlier version of this PoC had four ground-truth and baseline bugs. The funnel "likelihood" divided by $N(0,I)$ while the prior was $N(0,\mathrm{diag}(9,1,\dots))$, so the target was improper ($Z=\infty$) and $\log\hat Z = 14.6$ meant nothing. The Student-$t$ reference draws came from the convolution $N(0, \sigma_0^2 + s_u^2)$ instead of the posterior (a product of Gaussians), so its SWD of 1.39 measured the wrong distribution. The single-chain baseline used an $N(0,I)$ prior (and, before its surrogate existed, no prior at all) and got a quarter of the exact budget. All four are fixed; ground truth for the first three targets is cross-checked against prior importance sampling.
+- The exact-invariance claim holds up: $\log Z$ is accurate on all four proper targets, including the funnel within $2.6$ $Z$-space standard errors. The negative $\log Z$ error on the funnel is the expected Jensen bias of a high-variance $\hat Z$.
+- The **efficiency** claim does not hold up at these scales: at an identical exact budget, one exact MALA step per rung is better on the bimodal and Student-$t$ targets. In low dimension one exact gradient step is very informative, so reusing one batched evaluation across $K$ surrogate steps buys little. The surrogate method wins on the Gaussian (where the quadratic is exact) and the funnel.
+- The SMC cloud does beat a single DA-MCMC chain on the bimodal target at equal budget (SWD 0.28 vs 0.77): the chain's surrogate is fitted around one mode and rarely crosses.
+- `results.tsv` rows come from Colab runs; `git_commit` is `unknown` because the runner has no git checkout. Rows before 2026-12-09T08:47 are from the buggy targets.
 
 ## Files
 
-- `megakernel_smc.py`: stage-frozen quadratic / $t$-PoE surrogate fits, fused surrogate HMC inner kernel, exact delayed-acceptance filter with recycling and oracle-free adaptation, plus the exact tempered-SMC and single-chain DA-MCMC baselines. Mutable.
+- `megakernel_smc.py`: stage-frozen quadratic / $t$-PoE surrogate fits, surrogate HMC inner kernel, exact delayed-acceptance filter with recycling and oracle-free adaptation, plus the exact tempered-SMC and single-chain DA-MCMC baselines. Mutable.
 - `harness.py`: analytic/quadrature target suite with exact reference draws, the checks above, and the score. Fixed.
 - `program.md`: research brief.
 - `results.tsv`: baseline and PoC runs.

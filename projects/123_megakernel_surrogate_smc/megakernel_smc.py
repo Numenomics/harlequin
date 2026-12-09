@@ -1,37 +1,30 @@
 """[MUTABLE] MegaKernel surrogate-compiled delayed-acceptance SMC (PoC).
 
-Tempered SMC whose inner mutation kernel runs entirely on a *stage-frozen*
-surrogate of the log target.  The exact oracle is touched exactly once per
-particle per tempering rung (one batched evaluation), and the resulting
-proposals are filtered by the exact Christen--Fox delayed-acceptance ratio
+Tempered SMC on a fixed ladder ``0 = beta_0 < ... < beta_T = 1`` for the path
+``pi_beta(theta) ∝ p_0(theta) exp(beta l(theta))``.  The inner mutation kernel
+runs entirely on a *stage-frozen* surrogate ``s`` of the log likelihood ``l``;
+the exact oracle is touched once per particle per rung (one batched
+evaluation), and the proposals are filtered by the exact Christen--Fox
+delayed-acceptance ratio
 
     alpha_DA(theta -> theta*) =
-        min(1, exp(beta * [(l(theta*) - s(theta*)) - (l(theta) - s(theta))]))
+        min(1, exp(beta * [(l(theta*) - s(theta*)) - (l(theta) - s(theta))])).
 
-where ``l`` is the exact log target and ``s`` the surrogate.
+Why this is exact: ``s`` is fitted from the reweighted cloud *before* the rung's
+mutation, so it does not depend on the mutation RNG.  The inner kernel is ``K``
+repeats of one reversible HMC kernel on ``p_0 exp(beta s)``, hence reversible
+with respect to it, and the DA filter then makes the composite kernel exactly
+``pi_beta``-invariant.
 
-Why this is exact: the surrogate ``s`` is fitted from the *previous* rung's
-particle cloud ``(theta_i, l_i, grad l_i)`` and is therefore independent of
-the current rung's mutation RNG.  The inner kernel is a composition of exact
-MH kernels on the surrogate bridge
-``pi_tilde_beta(theta) ∝ p_0(theta)^(1-beta) exp(beta s(theta))``, so it is
-exactly ``pi_tilde_beta``-invariant, where``pi_tilde_beta(theta) ∝
-p_0(theta) exp(beta s(theta))``.  The delayed-acceptance filter then makes
-the composite kernel exactly ``pi_beta``-invariant (T2 asymptotically exact;
-T0 unbiased Z on a frozen ladder).
-
-Simplifications relative to the full proposal (see README.md "Scope of this
-PoC"):
+Simplifications relative to the proposal (see README.md "Scope of this PoC"):
   * ChEES-HMC inner kernel  ->  HMC with a fixed leapfrog count.
   * Fused device kernel     ->  JAX-jitted per-rung kernels (no Vulkan).
-  * Waste-free sub-chains   ->  Rao-Blackwellized recycling of rejected exact
-    evaluations, plus reuse of retained inner states for the whitening scale.
+  * Waste-free sub-chains   ->  Rao-Blackwellized recycling of the DA step.
 """
 
 from __future__ import annotations
 
-import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import jax
 import jax.numpy as jnp
@@ -49,46 +42,6 @@ _TPOE_NU = 4.0
 # ===========================================================================
 
 
-@dataclass(frozen=True)
-class Surrogate:
-    """A frozen surrogate of the log target, fitted in whitened coordinates.
-
-    ``kind == "quadratic"``:  s(theta) = c + b.u + 0.5 u^T A u
-    ``kind == "tpoe"``:       s(theta) = c + sum_k a_k f_k(u) - 0.5 conf |u|^2
-    with ``u = (theta - center) / scale`` and
-    ``f_k(u) = -0.5 (nu + 1) log(1 + |u - mu_k|^2 / (nu r_k^2))``.
-    """
-
-    kind: str
-    center: np.ndarray
-    scale: np.ndarray
-    c: float
-    b: np.ndarray
-    A: np.ndarray | None = None
-    centers: np.ndarray | None = None
-    radii: np.ndarray | None = None
-    coefs: np.ndarray | None = None
-    confining: float = 0.0
-
-    def params(self) -> tuple:
-        center = jnp.asarray(self.center)
-        scale = jnp.asarray(self.scale)
-        if self.kind == "quadratic":
-            return (center, scale, jnp.asarray(self.c), jnp.asarray(self.b), jnp.asarray(self.A))
-        return (
-            center,
-            scale,
-            jnp.asarray(self.c),
-            jnp.asarray(self.coefs),
-            jnp.asarray(self.centers),
-            jnp.asarray(self.radii),
-            jnp.asarray(self.confining),
-        )
-
-
-# --- surrogate value / gradient, single point and batched ------------------
-
-
 def _quad_value(params: tuple, theta: jax.Array) -> jax.Array:
     center, scale, c, b, A = params
     u = (theta - center) / scale
@@ -98,336 +51,216 @@ def _quad_value(params: tuple, theta: jax.Array) -> jax.Array:
 def _tpoe_value(params: tuple, theta: jax.Array) -> jax.Array:
     center, scale, c, coefs, centers, radii, conf = params
     u = (theta - center) / scale
-    diff = u[None, :] - centers
-    d2 = jnp.sum(diff**2, axis=-1)
+    d2 = jnp.sum((u[None, :] - centers) ** 2, axis=-1)
     f = -0.5 * (_TPOE_NU + 1.0) * jnp.log1p(d2 / (_TPOE_NU * radii**2))
     return c + coefs @ f - 0.5 * conf * jnp.sum(u * u)
 
 
-_QUAD_VG_ONE = jax.jit(jax.value_and_grad(_quad_value, argnums=1))
-_TPOE_VG_ONE = jax.jit(jax.value_and_grad(_tpoe_value, argnums=1))
-_QUAD_V_ONE = jax.jit(_quad_value)
-_TPOE_V_ONE = jax.jit(_tpoe_value)
-_QUAD_VG_BATCH = jax.jit(jax.vmap(_QUAD_VG_ONE, in_axes=(None, 0)))
-_TPOE_VG_BATCH = jax.jit(jax.vmap(_TPOE_VG_ONE, in_axes=(None, 0)))
-_QUAD_V_BATCH = jax.jit(jax.vmap(_QUAD_V_ONE, in_axes=(None, 0)))
-_TPOE_V_BATCH = jax.jit(jax.vmap(_TPOE_V_ONE, in_axes=(None, 0)))
+_VALUE = {"quadratic": _quad_value, "tpoe": _tpoe_value}
+_V_BATCH = {k: jax.jit(jax.vmap(f, in_axes=(None, 0))) for k, f in _VALUE.items()}
+_VG_BATCH = {
+    k: jax.jit(jax.vmap(jax.value_and_grad(f, argnums=1), in_axes=(None, 0))) for k, f in _VALUE.items()
+}
 _TPOE_HESS = jax.jit(jax.hessian(_tpoe_value, argnums=1))
 
 
-def _sur_vg_one(sur: Surrogate):
-    return _QUAD_VG_ONE if sur.kind == "quadratic" else _TPOE_VG_ONE
+@dataclass(frozen=True)
+class Surrogate:
+    """A frozen surrogate of the log likelihood, fitted in whitened coordinates.
 
+    ``quadratic``:  s(theta) = c + b.u + 0.5 u^T A u  (A negative definite)
+    ``tpoe``:       s(theta) = c + sum_k a_k f_k(u) - 0.5 conf |u|^2,
+                    f_k(u) = -0.5 (nu + 1) log(1 + |u - mu_k|^2 / (nu r_k^2)), a_k >= 0
+    with ``u = (theta - center) / scale``.
+    """
 
-def _sur_vg_batch(sur: Surrogate):
-    return _QUAD_VG_BATCH if sur.kind == "quadratic" else _TPOE_VG_BATCH
+    kind: str
+    params: tuple
 
+    @property
+    def scale(self) -> np.ndarray:
+        return np.asarray(self.params[1])
 
-def _sur_v_one(sur: Surrogate):
-    return _QUAD_V_ONE if sur.kind == "quadratic" else _TPOE_V_ONE
+    def value(self, theta: jax.Array) -> jax.Array:
+        return _V_BATCH[self.kind](self.params, theta)
 
+    def grad(self, theta: jax.Array) -> jax.Array:
+        return _VG_BATCH[self.kind](self.params, theta)[1]
 
-def _sur_v_batch(sur: Surrogate):
-    return _QUAD_V_BATCH if sur.kind == "quadratic" else _TPOE_V_BATCH
+    def max_curvature(self, theta_mean: np.ndarray) -> float:
+        """Largest negative curvature in theta units (at the cloud mean for t-PoE)."""
+        if self.kind == "quadratic":
+            s = self.scale
+            hess = np.asarray(self.params[4]) / s[:, None] / s[None, :]
+        else:
+            hess = np.asarray(_TPOE_HESS(self.params, jnp.asarray(theta_mean)))
+        return float(max(-np.linalg.eigvalsh(hess).min(), 1e-3))
 
 
 # ===========================================================================
-# Weighted ridge / score-matching fits (single batched linear solve)
+# Weighted ridge / score-matching fits (single linear solve)
 # ===========================================================================
 
 
-def _whiten(theta: np.ndarray, w: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    m = (w[:, None] * theta).sum(0) / w.sum()
-    var = (w[:, None] * (theta - m) ** 2).sum(0) / w.sum()
-    return m, np.sqrt(np.maximum(var, 1e-8))
-
-
-def _ridge_solve(X: np.ndarray, y: np.ndarray, sw: np.ndarray, ridge: float, n_free: int) -> np.ndarray:
+def _ridge_solve(X: np.ndarray, y: np.ndarray, sw: np.ndarray, ridge: float) -> np.ndarray:
     """Weighted ridge least squares with an unpenalized intercept (column 0)."""
-    Xw = X * sw[:, None]
-    yw = y * sw
+    Xw, yw = X * sw[:, None], y * sw
     AtA = Xw.T @ Xw
-    Atb = Xw.T @ yw
-    reg = ridge * np.trace(AtA) / max(n_free, 1) * np.eye(X.shape[1])
+    reg = ridge * np.trace(AtA) / max(X.shape[1] - 1, 1) * np.eye(X.shape[1])
     reg[0, 0] = 0.0
-    try:
-        return np.linalg.solve(AtA + reg, Atb)
-    except np.linalg.LinAlgError:
-        return np.linalg.lstsq(AtA + reg, Atb, rcond=None)[0]
+    return np.linalg.lstsq(AtA + reg, Xw.T @ yw, rcond=None)[0]
 
 
-def _clip_hessian(A: np.ndarray, floor: float = 0.5) -> np.ndarray:
-    """Project A onto the negative-definite cone so the surrogate is proper."""
-    A = 0.5 * (A + A.T)
-    evals, evecs = np.linalg.eigh(A)
-    evals = np.minimum(evals, -floor)
-    return (evecs * evals) @ evecs.T
-
-
-def fit_quadratic_surrogate(
-    theta: np.ndarray,
-    values: np.ndarray,
-    grads: np.ndarray,
-    weights: np.ndarray,
-    ridge: float = 1e-6,
-    grad_weight: float = 1.0,
-) -> Surrogate:
-    """Weighted value + score matching fit of a local quadratic surrogate."""
-    theta = np.asarray(theta, dtype=np.float64)
-    values = np.asarray(values, dtype=np.float64)
-    grads = np.asarray(grads, dtype=np.float64)
-    w = np.asarray(weights, dtype=np.float64)
-    w = w / w.sum()
-    n, d = theta.shape
-    m, s = _whiten(theta, w)
-    u = (theta - m) / s
-    v_mean = float(np.sum(w * values))
-    yv = values - v_mean
-
-    n_par = 1 + d + d * d
-    Xv = np.zeros((n, n_par))
-    Xv[:, 0] = 1.0
-    Xv[:, 1 : 1 + d] = u
-    for j in range(d):
-        for k in range(d):
-            Xv[:, 1 + d + j * d + k] = 0.5 * u[:, j] * u[:, k]
-
-    Xg = np.zeros((n, d, n_par))
-    for j in range(d):
-        Xg[:, j, 1 + j] = 1.0
-        for k in range(d):
-            Xg[:, j, 1 + d + j * d + k] = u[:, k]
-    yg = grads * s[None, :]
-
+def _value_and_score_solve(Xv, Xg, yv, yg, w, ridge):
+    """Stack value rows and gradient (score) rows into one weighted solve."""
+    n, d, n_par = Xg.shape
     sw = np.sqrt(w)
-    X = np.concatenate([Xv, grad_weight * Xg.reshape(-1, n_par)], axis=0)
-    y = np.concatenate([yv, grad_weight * yg.reshape(-1)], axis=0)
-    ww = np.concatenate([sw, np.repeat(sw, d)])
+    X = np.concatenate([Xv, Xg.reshape(-1, n_par)], axis=0)
+    y = np.concatenate([yv, yg.reshape(-1)], axis=0)
+    return _ridge_solve(X, y, np.concatenate([sw, np.repeat(sw, d)]), ridge)
 
-    beta = _ridge_solve(X, y, ww, ridge, n_free=n_par - 1)
-    c = float(beta[0] + v_mean)
-    b = beta[1 : 1 + d]
-    A = _clip_hessian(beta[1 + d :].reshape(d, d))
-    return Surrogate(kind="quadratic", center=m, scale=s, c=c, b=b, A=A)
+
+def _fit_quadratic(u, values, grads_u, w, ridge) -> tuple:
+    """Symmetric quadratic: one coefficient per pair j <= k, so value and score rows agree."""
+    n, d = u.shape
+    jj, kk = np.triu_indices(d)
+    half = np.where(jj == kk, 0.5, 1.0)
+    n_par = 1 + d + len(jj)
+    Xv = np.concatenate([np.ones((n, 1)), u, half * u[:, jj] * u[:, kk]], axis=1)
+    Xg = np.zeros((n, d, n_par))
+    Xg[:, np.arange(d), 1 + np.arange(d)] = 1.0
+    for p, (j, k) in enumerate(zip(jj, kk)):  # d/du_j and d/du_k of the (j, k) feature
+        Xg[:, j, 1 + d + p] += u[:, k]
+        if j != k:
+            Xg[:, k, 1 + d + p] += u[:, j]
+    v_mean = float(np.sum(w * values))
+    coef = _value_and_score_solve(Xv, Xg, values - v_mean, grads_u, w, ridge)
+    A = np.zeros((d, d))
+    A[jj, kk] = coef[1 + d :]
+    A[kk, jj] = coef[1 + d :]
+    evals, evecs = np.linalg.eigh(A)
+    A = (evecs * np.minimum(evals, -0.5)) @ evecs.T  # proper-surrogate projection
+    return (coef[0] + v_mean, coef[1 : 1 + d], A)
 
 
 def _farthest_point_centers(u: np.ndarray, w: np.ndarray, n_centers: int) -> np.ndarray:
-    n = u.shape[0]
-    n_centers = int(min(n_centers, n))
-    first = int(np.argmax(w))
-    chosen = [first]
-    d2 = np.sum((u - u[first]) ** 2, axis=1)
-    for _ in range(n_centers - 1):
+    chosen = [int(np.argmax(w))]
+    d2 = np.sum((u - u[chosen[0]]) ** 2, axis=1)
+    for _ in range(min(n_centers, len(u)) - 1):
         idx = int(np.argmax(d2 * w))
         chosen.append(idx)
         d2 = np.minimum(d2, np.sum((u - u[idx]) ** 2, axis=1))
     return u[np.asarray(chosen)]
 
 
-def fit_tpoe_surrogate(
-    theta: np.ndarray,
-    values: np.ndarray,
-    grads: np.ndarray,
-    weights: np.ndarray,
-    n_centers: int = 6,
-    ridge: float = 1e-6,
-    grad_weight: float = 1.0,
-    confining: float = 1e-2,
-) -> Surrogate:
-    """Weighted value + score matching fit of a structured heavy-tailed t-PoE."""
-    theta = np.asarray(theta, dtype=np.float64)
-    values = np.asarray(values, dtype=np.float64)
-    grads = np.asarray(grads, dtype=np.float64)
-    w = np.asarray(weights, dtype=np.float64)
-    w = w / w.sum()
-    n, d = theta.shape
-    m, s = _whiten(theta, w)
-    u = (theta - m) / s
+def _fit_tpoe(u, values, grads_u, w, ridge, n_centers=6, confining=1e-2) -> tuple:
     centers = _farthest_point_centers(u, w, n_centers)
-    n_c = centers.shape[0]
-
-    # per-centre radius: weighted RMS distance of the particles it owns
     diff = u[:, None, :] - centers[None, :, :]
     d2 = np.sum(diff**2, axis=-1)
     owner = np.argmin(d2, axis=1)
-    radii = np.empty(n_c)
-    for k in range(n_c):
-        mask = owner == k
-        if mask.any():
-            radii[k] = np.sqrt(np.sum(w[mask] * d2[mask, k]) / max(w[mask].sum(), 1e-12))
-        else:
-            radii[k] = 1.0
+    radii = np.ones(len(centers))
+    for k in range(len(centers)):  # weighted RMS distance of the particles each centre owns
+        m = owner == k
+        if m.any():
+            radii[k] = np.sqrt(np.sum(w[m] * d2[m, k]) / max(w[m].sum(), 1e-12))
     radii = np.maximum(radii, 1e-2)
-
     denom = _TPOE_NU * radii**2
-    f = -0.5 * (_TPOE_NU + 1.0) * np.log1p(d2 / denom[None, :])
-    df = -0.5 * (_TPOE_NU + 1.0) * 2.0 * diff / (denom[None, :, None] + d2[..., None])
+    f = -0.5 * (_TPOE_NU + 1.0) * np.log1p(d2 / denom)
+    df = -(_TPOE_NU + 1.0) * diff / (denom[None, :, None] + d2[..., None])  # (n, K, d)
 
-    quad = -0.5 * confining * np.sum(u * u, axis=1)
-    dquad = -confining * u
+    n, d = u.shape
+    Xv = np.concatenate([np.ones((n, 1)), f], axis=1)
+    Xg = np.concatenate([np.zeros((n, d, 1)), np.transpose(df, (0, 2, 1))], axis=2)
     v_mean = float(np.sum(w * values))
-    yv = values - v_mean - quad
-
-    n_par = 1 + n_c
-    Xv = np.zeros((n, n_par))
-    Xv[:, 0] = 1.0
-    Xv[:, 1:] = f
-    Xg = np.zeros((n, d, n_par))
-    Xg[:, :, 1:] = np.transpose(df, (0, 2, 1))
-    yg = grads * s[None, :] - dquad
-
-    sw = np.sqrt(w)
-    X = np.concatenate([Xv, grad_weight * Xg.reshape(-1, n_par)], axis=0)
-    y = np.concatenate([yv, grad_weight * yg.reshape(-1)], axis=0)
-    ww = np.concatenate([sw, np.repeat(sw, d)])
-
-    beta = _ridge_solve(X, y, ww, ridge, n_free=n_par - 1)
-    c = float(beta[0] + v_mean)
-    coefs = np.maximum(beta[1:], 0.0)  # positive experts keep the PoE well behaved
-    return Surrogate(
-        kind="tpoe",
-        center=m,
-        scale=s,
-        c=c,
-        b=np.zeros(d),
-        centers=centers,
-        radii=radii,
-        coefs=coefs,
-        confining=confining,
-    )
+    yv = values - v_mean + 0.5 * confining * np.sum(u * u, axis=1)
+    coef = _value_and_score_solve(Xv, Xg, yv, grads_u + confining * u, w, ridge)
+    coefs = np.maximum(coef[1:], 0.0)  # positive experts keep the PoE well behaved
+    return (coef[0] + v_mean, coefs, centers, radii, confining)
 
 
-def fit_surrogate(kind: str, theta, values, grads, weights, **kw) -> Surrogate:
-    theta = np.asarray(theta, dtype=np.float64)
-    values = np.asarray(values, dtype=np.float64)
-    grads = np.asarray(grads, dtype=np.float64)
-    weights = np.asarray(weights, dtype=np.float64)
+def fit_surrogate(kind: str, theta, values, grads, weights, ridge: float = 1e-6) -> Surrogate:
+    """Weighted value + score-matching fit in coordinates whitened by the cloud."""
+    theta, values, grads = (np.asarray(a, dtype=np.float64) for a in (theta, values, grads))
+    w = np.asarray(weights, dtype=np.float64)
+    w = w / w.sum()
+    center = w @ theta
+    scale = np.sqrt(np.maximum(w @ (theta - center) ** 2, 1e-8))
+    u = (theta - center) / scale
+    grads_u = grads * scale  # chain rule: d/du = scale * d/dtheta
     if kind == "quadratic":
-        kw.pop("n_centers", None)
-        kw.pop("tpoe_centers", None)
-        kw.pop("confining", None)
-        return fit_quadratic_surrogate(theta, values, grads, weights, **kw)
-    if kind == "tpoe":
-        kw.pop("tpoe_centers", None)
-        return fit_tpoe_surrogate(theta, values, grads, weights, **kw)
-    raise ValueError(f"unknown surrogate kind {kind!r}")
+        rest = _fit_quadratic(u, values, grads_u, w, ridge)
+    elif kind == "tpoe":
+        rest = _fit_tpoe(u, values, grads_u, w, ridge)
+    else:
+        raise ValueError(f"unknown surrogate kind {kind!r}")
+    params = tuple(jnp.asarray(p) for p in (center, scale, *rest))
+    return Surrogate(kind=kind, params=params)
 
 
 # ===========================================================================
-# Inner kernel: HMC on the surrogate bridge
+# Inner kernel: HMC on the surrogate bridge p_0 exp(beta s)
 # ===========================================================================
 
 
-def _base_log_prob(theta: jax.Array, base_mean: jax.Array, base_sd: jax.Array) -> jax.Array:
+def _base_log_prob(theta, base_mean, base_sd):
     u = (theta - base_mean) / base_sd
-    return -0.5 * jnp.sum(u * u) - jnp.sum(jnp.log(base_sd)) - 0.5 * theta.size * _LOG2PI
+    return -0.5 * jnp.sum(u * u, axis=-1) - jnp.sum(jnp.log(base_sd)) - 0.5 * theta.shape[-1] * _LOG2PI
 
 
-def _base_grad(theta: jax.Array, base_mean: jax.Array, base_sd: jax.Array) -> jax.Array:
+def _base_grad(theta, base_mean, base_sd):
     return -(theta - base_mean) / base_sd**2
 
 
-def _make_bridge_vg(sur_vg_one):
-    """Fixed-prior bridge: log p0 + beta * log s, matching the SMC weights exp(dbeta*ell)."""
+def _make_hmc_kernel(sur_value):
+    vg_s = jax.value_and_grad(sur_value, argnums=1)
 
-    def bridge_vg(params: tuple, theta: jax.Array):
+    def bridge_vg(params, theta):
         sur_params, beta, base_mean, base_sd = params
-        s_val, s_grad = sur_vg_one(sur_params, theta)
-        val = _base_log_prob(theta, base_mean, base_sd) + beta * s_val
-        grad = _base_grad(theta, base_mean, base_sd) + beta * s_grad
-        return val, grad
+        s_val, s_grad = vg_s(sur_params, theta)
+        return (
+            _base_log_prob(theta, base_mean, base_sd) + beta * s_val,
+            _base_grad(theta, base_mean, base_sd) + beta * s_grad,
+        )
 
-    return bridge_vg
-
-
-def _make_hmc_kernel(vg, n_leap: int = _N_LEAPFROG):
-    def one(params: tuple, theta: jax.Array, key: jax.Array, eps: jax.Array):
+    def one(params, theta, key, eps):
         k1, k2 = jax.random.split(key)
         p0 = jax.random.normal(k1, theta.shape)
-        val0, g0 = vg(params, theta)
-        p = p0 + 0.5 * eps * g0
+        val0, g = bridge_vg(params, theta)
+        p = p0 + 0.5 * eps * g
         th = theta
-        for _ in range(n_leap):
+        for i in range(_N_LEAPFROG):
             th = th + eps * p
-            val, g = vg(params, th)
-            p = p + eps * g
-        p = p - 0.5 * eps * g
-        h0 = -val0 + 0.5 * jnp.sum(p0 * p0)
-        h1 = -val + 0.5 * jnp.sum(p * p)
-        acc = jnp.log(jax.random.uniform(k2)) < (h0 - h1)
-        return jnp.where(acc, th, theta), acc.astype(jnp.float64)
+            val, g = bridge_vg(params, th)
+            p = p + (eps if i < _N_LEAPFROG - 1 else 0.5 * eps) * g
+        log_acc = (val - 0.5 * jnp.sum(p * p)) - (val0 - 0.5 * jnp.sum(p0 * p0))
+        acc = jnp.log(jax.random.uniform(k2)) < log_acc
+        return jnp.where(acc, th, theta)
 
     return jax.jit(jax.vmap(one, in_axes=(None, 0, 0, None)))
 
 
-_HMC_QUAD = _make_hmc_kernel(_make_bridge_vg(_QUAD_VG_ONE))
-_HMC_TPOE = _make_hmc_kernel(_make_bridge_vg(_TPOE_VG_ONE))
+_HMC = {k: _make_hmc_kernel(f) for k, f in _VALUE.items()}
 
 
-# ===========================================================================
-# Bookkeeping helpers
-# ===========================================================================
+def _surrogate_hmc(sur, beta, base_mean, base_sd, theta, key, k_steps, eps):
+    """K reversible HMC steps on p_0 exp(beta s); no exact oracle calls."""
+    params = (sur.params, jnp.asarray(beta), jnp.asarray(base_mean), jnp.asarray(base_sd))
+    for _ in range(k_steps):
+        key, sub = jax.random.split(key)
+        theta = _HMC[sur.kind](params, theta, jax.random.split(sub, theta.shape[0]), jnp.asarray(eps))
+    return theta
 
 
-def _logsumexp(x: jax.Array) -> jax.Array:
-    m = jnp.max(x)
-    return m + jnp.log(jnp.sum(jnp.exp(x - m)))
-
-
-def _resample(key: jax.Array, log_w: jax.Array, n: int) -> jax.Array:
-    w = np.exp(np.asarray(log_w, dtype=np.float64) - float(_logsumexp(log_w)))
-    w = w / w.sum()
-    seed = int(jax.random.randint(key, (), 0, 2**31 - 1))
-    rng = np.random.default_rng(seed)
-    positions = (rng.random() + np.arange(n)) / n
-    cdf = np.cumsum(w)
-    cdf[-1] = 1.0
-    idx = np.searchsorted(cdf, positions)
-    return jnp.asarray(np.minimum(idx, w.shape[0] - 1))
-
-
-def _next_beta(beta_prev: float, lp: jax.Array, log_w: jax.Array, ess_target: float, n: int) -> float:
-    """Bisection on the next temperature so that the reweighted ESS hits the target."""
-    lw = np.asarray(log_w, dtype=np.float64)
-    lpn = np.asarray(lp, dtype=np.float64)
-
-    def ess(delta: float) -> float:
-        z = lw + delta * lpn
-        z = z - z.max()
-        ww = np.exp(z)
-        return float(ww.sum() ** 2 / np.sum(ww * ww))
-
-    if ess(1.0 - beta_prev) >= ess_target * n:
-        return 1.0
-    lo, hi = 0.0, 1.0 - beta_prev
-    for _ in range(40):
-        mid = 0.5 * (lo + hi)
-        if ess(mid) >= ess_target * n:
-            lo = mid
-        else:
-            hi = mid
-    return float(beta_prev + max(lo, 1e-4))
-
-
-def _max_curvature(sur: Surrogate, theta_mean: jax.Array, particle_var: float) -> float:
-    """Largest negative curvature of the surrogate near the cloud, in theta units.
-
-    The empirical particle scale is folded in so that a broad surrogate fitted to
-    a narrow cloud cannot produce a step size larger than the cloud itself.
-    """
-    if sur.kind == "quadratic":
-        s = sur.scale
-        hess = (sur.A / s[:, None]) / s[None, :]
-        curv = float(max(-np.linalg.eigvalsh(hess).min(), 1e-3))
-    else:
-        params = sur.params()
-        hess = _TPOE_HESS(params, theta_mean)
-        curv = float(max(-np.linalg.eigvalsh(np.asarray(hess)).min(), 1e-3))
-    return float(max(curv, 1.0 / max(particle_var, 1e-6)))
+def _step_size(sur: Surrogate, theta: np.ndarray, w: np.ndarray, beta: float, base_sd: np.ndarray) -> float:
+    """Oracle-free step size from the frozen surrogate's curvature and the cloud spread."""
+    mean = w @ theta
+    cloud_var = float(np.mean(w @ (theta - mean) ** 2))
+    curv = max(beta * sur.max_curvature(mean) + float(np.max(1.0 / base_sd**2)), 1.0 / max(cloud_var, 1e-6))
+    return float(np.clip(0.30 / np.sqrt(curv), 1e-3, 0.5))
 
 
 def _adapt_k(k_prev: int, r2: float, da_prev: float, k_min: int, k_max: int) -> int:
-    """Oracle-free K adaptation (uses only the frozen surrogate fit and past acceptance)."""
+    """Oracle-free K rule: the frozen fit's gradient R^2 and the previous rung's DA rate."""
     if r2 < 0.30:
         return k_min
     if r2 < 0.60:
@@ -440,8 +273,22 @@ def _adapt_k(k_prev: int, r2: float, da_prev: float, k_min: int, k_max: int) -> 
 
 
 # ===========================================================================
-# MegaKernel surrogate-SMC
+# SMC bookkeeping shared by the surrogate method and the exact baseline
 # ===========================================================================
+
+
+def _systematic_resample(rng: np.random.Generator, log_w: np.ndarray, n: int) -> np.ndarray:
+    w = np.exp(log_w - np.logaddexp.reduce(log_w))
+    cdf = np.cumsum(w)
+    cdf[-1] = 1.0
+    return np.minimum(np.searchsorted(cdf, (rng.random() + np.arange(n)) / n), len(w) - 1)
+
+
+def _reweight(log_w: np.ndarray, lp: np.ndarray, dbeta: float) -> tuple[np.ndarray, float]:
+    """Incremental weights exp(dbeta * l).  ``log_w`` is normalized on entry and exit."""
+    log_w = log_w + dbeta * lp
+    inc = float(np.logaddexp.reduce(log_w))
+    return log_w - inc, inc
 
 
 @dataclass
@@ -449,219 +296,102 @@ class SMCResult:
     particles: np.ndarray
     log_weights: np.ndarray
     log_z: float
-    betas: np.ndarray
-    ess: np.ndarray
     da_accept: np.ndarray
     k_steps: np.ndarray
-    step_size: np.ndarray
     surrogate_r2: np.ndarray
-    inner_accept: np.ndarray
     n_exact: int
-    wall_sec: float = 0.0
-    extra: dict = field(default_factory=dict)
+
+
+def _init(oracle, base_mean, base_sd, n, seed):
+    vg_fn = jax.jit(jax.vmap(oracle.value_and_grad))
+    rng = np.random.default_rng(seed)
+    theta = base_mean + base_sd * rng.standard_normal((n, base_mean.shape[0]))
+    lp, grad = (np.asarray(a) for a in vg_fn(theta))
+    return vg_fn, rng, theta, lp, grad
 
 
 def tempered_smc(
     oracle,
     base_mean: np.ndarray,
     base_sd: np.ndarray,
+    betas: np.ndarray,
     *,
-    n_particles: int = 128,
-    n_rungs: int | None = None,
-    betas: np.ndarray | None = None,
-    ess_target: float = 0.5,
+    n_particles: int = 512,
     seed: int = 0,
     surrogate_kind: str = "quadratic",
-    inner_steps: int = 8,
+    inner_steps: int = 6,
     k_min: int = 1,
-    k_max: int = 16,
-    adapt_k: bool = True,
+    k_max: int = 12,
+    ess_target: float = 0.5,
     recycle: bool = True,
-    tpoe_centers: int = 6,
-    ridge: float = 1e-6,
-    grad_weight: float = 1.0,
-    max_rungs: int = 80,
 ) -> SMCResult:
-    """Tempered SMC with a surrogate-compiled inner kernel and exact DA filter."""
-    t_start = time.perf_counter()
-    d = int(base_mean.shape[0])
+    """Tempered SMC with a surrogate-compiled inner kernel and the exact DA filter."""
+    base_mean, base_sd, betas = (np.asarray(a, dtype=np.float64) for a in (base_mean, base_sd, betas))
+    assert betas[0] == 0.0 and betas[-1] == 1.0
     n = int(n_particles)
-    base_mean = np.asarray(base_mean, dtype=np.float64)
-    base_sd = np.asarray(base_sd, dtype=np.float64)
-    base_mean_j = jnp.asarray(base_mean)
-    base_sd_j = jnp.asarray(base_sd)
-
-    vg_fn = jax.jit(jax.vmap(oracle.value_and_grad))
-    exact0 = int(getattr(oracle, "total_calls", 0))
-
+    exact0 = int(oracle.total_calls)
+    vg_fn, rng, theta, lp, grad = _init(oracle, base_mean, base_sd, n, seed)
     key = jax.random.PRNGKey(seed)
-    key, sub = jax.random.split(key)
-    theta = base_mean_j + base_sd_j * jax.random.normal(sub, (n, d), dtype=jnp.float64)
-    lp, grad = vg_fn(theta)
-
-    log_w = jnp.zeros(n)
+    log_w = np.full(n, -np.log(n))
     log_z = 0.0
-    lse_prev = float(jnp.log(n))
-    beta_prev = 0.0
+    k_steps, da_prev = int(inner_steps), 0.5
+    rec = {"da": [], "k": [], "r2": []}
 
-    rec = {k: [] for k in ("betas", "ess", "da", "k", "eps", "r2", "inner", "alpha", "psd", "psdprop", "nan")}
-    k_steps = int(inner_steps)
-    eps = 0.3
-    da_prev = 0.5
-
-    betas_seq = list(np.asarray(betas, dtype=np.float64)) if betas is not None else None
-    if betas_seq is not None:
-        assert betas_seq[0] == 0.0
-        max_rungs = len(betas_seq) - 1
-
-    hmc = _HMC_QUAD if surrogate_kind == "quadratic" else _HMC_TPOE
-    t = 0
-    while t < max_rungs:
-        if betas_seq is not None:
-            if t + 1 >= len(betas_seq):
-                break
-            beta = float(betas_seq[t + 1])
-        else:
-            beta = _next_beta(beta_prev, lp, log_w, ess_target, n)
-            if n_rungs is not None and t >= n_rungs - 1:
-                beta = 1.0
-
-        # --- importance reweighting -------------------------------------
-        log_w = log_w + (beta - beta_prev) * lp
-        lse_new = float(_logsumexp(log_w))
-        log_z += lse_new - lse_prev
-        log_w = log_w - lse_new
-        lse_prev = 0.0  # log_w is normalized from here on
-        w = np.exp(np.asarray(log_w, dtype=np.float64))
-        ess = float(1.0 / np.sum(w * w))
-
-        if ess < ess_target * n:
-            key, sub = jax.random.split(key)
-            idx = _resample(sub, log_w, n)
+    for beta_prev, beta in zip(betas[:-1], betas[1:]):
+        log_w, inc = _reweight(log_w, lp, beta - beta_prev)
+        log_z += inc
+        if 1.0 / np.sum(np.exp(2.0 * log_w)) < ess_target * n:
+            idx = _systematic_resample(rng, log_w, n)
             theta, lp, grad = theta[idx], lp[idx], grad[idx]
-            log_w = jnp.zeros(n)
-            lse_prev = float(jnp.log(n))
-            w = np.full(n, 1.0 / n)
-        else:
-            w = w / w.sum()
+            log_w = np.full(n, -np.log(n))
+        w = np.exp(log_w)
 
-        # --- stage-frozen surrogate from the previous cloud -------------
-        sur = fit_surrogate(
-            surrogate_kind,
-            theta,
-            lp,
-            grad,
-            w,
-            tpoe_centers=tpoe_centers,
-            n_centers=tpoe_centers,
-            ridge=ridge,
-            grad_weight=grad_weight,
-        )
-        sur_params = sur.params()
-        sur_v = _sur_v_batch(sur)
-        s_cur = sur_v(sur_params, theta)
-        g_hat = _sur_vg_batch(sur)(sur_params, theta)[1]
-        g_np = np.asarray(grad)
-        w_mean = np.sum(w[:, None] * g_np, axis=0)
-        sst = float(np.sum(w * np.sum((g_np - w_mean) ** 2, axis=1)))
-        sse = float(np.sum(w * np.sum((g_np - np.asarray(g_hat)) ** 2, axis=1)))
-        r2 = float(1.0 - sse / max(sst, 1e-12))
+        # Stage-frozen surrogate: fitted before this rung's mutation RNG is drawn.
+        sur = fit_surrogate(surrogate_kind, theta, lp, grad, w)
+        g_hat = np.asarray(sur.grad(theta))
+        g_bar = w @ grad
+        r2 = 1.0 - float(w @ np.sum((grad - g_hat) ** 2, 1)) / max(float(w @ np.sum((grad - g_bar) ** 2, 1)), 1e-12)
+        k_steps = _adapt_k(k_steps, r2, da_prev, k_min, k_max)
+        eps = _step_size(sur, theta, w, beta, base_sd)
 
-        # --- oracle-free K and step-size choice --------------------------
-        if adapt_k:
-            k_steps = _adapt_k(k_steps, r2, da_prev, k_min, k_max)
-        theta_np = np.asarray(theta)
-        w_mean_theta = np.sum(w[:, None] * theta_np, axis=0)
-        particle_var = float(np.mean(np.sum(w[:, None] * (theta_np - w_mean_theta) ** 2, axis=1)))
-        max_curv = _max_curvature(sur, jnp.asarray(w_mean_theta), particle_var)
-        eps = float(np.clip(0.30 / np.sqrt(max_curv), 1e-3, 0.5))
-
-        # --- fused inner surrogate kernel --------------------------------
-        theta_cur, lp_cur, grad_cur = theta, lp, grad
-        bridge_params = (sur_params, jnp.asarray(beta), base_mean_j, base_sd_j)
-        theta_star = theta_cur
-        inner_acc = jnp.array([1.0])
-        for _ in range(k_steps):
-            key, sub = jax.random.split(key)
-            theta_star, inner_acc = hmc(
-                bridge_params, theta_star, jax.random.split(sub, n), jnp.asarray(eps)
-            )
-        inner_acc_rate = float(jnp.mean(inner_acc))
-        _ts = np.asarray(theta_star)
-        _psd_prop = float(np.sqrt(np.mean(np.sum((_ts - _ts.mean(0)) ** 2, axis=1))))
-
-        # --- one batched exact oracle evaluation + DA filter -------------
-        lp_star, grad_star = vg_fn(theta_star)
-        s_star = sur_v(sur_params, theta_star)
-        log_alpha = beta * ((lp_star - s_star) - (lp_cur - s_cur))
-        alpha = np.clip(np.exp(np.minimum(0.0, np.asarray(log_alpha))), 0.0, 1.0)
         key, sub = jax.random.split(key)
-        accept = np.log(np.asarray(jax.random.uniform(sub, (n,)))) < np.asarray(log_alpha)
-        da_rate = float(np.mean(accept))
+        theta_star = np.asarray(_surrogate_hmc(sur, beta, base_mean, base_sd, jnp.asarray(theta), sub, k_steps, eps))
 
+        # One batched exact evaluation + exact delayed-acceptance filter.
+        lp_star, grad_star = (np.asarray(a) for a in vg_fn(theta_star))
+        log_alpha = beta * ((lp_star - np.asarray(sur.value(theta_star))) - (lp - np.asarray(sur.value(theta))))
+        log_alpha = np.minimum(np.nan_to_num(log_alpha, nan=-np.inf), 0.0)
         if recycle:
-            a_safe = np.clip(alpha, 0.0, 1.0 - 1e-12)
-            log_w_aug = jnp.concatenate(
-                [
-                    log_w + jnp.log1p(-jnp.asarray(a_safe)),
-                    log_w + jnp.log(jnp.asarray(a_safe) + 1e-300),
-                ]
-            )
-            key, sub = jax.random.split(key)
-            idx = _resample(sub, log_w_aug, n)
-            theta_all = jnp.concatenate([theta_cur, theta_star])
-            lp_all = jnp.concatenate([lp_cur, lp_star])
-            grad_all = jnp.concatenate([grad_cur, grad_star])
-            theta, lp, grad = theta_all[idx], lp_all[idx], grad_all[idx]
-            log_w = jnp.zeros(n)
-            lse_prev = float(jnp.log(n))
+            # Rao-Blackwellized DA step: keep both states with weights (1-alpha) and alpha,
+            # then resample N of the 2N (same expectation as the accept/reject step).
+            alpha = np.exp(log_alpha)
+            log_aug = np.concatenate([log_w + np.log1p(-np.minimum(alpha, 1.0 - 1e-12)), log_w + log_alpha])
+            idx = _systematic_resample(rng, log_aug, n)
+            theta = np.concatenate([theta, theta_star])[idx]
+            lp = np.concatenate([lp, lp_star])[idx]
+            grad = np.concatenate([grad, grad_star])[idx]
+            log_w = np.full(n, -np.log(n))
+            da_rate = float(np.mean(alpha))
         else:
-            acc_mask = jnp.asarray(accept)
-            theta = jnp.where(acc_mask[:, None], theta_star, theta_cur)
-            lp = jnp.where(acc_mask, lp_star, lp_cur)
-            grad = jnp.where(acc_mask[:, None], grad_star, grad_cur)
+            acc = np.log(rng.random(n)) < log_alpha
+            theta = np.where(acc[:, None], theta_star, theta)
+            lp = np.where(acc, lp_star, lp)
+            grad = np.where(acc[:, None], grad_star, grad)
+            da_rate = float(np.mean(acc))
 
-        rec["betas"].append(beta)
-        rec["ess"].append(ess)
         rec["da"].append(da_rate)
         rec["k"].append(k_steps)
-        rec["eps"].append(eps)
         rec["r2"].append(r2)
-        rec["inner"].append(inner_acc_rate)
-        rec["alpha"].append(float(np.mean(alpha)))
-        rec["nan"].append(int(np.sum(~np.isfinite(log_alpha))))
-        rec["psdprop"].append(_psd_prop)
-        _th = np.asarray(theta)
-        _w = np.exp(np.asarray(log_w) - float(_logsumexp(log_w)))
-        _mu = np.sum(_w[:, None] * _th, axis=0)
-        rec["psd"].append(float(np.sqrt(np.sum(_w[:, None] * np.sum((_th - _mu) ** 2, axis=1)))))
-        beta_prev = beta
         da_prev = da_rate
-        t += 1
-        if beta >= 1.0 - 1e-12:
-            break
 
-    w = np.asarray(log_w, dtype=np.float64)
-    log_weights = w - float(np.logaddexp.reduce(w)) if w.size else w
     return SMCResult(
-        particles=np.asarray(theta, dtype=np.float64),
-        log_weights=log_weights,
-        log_z=float(log_z),
-        betas=np.asarray(rec["betas"], dtype=np.float64),
-        ess=np.asarray(rec["ess"], dtype=np.float64),
-        da_accept=np.asarray(rec["da"], dtype=np.float64),
+        particles=theta,
+        log_weights=log_w,
+        log_z=log_z,
+        da_accept=np.asarray(rec["da"]),
         k_steps=np.asarray(rec["k"], dtype=np.int64),
-        step_size=np.asarray(rec["eps"], dtype=np.float64),
-        surrogate_r2=np.asarray(rec["r2"], dtype=np.float64),
-        inner_accept=np.asarray(rec["inner"], dtype=np.float64),
-        n_exact=int(getattr(oracle, "total_calls", 0)) - exact0,
-        wall_sec=time.perf_counter() - t_start,
-        extra={
-            "alpha": np.asarray(rec["alpha"]),
-            "particle_sd": np.asarray(rec["psd"]),
-            "proposal_sd": np.asarray(rec["psdprop"]),
-            "n_nonfinite_alpha": np.asarray(rec["nan"]),
-        },
+        surrogate_r2=np.asarray(rec["r2"]),
+        n_exact=int(oracle.total_calls) - exact0,
     )
 
 
@@ -674,215 +404,132 @@ def exact_tempered_smc(
     oracle,
     base_mean: np.ndarray,
     base_sd: np.ndarray,
+    betas: np.ndarray,
     *,
-    n_particles: int = 128,
-    betas: np.ndarray | None = None,
-    ess_target: float = 0.5,
+    n_particles: int = 512,
     seed: int = 0,
     n_mutation: int = 4,
-    max_rungs: int = 80,
+    ess_target: float = 0.5,
 ) -> SMCResult:
-    """Standard tempered SMC with exact preconditioned-MALA mutation."""
-    t_start = time.perf_counter()
-    d = int(base_mean.shape[0])
+    """Standard tempered SMC with exact diagonally preconditioned MALA mutation."""
+    base_mean, base_sd, betas = (np.asarray(a, dtype=np.float64) for a in (base_mean, base_sd, betas))
     n = int(n_particles)
-    base_mean = np.asarray(base_mean, dtype=np.float64)
-    base_sd = np.asarray(base_sd, dtype=np.float64)
-    base_mean_j = jnp.asarray(base_mean)
-    base_sd_j = jnp.asarray(base_sd)
-    vg_fn = jax.jit(jax.vmap(oracle.value_and_grad))
-    exact0 = int(getattr(oracle, "total_calls", 0))
+    exact0 = int(oracle.total_calls)
+    vg_fn, rng, theta, lp, grad = _init(oracle, base_mean, base_sd, n, seed)
+    log_w = np.full(n, -np.log(n))
+    log_z, eps = 0.0, 0.3
+    rec = []
 
-    key = jax.random.PRNGKey(seed)
-    key, sub = jax.random.split(key)
-    theta = base_mean_j + base_sd_j * jax.random.normal(sub, (n, d), dtype=jnp.float64)
-    lp, grad = vg_fn(theta)
+    def tempered(th, l, g, beta):
+        return (
+            np.asarray(_base_log_prob(th, base_mean, base_sd)) + beta * l,
+            _base_grad(th, base_mean, base_sd) + beta * g,
+        )
 
-    log_w = jnp.zeros(n)
-    log_z = 0.0
-    lse_prev = float(jnp.log(n))
-    beta_prev = 0.0
-    eps = 0.3
-
-    rec = {k: [] for k in ("betas", "ess", "acc", "eps")}
-    betas_seq = list(np.asarray(betas, dtype=np.float64)) if betas is not None else None
-    if betas_seq is not None:
-        max_rungs = len(betas_seq) - 1
-
-    t = 0
-    while t < max_rungs:
-        if betas_seq is not None:
-            if t + 1 >= len(betas_seq):
-                break
-            beta = float(betas_seq[t + 1])
-        else:
-            beta = _next_beta(beta_prev, lp, log_w, ess_target, n)
-
-        log_w = log_w + (beta - beta_prev) * lp
-        lse_new = float(_logsumexp(log_w))
-        log_z += lse_new - lse_prev
-        log_w = log_w - lse_new
-        lse_prev = 0.0  # log_w is normalized from here on
-        w = np.exp(np.asarray(log_w, dtype=np.float64))
-        ess = float(1.0 / np.sum(w * w))
-        if ess < ess_target * n:
-            key, sub = jax.random.split(key)
-            idx = _resample(sub, log_w, n)
+    for beta_prev, beta in zip(betas[:-1], betas[1:]):
+        log_w, inc = _reweight(log_w, lp, beta - beta_prev)
+        log_z += inc
+        if 1.0 / np.sum(np.exp(2.0 * log_w)) < ess_target * n:
+            idx = _systematic_resample(rng, log_w, n)
             theta, lp, grad = theta[idx], lp[idx], grad[idx]
-            log_w = jnp.zeros(n)
-            lse_prev = float(jnp.log(n))
+            log_w = np.full(n, -np.log(n))
 
-        theta_np = np.asarray(theta)
-        scale = np.maximum(np.std(theta_np, axis=0), 1e-4)
-        prec = jnp.asarray(scale**2)
-        sqrt_prec = jnp.sqrt(prec)
-        lp_beta = _base_log_prob(theta, base_mean_j, base_sd_j) + beta * lp
-        g_beta = _base_grad(theta, base_mean_j, base_sd_j) + beta * grad
+        prec = np.maximum(np.std(theta, axis=0), 1e-4) ** 2
+        lp_b, g_b = tempered(theta, lp, grad, beta)
         accs = []
         for _ in range(n_mutation):
-            key, sub = jax.random.split(key)
-            k1, k2 = jax.random.split(sub)
-            mean_f = theta + 0.5 * eps**2 * prec * g_beta
-            prop = mean_f + eps * sqrt_prec * jax.random.normal(k1, theta.shape, dtype=jnp.float64)
-            lp_p, g_p = vg_fn(prop)
-            lp_beta_p = _base_log_prob(prop, base_mean_j, base_sd_j) + beta * lp_p
-            g_beta_p = _base_grad(prop, base_mean_j, base_sd_j) + beta * g_p
-            mean_r = prop + 0.5 * eps**2 * prec * g_beta_p
-            log_q_f = -0.5 * jnp.sum((prop - mean_f) ** 2 / prec, axis=1) / eps**2
-            log_q_r = -0.5 * jnp.sum((theta - mean_r) ** 2 / prec, axis=1) / eps**2
-            log_a = lp_beta_p - lp_beta + log_q_r - log_q_f
-            acc = jnp.log(jax.random.uniform(k2, (n,), dtype=jnp.float64)) < log_a
-            theta = jnp.where(acc[:, None], prop, theta)
-            lp = jnp.where(acc, lp_p, lp)
-            grad = jnp.where(acc[:, None], g_p, grad)
-            lp_beta = jnp.where(acc, lp_beta_p, lp_beta)
-            g_beta = jnp.where(acc[:, None], g_beta_p, g_beta)
-            accs.append(float(jnp.mean(acc)))
-        acc_rate = float(np.mean(accs))
-        eps = float(np.clip(eps * np.exp(0.2 * (acc_rate - 0.55)), 1e-3, 2.0))
+            mean_f = theta + 0.5 * eps**2 * prec * g_b
+            prop = mean_f + eps * np.sqrt(prec) * rng.standard_normal(theta.shape)
+            lp_p, g_p = (np.asarray(a) for a in vg_fn(prop))
+            lp_bp, g_bp = tempered(prop, lp_p, g_p, beta)
+            mean_r = prop + 0.5 * eps**2 * prec * g_bp
+            log_q_f = -0.5 * np.sum((prop - mean_f) ** 2 / prec, axis=1) / eps**2
+            log_q_r = -0.5 * np.sum((theta - mean_r) ** 2 / prec, axis=1) / eps**2
+            acc = np.log(rng.random(n)) < (lp_bp - lp_b + log_q_r - log_q_f)
+            a2 = acc[:, None]
+            theta, grad, g_b = np.where(a2, prop, theta), np.where(a2, g_p, grad), np.where(a2, g_bp, g_b)
+            lp, lp_b = np.where(acc, lp_p, lp), np.where(acc, lp_bp, lp_b)
+            accs.append(float(np.mean(acc)))
+        rec.append(float(np.mean(accs)))
+        eps = float(np.clip(eps * np.exp(0.2 * (rec[-1] - 0.55)), 1e-3, 2.0))
 
-        rec["betas"].append(beta)
-        rec["ess"].append(ess)
-        rec["acc"].append(acc_rate)
-        rec["eps"].append(eps)
-        beta_prev = beta
-        t += 1
-        if beta >= 1.0 - 1e-12:
-            break
-
-    w = np.asarray(log_w, dtype=np.float64)
-    log_weights = w - float(np.logaddexp.reduce(w)) if w.size else w
     return SMCResult(
-        particles=np.asarray(theta, dtype=np.float64),
-        log_weights=log_weights,
-        log_z=float(log_z),
-        betas=np.asarray(rec["betas"], dtype=np.float64),
-        ess=np.asarray(rec["ess"], dtype=np.float64),
-        da_accept=np.asarray(rec["acc"], dtype=np.float64),
-        k_steps=np.full(len(rec["acc"]), n_mutation, dtype=np.int64),
-        step_size=np.asarray(rec["eps"], dtype=np.float64),
-        surrogate_r2=np.zeros(len(rec["acc"])),
-        inner_accept=np.asarray(rec["acc"], dtype=np.float64),
-        n_exact=int(getattr(oracle, "total_calls", 0)) - exact0,
-        wall_sec=time.perf_counter() - t_start,
+        particles=theta,
+        log_weights=log_w,
+        log_z=log_z,
+        da_accept=np.asarray(rec),
+        k_steps=np.full(len(rec), n_mutation, dtype=np.int64),
+        surrogate_r2=np.zeros(len(rec)),
+        n_exact=int(oracle.total_calls) - exact0,
     )
 
 
 def da_mcmc_reference(
     oracle,
+    base_mean: np.ndarray,
+    base_sd: np.ndarray,
     *,
-    dim: int,
-    n_steps: int = 320,
-    burn: int = 120,
-    inner_steps: int = 6,
+    n_exact: int,
+    inner_steps: int = 5,
     seed: int = 0,
-    window: int = 20,
-    min_cloud: int = 64,
     surrogate_kind: str = "quadratic",
 ) -> dict:
-    """Single-chain delayed-acceptance MCMC (the #07 comparator, no SMC cloud reuse)."""
-    t_start = time.perf_counter()
+    """Single-chain delayed-acceptance MCMC on p_0 exp(l) (the #07 comparator, no cloud).
+
+    Spends ``n_exact`` exact evaluations, one per iteration.  The first quarter is
+    adaptation: exact random-walk MH with a Robbins-Monro scale, then DA steps whose
+    quadratic surrogate is refitted from the chain history every 20 iterations.  After
+    adaptation the surrogate and step size are frozen, so the kept draws come from an
+    exact pi-invariant chain.
+    """
+    base_mean, base_sd = np.asarray(base_mean, dtype=np.float64), np.asarray(base_sd, dtype=np.float64)
+    exact0 = int(oracle.total_calls)
     vg_fn = jax.jit(jax.vmap(oracle.value_and_grad))
-    exact0 = int(getattr(oracle, "total_calls", 0))
+    rng = np.random.default_rng(seed)
     key = jax.random.PRNGKey(seed)
-    base_mean_j = jnp.zeros(dim)
-    base_sd_j = jnp.ones(dim)
-    theta = jnp.asarray(np.random.default_rng(seed).normal(0.0, 1.0, size=dim))
+    d = base_mean.shape[0]
 
-    def eval_one(x):
-        v, g = vg_fn(x[None, :])
-        return v[0], g[0]
+    def log_post(th, l):
+        return float(_base_log_prob(th, base_mean, base_sd)) + l
 
+    def eval_one(th):
+        v, g = vg_fn(th[None, :])
+        return float(v[0]), np.asarray(g[0])
+
+    theta = base_mean + base_sd * rng.standard_normal(d)
     lp, grad = eval_one(theta)
-    cloud_theta = [np.asarray(theta)]
-    cloud_lp = [float(lp)]
-    cloud_grad = [np.asarray(grad)]
-    sur = None
-    sur_params = None
-    sur_v = None
-    hmc = _HMC_QUAD if surrogate_kind == "quadratic" else _HMC_TPOE
-    eps = 0.25
-    draws = []
-    accepts = 0
+    n_steps = int(n_exact) - 1
+    burn = n_steps // 4
+    rw_log_scale = np.log(2.38 / np.sqrt(d))
+    hist = ([theta], [lp], [grad])
+    sur, eps, draws, n_acc = None, 0.1, [], 0
 
     for t in range(n_steps):
-        if t >= burn and (t - burn) % window == 0 and len(cloud_theta) >= min_cloud:
-            ct = np.asarray(cloud_theta[-600:])
-            cl = np.asarray(cloud_lp[-600:])
-            cg = np.asarray(cloud_grad[-600:])
+        if t < burn and t >= 64 and t % 20 == 0:
+            ct, cl, cg = (np.asarray(h[-600:]) for h in hist)
             sur = fit_surrogate(surrogate_kind, ct, cl, cg, np.full(len(ct), 1.0 / len(ct)))
-            sur_params = sur.params()
-            sur_v = _sur_v_one(sur)
-            max_curv = _max_curvature(
-                sur, jnp.asarray(ct.mean(0)), float(np.mean(np.var(ct, axis=0)))
-            )
-            eps = float(np.clip(0.30 / np.sqrt(max_curv), 1e-3, 0.5))
-        if sur is None:
+            eps = _step_size(sur, ct, np.full(len(ct), 1.0 / len(ct)), 1.0, base_sd)
+        if sur is None:  # exact random-walk MH
+            prop = theta + np.exp(rw_log_scale) * base_sd * rng.standard_normal(d)
+            lp_p, g_p = eval_one(prop)
+            log_a = min(0.0, log_post(prop, lp_p) - log_post(theta, lp))
+            rw_log_scale += (np.exp(log_a) - 0.3) / np.sqrt(t + 1.0)
+        else:  # surrogate HMC proposal + exact DA filter
             key, sub = jax.random.split(key)
-            theta_p = theta + 0.05 * jax.random.normal(sub, (dim,), dtype=jnp.float64)
-            lp_p, g_p = eval_one(theta_p)
-            if np.log(np.asarray(jax.random.uniform(key))) < float(lp_p - lp):
-                theta, lp, grad = theta_p, lp_p, g_p
-        else:
-            s_cur = sur_v(sur_params, theta)
-            theta_p = theta
-            for _ in range(inner_steps):
-                key, sub = jax.random.split(key)
-                theta_p, _ = hmc(
-                    (sur_params, jnp.asarray(1.0), base_mean_j, base_sd_j),
-                    theta_p[None, :],
-                    jax.random.split(sub, 1),
-                    jnp.asarray(eps),
-                )
-                theta_p = theta_p[0]
-            lp_p, g_p = eval_one(theta_p)
-            s_p = sur_v(sur_params, theta_p)
-            log_a = (lp_p - s_p) - (lp - s_cur)
-            key, sub = jax.random.split(key)
-            if np.log(np.asarray(jax.random.uniform(sub))) < float(min(0.0, np.asarray(log_a))):
-                theta, lp, grad = theta_p, lp_p, g_p
-                accepts += 1
-        cloud_theta.append(np.asarray(theta))
-        cloud_lp.append(float(lp))
-        cloud_grad.append(np.asarray(grad))
+            prop = np.asarray(_surrogate_hmc(sur, 1.0, base_mean, base_sd, jnp.asarray(theta[None]), sub, inner_steps, eps))[0]
+            lp_p, g_p = eval_one(prop)
+            s_p, s_c = (float(sur.value(jnp.asarray(x[None]))[0]) for x in (prop, theta))
+            log_a = (lp_p - s_p) - (lp - s_c)
+        if np.log(rng.random()) < log_a:
+            theta, lp, grad = prop, lp_p, g_p
+            n_acc += t >= burn
+        for h, x in zip(hist, (theta, lp, grad)):
+            h.append(x)
         if t >= burn:
-            draws.append(np.asarray(theta))
+            draws.append(theta)
 
     return {
-        "draws": np.asarray(draws, dtype=np.float64),
-        "accept_rate": accepts / max(n_steps - burn, 1),
-        "n_exact": int(getattr(oracle, "total_calls", 0)) - exact0,
-        "wall_sec": time.perf_counter() - t_start,
+        "draws": np.asarray(draws),
+        "accept_rate": n_acc / max(n_steps - burn, 1),
+        "n_exact": int(oracle.total_calls) - exact0,
     }
-
-
-__all__ = [
-    "Surrogate",
-    "SMCResult",
-    "fit_surrogate",
-    "fit_quadratic_surrogate",
-    "fit_tpoe_surrogate",
-    "tempered_smc",
-    "exact_tempered_smc",
-    "da_mcmc_reference",
-]

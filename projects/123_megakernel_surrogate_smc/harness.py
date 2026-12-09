@@ -11,10 +11,16 @@ ground truth:
      (sliced Wasserstein distance; mode TVD where modes exist).
   4. ``efficiency`` -- at a smaller exact-oracle budget the surrogate method is
      at least as accurate as exact tempered SMC.
-  5. ``surrogate_consistency`` -- quadratic and t-PoE stage-frozen surrogates,
-     which are different approximations, converge to the same posterior.
-  6. ``k_fallback`` -- on the pathological funnel the oracle-free K adaptation
-     drops the inner step count after the surrogate degrades.
+  5. ``tpoe_posterior`` -- the t-PoE surrogate family meets the same SWD bar
+     (the quadratic-vs-t-PoE cloud SWD is reported alongside).
+  6. ``k_fallback`` / ``k_retained`` -- the oracle-free K rule drops K on the
+     funnel, where the quadratic surrogate is poor, and keeps K > 2 on the
+     Gaussian, where it is exact.
+  7. ``single_chain`` -- on the bimodal target the SMC cloud beats single-chain
+     DA-MCMC on the same posterior at the same exact-evaluation budget.
+
+SWD tolerances are 20% of the SWD between prior draws and the exact posterior,
+so a method that barely moves the prior cloud fails.
 
 Baseline: standard tempered SMC with exact preconditioned-MALA mutation on the
 same fixed temperature ladder.
@@ -51,7 +57,7 @@ from shared.gates import (  # noqa: E402
     check_unbiased_z,
     run_with_timeout,
 )
-from shared.metrics import is_ess, mode_weight_tvd, sliced_wasserstein_distance  # noqa: E402
+from shared.metrics import mode_weight_tvd, sliced_wasserstein_distance  # noqa: E402
 from shared.targets import Target  # noqa: E402
 
 RESULTS_FILE = Path(__file__).resolve().parent / "results.tsv"
@@ -90,19 +96,15 @@ class Spec:
     log_z_true: float
     ref_samples: np.ndarray
     n_rungs: int = 16
-    swd_tol: float = 1.0
     logz_tol: float = 0.6
     min_r2: float = 0.30
     check_k_fallback: bool = False
+    check_k_retained: bool = False
     check_single_chain: bool = False
     transform: Callable[[np.ndarray], np.ndarray] | None = None
     mode_centers: np.ndarray | None = None
     true_weights: np.ndarray | None = None
     notes: str = ""
-
-
-def _std_gauss_logprob(theta: jax.Array) -> jax.Array:
-    return -0.5 * jnp.sum(theta * theta) - 0.5 * theta.size * float(np.log(2.0 * np.pi))
 
 
 def _gauss_logpdf(x: np.ndarray, mean: np.ndarray, cov: np.ndarray) -> float:
@@ -188,6 +190,7 @@ def _spec_corr_gauss() -> Spec:
         log_z_true=log_z,
         ref_samples=ref,
         n_rungs=16,
+        check_k_retained=True,
         notes="correlated Gaussian linear model",
     )
 
@@ -210,10 +213,15 @@ def _spec_student_t() -> Spec:
         return chi2_pdf * (2.0 * np.pi) ** (-0.5 * d) * (base_sd**2 + scale**2 * nu / u) ** (-0.5 * d)
 
     log_z = float(np.log(integrate.quad(integrand, 1e-9, np.inf, limit=200)[0]))
-    # Posterior is the scale mixture N(0, sigma0^2 + scale^2 nu / u), u ~ chi^2_nu.
+    # Write the t likelihood as N(x; 0, s_u^2 I) with s_u^2 = scale^2 nu / u, u ~ chi^2_nu.
+    # Given u the posterior is N(0, (1/sigma0^2 + 1/s_u^2)^-1 I), and u's posterior is
+    # chi^2_nu reweighted by N(0; 0, (sigma0^2 + s_u^2) I) -- drawn here by rejection.
     rng = np.random.default_rng(2103)
-    u = rng.chisquare(nu, size=(4096, 1))
-    ref = np.sqrt(base_sd**2 + scale**2 * nu / u) * rng.standard_normal((4096, d))
+    u = rng.chisquare(nu, size=200_000)
+    s2 = scale**2 * nu / u
+    keep = rng.random(u.size) < (base_sd**2 / (base_sd**2 + s2)) ** (0.5 * d)
+    post_var = 1.0 / (1.0 / base_sd**2 + 1.0 / s2[keep][:4096])
+    ref = np.sqrt(post_var)[:, None] * rng.standard_normal((4096, d))
 
     return Spec(
         name="student_t_5d",
@@ -225,7 +233,7 @@ def _spec_student_t() -> Spec:
         log_z_true=log_z,
         ref_samples=ref,
         n_rungs=16,
-        notes="heavy-tailed target",
+        notes="Student-t likelihood (nu=8) under a Gaussian prior",
     )
 
 
@@ -242,16 +250,21 @@ def _spec_funnel() -> Spec:
         lp_x = jnp.sum(-0.5 * x**2 * jnp.exp(-v) - 0.5 * v - 0.5 * log2pi)
         return lp_v + lp_x
 
+    base_sd = np.ones(d)
+    base_sd[0] = 3.0  # the funnel's own v-marginal: keeps the SMC path well-conditioned
+    base_sd_j = jnp.asarray(base_sd)
+
     def log_prob(theta):
-        # likelihood ratio so that prior N(0, I) x exp(ell) is exactly the funnel
-        return funnel_log(theta) - _std_gauss_logprob(theta)
+        # Likelihood ratio funnel / prior, so prior N(0, diag(9, 1, ..)) x exp(ell) is
+        # exactly the (normalized) funnel and Z = 1.
+        u = theta / base_sd_j
+        log_prior = -0.5 * jnp.sum(u * u) - jnp.sum(jnp.log(base_sd_j)) - 0.5 * d * log2pi
+        return funnel_log(theta) - log_prior
 
     rng = np.random.default_rng(2104)
     v = 3.0 * rng.standard_normal(4096)
     x = np.exp(0.5 * v)[:, None] * rng.standard_normal((4096, n_x))
     ref = np.column_stack([v, x])
-    base_sd = np.ones(d)
-    base_sd[0] = 3.0  # the funnel's own v-marginal: keeps the SMC path well-conditioned
 
     return Spec(
         name="funnel_6d",
@@ -263,7 +276,6 @@ def _spec_funnel() -> Spec:
         log_z_true=0.0,  # posterior is the funnel itself, so Z = 1
         ref_samples=ref,
         n_rungs=16,
-        swd_tol=1.5,
         logz_tol=1.0,
         min_r2=0.05,
         check_k_fallback=True,
@@ -345,14 +357,13 @@ def _run_poc(spec: Spec, seed: int, kind: str, n_rungs: int) -> dict:
         metered,
         spec.base_mean,
         spec.base_sd,
+        betas,
         n_particles=N_PARTICLES,
-        betas=betas,
         seed=seed,
         surrogate_kind=kind,
         inner_steps=6,
         k_min=1,
         k_max=12,
-        recycle=True,
     )
     wall = time.perf_counter() - t0
     check_no_nans(res.particles, name=f"{spec.name}_{kind}_particles")
@@ -374,7 +385,6 @@ def _run_poc(spec: Spec, seed: int, kind: str, n_rungs: int) -> dict:
         "k_final": int(res.k_steps[-1]),
         "da": float(np.mean(res.da_accept)),
         "draws": draws,
-        "ess_final": is_ess(res.log_weights),
     }
 
 
@@ -387,8 +397,8 @@ def _run_baseline(spec: Spec, seed: int, n_rungs: int, n_mutation: int = 4) -> d
         metered,
         spec.base_mean,
         spec.base_sd,
+        betas,
         n_particles=N_PARTICLES,
-        betas=betas,
         seed=seed,
         n_mutation=n_mutation,
     )
@@ -396,13 +406,7 @@ def _run_baseline(spec: Spec, seed: int, n_rungs: int, n_mutation: int = 4) -> d
     check_no_nans(res.particles, name=f"{spec.name}_baseline_particles")
     draws = _resample_particles(res.particles, res.log_weights, 2048, seed=seed + 7)
     swd = sliced_wasserstein_distance(_tf(spec, draws), _tf(spec, spec.ref_samples), seed=seed)
-    return {
-        "log_z": res.log_z,
-        "swd": swd,
-        "n_exact": res.n_exact,
-        "wall": wall,
-        "draws": draws,
-    }
+    return {"swd": swd, "n_exact": res.n_exact, "wall": wall}
 
 
 @dataclass
@@ -427,9 +431,16 @@ class SpecReport:
         return float(-self.metrics.get("logz_mean_abs_err", 5.0) - 0.5 * self.metrics.get("swd_quad", 5.0))
 
 
+def _swd_tol(spec: Spec) -> float:
+    """20% of the prior-to-posterior SWD: barely moving the prior cloud cannot pass."""
+    prior = spec.base_mean + spec.base_sd * np.random.default_rng(5).standard_normal((2048, spec.dim))
+    return 0.2 * sliced_wasserstein_distance(_tf(spec, prior), _tf(spec, spec.ref_samples), seed=5)
+
+
 def evaluate_spec(spec: Spec) -> SpecReport:
     rep = SpecReport(spec=spec)
     n_rungs = spec.n_rungs
+    swd_tol = _swd_tol(spec)
     print(f"[run] {spec.name}: quadratic x{N_REPS_QUAD}", flush=True)
     quad = [_run_poc(spec, seed=1000 + r, kind="quadratic", n_rungs=n_rungs) for r in range(N_REPS_QUAD)]
     print(f"[run] {spec.name}: tpoe x{N_REPS_TPOE}", flush=True)
@@ -449,6 +460,7 @@ def evaluate_spec(spec: Spec) -> SpecReport:
     exact_base = float(np.mean([b["n_exact"] for b in base]))
     r2 = float(np.mean([q["r2"] for q in quad]))
     k_min = int(min(q["k_min"] for q in quad))
+    k_final = int(min(q["k_final"] for q in quad))
     da = float(np.mean([q["da"] for q in quad]))
     tvd_quad = float(np.nanmean([q["tvd"] for q in quad])) if spec.mode_centers is not None else float("nan")
     consist = sliced_wasserstein_distance(
@@ -470,6 +482,7 @@ def evaluate_spec(spec: Spec) -> SpecReport:
         logz_mean_abs_err=mean_abs_err,
         logz_se=se,
         logz_pull=pull,
+        swd_tol=swd_tol,
         swd_quad=swd_quad,
         swd_tpoe=swd_tpoe,
         swd_base=swd_base,
@@ -481,6 +494,7 @@ def evaluate_spec(spec: Spec) -> SpecReport:
         n_mut_matched=float(n_mut_match),
         r2=r2,
         k_min=k_min,
+        k_final=k_final,
         da_accept=da,
         tpoe_consistency_swd=consist,
     )
@@ -504,8 +518,8 @@ def evaluate_spec(spec: Spec) -> SpecReport:
     rep.checks.append(
         Check(
             "posterior",
-            bool(swd_quad <= spec.swd_tol),
-            f"SWD={swd_quad:.4f} (<= {spec.swd_tol:.2f})"
+            bool(swd_quad <= swd_tol),
+            f"SWD={swd_quad:.4f} (<= {swd_tol:.3f})"
             + (f", mode TVD={tvd_quad:.4f}" if spec.mode_centers is not None else ""),
         )
     )
@@ -520,9 +534,9 @@ def evaluate_spec(spec: Spec) -> SpecReport:
     )
     rep.checks.append(
         Check(
-            "surrogate_consistency",
-            bool(swd_tpoe <= spec.swd_tol),
-            f"t-PoE SWD={swd_tpoe:.4f} (<= {spec.swd_tol:.2f}); quadratic vs t-PoE cloud SWD={consist:.4f}",
+            "tpoe_posterior",
+            bool(swd_tpoe <= swd_tol),
+            f"t-PoE SWD={swd_tpoe:.4f} (<= {swd_tol:.3f}); quadratic vs t-PoE cloud SWD={consist:.4f}",
         )
     )
     if spec.check_k_fallback:
@@ -533,21 +547,29 @@ def evaluate_spec(spec: Spec) -> SpecReport:
                 f"minimum inner K over rungs={k_min} (<= 2), mean DA acceptance={da:.3f}",
             )
         )
+    if spec.check_k_retained:
+        rep.checks.append(
+            Check(
+                "k_retained",
+                bool(k_final > 2),
+                f"final inner K={k_final} (> 2; the rule must not collapse K when the surrogate is good), "
+                f"mean DA acceptance={da:.3f}",
+            )
+        )
     if spec.check_single_chain:
         target = Target(name=spec.name, dim=spec.dim, split=spec.split, log_prob=spec.log_prob)  # type: ignore[arg-type]
         metered = MeteredTarget(target)
-        n_steps = int(min(2000, max(exact_poc, 200)))
-        sc = da_mcmc_reference(
-            metered, dim=spec.dim, n_steps=n_steps, burn=n_steps // 4, inner_steps=5, seed=99
-        )
+        # Same posterior (prior N(base_mean, base_sd^2) x exp(ell)) and same exact budget.
+        sc = da_mcmc_reference(metered, spec.base_mean, spec.base_sd, n_exact=int(exact_poc), seed=99)
         sc_swd = sliced_wasserstein_distance(_tf(spec, sc["draws"]), _tf(spec, spec.ref_samples), seed=11)
+        sc_tvd = mode_weight_tvd(sc["draws"], spec.mode_centers, spec.true_weights)
         rep.metrics.update(single_chain_swd=float(sc_swd), single_chain_exact=float(sc["n_exact"]))
         rep.checks.append(
             Check(
                 "single_chain",
                 bool(swd_quad <= sc_swd),
                 f"SMC SWD={swd_quad:.4f} vs single-chain DA-MCMC {sc_swd:.4f} "
-                f"({int(sc['n_exact'])} exact evals, accept={sc['accept_rate']:.2f})",
+                f"({int(sc['n_exact'])} exact evals, accept={sc['accept_rate']:.2f}, mode TVD={sc_tvd:.3f})",
             )
         )
     return rep
@@ -586,7 +608,6 @@ def main() -> None:
         )
 
         for rep in out["reports"]:
-            m = rep.metrics
             print(f"--- {rep.spec.name} ({rep.spec.split}) --- {rep.spec.notes}")
             for c in rep.checks:
                 print(f"  [{'PASS' if c.passed else 'FAIL'}] {c.name:<22} {c.detail}")

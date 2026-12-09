@@ -1,3 +1,5 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-09T03:11:41+00:00	unknown	baseline	-0.177019	-1.647135	True	0.00	exact tempered SMC (MALA x4/rung), mean SWD hi=0.1770 ho=1.6471, mean exact evals=33280
 2026-12-09T03:11:42+00:00	unknown	gate_fail	-0.121809	-8.074301	False	139.10	hi_score=-0.1218 ho_score=-8.0743 hi_swd=0.2116 ho_swd=1.5095
+2026-12-09T08:47:01+00:00	unknown	baseline	-0.110275	-0.155024	True	0.00	exact tempered SMC (MALA x4/rung), mean SWD hi=0.1103 ho=0.1550, mean exact evals=33280
+2026-12-09T08:47:01+00:00	unknown	gate_fail	-0.093357	-0.303547	False	239.28	after review fixes | hi_score=-0.0934 ho_score=-0.3035 hi_swd=0.1730 ho_swd=0.1815
