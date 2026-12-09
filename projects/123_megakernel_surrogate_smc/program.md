@@ -4,7 +4,7 @@ You are researching **MegaKernel Surrogate-SMC** — tempered SMC whose inner mu
 
 ## Setup
 - **Track**: Track N — Neural & Surrogate Accelerators
-- **Representation**: Weighted Particle Cloud (`harness_weighted_particles.py` | `T2` Asymptotically Exact, `T0` Unbiased $\hat{Z}$ on a frozen ladder)
+- **Representation**: Weighted Particle Cloud (`harness_weighted_particles.py` | `T2` Asymptotically Exact; $\hat{Z}$ consistent, not finite-sample unbiased, because kernels adapt to the same particles)
 - **Mutable file**: `megakernel_smc.py`
 - **Immutable files**: `harness.py`, `shared/*`
 - **Suites**:
