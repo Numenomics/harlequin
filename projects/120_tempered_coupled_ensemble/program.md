@@ -19,14 +19,16 @@ MCMC, and an unbiased coupled tail, with MBAR as the shared readout.
   held-out $-(|\Delta\log Z| + |\widehat{\mathbb E}_{T0}[H] - \mathbb E_\pi[H]|)$
 - **Hard Gate**:
   - $|\log\hat Z - \log Z| \le 0.25$ against the exact normalized target
-  - Cycle-residual $\chi^2/\text{dof} \le 5$
+  - Forward/reverse residual $\chi^2/\text{dof} \le 5$
   - Sliced-Wasserstein distance $\le 2.5$ and moment error $\le 2.5$
   - Mode-weight TVD $\le 0.20$
-  - $T0$ tail probability unbiased within $3.5$ standard errors over 64 replicates, and
-    $P(\tau>t)$ dominates the empirical tail gap at $t \in \{10,25,50\}$
+  - $T0$ tail probability unbiased within $3.5$ standard errors over 64 lag-1 replicates, all
+    of which must meet, and $E[\max(0,\tau-1-t)]$ dominates the empirical tail gap at
+    $t \in \{10,25,50\}$
   - Batched-gradient throughput at $B=128$ at least that at $B=8$
   - Target evaluation and wall budgets
-- **Baseline**: self-normalized importance sampling from $q_0$ with 20,000 draws.
+- **Baseline**: self-normalized importance sampling from $q_0$ with as many target evaluations
+  as TCE spent on the same target.
 
 ## Research Directions
 - **Free width $W$**: measure $c(B)$ and set $W=\arg\max_B B/c(B)$; test the $\tau_k$ cost
