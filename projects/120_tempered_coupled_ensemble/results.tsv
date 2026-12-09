@@ -1,0 +1,3 @@
+timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
+2026-12-09T00:53:56+00:00	d321c5b	baseline	-10.107820	-8.903381	True	43.79	self-normalized IS from q0, 20000 draws | hi_mode_tvd=0.4997 hi_logZ=-9.6082 ho_logZ=-8.4163 ho_mean_x0=0.0134
+2026-12-09T00:53:56+00:00	d321c5b	ok	-0.257872	-0.159740	True	43.79	hi_dlogZ=0.0976 hi_mode_tvd=0.1602 ho_dlogZ=0.0127 ho_t0=0.6476/0.5005 tau=14.5 selected_W=128
