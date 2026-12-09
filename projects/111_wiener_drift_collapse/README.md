@@ -63,6 +63,7 @@ Hence the integral is exact, $\int f_i(u)\,du = f_i(0)\sqrt{2\pi/Q}\,e^{h^2/(2Q)
 - The held-out score divided the $\beta_1$ error by the $10^{-6}$ tolerance of the exponential-drift check; each error is now scaled by its own tolerance.
 - The baseline quadrature grids were centred with the method's $h/Q$; they now use fixed $\pm 6\tau_1$ grids.
 - `MODEL_VARIANTS` (unused data in the code) moved into the table above.
+- Both marginal evaluators and the quadrature reference omitted the Gaussian regression normaliser $-\tfrac12\log(2\pi\sigma^2)$, so they returned a kernel, not the marginal density; inference on $\sigma$ would have been wrong. Added in all three; with $\sigma$ fixed here the measured scores are unchanged.
 
 ## Files
 

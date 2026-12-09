@@ -181,6 +181,7 @@ def _log_g_reference(sc: dict, u: np.ndarray, drift_of_u) -> np.ndarray:
     return (
         lp - 0.5 * u * u / sc["tau1"] ** 2
         - 0.5 * (sc["e0"] - sc["beta1"] * u) ** 2 / sc["sigma"] ** 2
+        - 0.5 * np.log(TWO_PI * sc["sigma"] ** 2)
         - 0.5 * np.log(TWO_PI * sc["tau1"] ** 2)
     )
 

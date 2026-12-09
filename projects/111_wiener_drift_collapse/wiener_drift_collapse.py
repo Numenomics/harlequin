@@ -184,6 +184,7 @@ def collapse_additive(
         + A * alpha1
         - 0.5 * T * alpha1 * alpha1
         - 0.5 * e0 * e0 / (sigma * sigma)
+        - 0.5 * jnp.log(_TWO_PI * sigma * sigma)
         - 0.5 * jnp.log(_TWO_PI * tau1 * tau1)
     )
     log_marg = log_const + 0.5 * jnp.log(_TWO_PI / Q) + 0.5 * h * h / Q
@@ -228,7 +229,7 @@ def exp_drift_log_marginal(
     )
     m = jnp.max(log_integrand)
     log_int = m + jnp.log(jnp.sum(jnp.exp(log_integrand - m)) * du)
-    return log_int - 0.5 * jnp.log(_TWO_PI * tau1 * tau1)
+    return log_int - 0.5 * jnp.log(_TWO_PI * tau1 * tau1) - 0.5 * jnp.log(_TWO_PI * sigma * sigma)
 
 
 # ---------------------------------------------------------------------------
