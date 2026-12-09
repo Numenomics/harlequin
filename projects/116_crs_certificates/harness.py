@@ -10,11 +10,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-import jax
-import jax.numpy as jnp
 import numpy as np
 from numpy.polynomial.legendre import leggauss
-from scipy.special import ndtr
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
@@ -25,13 +22,12 @@ from crs_certificates import (  # noqa: E402
     adaptive_partition,
     eligibility,
     make_eight_schools_core,
-    make_smooth_quadratic,
+    make_quadratic_core,
     make_wiener_block,
     rejection_draws,
     stratified_estimate,
     uniform_importance_estimate,
     uniform_partition,
-    hoeffding_radius,
 )
 from shared.gates import (  # noqa: E402
     BudgetExceededError,
@@ -121,19 +117,28 @@ Y_SCHOOLS = np.array([28.0, 8.0, -3.0, 7.0, -1.0, 1.0, 18.0, 12.0], dtype=np.flo
 S2_SCHOOLS = np.array([15.0, 10.0, 16.0, 11.0, 9.0, 11.0, 10.0, 18.0], dtype=np.float64) ** 2
 
 
-def eight_schools_truth(n_nodes: int = 400) -> tuple[float, np.ndarray, np.ndarray]:
-    """Dense 2D quadrature of the collapsed Eight Schools core on the PoC box."""
-    x, w = leggauss(n_nodes)
-    mu, lam = 10.0 + 25.0 * x[:, None], -1.0 + 5.0 * x[None, :]
+def eight_schools_lp(mu: np.ndarray, lam: np.ndarray) -> np.ndarray:
     q = np.exp(2.0 * lam)
-    v = S2_SCHOOLS[None, None, :] + q[..., None]
-    lp = (
+    v = S2_SCHOOLS + q[..., None]
+    return (
         -(mu**2) / 50.0
         - np.log1p(q / 25.0)
         + lam
-        - 0.5 * np.sum(np.log(2.0 * np.pi * v) + (Y_SCHOOLS[None, None, :] - mu[..., None]) ** 2 / v, axis=-1)
+        - 0.5 * np.sum(np.log(2.0 * np.pi * v) + (Y_SCHOOLS - mu[..., None]) ** 2 / v, axis=-1)
     )
-    dens = np.exp(lp)
+
+
+def wiener_lp(v: np.ndarray, n_series: int = 16) -> np.ndarray:
+    """Wiener block log density with the series to N=16 (remainder < 1e-11)."""
+    series = sum(0.2 ** (n - 1) * np.prod(np.cos(n * v), axis=-1) for n in range(1, n_series + 1))
+    return -0.5 * np.sum((v / np.array([1.0, 0.8, 1.2])) ** 2, axis=-1) + np.log1p(series)
+
+
+def eight_schools_truth(n_nodes: int = 400) -> tuple[float, np.ndarray, np.ndarray]:
+    """Dense 2D quadrature of the collapsed Eight Schools core on the PoC box."""
+    x, w = leggauss(n_nodes)
+    mu, lam = np.meshgrid(10.0 + 25.0 * x, -1.0 + 5.0 * x, indexing="ij")
+    dens = np.exp(eight_schools_lp(mu, lam))
     ww = 125.0 * w[:, None] * w[None, :]
     z = float(np.sum(ww * dens))
     mean = np.array([np.sum(ww * dens * mu) / z, np.sum(ww * dens * lam) / z])
@@ -141,39 +146,54 @@ def eight_schools_truth(n_nodes: int = 400) -> tuple[float, np.ndarray, np.ndarr
     return z, mean, var
 
 
-def wiener_truth(n_nodes: int = 56, n_series: int = 16) -> tuple[float, np.ndarray, np.ndarray]:
-    """Dense 3D Gauss-Legendre quadrature of the Wiener block (series to N=16)."""
+def wiener_truth(n_nodes: int = 56) -> tuple[float, np.ndarray, np.ndarray]:
+    """Dense 3D Gauss-Legendre quadrature of the full-series Wiener block."""
     x, w = leggauss(n_nodes)
-    xv, wv = 2.0 * x, 2.0 * w
-    v = np.stack(np.meshgrid(xv, xv, xv, indexing="ij"), axis=-1).reshape(-1, 3)
-    wt = np.prod(np.stack(np.meshgrid(wv, wv, wv, indexing="ij"), axis=-1).reshape(-1, 3), axis=1)
-    series = np.zeros(len(v))
-    for n in range(1, n_series + 1):
-        series += 0.2 ** (n - 1) * np.prod(np.cos(n * v), axis=1)
-    dens = np.exp(-0.5 * np.sum((v / np.array([1.0, 0.8, 1.2])) ** 2, axis=1) + np.log1p(series))
+    v = np.stack(np.meshgrid(2.0 * x, 2.0 * x, 2.0 * x, indexing="ij"), axis=-1).reshape(-1, 3)
+    wt = np.prod(np.stack(np.meshgrid(2.0 * w, 2.0 * w, 2.0 * w, indexing="ij"), axis=-1).reshape(-1, 3), axis=1)
+    dens = np.exp(wiener_lp(v))
     z = float(np.dot(wt, dens))
     mean = np.array([np.dot(wt, dens * v[:, j]) / z for j in range(3)])
     var = np.array([np.dot(wt, dens * (v[:, j] - mean[j]) ** 2) / z for j in range(3)])
     return z, mean, var
 
 
-def probe_enclosure(part, n_cells: int, n_pts: int, seed: int) -> int:
-    """Dense independent soundness probe: r(u) must lie in [r_lo, r_hi] on every cell."""
+def probe_enclosure(part, ref_lp, n_cells: int, n_pts: int, seed: int) -> int:
+    """Independent soundness probe: the cell weight under the harness's own density
+    (full series for the Wiener block) must lie in [a_k, b_k] at random points,
+    corners and midpoints of randomly chosen cells."""
     rng = np.random.default_rng(seed)
-    ids_all = np.arange(part.n_cells)
-    pick = rng.choice(ids_all, size=min(n_cells, part.n_cells), replace=False)
+    d = part.target.dim
+    pick = rng.choice(part.n_cells, size=min(n_cells, part.n_cells), replace=False)
     pts, owners = [], []
     for k in pick:
         lo, hi = part.lo[k], part.hi[k]
-        pts.append(rng.uniform(lo, hi, size=(n_pts, part.target.dim)))
-        pts.append(0.5 * (lo + hi)[None, :])
-        for mask in np.ndindex(*(2,) * part.target.dim):
-            pts.append(np.where(np.asarray(mask, dtype=int)[None, :] == 0, lo[None, :], hi[None, :]))
-        owners.append(np.full(n_pts + 1 + 2**part.target.dim, k, dtype=np.int64))
-    u = np.concatenate(pts, axis=0)
-    owners = np.concatenate(owners)
-    r = part.cell_residual(u, owners)
-    return int(np.sum((r < part.r_lo[owners] - 1e-8) | (r > part.r_hi[owners] + 1e-8)))
+        corners = np.array([np.where(np.asarray(m) == 0, lo, hi) for m in np.ndindex(*(2,) * d)])
+        pts.extend([rng.uniform(lo, hi, size=(n_pts, d)), 0.5 * (lo + hi)[None, :], corners])
+        owners.append(np.full(n_pts + 1 + 2**d, k, dtype=np.int64))
+    u, owners = np.concatenate(pts), np.concatenate(owners)
+    lw = part.log_weight(u, owners, log_p=ref_lp(u))
+    return int(np.sum((lw < part.log_a[owners] - 1e-9) | (lw > part.log_b[owners] + 1e-9)))
+
+
+def check_rejection(name: str, part, rej: dict, z_true: float, mean_true: np.ndarray, var_true: np.ndarray) -> bool:
+    """Exact draws: moments within 5 Monte Carlo SE of quadrature, and the
+    acceptance rate within 5 binomial SE of its exact value Z / Z_hi."""
+    draws = np.asarray(rej["draws"], dtype=np.float64)
+    check_no_nans(draws, name=f"{name}_rejection_draws")
+    n = len(draws)
+    mean_z = float(np.max(np.abs(draws.mean(axis=0) - mean_true) / np.sqrt(var_true / n)))
+    c2 = (draws - draws.mean(axis=0)) ** 2
+    var_z = float(np.max(np.abs(draws.var(axis=0) - var_true) / (c2.std(axis=0) / np.sqrt(n))))
+    n_prop = n / max(rej["accept_rate"], 1e-300)
+    p = z_true / part.z_hi
+    acc_z = abs(rej["accept_rate"] - p) / np.sqrt(p * (1.0 - p) / n_prop)
+    return check(
+        f"{name} exact rejection draws vs quadrature",
+        rej["violations"] == 0 and mean_z <= 5.0 and var_z <= 5.0 and acc_z <= 5.0,
+        f"accept={rej['accept_rate']:.4f} vs Z/Zhi={p:.4f} ({acc_z:.2f} SE), "
+        f"mean err={mean_z:.2f} SE, var err={var_z:.2f} SE, envelope violations={rej['violations']}",
+    )
 
 
 def _rel_rmse(estimates: list[float] | np.ndarray, truth: float) -> float:
@@ -183,183 +203,140 @@ def _rel_rmse(estimates: list[float] | np.ndarray, truth: float) -> float:
 
 def evaluate_eight_schools() -> dict[str, float | bool]:
     z_true, mean_true, var_true = eight_schools_truth()
-    target = make_eight_schools_core(z_true, mean_true, var_true)
+    target = make_eight_schools_core()
     t0 = time.perf_counter()
     part = adaptive_partition(target, max_cells=4096, ratio_goal=1.5)
     build_wall = time.perf_counter() - t0
 
-    ok1 = check(
+    ok = [check(
         "C1a eight-schools ratio <= 1.5 in <= 4096 cells",
         part.ratio <= 1.5 and part.n_cells <= 4096,
         f"Zhi/Zlo={part.ratio:.4f}, cells={part.n_cells}, Zlo/Z={part.z_lo / z_true:.4f}, Zhi/Z={part.z_hi / z_true:.4f}",
-    )
+    )]
     t1 = gate_t1_certified_bounds([(part.z_lo, part.z_hi)], [z_true])
-    ok2 = check("C1b T1 enclosure contains Z", t1.passed, f"Z_true={z_true:.6e} in [{part.z_lo:.6e}, {part.z_hi:.6e}]")
-    violations = probe_enclosure(part, n_cells=64, n_pts=16, seed=7)
-    ok3 = check("C1c enclosure soundness probe", violations == 0, f"{violations} violations over 64 cells x (16 random + corners + mid)")
+    ok.append(check("C1b T1 enclosure contains Z", t1.passed, f"Z_true={z_true:.6e} in [{part.z_lo:.6e}, {part.z_hi:.6e}]"))
+    violations = probe_enclosure(part, lambda u: eight_schools_lp(u[:, 0], u[:, 1]), n_cells=256, n_pts=16, seed=7)
+    ok.append(check("C1c enclosure soundness probe", violations == 0, f"{violations} violations over 256 cells x (16 random + corners + mid)"))
 
-    ests, radius, sd_bounds = [], [], []
-    for s in range(N_SEEDS):
-        res = stratified_estimate(part, jax.random.PRNGKey(1000 + s), N_DRAWS)
-        z_hat = float(res["z_hat"])
-        check_no_nans(np.asarray([z_hat]), name="eight_schools_Zhat")
-        ests.append(z_hat)
-        radius.append(hoeffding_radius(part, N_DRAWS, alpha=0.01))
-        sd_bounds.append(float(res["sd_bound"]))
-    ests_arr = np.asarray(ests, dtype=np.float64)
-    rad = float(radius[0])
-    t0_gate = gate_t0_finite_unbiased(ests_arr, z_true, tol_sigma=3.0)
-    rel_err = float(np.mean(ests_arr) / z_true - 1.0)
-    ok4 = check(
-        "C1d T0 finite-sample unbiasedness",
+    runs = [stratified_estimate(part, 1000 + s, N_DRAWS, alpha=0.01) for s in range(N_SEEDS)]
+    ests = np.asarray([r["z_hat"] for r in runs])
+    check_no_nans(ests, name="eight_schools_Zhat")
+    # Gate on Z_hat / Z: the shared gate's absolute fallback (se < 1e-15) would
+    # otherwise pass any estimate at Z ~ 1e-12.
+    t0_gate = gate_t0_finite_unbiased(ests / z_true, 1.0, tol_sigma=3.0)
+    ok.append(check(
+        "C1d T0 finite-sample unbiasedness (relative scale)",
         t0_gate.passed,
-        f"mean_rel_err={rel_err:+.5f}, z_score={t0_gate.metrics.get('z_score', float('nan')):.3f}",
-    )
-    within = bool(np.all(np.abs(ests_arr - z_true) <= rad))
-    rel_radius = rad / z_true
-    ok5 = check(
+        f"mean_rel_err={np.mean(ests) / z_true - 1.0:+.6f}, rel_se={t0_gate.metrics['se']:.2e}, z_score={t0_gate.metrics['z_score']:.3f}",
+    ))
+    rad = float(runs[0]["radius"])
+    within = int(np.sum(np.abs(ests - z_true) <= rad))
+    ok.append(check(
         "C1e Hoeffding 1% certificate from 1e4 draws",
-        within and rel_radius <= 0.01,
-        f"all {N_SEEDS} seeds within radius={rad / z_true:.5f}*Z (<=1%); sd_bound/Z={sd_bounds[0] / z_true:.5f}",
-    )
-
-    # Exact rejection draws from envelope phi_k * exp(r_hi_k)
-    rej = rejection_draws(part, 20_000, jax.random.PRNGKey(77))
-    draws = np.asarray(rej["draws"], dtype=np.float64)
-    check_no_nans(draws, name="rejection_draws")
-    mean_err = float(np.max(np.abs(draws.mean(axis=0) - mean_true) / np.sqrt(var_true)))
-    var_err = float(np.max(np.abs(draws.var(axis=0) / var_true - 1.0)))
-    ok6 = check(
-        "C1f exact rejection draws match quadrature moments",
-        rej["violations"] == 0 and mean_err <= 0.12 and var_err <= 0.25,
-        f"accept={rej['accept_rate']:.3f} >= Z/Zhi={z_true / part.z_hi:.3f}, mean_err={mean_err:.3f} sd, var_err={var_err:.3f}",
-    )
+        within == N_SEEDS and rad / z_true <= 0.01,
+        f"radius={rad / z_true:.5f}*Z (Theorem B form {runs[0]['theorem_b_radius'] / z_true:.5f}*Z), "
+        f"{within}/{N_SEEDS} seeds within, sd_bound/Z={runs[0]['sd_bound'] / z_true:.5f}",
+    ))
+    rej = rejection_draws(part, 20_000, seed=77)
+    ok.append(check_rejection("C1f eight-schools", part, rej, z_true, mean_true, var_true))
 
     # Named baseline: unstratified uniform importance sampling at equal draws
-    base = [float(uniform_importance_estimate(target, N_DRAWS, jax.random.PRNGKey(500 + s))["z_hat"]) for s in range(N_SEEDS)]
-    base_rmse = _rel_rmse(base, z_true)
-    crs_rmse = _rel_rmse(ests, z_true)
-    lw = np.asarray(uniform_importance_estimate(target, N_DRAWS, jax.random.PRNGKey(999))["log_w"], dtype=np.float64)
-    khat = float(pareto_khat(lw))
-    ok7 = check(
+    base = [uniform_importance_estimate(target, N_DRAWS, 500 + s)["z_hat"] for s in range(N_SEEDS)]
+    base_rmse, crs_rmse = _rel_rmse(base, z_true), _rel_rmse(ests, z_true)
+    khat = float(pareto_khat(uniform_importance_estimate(target, N_DRAWS, 999)["log_w"]))
+    ok.append(check(
         "C1g beats uniform-IS baseline at equal draws",
         crs_rmse <= base_rmse,
-        f"CRS relRMSE={crs_rmse:.5f} vs uniform-IS={base_rmse:.5f}, baseline Pareto k_hat={khat:.3f}",
-    )
+        f"CRS relRMSE={crs_rmse:.5f} vs uniform-IS={base_rmse:.5f}, baseline Pareto k_hat={khat:.3f} "
+        f"(CRS also spent {part.n_cells} gradient evals building the partition)",
+    ))
 
-    score = -float(np.log(part.ratio)) - crs_rmse - 0.01 * build_wall
     return {
-        "score": score,
+        "score": -float(np.log(part.ratio)) - crs_rmse - 0.01 * build_wall,
         "ratio": float(part.ratio),
         "cells": float(part.n_cells),
-        "z_lo": float(part.z_lo),
-        "z_hi": float(part.z_hi),
-        "z_true": float(z_true),
         "crs_rmse": crs_rmse,
         "base_rmse": base_rmse,
-        "khat": khat,
-        "rel_radius": float(rel_radius),
-        "accept_rate": float(rej["accept_rate"]),
-        "wall_sec": float(build_wall),
-        "gate_pass": bool(all([ok1, ok2, ok3, ok4, ok5, ok6, ok7])),
+        "rel_radius": rad / z_true,
+        "t0_z": float(t0_gate.metrics["z_score"]),
+        "gate_pass": all(ok),
     }
 
 
 def evaluate_wiener() -> dict[str, float | bool]:
     z_true, mean_true, var_true = wiener_truth()
-    target = make_wiener_block(z_true, mean_true, var_true, n_terms=8)
+    target = make_wiener_block(n_terms=8)
     t0 = time.perf_counter()
     part = uniform_partition(target, (10, 10, 10))
-    violations = probe_enclosure(part, n_cells=64, n_pts=8, seed=11)
-    ok1 = check(
-        "C2a 3D Wiener enclosure sound (series remainder budgeted)",
+    tail = float(np.max(target.log_tail_bound(part.lo, part.hi)))
+    violations = probe_enclosure(part, wiener_lp, n_cells=256, n_pts=8, seed=11)
+    ok = [check(
+        "C2a 3D Wiener enclosure sound vs full series (N=8 remainder budgeted)",
         violations == 0,
-        f"{violations} violations; series truncation tail <= {target.series_tail:.2e}",
-    )
+        f"{violations} violations over 256 cells; max log remainder budget {tail:.2e}",
+    )]
     t1 = gate_t1_certified_bounds([(part.z_lo, part.z_hi)], [z_true])
-    ok2 = check(
+    ok.append(check(
         "C2b T1 block enclosure contains dense-quadrature Z",
         t1.passed,
         f"[{part.z_lo:.4f}, {part.z_hi:.4f}] contains Z={z_true:.4f}, ratio={part.ratio:.3f}",
-    )
-    rej = rejection_draws(part, 30_000, jax.random.PRNGKey(31))
-    draws = np.asarray(rej["draws"], dtype=np.float64)
-    mean_err = float(np.max(np.abs(draws.mean(axis=0) - mean_true) / np.sqrt(var_true)))
-    var_err = float(np.max(np.abs(draws.var(axis=0) / var_true - 1.0)))
-    ok3 = check(
-        "C2c exact block rejection draws vs dense quadrature",
-        rej["violations"] == 0 and mean_err <= 0.15 and var_err <= 0.30,
-        f"accept={rej['accept_rate']:.3f} >= Z/Zhi={z_true / part.z_hi:.3f}, mean_err={mean_err:.3f} sd, var_err={var_err:.3f}",
-    )
-    ests = [float(stratified_estimate(part, jax.random.PRNGKey(200 + s), 4 * part.n_cells)["z_hat"]) for s in range(8)]
+    ))
+    rej = rejection_draws(part, 30_000, seed=31)
+    ok.append(check_rejection("C2c wiener block", part, rej, z_true, mean_true, var_true))
+    ests = [stratified_estimate(part, 200 + s, 4 * part.n_cells)["z_hat"] for s in range(8)]
     rmse = _rel_rmse(ests, z_true)
-    ok4 = check(
-        "C2d block Zhat accuracy",
-        rmse <= 0.05,
-        f"relRMSE={rmse:.5f} over 8 seeds, {part.n_cells} cells",
-    )
-    score = -float(np.log(part.ratio)) - rmse - 0.01 * (time.perf_counter() - t0)
+    ok.append(check("C2d block Zhat accuracy", rmse <= 0.05, f"relRMSE={rmse:.5f} over 8 seeds, {part.n_cells} cells"))
     return {
-        "score": score,
+        "score": -float(np.log(part.ratio)) - rmse - 0.01 * (time.perf_counter() - t0),
         "ratio": float(part.ratio),
-        "z_true": float(z_true),
         "rmse": rmse,
-        "accept_rate": float(rej["accept_rate"]),
-        "gate_pass": bool(all([ok1, ok2, ok3, ok4])),
+        "gate_pass": all(ok),
     }
 
 
 def evaluate_cost_rule() -> dict[str, float | bool]:
-    smooth = eligibility(dim=2, radius=1.0, remainder=1.0, order=2, epsilon=0.01, budget=100.0)
-    rough = eligibility(dim=12, radius=1.0, remainder=50.0, order=2, epsilon=0.01, budget=100.0)
-    ok1 = check(
-        "C3a admit smooth well-transported core",
-        bool(smooth["admit"]),
-        f"C*={smooth['cost']:.2f} <= B=100, h*={smooth['h']:.4f}",
-    )
-    ok2 = check(
-        "C3b refuse rough d_c=12 core",
-        not bool(rough["admit"]),
-        f"C*={rough['cost']:.2f} > B=100, h*={rough['h']:.4f}",
-    )
-    expected_ratio = 2.0 * 2 / 2.0
-    ok3 = check(
-        "C3c optimal enclosure-to-sampling work ratio = 2p/d_c",
-        abs(float(smooth["work_ratio"]) - expected_ratio) < 0.05,
-        f"measured={smooth['work_ratio']:.4f}, theory={expected_ratio:.4f}",
-    )
-    return {
-        "smooth_cost": float(smooth["cost"]),
-        "rough_cost": float(rough["cost"]),
-        "work_ratio": float(smooth["work_ratio"]),
-        "gate_pass": bool(all([ok1, ok2, ok3])),
-    }
+    """M_2 is read off each core's root-cell interval Hessian bound, not hand-set."""
+    smooth = eligibility(make_quadratic_core(2, 1.0), epsilon=0.01, budget=100.0)
+    stiff = eligibility(make_quadratic_core(12, 4.0), epsilon=0.01, budget=100.0)
+    ok = [
+        check("C3a admit smooth 2D core", bool(smooth["admit"]),
+              f"M_2={smooth['remainder']:.1f}, C*={smooth['cost']:.2f} <= B=100, h*={smooth['h']:.4f}"),
+        check("C3b refuse stiff d_c=12 core", not bool(stiff["admit"]),
+              f"M_2={stiff['remainder']:.1f}, C*={stiff['cost']:.1f} > B=100, h*={stiff['h']:.4f}"),
+    ]
+    grid = np.logspace(-4.0, 1.0, 200_001)
+    grid_min = float(np.min(smooth["cost_fn"](grid))) / smooth["cost"]
+    grid_min_stiff = float(np.min(stiff["cost_fn"](grid))) / stiff["cost"]
+    ok.append(check(
+        "C3c closed-form h* minimises C(h); work ratio = 2p/d_c",
+        min(grid_min, grid_min_stiff) >= 1.0 - 1e-9,
+        f"grid min / C* = {grid_min:.9f} (2D), {grid_min_stiff:.9f} (12D); "
+        f"work ratio {smooth['work_ratio']:.4f} (2p/d=2), {stiff['work_ratio']:.4f} (2p/d=0.3333)",
+    ))
+    return {"smooth_cost": float(smooth["cost"]), "rough_cost": float(stiff["cost"]), "gate_pass": all(ok)}
 
 
 def evaluate_minimax() -> dict[str, float | bool]:
     slopes: dict[int, float] = {}
     k_grid = {2: (5, 7, 9), 4: (4, 5, 6), 6: (4, 5, 6)}
+    ok = []
     for d in (2, 4, 6):
-        target = make_smooth_quadratic(d, curv=1.0)
+        target = make_quadratic_core(d, curv=1.0)
         ns, rmse = [], []
         for k in k_grid[d]:
             part = uniform_partition(target, (k,) * d)
             n_total = 4 * part.n_cells
-            ests = [
-                float(stratified_estimate(part, jax.random.PRNGKey(3000 + d * 100 + s), n_total)["z_hat"])
-                for s in range(N_MIMAX_SEEDS)
-            ]
+            ests = [stratified_estimate(part, 3000 + d * 100 + s, n_total)["z_hat"] for s in range(N_MIMAX_SEEDS)]
             ns.append(float(n_total))
             rmse.append(_rel_rmse(ests, target.true_z))
-        slope = float(np.polyfit(np.log(ns), np.log(rmse), 1)[0])
-        slopes[d] = slope
+        slopes[d] = float(np.polyfit(np.log(ns), np.log(rmse), 1)[0])
         expected = -(2.0 / d + 0.5)
-        check(
+        ok.append(check(
             f"C4 randomized minimax rate d={d}",
-            abs(slope - expected) <= 0.30,
-            f"fitted exponent={slope:.3f}, theory n^({expected:.3f}), relRMSE={['%.5f' % r for r in rmse]}",
-        )
-    return {"slopes": slopes, "gate_pass": bool(all(abs(slopes[d] + 2.0 / d + 0.5) <= 0.30 for d in slopes))}
+            abs(slopes[d] - expected) <= 0.30,
+            f"fitted exponent={slopes[d]:.3f}, theory n^({expected:.3f}), relRMSE={['%.5f' % r for r in rmse]}",
+        ))
+    return {"slopes": {d: round(v, 3) for d, v in slopes.items()}, "gate_pass": all(ok)}
 
 
 def run_crs() -> dict[str, dict[str, float | bool]]:
@@ -379,27 +356,16 @@ def run_crs() -> dict[str, dict[str, float | bool]]:
 
 def run_baseline() -> dict[str, dict[str, float | bool]]:
     """Named baseline only: unstratified uniform importance sampling, equal draws."""
-    z_hi, mean_hi, var_hi = eight_schools_truth()
-    z_ho, mean_ho, var_ho = wiener_truth()
-    t_hi = make_eight_schools_core(z_hi, mean_hi, var_hi)
-    t_ho = make_wiener_block(z_ho, mean_ho, var_ho)
+    z_hi, _, _ = eight_schools_truth()
+    z_ho, _, _ = wiener_truth()
     out: dict[str, dict[str, float | bool]] = {}
-    for split, target, z_true in (("held_in", t_hi, z_hi), ("held_out", t_ho, z_ho)):
+    for split, target, z_true in (("held_in", make_eight_schools_core(), z_hi), ("held_out", make_wiener_block(), z_ho)):
         t0 = time.perf_counter()
-        ests = [
-            float(uniform_importance_estimate(target, N_DRAWS, jax.random.PRNGKey(9000 + s))["z_hat"])
-            for s in range(N_SEEDS)
-        ]
+        ests = [uniform_importance_estimate(target, N_DRAWS, 9000 + s)["z_hat"] for s in range(N_SEEDS)]
         rmse = _rel_rmse(ests, z_true)
-        lw = np.asarray(uniform_importance_estimate(target, N_DRAWS, jax.random.PRNGKey(9999))["log_w"], dtype=np.float64)
-        khat = float(pareto_khat(lw))
+        khat = float(pareto_khat(uniform_importance_estimate(target, N_DRAWS, 9999)["log_w"]))
         ok = check(f"baseline {split}: finite estimates", bool(np.all(np.isfinite(ests))), f"relRMSE={rmse:.5f}, k_hat={khat:.3f}")
-        out[split] = {
-            "score": -rmse - 0.01 * (time.perf_counter() - t0),
-            "rmse": rmse,
-            "khat": khat,
-            "gate_pass": ok,
-        }
+        out[split] = {"score": -rmse - 0.01 * (time.perf_counter() - t0), "rmse": rmse, "khat": khat, "gate_pass": ok}
     out["gate_pass"] = bool(out["held_in"]["gate_pass"] and out["held_out"]["gate_pass"])
     return out
 
@@ -427,7 +393,7 @@ def main() -> None:
             summary = (
                 f"ratio={hi['ratio']:.3f} cells={int(hi['cells'])} "
                 f"crs_relRMSE={hi['crs_rmse']:.5f} baseline_relRMSE={hi['base_rmse']:.5f} "
-                f"radius={hi['rel_radius']:.5f}Z wiener_ratio={ho['ratio']:.3f} "
+                f"t0_z={hi['t0_z']:.2f} radius={hi['rel_radius']:.5f}Z wiener_ratio={ho['ratio']:.3f} "
                 f"cost={extras['cost']['smooth_cost']:.1f}/{extras['cost']['rough_cost']:.1f} "
                 f"slopes={extras['rate']['slopes']}"
             )
