@@ -223,7 +223,8 @@ impl Engine {
         if tot <= 0.0 {
             return 1.0;
         }
-        0.5 * hist.iter().zip(&self.truth).map(|(h, t)| (h / tot - t).abs()).sum::<f64>()
+        // Two histograms that each sum to 1 are at most 1 apart; the cap only removes rounding.
+        (0.5 * hist.iter().zip(&self.truth).map(|(h, t)| (h / tot - t).abs()).sum::<f64>()).min(1.0)
     }
 }
 

@@ -19,16 +19,20 @@ pub enum TargetId {
     RingOfEight,
     Motorcycle,
     Bod,
+    Mixture,
+    SpikeSlab,
+    Comb,
     Fuzzed,
 }
 
-pub const ALL_TARGETS: [TargetId; 14] = [
+pub const ALL_TARGETS: [TargetId; 17] = [
     TargetId::Banana,
     TargetId::Funnel,
     TargetId::EightSchools,
     TargetId::TwoMoons,
     TargetId::FourModes,
     TargetId::RingOfEight,
+    TargetId::SpikeSlab,
     TargetId::StudentT,
     TargetId::Donut,
     TargetId::StiffGaussian,
@@ -36,6 +40,8 @@ pub const ALL_TARGETS: [TargetId; 14] = [
     TargetId::Squiggle,
     TargetId::Motorcycle,
     TargetId::Bod,
+    TargetId::Mixture,
+    TargetId::Comb,
     TargetId::Fuzzed,
 ];
 
@@ -55,6 +61,9 @@ impl TargetId {
             Self::RingOfEight => "ring_of_eight",
             Self::Motorcycle => "motorcycle",
             Self::Bod => "bod",
+            Self::Mixture => "mixture",
+            Self::SpikeSlab => "spike_slab",
+            Self::Comb => "comb",
             Self::Fuzzed => "fuzzed",
         }
     }
@@ -171,6 +180,46 @@ fn bod_log_prob(log_t1: f64, log_t2: f64) -> f64 {
         return f64::NEG_INFINITY;
     }
     -0.5 * s / (BOD_SIGMA * BOD_SIGMA) - 0.5 * (log_t1 - 20.0f64.ln()).powi(2) - 0.5 * ((log_t2 - 0.5f64.ln()) / 1.5).powi(2)
+}
+
+/// Old Faithful eruption lengths in minutes (Azzalini and Bowman 1990; R's `datasets::faithful`),
+/// every sixteenth of the 272 eruptions.
+pub const FAITHFUL_MIN: [f64; 17] =
+    [3.6, 1.75, 3.367, 4.633, 1.817, 4.133, 4.667, 4.9, 2.267, 4.333, 2.2, 4.5, 4.8, 1.933, 4.0, 4.15, 3.917];
+/// Component standard deviation of the mixture model in minutes, fixed.
+pub const MIXTURE_SIGMA: f64 = 0.5;
+
+/// An equal-weight mixture of two Gaussians with a common fixed scale, fitted to the eruption
+/// lengths. The two means have the same prior N(3.5, 1.5²), so swapping them changes nothing:
+/// the posterior is symmetric about the diagonal μ₁ = μ₂ (label switching).
+fn mixture_log_prob(mu1: f64, mu2: f64) -> f64 {
+    let is2 = 1.0 / (MIXTURE_SIGMA * MIXTURE_SIGMA);
+    let mut lp = -0.5 * ((mu1 - 3.5) / 1.5).powi(2) - 0.5 * ((mu2 - 3.5) / 1.5).powi(2);
+    for &y in &FAITHFUL_MIN {
+        lp += log_add_exp(-0.5 * (y - mu1).powi(2) * is2, -0.5 * (y - mu2).powi(2) * is2);
+    }
+    lp
+}
+
+/// Spike and slab: (weight, centre x, centre y, standard deviation) of the two round Gaussians.
+pub const SPIKE_SLAB: [(f64, f64, f64, f64); 2] = [(0.5, 0.0, 0.0, 1.6), (0.5, 1.0, -0.8, 0.07)];
+
+/// Five simulated readings of a sinusoid with frequency 0.31 and amplitude 1, taken about once
+/// per unit of time with a little timing jitter and Gaussian noise of scale `COMB_SIGMA`.
+pub const COMB_T: [f64; 5] = [0.0, 1.02, 1.98, 2.93, 3.96];
+pub const COMB_Y: [f64; 5] = [-0.5, 0.94, 0.01, -0.79, 0.68];
+pub const COMB_SIGMA: f64 = 0.5;
+
+/// `y = A sin(2π f t)` plus noise, with priors f ~ N(0.75, 0.35²) and A ~ N(0, 1). Readings one
+/// time unit apart cannot tell f from 1 − f or 1 + f (with the sign of A flipped where needed),
+/// so the posterior is a row of teeth joined along A = 0, where f does not matter. Near f = ½
+/// and f = 1 every reading falls on a zero crossing, which leaves A to its prior.
+fn comb_log_prob(f: f64, a: f64) -> f64 {
+    let mut s = 0.0;
+    for (&t, &y) in COMB_T.iter().zip(&COMB_Y) {
+        s += (y - a * (std::f64::consts::TAU * t * f).sin()).powi(2);
+    }
+    -0.5 * s / (COMB_SIGMA * COMB_SIGMA) - 0.5 * ((f - 0.75) / 0.35).powi(2) - 0.5 * a * a
 }
 
 /// Random pushforward of a two-component Gaussian mixture through invertible layers,
@@ -314,6 +363,9 @@ impl Target {
             TargetId::RingOfEight => "Ring of eight",
             TargetId::Motorcycle => "Motorcycle GP",
             TargetId::Bod => "Oxygen demand",
+            TargetId::Mixture => "Label switching",
+            TargetId::SpikeSlab => "Spike and slab",
+            TargetId::Comb => "Frequency comb",
             TargetId::Fuzzed => "Fuzzed posterior",
         }
     }
@@ -333,6 +385,9 @@ impl Target {
             TargetId::RingOfEight => "Eight equal modes on a circle, far apart. A test of whether a method finds all of them.",
             TargetId::Motorcycle => "Gaussian-process regression on the motorcycle crash-test data (every fourth of the 133 points). The curve and the signal variance are integrated out exactly, which leaves the kernel's length-scale against the noise-to-signal ratio.",
             TargetId::Bod => "A saturating curve fitted to six oxygen-demand measurements. The data cannot tell a high ceiling approached slowly from a low one reached fast, so the posterior is a long bent ridge.",
+            TargetId::Mixture => "The two means of a two-component mixture fitted to 17 Old Faithful eruption lengths. Swapping the labels gives the same fit, so the posterior has two mirror-image modes with nothing between them.",
+            TargetId::SpikeSlab => "A needle holding half the mass inside a broad Gaussian that holds the rest. A step size that suits one is 23 times wrong for the other.",
+            TargetId::Comb => "Frequency against amplitude of a sinusoid read five times, about once per time unit (simulated). Such readings cannot tell a frequency from its aliases, so the posterior is a row of teeth, alternately up and down, joined along zero amplitude.",
             TargetId::Fuzzed => "A random invertible warp of a two-component mixture, generated like a Bayes-AFL test case. The density is exact. Reroll for a new one.",
         }
     }
@@ -344,13 +399,15 @@ impl Target {
             TargetId::Logistic => ("β₁", "β₂"),
             TargetId::Motorcycle => ("log length-scale ρ (ms)", "log noise-to-signal λ"),
             TargetId::Bod => ("log ceiling θ₁", "log rate θ₂"),
+            TargetId::Mixture => ("mean μ₁ (min)", "mean μ₂ (min)"),
+            TargetId::Comb => ("frequency f", "amplitude A"),
             _ => ("x₁", "x₂"),
         }
     }
 
     /// Whether both axes share units (letterbox to equal aspect).
     pub fn equal_aspect(&self) -> bool {
-        !matches!(self.id, TargetId::EightSchools | TargetId::Funnel | TargetId::Motorcycle | TargetId::Bod)
+        !matches!(self.id, TargetId::EightSchools | TargetId::Funnel | TargetId::Motorcycle | TargetId::Bod | TargetId::Comb)
     }
 
     /// Viewport [xmin, xmax, ymin, ymax].
@@ -373,6 +430,9 @@ impl Target {
             TargetId::RingOfEight => [-4.6, 4.6, -4.6, 4.6],
             TargetId::Motorcycle => [0.2, 2.4, -4.4, 0.4],
             TargetId::Bod => [2.4, 4.2, -2.9, 1.7],
+            TargetId::Mixture => [0.9, 5.5, 0.9, 5.5],
+            TargetId::SpikeSlab => [-5.0, 5.0, -5.0, 5.0],
+            TargetId::Comb => [-0.2, 1.7, -2.4, 2.4],
             TargetId::Fuzzed => {
                 let flow = self.flow.as_ref().expect("fuzzed target has a flow");
                 let mut rng = Rng::new(7 + self.seed as u64);
@@ -414,6 +474,9 @@ impl Target {
             TargetId::RingOfEight => [3.0, 0.2],
             TargetId::Motorcycle => [1.9, -0.8],
             TargetId::Bod => [3.5, -1.7],
+            TargetId::Mixture => [3.2, 3.6],
+            TargetId::SpikeSlab => [-2.4, 1.8],
+            TargetId::Comb => [1.5, 0.3],
             TargetId::Fuzzed => {
                 let b = self.bounds;
                 [b[0] + 0.35 * (b[1] - b[0]), b[2] + 0.55 * (b[3] - b[2])]
@@ -496,6 +559,16 @@ impl Target {
             }
             TargetId::Motorcycle => self.gp.as_ref().map_or(f64::NEG_INFINITY, |g| g.log_prob(x, y)),
             TargetId::Bod => bod_log_prob(x, y),
+            TargetId::Mixture => mixture_log_prob(x, y),
+            TargetId::SpikeSlab => {
+                let mut acc = f64::NEG_INFINITY;
+                for (w, mx, my, s) in SPIKE_SLAB {
+                    let l = (w / (s * s)).ln() - 0.5 * ((x - mx).powi(2) + (y - my).powi(2)) / (s * s);
+                    acc = log_add_exp(acc, l);
+                }
+                acc
+            }
+            TargetId::Comb => comb_log_prob(x, y),
             TargetId::Fuzzed => self.flow.as_ref().map_or(f64::NEG_INFINITY, |f| f.log_prob(p)),
         }
     }
@@ -683,6 +756,55 @@ mod tests {
         let t = Target::new(TargetId::EightSchools, 1);
         let d = t.log_prob([0.44, -20.0]) - t.log_prob([0.44, -30.0]);
         assert!((d - 10.0).abs() < 1e-6, "slope in log τ should be 1, got {}", d / 10.0);
+    }
+
+    #[test]
+    fn label_switching_is_symmetric() {
+        let t = Target::new(TargetId::Mixture, 1);
+        for p in [[2.0, 4.3], [1.4, 3.0], [4.9, 2.2]] {
+            assert!((t.log_prob(p) - t.log_prob([p[1], p[0]])).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn spike_and_slab_split_the_mass() {
+        let t = Target::new(TargetId::SpikeSlab, 1);
+        let (n, b) = (2000, t.bounds());
+        let (mut tot, mut spike) = (0.0, 0.0);
+        for iy in 0..n {
+            for ix in 0..n {
+                let x = b[0] + (ix as f64 + 0.5) / n as f64 * (b[1] - b[0]);
+                let y = b[2] + (iy as f64 + 0.5) / n as f64 * (b[3] - b[2]);
+                let w = t.log_prob([x, y]).exp();
+                tot += w;
+                if (x - 1.0).abs() < 0.4 && (y + 0.8).abs() < 0.4 {
+                    spike += w;
+                }
+            }
+        }
+        assert!((spike / tot - 0.51).abs() < 0.03, "spike holds {:.3}", spike / tot);
+    }
+
+    #[test]
+    fn comb_has_aliased_teeth() {
+        // The data favour f = 0.31; the aliases at 1 − f and 1 + f must be local peaks too,
+        // each far above the valley between them.
+        let t = Target::new(TargetId::Comb, 1);
+        let peak = |lo: f64, hi: f64| {
+            let mut best = f64::NEG_INFINITY;
+            for i in 0..=200 {
+                for j in 0..=200 {
+                    let f = lo + (hi - lo) * i as f64 / 200.0;
+                    let a = -2.4 + 4.8 * j as f64 / 200.0;
+                    best = best.max(t.log_prob([f, a]));
+                }
+            }
+            best
+        };
+        let valley = t.log_prob([1.0, 1.0]).max(t.log_prob([1.0, -1.0]));
+        for (lo, hi) in [(0.25, 0.37), (0.63, 0.75), (1.25, 1.37)] {
+            assert!(peak(lo, hi) > valley + 2.0, "no tooth in [{lo}, {hi}]");
+        }
     }
 
     #[test]

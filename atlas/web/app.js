@@ -15,6 +15,8 @@ const SPEEDS = [
   { label: '100 draws/frame', draws: 100 },
 ];
 const HPD_LEVELS = [0.5, 0.8, 0.95, 0.99];
+const TIER_WORDS = { T0: 'unbiased at any run length', T1: 'certified bounds', T2: 'exact in the long run', T3: 'approximate, tunable' };
+const FONT = '"Alegreya", Georgia, serif';
 const GRID = 150;
 const THUMB_GRID = 64;
 const STRIP = 30;
@@ -80,8 +82,9 @@ function readPalette() {
   const v = (n) => cs.getPropertyValue(`--${n}`).trim();
   palette = {
     paper: v('paper'), sheet: v('sheet'), ink: v('ink'), ink2: v('ink-2'), muted: v('muted'),
-    rule: v('rule'), contour: v('contour'), relief: v('relief'), cobalt: v('cobalt'), cerise: v('cerise'),
+    rule: v('rule'), contour: v('contour'), cobalt: v('cobalt'), cerise: v('cerise'),
     violet: v('violet'), amber: v('amber'), green: v('green'), red: v('red'),
+    tints: [v('tint-1'), v('tint-2'), v('tint-3'), v('tint-4')],
   };
 }
 
@@ -255,19 +258,16 @@ function drawMap(ctx, w, h, dens, compact = false) {
   ctx.fillStyle = palette.sheet;
   ctx.fillRect(0, 0, w, h);
 
-  // Relief: opacity falls with credible mass, so the core reads darkest.
+  // Relief: one flat wash per highest-density region, deepest in the 50% core.
   const img = new ImageData(G, G);
-  const [rr, rg, rb] = hexToRgb(palette.relief);
+  const tints = palette.tints.map(hexToRgb);
   for (let j = 0; j < G; j++) {
     for (let i = 0; i < G; i++) {
       const k = j * G + i;
-      const m = mass[k];
-      const a = m >= 0.995 ? 0 : 0.40 * Math.pow(1 - m, 1.15) + 0.04;
+      const band = HPD_LEVELS.findIndex((l) => mass[k] <= l);
+      if (band < 0) continue;
       const o = ((G - 1 - j) * G + i) * 4;
-      img.data[o] = rr;
-      img.data[o + 1] = rg;
-      img.data[o + 2] = rb;
-      img.data[o + 3] = Math.round(255 * a);
+      img.data.set([...tints[band], 255], o);
     }
   }
   const tmp = document.createElement('canvas');
@@ -281,12 +281,12 @@ function drawMap(ctx, w, h, dens, compact = false) {
   ctx.restore();
 
   // Contours at the highest-density-region levels, heaviest at 50%.
-  const widths = compact ? [1, 0.8, 0.7, 0.5] : [1.6, 1.1, 0.9, 0.7];
+  const widths = compact ? [0.9, 0.7, 0.6, 0.5] : [1.4, 1, 0.8, 0.7];
   const labelSpots = [];
   levels.forEach((lev, li) => {
     const segs = contourSegments(lp, G, G, lev, info.bounds);
     ctx.strokeStyle = palette.contour;
-    ctx.globalAlpha = compact ? 0.9 : 0.95 - li * 0.12;
+    ctx.globalAlpha = compact ? 0.85 : 0.9 - li * 0.1;
     ctx.lineWidth = widths[li];
     ctx.setLineDash(li === 3 ? [3, 3] : []);
     ctx.beginPath();
@@ -307,7 +307,7 @@ function drawMap(ctx, w, h, dens, compact = false) {
   if (compact) return f;
 
   // Contour labels, cartographic style: set on the line with a paper halo.
-  ctx.font = '500 11px "Archivo", sans-serif';
+  ctx.font = `italic 500 13px ${FONT}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const placed = [];
@@ -315,20 +315,20 @@ function drawMap(ctx, w, h, dens, compact = false) {
     if (placed.some((p) => Math.hypot(p.x - s.x, p.y - s.y) < 22)) continue;
     placed.push(s);
     ctx.lineWidth = 4;
-    ctx.strokeStyle = palette.sheet;
+    ctx.strokeStyle = palette.tints[3];
     ctx.strokeText(s.text, s.x, s.y);
-    ctx.fillStyle = palette.contour;
+    ctx.fillStyle = palette.ink2;
     ctx.fillText(s.text, s.x, s.y);
   }
 
   // Graticule: ticks on the plot edge, labels outside.
   const [x0, x1, y0, y1] = info.bounds;
-  ctx.strokeStyle = palette.rule;
+  ctx.strokeStyle = palette.muted;
   ctx.lineWidth = 1;
   ctx.strokeRect(f.ox + 0.5, f.oy + 0.5, f.pw - 1, f.ph - 1);
   ctx.fillStyle = palette.muted;
   ctx.strokeStyle = palette.ink2;
-  ctx.font = '11px "Archivo", sans-serif';
+  ctx.font = `13.5px ${FONT}`;
   const xs = niceStep(x1 - x0, Math.max(3, f.pw / 90));
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
@@ -350,8 +350,8 @@ function drawMap(ctx, w, h, dens, compact = false) {
   }
   ctx.stroke();
 
-  ctx.fillStyle = palette.ink2;
-  ctx.font = 'italic 13px "STIX Two Text", serif';
+  ctx.fillStyle = palette.ink;
+  ctx.font = `italic 16px ${FONT}`;
   ctx.textAlign = 'right';
   ctx.textBaseline = 'bottom';
   ctx.fillText(info.xLabel, f.ox + f.pw - 6, f.oy + f.ph - 6);
@@ -381,18 +381,13 @@ function drawExactMarginals(ctx, f, dens) {
   const ky = stripScale(my, MARGINAL_BINS) * (n / MARGINAL_BINS);
   const base = f.oy - 4;
   const left = f.ox + f.pw + 4;
-  ctx.fillStyle = palette.relief;
-  ctx.strokeStyle = palette.contour;
-  ctx.lineWidth = 1;
+  ctx.fillStyle = palette.tints[1];
   const profile = (move, line) => {
     ctx.beginPath();
     move();
     line();
     ctx.closePath();
-    ctx.globalAlpha = 0.22;
     ctx.fill();
-    ctx.globalAlpha = 0.9;
-    ctx.stroke();
   };
   profile(
     () => ctx.moveTo(f.ox, base),
@@ -503,15 +498,15 @@ function drawSamples(ctx, f, panel, xyw, kind) {
   for (let k = 0; k < n; k++) {
     const x = f.X(xyw[3 * k]);
     const y = f.Y(xyw[3 * k + 1]);
-    let r = 1.5;
-    let a = 0.42;
+    let r = 1.7;
+    let a = 0.45;
     if (kind === 1) {
       const t = wmax > 0 ? xyw[3 * k + 2] / wmax : 0;
       if (t <= 0) continue;
       a = 0.12 + 0.7 * Math.sqrt(t);
       r = 1.1 + 2.2 * Math.sqrt(t);
     } else if (kind === 0) {
-      a = 0.22 + 0.4 * (k / n);
+      a = 0.3 + 0.4 * (k / n);
     }
     ctx.globalAlpha = a;
     ctx.beginPath();
@@ -519,6 +514,23 @@ function drawSamples(ctx, f, panel, xyw, kind) {
     ctx.fill();
   }
   ctx.globalAlpha = 1;
+}
+
+/** Bold solid lines are the current move: a paper halo lifts them off the draws beneath. */
+function haloed(size, alpha, flags) {
+  return size >= 1.4 && alpha >= 0.6 && !(flags & FLAG.DASHED);
+}
+
+/** Stroke the current path in paper colour, wider than the line that follows it. */
+function halo(ctx, size) {
+  const { strokeStyle, globalAlpha } = ctx;
+  ctx.strokeStyle = palette.sheet;
+  ctx.globalAlpha = Math.min(1, globalAlpha + 0.2);
+  ctx.lineWidth = size + 3;
+  ctx.stroke();
+  ctx.strokeStyle = strokeStyle;
+  ctx.globalAlpha = globalAlpha;
+  ctx.lineWidth = size;
 }
 
 function drawScene(ctx, f, panel) {
@@ -548,6 +560,7 @@ function drawScene(ctx, f, panel) {
           ctx.fill();
           ctx.globalAlpha = alpha;
         }
+        if (haloed(size, alpha, flags)) halo(ctx, size);
         ctx.stroke();
         break;
       }
@@ -611,6 +624,7 @@ function drawScene(ctx, f, panel) {
         ctx.beginPath();
         ctx.moveTo(x0, y0);
         ctx.lineTo(x1, y1);
+        if (haloed(size, alpha, flags)) halo(ctx, size);
         ctx.stroke();
         const ang = Math.atan2(y1 - y0, x1 - x0);
         const hl = Math.min(8, 0.45 * len + 3);
@@ -656,7 +670,7 @@ function drawScene(ctx, f, panel) {
       case OP.LABEL: {
         const text = labels[ops[p + 2]] ?? '';
         const x = f.X(ops[p]) + 7, y = f.Y(ops[p + 1]) - 7;
-        ctx.font = '500 11.5px "Archivo", sans-serif';
+        ctx.font = `italic 500 14px ${FONT}`;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'bottom';
         ctx.setLineDash([]);
@@ -824,7 +838,7 @@ function drawConvergence() {
   const X = (e) => m.l + ((Math.log10(Math.max(e, 10)) - lx0) / (lx1 - lx0)) * (w - m.l - m.r);
   const Y = (tv) => m.t + (1 - tv) * (h - m.t - m.b);
 
-  ctx.font = '11px "Archivo", sans-serif';
+  ctx.font = `13.5px ${FONT}`;
   ctx.fillStyle = palette.muted;
   ctx.strokeStyle = palette.rule;
   ctx.lineWidth = 1;
@@ -865,7 +879,7 @@ function drawConvergence() {
     hi.y = mid - 6.5;
     lo.y = mid + 6.5;
   }
-  ctx.font = '600 11px "Archivo", sans-serif';
+  ctx.font = `500 15px ${FONT}`;
   ctx.textBaseline = 'middle';
   for (const l of ends) {
     const right = l.x + 8 + ctx.measureText(l.text).width < w - 2;
@@ -942,8 +956,8 @@ function buildMethodIndex() {
       btn.className = 'mbtn';
       btn.dataset.key = m.key;
       btn.setAttribute('aria-pressed', String(m.key === state.method));
-      btn.title = `${m.name}${m.source ? `, ${m.source}` : ''}`;
-      btn.innerHTML = `<span class="num">${m.num ?? ''}</span><span class="name">${escapeHtml(m.short ?? m.name)}</span><span class="tier">${m.tier ?? ''}</span>`;
+      btn.title = [m.name, m.source, TIER_WORDS[m.tier]].filter(Boolean).join(', ');
+      btn.innerHTML = `<span class="num">${m.num ?? ''}</span><span class="name">${escapeHtml(m.short ?? m.name)}</span>`;
       btn.addEventListener('click', () => selectMethod(m.key));
       li.append(btn);
       ol.append(li);
@@ -956,7 +970,8 @@ function buildMethodIndex() {
 function showMethodNotes() {
   const m = describe(state.method);
   $('main-name').textContent = m.name;
-  $('main-source').textContent = m.source || '';
+  $('main-source').textContent = [m.source, TIER_WORDS[m.tier]].filter(Boolean).join(', ');
+  $('method-h').textContent = m.name;
   $('col-main').textContent = m.short ?? m.name;
   $('method-summary').textContent = m.summary;
   $('method-body').innerHTML = m.body;
@@ -969,7 +984,7 @@ function showMethodNotes() {
   const params = $('params');
   params.innerHTML = '';
   $('settings').hidden = m.params.length === 0;
-  $('settings-for').textContent = `${m.short ?? m.name} settings`;
+  $('settings-for').textContent = `${m.short ?? m.name}:`;
   const vals = state.params[m.key] ?? m.params.map((p) => p.def);
   const commit = (k, value) => {
     const cur = state.params[m.key] ?? m.params.map((q) => q.def);
