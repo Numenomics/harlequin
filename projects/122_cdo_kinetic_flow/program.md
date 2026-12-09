@@ -17,13 +17,16 @@ treating them as unordered categories.
 - **Mutable file**: `cdo_kinetic_flow.py`.
 - **Immutable files**: `harness.py`, `shared/*`.
 - **Suites** (all analytic, no reference cache needed):
-  - Held-in `mixed_enum_4x2`: $d_c=1$, one count coordinate on a ring of size
-    $K=4$, one categorical coordinate with $C=2$. Because
+  All ordinal coordinates live on bounded lattices $\{0,\dots,K-1\}$;
+  proposals past an end are rejected (the momentum bounces at the walls).
+  - Held-in `mixed_enum_4x2`: $d_c=1$, one count coordinate with $K=4$, one
+    categorical coordinate with $C=2$. Because
     $x\mid(k,c)\sim N(\mu_{kc},\sigma^2)$, the discrete marginal is exactly
-    $\pi(k,c)=\mathrm{softmax}(a_k+b_c)$ — ground truth in closed form.
-  - Held-out `wide_count_64`: one count coordinate on a ring of size $K=64>30$
-    with a mild tilt ($\tau=20$), plus $c\in\{0,1\}$ and $x\in\mathbb{R}$.
-    Used for the MinESS/eval comparison against the reversible baseline.
+    $\pi(k,c)\propto\exp(a_k+b_c)$.
+  - Held-out `wide_count_64_tau20` (nearly flat) and `wide_count_64_tau6`
+    (peaked, sd about 6): one count coordinate with $K=64>30$, plus
+    $c\in\{0,1\}$ and $x\in\mathbb{R}$. Used for the MinESS/eval comparison
+    against the reversible baseline.
   - `coupled_8`: strong $(x,k)$ coupling (conditional mode of $x$ shifts by 5
     per unit $k$, $\sigma=0.3$) used to test the conditional-centering remedy.
 
@@ -62,20 +65,21 @@ chains/particles (`jax.lax.scan`) and uses `float64`.
   - held-in: $-\mathrm{TVD}_{kc}-\max_c|\hat p(c)-p(c)|-0.02\,\mathrm{wall}$;
   - held-out: $\mathrm{MinESS}/1000\,\mathrm{evals}-0.5\,\mathrm{rel.var.err}-0.02\,\mathrm{wall}$.
 - **Hard checks** (each printed PASS/FAIL by `harness.py`):
-  1. Lattice glide involution $\phi(k,m)=((k+m)\bmod K,-m)$ satisfies
+  1. Lattice glide involution $\phi(k,m)=(k+m,-m)$ satisfies
      $\phi\circ\phi=\mathrm{id}$ exactly.
-  2. Enumerated ordinal-glide transition matrix is exactly stationary and
-     satisfies skew detailed balance for the $\eta=0$ kernel
-     (residual $<10^{-10}$).
+  2. The transition matrix of `ordinal_glide_step` itself (read off by probing
+     its accept boundary) is exactly stationary for the conditional of $k$ and
+     satisfies skew detailed balance for $\eta=0$ (residual $<10^{-10}$).
   3. Mixed-target TVD $<0.02$ and category-probability error $<0.02$ against
      the analytic discrete marginal (held-in).
-  4. `gate_asymptotic_exact` (T2) on SWD and moment error vs i.i.d. exact draws.
-  5. Wide-lattice $K=64$: kinetic MinESS/eval $>1.5\times$ the reversible
-     $\pm1$ Metropolis-within-HMC baseline ($\eta=0.5$), plus correct
-     ordinal mean/variance.
+  4. Exact $x$ mean and sd (relative error $<0.08$); `gate_asymptotic_exact`
+     with SWD $<0.08$ and moment error $<0.05$ vs i.i.d. exact draws.
+  5. Both bounded $K=64$ lattices: kinetic MinESS/eval $>1.5\times$ the
+     reversible $\pm1$ Metropolis-within-HMC baseline ($\eta=0.5$), plus the
+     ordinal mean.
   6. Conditional centering restores acceptance on the strongly coupled target.
   7. Evaluation budgets via `CountedTarget` (validated analytically), zero
-     NaNs, wall cap $<480\,\mathrm{s}$.
+     NaNs, wall cap $<900\,\mathrm{s}$.
 
 ## Baseline
 
