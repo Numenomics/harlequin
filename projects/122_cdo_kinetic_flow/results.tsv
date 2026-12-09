@@ -1,0 +1,3 @@
+timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
+2026-12-09T01:35:58+00:00	unknown	keep	-0.113036	1.035845	True	42.48	CDO kinetic eta=0.01 vs reversible +/-1 eta=0.5; p_refresh=0.1 | kin_tvd=0.00619 kin_cat=0.00310 kin_ess1k=1.184 base_ess1k=0.133 ess_ratio=8.91 kin_evals=560000 cpl_plain=0.000 cpl_shift=0.820
+2026-12-09T02:06:23+00:00	unknown	baseline	-0.158344	-0.141536	True	63.02	reversible +/-1 Metropolis-within-HMC baseline (eta=0.5) | kin_tvd=0.00619 kin_cat=0.00310 kin_ess1k=1.184 base_ess1k=0.133 ess_ratio=8.91 kin_evals=560000 cpl_plain=0.000 cpl_shift=0.820
