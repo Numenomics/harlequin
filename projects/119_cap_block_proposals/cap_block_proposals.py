@@ -6,9 +6,11 @@ The irreducible factor is a 2-D person-level block theta = (mu, v=log sigma)
 under a Gaussian observation model and a Gaussian hierarchical prior.  A tiny
 network maps a context (data summary + hyperparameters + factor-type one-hot)
 to an *analytically normalised, exactly samplable* Student-t mixture head.
-Blocks are corrected by importance sampling against a defensive prior mixture;
-this yields unbiased evidence and exact posterior draws regardless of network
-accuracy, and composes across any number of persons by independent per-block SIR.
+Blocks are corrected against a defensive prior mixture, either by importance
+sampling (unbiased evidence + weighted particles) or by Block Conditional SIR
+(i-SIR, an MCMC kernel that is uniformly ergodic when weights are bounded).
+Neither correction depends on network accuracy, and both compose across any
+number of persons because blocks are conditionally independent given phi.
 
 Only ``shared/*`` and already-vendored dependencies are used.  ``import shared``
 enables float64 globally, as required by the Harlequin conventions.
@@ -88,13 +90,13 @@ def context(cfg: BlockConfig, y: np.ndarray | jnp.ndarray) -> np.ndarray:
 
 def simulate_dataset(cfg: BlockConfig, key: jax.Array) -> np.ndarray:
     """Draw y from the generative process (contamination applies to type-1 blocks)."""
-    k1, k2, k3 = jax.random.split(key, 3)
+    k1, k2, k3, k4 = jax.random.split(key, 4)
     v = cfg.v0 + cfg.tau_v * jax.random.normal(k1, ())
     mu = cfg.mu0 + cfg.tau_mu * jax.random.normal(k2, ())
     sigma = jnp.exp(v)
     flips = jax.random.uniform(k3, (cfg.n_obs,)) < cfg.contamination
     sigma_i = jnp.where(flips, 3.0 * sigma, sigma)
-    return mu + sigma_i * jax.random.normal(k3, (cfg.n_obs,))
+    return mu + sigma_i * jax.random.normal(k4, (cfg.n_obs,))
 
 
 def make_log_joint(
@@ -123,10 +125,6 @@ def make_log_joint(
     def log_joint(theta: jnp.ndarray) -> jnp.ndarray:
         return log_likelihood(theta) + log_prior(theta)
 
-    log_joint.log_likelihood = log_likelihood  # type: ignore[attr-defined]
-    log_joint.log_prior = log_prior  # type: ignore[attr-defined]
-    log_joint.s_within = float(s_within)  # type: ignore[attr-defined]
-    log_joint.ybar = float(ybar)  # type: ignore[attr-defined]
     return log_joint
 
 
@@ -216,19 +214,6 @@ class AmortizedHead:
 
     def __init__(self, params: dict[str, jnp.ndarray]) -> None:
         self.params = params  # loc (ctx,K,2), log_scale (ctx,K,2), logit (ctx,K)
-
-    @staticmethod
-    def init_params(key: jax.Array, n_ctx: int, n_comp: int = N_COMPONENTS) -> dict[str, jnp.ndarray]:
-        k1, k2, k3 = jax.random.split(key, 3)
-        return {
-            "loc": 0.4 * jax.random.normal(k1, (n_ctx, n_comp, DIM)),
-            "log_scale": -0.4 + 0.2 * jax.random.normal(k2, (n_ctx, n_comp, DIM)),
-            "logit": 0.1 * jax.random.normal(k3, (n_ctx, n_comp)),
-        }
-
-    def component_log_prob(self, theta: jnp.ndarray, idx: int | jnp.ndarray) -> jnp.ndarray:
-        p = self.params
-        return _log_student_t_components(theta, p["loc"][idx], p["log_scale"][idx])
 
     def log_prob(self, theta: jnp.ndarray, idx: int | jnp.ndarray) -> jnp.ndarray:
         p = self.params
@@ -401,13 +386,12 @@ class Amortizer:
     params: dict[str, jnp.ndarray]
     opt_state: optax.OptState
     tx: optax.GradientTransformation
-    ctx_train: jnp.ndarray
     n_comp: int = N_COMPONENTS
 
     @classmethod
-    def new(cls, key: jax.Array, ctx_train: np.ndarray, lr: float = 3e-3) -> "Amortizer":
-        k1, k2, k3, k4 = jax.random.split(key, 4)
-        w1 = 0.25 * jax.random.normal(k1, (ctx_train.shape[1], 32))
+    def new(cls, key: jax.Array, n_ctx: int = 9, lr: float = 3e-3) -> "Amortizer":
+        k1, k2, k3 = jax.random.split(key, 3)
+        w1 = 0.25 * jax.random.normal(k1, (n_ctx, 32))
         b1 = jnp.zeros((32,))
         w2 = 0.2 * jax.random.normal(k2, (32, 32))
         b2 = jnp.zeros((32,))
@@ -415,17 +399,8 @@ class Amortizer:
         w3 = 0.1 * jax.random.normal(k3, (32, out_dim))
         b3 = jnp.zeros((out_dim,))
         raw = {"w1": w1, "b1": b1, "w2": w2, "b2": b2, "w3": w3, "b3": b3}
-        # Initialise the head to a broad, near-standard Student-t.
-        b3 = b3.at[: N_COMPONENTS * 2 * DIM].set(0.0)
-        b3 = b3.at[N_COMPONENTS * 2 * DIM :].set(0.0)
-        raw["b3"] = b3
         tx = optax.adam(lr)
-        return cls(
-            params=raw,
-            opt_state=tx.init(raw),
-            tx=tx,
-            ctx_train=jnp.asarray(ctx_train, dtype=jnp.float64),
-        )
+        return cls(params=raw, opt_state=tx.init(raw), tx=tx)
 
     def head_params(self, ctx: jnp.ndarray) -> dict[str, jnp.ndarray]:
         return _decode_head(ctx, self.params, self.n_comp)
@@ -439,7 +414,6 @@ class Amortizer:
             params=jax.tree.map(lambda x: jnp.array(x), self.params),
             opt_state=self.tx.init(self.params),
             tx=self.tx,
-            ctx_train=self.ctx_train,
         )
 
     @staticmethod
@@ -468,16 +442,14 @@ class Amortizer:
         self,
         cfg: BlockConfig,
         y: np.ndarray,
-        lam: float,
         key: jax.Array,
         n_draws: int = 256,
     ) -> float:
-        """One step of the sampler-cost objective on a simulated IR dataset.
+        """One step of the sampler-cost objective on a simulated dataset.
 
-        ``lam`` is accepted for API symmetry; the defensive mixture is applied
-        at inference time, not in the training objective.
+        The defensive mixture is applied at inference time, not in the training
+        objective, so the minimiser stays q_psi = pi.
         """
-        del lam
         theta_pi, _ = reference_ground_truth(
             cfg, y, n_draws, seed=int(jax.random.randint(key, (), 0, 2**31 - 1))
         )
@@ -499,7 +471,6 @@ class Amortizer:
         self,
         contexts: list[np.ndarray],
         draws: list[np.ndarray],
-        key: jax.Array,
         n_steps: int = 1,
     ) -> None:
         """Maximum-likelihood distillation of exact posterior draws back into q_psi."""
@@ -535,20 +506,16 @@ def sir_block(
     n: int,
     log_z_true: float,
 ) -> dict[str, float | np.ndarray]:
-    """One block's exact correction: unbiased log Z, chi^2, ESS and weighted draws."""
-    theta = proposal.sample(key, n)
-    log_q = proposal.log_prob(theta)
-    log_p = jax.vmap(log_joint)(theta)
-    log_w = log_p - log_q
-    lw = np.asarray(log_w, dtype=np.float64)
+    """One block's IS correction: unbiased log Z, chi^2 and resampled draws."""
+    k_draw, k_resample = jax.random.split(key)
+    theta = proposal.sample(k_draw, n)
+    lw = np.asarray(jax.vmap(log_joint)(theta) - proposal.log_prob(theta), dtype=np.float64)
     m = float(np.max(lw))
-    log_z = float(m + np.log(np.mean(np.exp(lw - m))))
-    w = np.exp(lw - np.max(lw))
+    w = np.exp(lw - m)
+    log_z = float(m + np.log(np.mean(w)))
     chi2 = float(np.mean(w**2) / np.mean(w) ** 2 - 1.0)
-    ess = float(1.0 / np.sum((w / np.sum(w)) ** 2))
-    w_norm = w / np.sum(w)
-    idx = np.random.default_rng(int(jax.random.randint(key, (), 0, 2**31 - 1))).choice(
-        n, size=min(n, 1000), replace=True, p=w_norm
+    idx = np.random.default_rng(int(jax.random.randint(k_resample, (), 0, 2**31 - 1))).choice(
+        n, size=min(n, 1000), replace=True, p=w / np.sum(w)
     )
     return {
         "theta": np.asarray(theta, dtype=np.float64)[idx],
@@ -556,9 +523,69 @@ def sir_block(
         "log_z": log_z,
         "log_z_err": log_z - log_z_true,
         "chi2": chi2,
-        "ess": ess,
-        "max_w": float(np.max(np.exp(lw - m)) / np.sum(np.exp(lw - m))),
     }
+
+
+def k_star(chi2: float) -> int:
+    """Particle count from the cost law: K* = ceil(2 (1 + chi2)) (ESS ~ K/(1+chi2) >= 2)."""
+    return max(2, int(np.ceil(2.0 * (1.0 + chi2))))
+
+
+def isir_minorisation(n_particles: int, w_bar: float) -> float:
+    """Doeblin constant of i-SIR with sup_theta pi/q <= w_bar (Andrieu, Lee & Vihola 2018).
+
+    P(theta, .) >= eps * pi(.) with eps = (K-1) / (2 w_bar + K - 2), hence
+    ||P^n(theta, .) - pi||_TV <= (1 - eps)^n from any start.
+    """
+    return float((n_particles - 1) / (2.0 * w_bar + n_particles - 2))
+
+
+def conditional_sir_chain(
+    log_joint: Callable[[jnp.ndarray], jnp.ndarray],
+    proposal: DefensiveMixture,
+    key: jax.Array,
+    theta0: jnp.ndarray,
+    n_particles: int,
+    n_iter: int,
+) -> tuple[np.ndarray, float]:
+    """Block Conditional SIR (i-SIR): keep the current state as particle 0, draw
+    K-1 fresh particles from q_def, and move to particle j with probability
+    proportional to w_j = p/q_def.  The kernel leaves pi invariant for any q_def.
+
+    Returns the (n_iter, 2) chain and the fraction of iterations that moved.
+    """
+
+    def step(theta: jnp.ndarray, k: jax.Array) -> tuple[jnp.ndarray, tuple[jnp.ndarray, jnp.ndarray]]:
+        k_prop, k_pick = jax.random.split(k)
+        cand = jnp.concatenate([theta[None, :], proposal.sample(k_prop, n_particles - 1)], axis=0)
+        lw = jax.vmap(log_joint)(cand) - proposal.log_prob(cand)
+        j = jax.random.categorical(k_pick, lw)
+        return cand[j], (cand[j], j != 0)
+
+    _, (chain, moved) = jax.lax.scan(step, jnp.asarray(theta0), jax.random.split(key, n_iter))
+    return np.asarray(chain, dtype=np.float64), float(np.mean(np.asarray(moved)))
+
+
+def block_csir(
+    log_joints: list[Callable[[jnp.ndarray], jnp.ndarray]],
+    proposals: list[DefensiveMixture],
+    key: jax.Array,
+    n_particles: list[int],
+    n_iter: int,
+) -> tuple[np.ndarray, list[float]]:
+    """Block Conditional SIR within Gibbs over persons given phi.
+
+    Blocks are conditionally independent given phi, so a Gibbs sweep factorises
+    into one i-SIR update per block; each block keeps its own K*.  Returns the
+    joint chain (n_iter, 2N) and per-block move rates.
+    """
+    chains, rates = [], []
+    for i, (lj, prop, k) in enumerate(zip(log_joints, proposals, n_particles)):
+        k_init, k_run = jax.random.split(jax.random.fold_in(key, i))
+        chain, rate = conditional_sir_chain(lj, prop, k_run, prop.sample(k_init, 1)[0], k, n_iter)
+        chains.append(chain)
+        rates.append(rate)
+    return np.concatenate(chains, axis=1), rates
 
 
 def compose_blocks(
@@ -573,15 +600,12 @@ def compose_blocks(
     # Joint draw: stack per-block resampled theta_i -> (n_draw, 2N).
     draws = np.stack([r["theta"] for r in results], axis=1).reshape(len(results[0]["theta"]), -1)
     log_z = float(sum(float(r["log_z"]) for r in results))
-    chi2 = float(np.mean([float(r["chi2"]) for r in results]))
     return {
         "draws": draws,
         "log_z": log_z,
         "log_z_err": log_z - float(np.sum(log_zs_true)),
-        "chi2": chi2,
-        "max_w": max(float(r["max_w"]) for r in results),
-        "ess_frac": float(np.mean([float(r["ess"]) / n_per_block for r in results])),
-        "per_block": results,
+        "chi2": float(np.mean([float(r["chi2"]) for r in results])),
+        "chi2_blocks": [float(r["chi2"]) for r in results],
     }
 
 
@@ -606,4 +630,8 @@ __all__ = [
     "Amortizer",
     "sir_block",
     "compose_blocks",
+    "k_star",
+    "isir_minorisation",
+    "conditional_sir_chain",
+    "block_csir",
 ]

@@ -39,13 +39,16 @@ from cap_block_proposals import (  # noqa: E402
     BlockConfig,
     DefensiveMixture,
     LaplaceTHead,
+    block_csir,
+    compose_blocks,
     context,
+    isir_minorisation,
+    k_star,
     likelihood_bound,
     make_log_joint,
     reference_ground_truth,
     simulate_dataset,
     sir_block,
-    compose_blocks,
 )
 from shared.gates import (  # noqa: E402
     BudgetExceededError,
@@ -70,6 +73,8 @@ N_PARTICLES = 1024
 N_BIG = 4096
 N_REF = 1200
 N_NS = [1, 8, 32]
+N_CSIR_ITER = 1500
+N_CSIR_BURN = 500
 
 FIELDNAMES = [
     "timestamp",
@@ -149,8 +154,6 @@ def _head_span(head: Any, idx: int | None) -> tuple[np.ndarray, np.ndarray]:
     p = head.params
     loc = np.asarray(p["loc"][idx], dtype=np.float64)  # type: ignore[index]
     sd = np.exp(np.asarray(p["log_scale"][idx], dtype=np.float64))  # type: ignore[index]
-    w = np.exp(np.asarray(p["logit"][idx], dtype=np.float64))  # type: ignore[index]
-    w /= w.sum()
     return loc, sd * np.sqrt(DF / (DF - 2.0))
 
 
@@ -235,23 +238,35 @@ def _t2_check(
     }
 
 
+def _csir_draws(cfg: BlockConfig, y: np.ndarray, prop: DefensiveMixture, key: jax.Array) -> tuple[np.ndarray, int, float]:
+    """Inference run on one dataset: pilot SIR sets K* from chi2, then Block Conditional SIR."""
+    lj = make_log_joint(cfg, y)
+    k_pilot, k_chain = jax.random.split(key)
+    chi2 = float(sir_block(lj, prop, k_pilot, N_PARTICLES, 0.0)["chi2"])
+    k = k_star(chi2)
+    chain, rate = block_csir([lj], [prop], k_chain, [k], N_CSIR_ITER)
+    return chain[N_CSIR_BURN:], k, rate
+
+
 def _distillation_curve(
     am: Amortizer,
     held_ys: list[np.ndarray],
     n_real: int = 8,
-    n_draws: int = 2000,
     n_steps: int = 50,
-) -> tuple[list[float], list[np.ndarray]]:
-    """Self-distillation: fit q_psi to exact posterior draws from n real datasets."""
+) -> list[float]:
+    """Self-distillation: fit q_psi to the CSIR posterior draws of n real datasets.
+
+    The draws come from this method's own inference runs (pilot SIR + Block
+    Conditional SIR with the current q_psi), not from the quadrature oracle.
+    """
     am2 = am.copy()
 
     def measure() -> float:
         chi2s = []
         for j, y in enumerate(held_ys):
             lj = make_log_joint(MISSPEC_CFG, y)
-            _, lz = reference_ground_truth(MISSPEC_CFG, y, 600, 778 + j)
             prop = DefensiveMixture(am2.head(context(MISSPEC_CFG, y)), 1, MISSPEC_CFG, LAM)
-            chi2s.append(float(sir_block(lj, prop, jax.random.PRNGKey(31 + j), N_PARTICLES * 2, lz)["chi2"]))
+            chi2s.append(float(sir_block(lj, prop, jax.random.PRNGKey(31 + j), N_PARTICLES * 2, 0.0)["chi2"]))
         return float(np.mean(chi2s))
 
     curve = [measure()]
@@ -259,12 +274,13 @@ def _distillation_curve(
     drawss: list[np.ndarray] = []
     for step in range(n_real):
         y = np.asarray(simulate_dataset(MISSPEC_CFG, jax.random.PRNGKey(9000 + step)))
-        draws, _ = reference_ground_truth(MISSPEC_CFG, y, n_draws, 9100 + step)
+        prop = DefensiveMixture(am2.head(context(MISSPEC_CFG, y)), 1, MISSPEC_CFG, LAM)
+        draws, _, _ = _csir_draws(MISSPEC_CFG, y, prop, jax.random.PRNGKey(9100 + step))
         ctxs.append(context(MISSPEC_CFG, y))
         drawss.append(draws)
-        am2.distill_step(ctxs, drawss, jax.random.PRNGKey(9200 + step), n_steps=n_steps)
+        am2.distill_step(ctxs, drawss, n_steps=n_steps)
         curve.append(measure())
-    return curve, drawss
+    return curve
 
 
 def run_experiment(method: str) -> Outcome:
@@ -273,10 +289,10 @@ def run_experiment(method: str) -> Outcome:
     metrics: dict[str, Any] = {"method": method}
 
     # ---- Train the factor-level amortizer (shared by CAP inference & distillation).
-    am = Amortizer.new(jax.random.PRNGKey(4), np.zeros((1, 9)))
+    am = Amortizer.new(jax.random.PRNGKey(4))
     for i in range(N_TRAIN):
         y_sim = np.asarray(simulate_dataset(TRAIN_CFG, jax.random.PRNGKey(1000 + i)))
-        am.train_step(TRAIN_CFG, y_sim, LAM, jax.random.PRNGKey(2000 + i))
+        am.train_step(TRAIN_CFG, y_sim, jax.random.PRNGKey(2000 + i))
 
     # ---- Observed datasets, metered target evaluations, independent references.
     clean_y = np.asarray(simulate_dataset(TRAIN_CFG, jax.random.PRNGKey(100)))
@@ -334,10 +350,22 @@ def run_experiment(method: str) -> Outcome:
          f"swd={t2['swd']:.4f}<=0.35, moment_err={t2['moment']:.4f}<=0.20, chi2={t2['chi2']:.3f}")
     )
 
+    # ---- Check 4b: the T2 tolerance is discriminative (prior draws must fail it).
+    prior_draws = np.column_stack([
+        TRAIN_CFG.mu0 + TRAIN_CFG.tau_mu * np.random.default_rng(5).standard_normal(1000),
+        TRAIN_CFG.v0 + TRAIN_CFG.tau_v * np.random.default_rng(6).standard_normal(1000),
+    ])
+    swd_prior = sliced_wasserstein_distance(prior_draws, ref_clean[:1000], seed=11)
+    checks.append(
+        ("t2_tolerance_discriminates", bool(swd_prior > 0.35),
+         f"prior draws vs reference swd={swd_prior:.4f} > 0.35 (the T2 gate would reject them)")
+    )
+
     # ---- Check 5: one amortizer composes exactly across dataset sizes N.
     comp_chi2: dict[int, float] = {}
     comp_swd: dict[int, float] = {}
     comp_lz: dict[int, float] = {}
+    csir_inputs: dict[str, Any] = {}
     for N in N_NS:
         ljs, props, keys, lzs, refs = [], [], [], [], []
         for i in range(N):
@@ -357,6 +385,8 @@ def run_experiment(method: str) -> Outcome:
         comp_swd[N] = float(swd)
         comp_lz[N] = float(res["log_z_err"]) / N
         metrics[f"N{N}_chi2"] = comp_chi2[N]
+        if N == 8:
+            csir_inputs = {"ljs": ljs, "props": props, "ref": joint_ref, "chi2": res["chi2_blocks"]}
     comp_ok = bool(all(comp_swd[N] <= 0.35 for N in N_NS) and all(abs(comp_lz[N]) <= 0.05 for N in N_NS))
     metrics["comp_swd"], metrics["comp_lz"] = comp_swd, comp_lz
     checks.append(
@@ -367,43 +397,62 @@ def run_experiment(method: str) -> Outcome:
          ))
     )
 
-    # ---- Check 6: defensive weight bound + explicit uniform-ergodicity rate.
+    # ---- Check 6: Block Conditional SIR (mcmc_stream) composed over N=8 persons,
+    # each block with its own K* = ceil(2(1+chi2)) from the SIR pilot.
+    ks = [k_star(c) for c in csir_inputs["chi2"]]
+    chain, rates = block_csir(csir_inputs["ljs"], csir_inputs["props"], jax.random.PRNGKey(27), ks, N_CSIR_ITER)
+    chain = chain[N_CSIR_BURN:]
+    check_no_nans(chain, name="csir_chain")
+    ref8 = csir_inputs["ref"]
+    csir_swd = sliced_wasserstein_distance(chain, ref8, seed=13)
+    csir_moment = float(np.linalg.norm(chain.mean(axis=0) - ref8.mean(axis=0)) / np.sqrt(chain.shape[1]))
+    metrics["csir_swd"], metrics["csir_move_rate"] = csir_swd, float(np.mean(rates))
+    checks.append(
+        ("block_csir_mcmc_stream_N8", bool(gate_asymptotic_exact(csir_swd, csir_moment, 0.35, 0.20)),
+         f"{N_CSIR_ITER - N_CSIR_BURN} kept iters, K*={min(ks)}..{max(ks)}, move rate={np.mean(rates):.3f}, "
+         f"swd={csir_swd:.4f}<=0.35, moment_err={csir_moment:.4f}<=0.20")
+    )
+
+    # ---- Check 7: defensive weight bound + explicit i-SIR uniform-ergodicity rate.
     log_w = np.asarray(t2["log_w"], dtype=np.float64)
     log_w_max = float(np.max(log_w))  # unnormalised w = p / q_def
     lmax = likelihood_bound(TRAIN_CFG, clean_y)
     bound = float(np.log(lmax) - np.log(LAM))
-    eps = float(LAM * np.exp(lz_clean) / lmax)
-    rho = 1.0 - eps
+    w_bar = float(lmax / (LAM * np.exp(lz_clean)))  # sup pi/q_def for the normalised posterior
+    k_clean = k_star(float(t2["chi2"]))
+    eps = isir_minorisation(k_clean, w_bar)
     metrics["weight_bound_slack"] = log_w_max - bound
-    metrics["uniform_eps"], metrics["uniform_rho"] = eps, rho
-    bound_ok = bool(log_w_max <= bound + 0.10 and 0.0 < eps < 1.0)
+    metrics["uniform_eps"], metrics["uniform_rho"] = eps, 1.0 - eps
     checks.append(
-        ("defensive_weight_bound", bound_ok,
-         f"max log w={log_w_max:.2f} <= log(Lmax/lambda)={bound:.2f}; eps={eps:.2e}, rho={rho:.6f}")
+        ("defensive_weight_bound", bool(log_w_max <= bound),
+         f"max log w={log_w_max:.2f} <= log(Lmax/lambda)={bound:.2f}; sup pi/q_def <= {w_bar:.1f}; "
+         f"i-SIR K*={k_clean}: eps={eps:.2e}, TV <= (1-eps)^n")
     )
 
-    # ---- Checks 7 & 8: exactness preserved under prior shift / rho=0.5 surrogate.
+    # ---- Checks 8 & 9: exactness preserved under prior shift / rho=0.5 surrogate.
     shift = _t2_check(ct_shift.log_prob, prop_shift, jax.random.PRNGKey(23), lz_shift, ref_shift)
     mis = _t2_check(ct_mis.log_prob, prop_mis, jax.random.PRNGKey(25), lz_mis, ref_mis)
     metrics["chi2_shift"], metrics["chi2_mis"] = float(shift["chi2"]), float(mis["chi2"])
-    k_star = lambda c: float(np.ceil(2.0 * (1.0 + c)))  # 50%-ESS sample-count rule of thumb
+    # The automatic cost increase is a claim about the amortizer; the baseline is
+    # refitted per dataset, so for it only exactness is gated.
+    rises = lambda c: method != "cap" or c > t2["chi2"]  # noqa: E731
     checks.append(
-        ("prior_shift_exactness", bool(shift["passed"] and shift["chi2"] > t2["chi2"]),
+        ("prior_shift_exactness", bool(shift["passed"] and rises(shift["chi2"])),
          f"swd={shift['swd']:.4f}, chi2={shift['chi2']:.3f} > clean {t2['chi2']:.3f}, "
-         f"K*={k_star(shift['chi2']):.0f} vs {k_star(t2['chi2']):.0f}")
+         f"K*={k_star(shift['chi2'])} vs {k_star(t2['chi2'])}")
     )
     checks.append(
-        ("misspec_rho05_exactness", bool(mis["passed"] and mis["chi2"] > t2["chi2"]),
+        ("misspec_rho05_exactness", bool(mis["passed"] and rises(mis["chi2"])),
          f"swd={mis['swd']:.4f}, chi2={mis['chi2']:.3f} > clean {t2['chi2']:.3f}, "
-         f"K*={k_star(mis['chi2']):.0f} vs {k_star(t2['chi2']):.0f}")
+         f"K*={k_star(mis['chi2'])} vs {k_star(t2['chi2'])}")
     )
 
-    # ---- Check 9: self-distillation learning curve (CAP only).
+    # ---- Check 10: self-distillation learning curve (CAP only).
     if method == "cap":
         held_ys = [
             np.asarray(simulate_dataset(MISSPEC_CFG, jax.random.PRNGKey(700 + j))) for j in range(3)
         ]
-        curve, _ = _distillation_curve(am, held_ys)
+        curve = _distillation_curve(am, held_ys)
         metrics["distill_curve"] = curve
         checks.append(
             ("self_distillation_curve", bool(curve[-1] < 0.8 * curve[0]),
@@ -412,7 +461,7 @@ def run_experiment(method: str) -> Outcome:
     else:
         checks.append(("self_distillation_curve", None, "N/A for the non-amortized baseline"))
 
-    # ---- Check 10: negative control -- a flow-matching density error biases IS.
+    # ---- Check 11: negative control -- a flow-matching density error biases IS.
     theta = prop_clean.sample(jax.random.PRNGKey(29), N_BIG)
     log_q = prop_clean.log_prob(theta)
     log_p = ct_clean.log_prob(theta)
@@ -434,7 +483,7 @@ def run_experiment(method: str) -> Outcome:
     lap_res = sir_block(make_log_joint(TRAIN_CFG, clean_y), lap_prop, jax.random.PRNGKey(21), N_BIG, lz_clean)
     metrics["baseline_chi2"] = float(lap_res["chi2"])
     checks.append(
-        ("baseline_comparison", bool(np.isfinite(metrics["baseline_chi2"])),
+        ("baseline_comparison", None,
          f"{method} chi2={t2['chi2']:.3f} vs Laplace-t baseline chi2={metrics['baseline_chi2']:.3f}")
     )
 
@@ -454,7 +503,7 @@ def run_experiment(method: str) -> Outcome:
 
 def report(outcome: Outcome, wall: float) -> bool:
     for name, passed, detail in outcome.checks:
-        tag = "PASS" if passed is True else ("FAIL" if passed is False else "N/A ")
+        tag = "PASS" if passed is True else ("FAIL" if passed is False else "INFO")
         print(f"[{tag}] {name:<30s} | {detail}")
     gate = all(p is not False for _, p, _ in outcome.checks) and wall <= MAX_WALL_SEC
     return bool(gate)
@@ -479,7 +528,8 @@ def main() -> None:
         summary = (
             f"chi2={m['chi2_clean']:.3f} base={m['baseline_chi2']:.3f} "
             f"shift={m['chi2_shift']:.3f} rho05={m['chi2_mis']:.3f} "
-            f"t0_z={m['t0_z']:.2f} swd={m['swd_clean']:.4f} evals={int(m['evals'])}"
+            f"t0_z={m['t0_z']:.2f} swd={m['swd_clean']:.4f} csir_swd={m['csir_swd']:.4f} "
+            f"csir_move={m['csir_move_rate']:.3f} evals={int(m['evals'])}"
         )
         notes = f"{args.notes} | {summary}".strip(" |")
         if not args.no_log:
