@@ -31,7 +31,6 @@ All code runs in float64 (``import shared`` enables ``jax_enable_x64``).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -45,43 +44,23 @@ assert jax.config.jax_enable_x64, (
 PI = jnp.pi
 _TWO_PI = 2.0 * jnp.pi
 
-# ---------------------------------------------------------------------------
-# DDM variants: where the drift-collapse identity applies.
-# ---------------------------------------------------------------------------
-# "exact"      -> closed-form Gaussian collapse over drift
-# "quadrature" -> drift integral needs 1D quadrature (zero extra Wiener calls)
-# "stage2"     -> outside this PoC (generalized diffusion path estimator)
-MODEL_VARIANTS: list[dict[str, Any]] = [
-    {
-        "name": "ddm_additive_gaussian_drift",
-        "drift": "alpha1 + u",
-        "bias": "w = 1/2",
-        "status": "exact",
-        "note": "Gaussian collapse; conditional restoration u|data ~ N(h/Q, 1/Q).",
-    },
-    {
-        "name": "ddm_exponential_drift",
-        "drift": "exp(alpha1 + u)",
-        "bias": "w = 1/2",
-        "status": "quadrature",
-        "note": "f0 cached; 1D quadrature over u needs no extra Wiener series calls.",
-    },
-    {
-        "name": "ddm_additive_known_bias",
-        "drift": "alpha1 + u",
-        "bias": "w != 1/2 known",
-        "status": "exact",
-        "note": "Identity holds with the trial tilt A=(a/2)sum(2dec-1) replaced by "
-        "the corresponding known-bias Girsanov tilt; not implemented here.",
-    },
-    {
-        "name": "ddm_leak_urgency_collapsing",
-        "drift": "mu(x,t)",
-        "bias": "two-barrier",
-        "status": "stage2",
-        "note": "Generalized diffusion: Girsanov-Poisson path estimator, outside this PoC.",
-    },
-]
+
+class SeriesCounter:
+    """Counts zero-drift series evaluations (one per (trial, T) value).
+
+    ``log_first_passage_zero_drift`` adds ``T.size`` on every call.  Counts are
+    exact when the function is called eagerly on concrete arrays, which is how
+    this module uses it (never under ``jit``/``vmap``).
+    """
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def reset(self) -> None:
+        self.calls = 0
+
+
+SERIES = SeriesCounter()
 
 
 # ---------------------------------------------------------------------------
@@ -132,10 +111,12 @@ def log_first_passage_zero_drift(T: jax.Array, a: jax.Array) -> jax.Array:
     """Cached, drift- and response-independent log first-passage series f0(T;a).
 
     Switches between the reflection series (small T) and the eigenfunction
-    series (large T); both represent the same density.  Supports T > 0.
+    series (large T); both represent the same density.  Supports T > 0 of any
+    shape; every element counts as one series evaluation in ``SERIES``.
     """
     T = jnp.asarray(T, dtype=jnp.float64)
     a = jnp.asarray(a, dtype=jnp.float64)
+    SERIES.calls += int(T.size)
     return jnp.where(
         T < 0.5 * a * a,
         _log_f0_reflection(T, a),
@@ -278,7 +259,7 @@ def beta1_log_posterior_grid(
     ``e0_i = y_i - beta0 - beta2 u2_i - beta3 u3_i`` does not depend on beta1.
     """
     Tj = rt - t0
-    log_f0 = jax.vmap(lambda row: jnp.sum(log_first_passage_zero_drift(row, a)))(Tj)
+    log_f0 = jnp.sum(log_first_passage_zero_drift(Tj, a), axis=1)  # one series call per trial
     A_arr = 0.5 * a * jnp.sum(2.0 * dec - 1.0, axis=1)
     T_arr = jnp.sum(Tj, axis=1)
     e0 = y - beta0 - beta2 * u2 - beta3 * u3  # (N,)

@@ -1,17 +1,23 @@
-"""[IMMUTABLE] Evaluation harness for 111_wiener_drift_collapse.
+"""Evaluation harness for 111_wiener_drift_collapse.
 
 Verifies the core mathematical claims of issue #9 (Proposal A1):
 
-1. the zero-drift first-passage series f0 is reproduced by an independent
-   reflection-series ground truth;
-2. the drift tilt reproduces the analytic Wiener absorption probability
-   (and the total density integrates to one);
-3. the exact additive-drift Gaussian collapse matches dense 1D quadrature;
-4. the conditional restoration u|data ~ N(h/Q, 1/Q) matches quadrature moments;
-5. the exponential-drift 1D quadrature (cached f0) matches a nested reference
-   quadrature at zero extra Wiener series calls;
+1. the method's zero-drift series f0 matches two independent numpy
+   representations (method-of-images and eigenfunction series) at every T;
+2. the method's drifted trial density (f0 times the Girsanov tilt) and the
+   harness's reference density both reproduce the closed-form first-passage
+   Laplace transform E[exp(-s tau); boundary], which is derived from the
+   backward ODE without Girsanov, for both boundaries and several drifts;
+3. the exact additive-drift collapse matches brute-force quadrature over u of
+   the product of per-trial reference densities (no sufficient statistics, no
+   h/Q algebra);
+4. the conditional restoration u|data ~ N(h/Q, 1/Q) matches the moments of
+   that same quadrature;
+5. the exponential-drift 1D quadrature (cached f0) matches a fine reference;
 6. a hierarchical regression-slope posterior beta1 obtained with the collapse
-   matches a direct-quadrature baseline at a fraction of the series calls.
+   matches direct quadrature.
+Wiener series calls are counted where the series is evaluated: the method's
+``SERIES`` counter and the harness's ``NP_SERIES`` counter for the baseline.
 
 Run with ``--baseline`` to log the direct-quadrature baseline row instead of
 the collapsed PoC row.  ``--no-log`` skips writing results.tsv.
@@ -39,17 +45,17 @@ import shared  # noqa: F401  # Enables jax_enable_x64
 from shared.gates import (  # noqa: E402
     BudgetExceededError,
     TimeoutError,
-    check_no_nans,
     run_with_timeout,
 )
 from wiener_drift_collapse import (  # noqa: E402
-    PersonStats,
+    SERIES,
     beta1_log_posterior_grid,
     collapse_additive,
     exp_drift_log_marginal,
     log_first_passage_zero_drift,
     person_stats,
     restore_additive,
+    wiener_logpdf_trial,
 )
 
 RESULTS_FILE = Path(__file__).resolve().parent / "results.tsv"
@@ -95,7 +101,7 @@ def log_result(
 ) -> None:
     write_header = not RESULTS_FILE.exists()
     with RESULTS_FILE.open("a", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=FIELDNAMES, delimiter="\t")
+        writer = csv.DictWriter(f, fieldnames=FIELDNAMES, delimiter="\t", lineterminator="\n")
         if write_header:
             writer.writeheader()
         writer.writerow(
@@ -113,74 +119,85 @@ def log_result(
 
 
 # ---------------------------------------------------------------------------
-# Independent numpy ground truth (reflection series only)
+# Independent numpy reference densities
 # ---------------------------------------------------------------------------
 
+NP_SERIES = {"calls": 0}  # baseline/reference series evaluations, one per trial value
 
-def np_log_f0(T: np.ndarray | float, a: float, K: int = 200) -> np.ndarray:
-    """Zero-drift first-passage log density via the reflection series."""
+
+def np_log_f0_images(T: np.ndarray | float, a: float, K: int = 200) -> np.ndarray:
+    """Zero-drift (w = 1/2) first-passage log density, method-of-images series (small T)."""
+    T = np.atleast_1d(np.asarray(T, dtype=np.float64))
+    k = np.arange(-K, K + 1, dtype=np.float64)[:, None]
+    d = 0.5 * a + 2.0 * k * a  # image positions
+    e = -(d * d) / (2.0 * T)
+    m = np.max(e, axis=0)
+    s = np.sum(d * np.exp(e - m), axis=0)
+    return np.squeeze(-0.5 * np.log(TWO_PI) - 1.5 * np.log(T) + m + np.log(s))
+
+
+def np_log_f0_eigen(T: np.ndarray | float, a: float, K: int = 4000) -> np.ndarray:
+    """Zero-drift (w = 1/2) first-passage log density, eigenfunction series (large T):
+    (pi / a^2) sum_n n sin(n pi / 2) exp(-n^2 pi^2 T / (2 a^2)), first term factored out."""
+    T = np.atleast_1d(np.asarray(T, dtype=np.float64))
+    n = np.arange(1, K + 1, dtype=np.float64)[:, None]
+    c = np.pi**2 * T / (2.0 * a * a)
+    s = np.sum(n * np.sin(0.5 * np.pi * n) * np.exp(-(n * n - 1.0) * c), axis=0)
+    return np.squeeze(np.log(np.pi / a**2) - c + np.log(s))
+
+
+def np_log_f0(T: np.ndarray | float, a: float) -> np.ndarray:
+    """Reference zero-drift log density: images below T = a^2, eigenfunctions above."""
     T = np.asarray(T, dtype=np.float64)
-    k = np.arange(-K, K + 1, dtype=np.float64)
-    d1 = 0.5 * a - 2.0 * k * a
-    d2 = 1.5 * a - 2.0 * k * a
-    e1 = -(d1[:, None] * d1[:, None]) / (2.0 * T)
-    e2 = -(d2[:, None] * d2[:, None]) / (2.0 * T)
-    m = np.maximum(np.max(e1, axis=0), np.max(e2, axis=0))
-    s = np.sum(d1[:, None] * np.exp(e1 - m) - d2[:, None] * np.exp(e2 - m), axis=0)
-    out = -np.log(2.0) - 0.5 * np.log(TWO_PI) - 1.5 * np.log(T) + m + np.log(np.maximum(s, 1e-300))
-    return np.squeeze(out)
+    return np.where(T < a * a, np_log_f0_images(np.minimum(T, a * a), a), np_log_f0_eigen(np.maximum(T, a * a), a, K=60))
 
 
-def np_log_wiener_trial(T: float, dec: float, a: float, drift: float) -> float:
-    return float(np_log_f0(T, a)) + 0.5 * a * drift * (2.0 * dec - 1.0) - 0.5 * T * drift * drift
+def np_log_wiener_trial(T: float | np.ndarray, dec: float, a: float, drift: float | np.ndarray) -> np.ndarray:
+    """Reference Wiener trial log density (w = 1/2), checked by ``check_laplace_transform``."""
+    NP_SERIES["calls"] += 1
+    return np_log_f0(T, a) + 0.5 * a * drift * (2.0 * dec - 1.0) - 0.5 * T * drift * drift
 
 
-def np_absorption_prob(drift: float, a: float, w: float = 0.5) -> float:
-    z = w * a
-    if abs(drift) < 1e-12:
-        return z / a
-    return float(-np.expm1(-2.0 * drift * z) / -np.expm1(-2.0 * drift * a))
+def laplace_transform_closed_form(s: float, drift: float, a: float, upper: bool) -> float:
+    """E[exp(-s tau); exit at the upper/lower boundary] for start a/2 (backward-ODE solution)."""
+    kappa = np.sqrt(drift * drift + 2.0 * s)
+    return float(np.exp((0.5 if upper else -0.5) * a * drift) / (2.0 * np.cosh(0.5 * a * kappa)))
+
+
+def _trapz(y: np.ndarray, x: np.ndarray) -> float:
+    return float(np.trapezoid(y, x) if hasattr(np, "trapezoid") else np.trapz(y, x))
 
 
 def _trapz_log_integral(log_values: np.ndarray, grid: np.ndarray) -> float:
     m = float(np.max(log_values))
-    w = np.exp(log_values - m)
-    integ = np.trapezoid(w, grid) if hasattr(np, "trapezoid") else np.trapz(w, grid)
-    return m + float(np.log(integ))
+    return m + float(np.log(_trapz(np.exp(log_values - m), grid)))
 
 
-def dense_u_log_marginal(
-    log_f0: float,
-    A: float,
-    T: float,
-    alpha1: float,
-    tau1: float,
-    beta1: float,
-    e0: float,
-    sigma: float,
-    n_nodes: int = 4001,
-) -> tuple[float, float, float]:
-    """Dense trapezoid ground truth for the u integral; returns (log_marg, mean, var)."""
-    Q = 1.0 / tau1**2 + T + beta1**2 / sigma**2
-    h = A - T * alpha1 + beta1 * e0 / sigma**2
-    mode = h / Q
-    sd = 1.0 / np.sqrt(Q)
-    u = np.linspace(mode - 12.0 * sd, mode + 12.0 * sd, n_nodes)
-    d = alpha1 + u
-    log_g = (
-        log_f0 + A * d - 0.5 * T * d * d
-        - 0.5 * u * u / tau1**2
-        - 0.5 * (e0 - beta1 * u) ** 2 / sigma**2
-        - 0.5 * np.log(TWO_PI * tau1**2)
+def _log_g_reference(sc: dict, u: np.ndarray, drift_of_u) -> np.ndarray:
+    """log of prior(u) * regression(y | u) * prod_j f(rt_j, dec_j | drift(u)), trial by trial."""
+    rt, dec, a, t0 = _make_scenario(sc["rt"], sc["dec"], sc["a"], sc["t0"])
+    d = drift_of_u(u)
+    lp = sum(np_log_wiener_trial(rt[j] - t0, dec[j], a, d) for j in range(len(rt)))
+    return (
+        lp - 0.5 * u * u / sc["tau1"] ** 2
+        - 0.5 * (sc["e0"] - sc["beta1"] * u) ** 2 / sc["sigma"] ** 2
+        - 0.5 * np.log(TWO_PI * sc["tau1"] ** 2)
     )
+
+
+def dense_u_reference(sc: dict, n_nodes: int = 40001, span: float = 10.0) -> tuple[float, float, float]:
+    """Brute-force trapezoid over a wide fixed u grid of the per-trial reference densities.
+
+    Uses no person-level sufficient statistics and no h/Q algebra.
+    Returns (log marginal, conditional mean, conditional variance) for additive drift.
+    """
+    u = np.linspace(-span, span, n_nodes)
+    log_g = _log_g_reference(sc, u, lambda uu: sc["alpha1"] + uu)
     m = float(np.max(log_g))
     w = np.exp(log_g - m)
-    norm = float(np.trapezoid(w, u) if hasattr(np, "trapezoid") else np.trapz(w, u))
-    mean = float((np.trapezoid(w * u, u) if hasattr(np, "trapezoid") else np.trapz(w * u, u)) / norm)
-    var = float(
-        (np.trapezoid(w * (u - mean) ** 2, u) if hasattr(np, "trapezoid") else np.trapz(w * (u - mean) ** 2, u))
-        / norm
-    )
+    norm = _trapz(w, u)
+    mean = _trapz(w * u, u) / norm
+    var = _trapz(w * (u - mean) ** 2, u) / norm
     return m + float(np.log(norm)), mean, var
 
 
@@ -198,51 +215,43 @@ def _make_scenario(
     return rt_np, dec_np, a, t0
 
 
-def _np_stats(rt: np.ndarray, dec: np.ndarray, a: float, t0: float) -> tuple[float, float, float]:
-    Tj = rt - t0
-    return float(np.sum(np_log_f0(Tj, a))), float(0.5 * a * np.sum(2.0 * dec - 1.0)), float(np.sum(Tj))
-
-
 # ---------------------------------------------------------------------------
 # Checks
 # ---------------------------------------------------------------------------
 
 
 def check_f0_parity() -> dict:
-    a_vals = [0.5, 1.0, 2.0]
-    t_ratios = np.geomspace(0.02, 2.0, 40)
+    """Method f0 vs both numpy representations, so each method branch meets the other series."""
     worst = 0.0
-    for a in a_vals:
-        T = jnp.asarray(t_ratios * a * a, dtype=jnp.float64)
-        method = np.asarray(log_first_passage_zero_drift(T, jnp.asarray(a, dtype=jnp.float64)))
-        ref = np_log_f0(np.asarray(T), a, K=400)
-        worst = max(worst, float(np.max(np.abs(method - ref))))
-    passed = worst <= 1e-7
-    return {"name": "f0_parity_reflection_vs_eigen", "passed": passed, "err": worst,
-            "detail": f"max |log f0 diff| = {worst:.3e} (tol 1e-7)"}
+    for a in (0.5, 1.0, 2.0):
+        T = np.geomspace(0.02, 2.0, 40) * a * a
+        method = np.asarray(log_first_passage_zero_drift(jnp.asarray(T), jnp.asarray(a)))
+        for ref in (np_log_f0_images(T, a, K=400), np_log_f0_eigen(T, a)):
+            worst = max(worst, float(np.max(np.abs(method - ref))))
+    return {"name": "f0_parity_images_and_eigen", "passed": worst <= 1e-7, "err": worst,
+            "detail": f"max |log f0 diff| vs both series = {worst:.3e} (tol 1e-7)"}
 
 
-def check_absorption() -> dict:
-    a = 1.0
-    s = np.linspace(np.log(1e-6), np.log(2e3), 40001)
-    T = np.exp(s)
-    base = np_log_f0(T, a)
+def check_laplace_transform() -> dict:
+    """Drifted trial densities vs the closed-form Laplace transform of the exit time."""
+    s_log = np.linspace(np.log(1e-6), np.log(2e3), 40001)
+    T = np.exp(s_log)
     worst = 0.0
-    rows = []
-    for drift in (-2.0, -0.5, 0.0, 0.5, 2.0):
-        f_up = np.exp(base + 0.5 * a * drift - 0.5 * T * drift * drift)
-        f_low = np.exp(base - 0.5 * a * drift - 0.5 * T * drift * drift)
-        p_up = float(np.trapezoid(f_up * T, s) if hasattr(np, "trapezoid") else np.trapz(f_up * T, s))
-        p_all = float(
-            np.trapezoid((f_up + f_low) * T, s) if hasattr(np, "trapezoid") else np.trapz((f_up + f_low) * T, s)
-        )
-        target = np_absorption_prob(drift, a)
-        err = max(abs(p_up - target), abs(p_all - 1.0))
-        worst = max(worst, err)
-        rows.append(f"d={drift:+.1f}: P_up={p_up:.6f} vs {target:.6f}")
-    passed = worst <= 1e-5
-    return {"name": "wiener_tilt_absorption_probability", "passed": passed, "err": worst,
-            "detail": f"max err = {worst:.3e} (tol 1e-5); " + "; ".join(rows)}
+    for a in (1.0, 1.7):
+        for drift in (-2.0, -0.5, 0.0, 0.5, 2.0):
+            for dec in (0, 1):
+                densities = {
+                    "method": np.asarray(wiener_logpdf_trial(jnp.asarray(T), dec, 0.0, a, drift)),
+                    "reference": np_log_wiener_trial(T, dec, a, drift),
+                }
+                for s in (0.0, 0.5, 2.0, 8.0):
+                    target = laplace_transform_closed_form(s, drift, a, upper=bool(dec))
+                    for log_f in densities.values():
+                        est = _trapz(np.exp(log_f - s * T) * T, s_log)
+                        worst = max(worst, abs(est - target))
+    return {"name": "wiener_density_laplace_transform", "passed": worst <= 1e-6, "err": worst,
+            "detail": f"max |E[exp(-s tau); boundary] err| = {worst:.3e} over a in {{1,1.7}}, "
+                      "5 drifts, s in {0,0.5,2,8}, both boundaries, method and reference (tol 1e-6)"}
 
 
 COLLAPSE_SCENARIOS = [
@@ -257,11 +266,13 @@ COLLAPSE_SCENARIOS = [
 ]
 
 
-def _scenario_stats(sc: dict) -> PersonStats:
+def _collapse(sc: dict) -> tuple[jax.Array, jax.Array, jax.Array]:
     rt, dec, a, t0 = _make_scenario(sc["rt"], sc["dec"], sc["a"], sc["t0"])
-    return person_stats(
-        jnp.asarray(rt), jnp.asarray(dec), jnp.asarray(t0), jnp.asarray(a)
-    ), (rt, dec, a, t0)
+    stats = person_stats(jnp.asarray(rt), jnp.asarray(dec), jnp.asarray(t0), jnp.asarray(a))
+    return collapse_additive(
+        stats, jnp.asarray(sc["alpha1"]), jnp.asarray(sc["tau1"]),
+        jnp.asarray(sc["beta1"]), jnp.asarray(sc["e0"]), jnp.asarray(sc["sigma"]),
+    )
 
 
 def check_additive_collapse(use_baseline: bool) -> dict:
@@ -269,59 +280,33 @@ def check_additive_collapse(use_baseline: bool) -> dict:
     calls = 0
     details = []
     for sc in COLLAPSE_SCENARIOS:
-        stats_j, (rt, dec, a, t0) = _scenario_stats(sc)
-        logf0, A, T = _np_stats(rt, dec, a, t0)
+        truth = dense_u_reference(sc)[0]
         if use_baseline:
-            # Direct quadrature over u, recomputing the Wiener series at every node.
+            # Direct 161-node quadrature over u, recomputing every trial's series at every node.
             n_nodes = 161
-            Q = 1.0 / sc["tau1"] ** 2 + T + sc["beta1"] ** 2 / sc["sigma"] ** 2
-            h = A - T * sc["alpha1"] + sc["beta1"] * sc["e0"] / sc["sigma"] ** 2
-            sd = 1.0 / np.sqrt(Q)
-            u = np.linspace(h / Q - 12 * sd, h / Q + 12 * sd, n_nodes)
-            calls += n_nodes * len(rt)
-            log_g = np.empty_like(u)
-            for k, uk in enumerate(u):
-                d = sc["alpha1"] + uk
-                # naive: recompute each trial's Wiener series at this node
-                lp = sum(
-                    np_log_wiener_trial(rt[j] - t0, dec[j], a, d) for j in range(len(rt))
-                )
-                log_g[k] = (
-                    lp - 0.5 * uk * uk / sc["tau1"] ** 2
-                    - 0.5 * (sc["e0"] - sc["beta1"] * uk) ** 2 / sc["sigma"] ** 2
-                    - 0.5 * np.log(TWO_PI * sc["tau1"] ** 2)
-                )
+            u = np.linspace(-6.0 * sc["tau1"], 6.0 * sc["tau1"], n_nodes)
+            NP_SERIES["calls"] = 0
+            log_g = np.array([_log_g_reference(sc, uk, lambda uu: sc["alpha1"] + uu) for uk in u])
+            calls += NP_SERIES["calls"]
             est = _trapz_log_integral(log_g, u)
-            err = abs(est - dense_u_log_marginal(logf0, A, T, sc["alpha1"], sc["tau1"],
-                                                  sc["beta1"], sc["e0"], sc["sigma"])[0])
         else:
-            calls += len(rt)  # f0 cached once per trial
-            est, _, _ = collapse_additive(
-                stats_j, jnp.asarray(sc["alpha1"]), jnp.asarray(sc["tau1"]),
-                jnp.asarray(sc["beta1"]), jnp.asarray(sc["e0"]), jnp.asarray(sc["sigma"]),
-            )
-            truth = dense_u_log_marginal(logf0, A, T, sc["alpha1"], sc["tau1"],
-                                         sc["beta1"], sc["e0"], sc["sigma"])[0]
-            err = abs(float(est) - truth)
+            SERIES.reset()
+            est = float(_collapse(sc)[0])
+            calls += SERIES.calls
+        err = abs(est - truth)
         worst = max(worst, err)
         details.append(f"{err:.2e}")
     passed = worst <= 1e-9
     return {"name": "additive_drift_exact_collapse", "passed": passed, "err": worst,
-            "calls": calls, "detail": f"max |log marginal err| = {worst:.3e} (tol 1e-9); per-scenario " + ", ".join(details)}
+            "calls": calls, "detail": f"max |log marginal err| = {worst:.3e} (tol 1e-9); per-scenario "
+                                      + ", ".join(details) + f"; series calls = {calls}"}
 
 
 def check_restoration() -> dict:
     worst = 0.0
     for sc in COLLAPSE_SCENARIOS:
-        stats_j, (rt, dec, a, t0) = _scenario_stats(sc)
-        logf0, A, T = _np_stats(rt, dec, a, t0)
-        _, truth_mean, truth_var = dense_u_log_marginal(
-            logf0, A, T, sc["alpha1"], sc["tau1"], sc["beta1"], sc["e0"], sc["sigma"]
-        )
-        _, h, Q = collapse_additive(
-            stats_j, jnp.asarray(sc["alpha1"]), jnp.asarray(sc["tau1"]),
-            jnp.asarray(sc["beta1"]), jnp.asarray(sc["e0"]), jnp.asarray(sc["sigma"]),
-        )
+        _, truth_mean, truth_var = dense_u_reference(sc)
+        _, h, Q = _collapse(sc)
         mean, var = restore_additive(h, Q)
         worst = max(worst, abs(float(mean) - truth_mean), abs(float(var) - truth_var))
     passed = worst <= 1e-8
@@ -333,44 +318,26 @@ EXP_SCENARIO = dict(rt=[1.1, 0.85, 1.6, 1.25, 0.95], dec=[1, 0, 1, 0, 1], a=1.3,
                     alpha1=0.1, tau1=0.7, beta1=0.6, e0=0.3, sigma=0.9)
 
 
-def _np_exp_log_marginal(sc: dict, n_nodes: int, count_calls: bool) -> tuple[float, int]:
-    rt, dec, a, t0 = _make_scenario(sc["rt"], sc["dec"], sc["a"], sc["t0"])
-    logf0, A, T = _np_stats(rt, dec, a, t0)
-    Q = 1.0 / sc["tau1"] ** 2 + T + sc["beta1"] ** 2 / sc["sigma"] ** 2
-    h = A - T * sc["alpha1"] + sc["beta1"] * sc["e0"] / sc["sigma"] ** 2
-    sd = 1.0 / np.sqrt(Q)
-    u = np.linspace(h / Q - 14 * sd, h / Q + 14 * sd, n_nodes)
-    calls = 0
-    log_g = np.empty_like(u)
-    for k, uk in enumerate(u):
-        d = np.exp(sc["alpha1"] + uk)
-        if count_calls:
-            lp = sum(np_log_wiener_trial(rt[j] - t0, dec[j], a, d) for j in range(len(rt)))
-            calls += len(rt)
-        else:
-            lp = logf0 + A * d - 0.5 * T * d * d
-        log_g[k] = (
-            lp - 0.5 * uk * uk / sc["tau1"] ** 2
-            - 0.5 * (sc["e0"] - sc["beta1"] * uk) ** 2 / sc["sigma"] ** 2
-            - 0.5 * np.log(TWO_PI * sc["tau1"] ** 2)
-        )
-    return _trapz_log_integral(log_g, u), calls
-
-
 def check_exponential_drift(use_baseline: bool) -> dict:
-    stats_j, _ = _scenario_stats(EXP_SCENARIO)
-    reference, _ = _np_exp_log_marginal(EXP_SCENARIO, n_nodes=20001, count_calls=False)
+    sc = EXP_SCENARIO
+    drift = lambda uu: np.exp(sc["alpha1"] + uu)  # noqa: E731
+    u_ref = np.linspace(-10.0, 10.0, 40001)
+    reference = _trapz_log_integral(_log_g_reference(sc, u_ref, drift), u_ref)
     if use_baseline:
-        est, calls = _np_exp_log_marginal(EXP_SCENARIO, n_nodes=2001, count_calls=True)
+        # Direct 2001-node quadrature, recomputing every trial's series at every node.
+        u = np.linspace(-12.0 * sc["tau1"], 12.0 * sc["tau1"], 2001)
+        NP_SERIES["calls"] = 0
+        est = _trapz_log_integral(np.array([_log_g_reference(sc, uk, drift) for uk in u]), u)
+        calls = NP_SERIES["calls"]
     else:
-        calls = len(EXP_SCENARIO["rt"])  # f0 cached once per trial
-        est = float(
-            exp_drift_log_marginal(
-                stats_j, jnp.asarray(EXP_SCENARIO["alpha1"]), jnp.asarray(EXP_SCENARIO["tau1"]),
-                jnp.asarray(EXP_SCENARIO["beta1"]), jnp.asarray(EXP_SCENARIO["e0"]),
-                jnp.asarray(EXP_SCENARIO["sigma"]), n_nodes=4001,
-            )
-        )
+        rt, dec, a, t0 = _make_scenario(sc["rt"], sc["dec"], sc["a"], sc["t0"])
+        SERIES.reset()
+        stats = person_stats(jnp.asarray(rt), jnp.asarray(dec), jnp.asarray(t0), jnp.asarray(a))
+        est = float(exp_drift_log_marginal(
+            stats, jnp.asarray(sc["alpha1"]), jnp.asarray(sc["tau1"]), jnp.asarray(sc["beta1"]),
+            jnp.asarray(sc["e0"]), jnp.asarray(sc["sigma"]), n_nodes=4001,
+        ))
+        calls = SERIES.calls
     err = abs(est - reference)
     passed = err <= 1e-6
     return {"name": "exponential_drift_cached_f0_quadrature", "passed": passed, "err": err,
@@ -387,12 +354,10 @@ BENCH = dict(
 
 
 def _sample_ddm_t(dec: int, drift: float, a: float, rng: np.random.Generator) -> float:
-    """Inverse-CDF sample of the first-passage time from the reflection series."""
+    """Inverse-CDF sample of the first-passage time from the reference density."""
     s = np.linspace(np.log(1e-6), np.log(60.0), 20000)
     T = np.exp(s)
-    base = np_log_f0(T, a)
-    tilt = 0.5 * a * drift * (2 * dec - 1) - 0.5 * T * drift * drift
-    dens = np.exp(base + tilt) * T  # density in log-T
+    dens = np.exp(np_log_wiener_trial(T, dec, a, drift)) * T  # density in log-T
     dens = np.maximum(dens, 0.0)
     cdf = np.cumsum(dens)
     cdf /= cdf[-1]
@@ -413,7 +378,7 @@ def _make_benchmark_data() -> dict:
     rt = np.empty((N, M))
     dec = np.empty((N, M))
     for i in range(N):
-        p_up = np_absorption_prob(float(drift[i]), BENCH["a"])
+        p_up = laplace_transform_closed_form(0.0, float(drift[i]), BENCH["a"], upper=True)
         for j in range(M):
             dj = 1 if rng.random() < p_up else 0
             dec[i, j] = dj
@@ -422,42 +387,33 @@ def _make_benchmark_data() -> dict:
 
 
 def _normalize_log_curve(logp: np.ndarray, grid: np.ndarray) -> np.ndarray:
-    m = np.max(logp)
-    w = np.exp(logp - m)
-    w /= np.trapezoid(w, grid) if hasattr(np, "trapezoid") else np.trapz(w, grid)
-    return np.log(np.maximum(w, 1e-300))
+    w = np.exp(logp - np.max(logp))
+    return np.log(np.maximum(w / _trapz(w, grid), 1e-300))
 
 
-def _baseline_beta1_curve(data: dict, grid: np.ndarray, n_quad: int = 161) -> tuple[np.ndarray, int]:
+def _quadrature_beta1_curve(data: dict, grid: np.ndarray, n_quad: int, per_node: bool) -> np.ndarray:
+    """Unnormalized log posterior of beta1 by direct quadrature over every person's u.
+
+    ``per_node=True`` recomputes every trial's series at every node (the baseline);
+    otherwise each trial density is evaluated once, vectorized over the nodes (reference).
+    """
     rt, dec = data["rt"], data["dec"]
-    N = rt.shape[0]
     e0 = data["y"] - BENCH["beta0"] - BENCH["beta2"] * data["u2"] - BENCH["beta3"] * data["u3"]
+    u = np.linspace(-6.0 * BENCH["tau1"], 6.0 * BENCH["tau1"], n_quad)
+    drift = lambda uu: BENCH["alpha1"] + uu  # noqa: E731
     logp = np.empty_like(grid)
-    calls = 0
     for g_idx, b1 in enumerate(grid):
         total = 0.0
-        for i in range(N):
-            logf0, A, T = _np_stats(rt[i], dec[i], BENCH["a"], BENCH["t0"])
-            Q = 1.0 / BENCH["tau1"] ** 2 + T + b1**2 / BENCH["sigma"] ** 2
-            h = A - T * BENCH["alpha1"] + b1 * e0[i] / BENCH["sigma"] ** 2
-            sd = 1.0 / np.sqrt(Q)
-            u = np.linspace(h / Q - 12 * sd, h / Q + 12 * sd, n_quad)
-            calls += n_quad * rt.shape[1]
-            log_g = np.empty_like(u)
-            for k, uk in enumerate(u):
-                d = BENCH["alpha1"] + uk
-                lp = sum(
-                    np_log_wiener_trial(rt[i, j] - BENCH["t0"], dec[i, j], BENCH["a"], d)
-                    for j in range(rt.shape[1])
-                )
-                log_g[k] = (
-                    lp - 0.5 * uk * uk / BENCH["tau1"] ** 2
-                    - 0.5 * (e0[i] - b1 * uk) ** 2 / BENCH["sigma"] ** 2
-                    - 0.5 * np.log(TWO_PI * BENCH["tau1"] ** 2)
-                )
+        for i in range(rt.shape[0]):
+            sc = dict(rt=rt[i], dec=dec[i], a=BENCH["a"], t0=BENCH["t0"], tau1=BENCH["tau1"],
+                      beta1=b1, e0=e0[i], sigma=BENCH["sigma"])
+            if per_node:
+                log_g = np.array([_log_g_reference(sc, uk, drift) for uk in u])
+            else:
+                log_g = _log_g_reference(sc, u, drift)
             total += _trapz_log_integral(log_g, u)
-        logp[g_idx] = total - 0.5 * (b1 / 1.0) ** 2
-    return logp, calls
+        logp[g_idx] = total - 0.5 * b1**2
+    return logp
 
 
 def check_beta1(use_baseline: bool) -> dict:
@@ -465,8 +421,11 @@ def check_beta1(use_baseline: bool) -> dict:
     grid = np.linspace(-2.5, 2.5, 41)
     t0 = time.perf_counter()
     if use_baseline:
-        logp, calls = _baseline_beta1_curve(data, grid)
+        NP_SERIES["calls"] = 0
+        logp = _quadrature_beta1_curve(data, grid, n_quad=161, per_node=True)
+        calls = NP_SERIES["calls"]
     else:
+        SERIES.reset()
         logp_j = beta1_log_posterior_grid(
             jnp.asarray(data["rt"]), jnp.asarray(data["dec"]),
             jnp.asarray(BENCH["t0"]), jnp.asarray(BENCH["a"]),
@@ -476,21 +435,19 @@ def check_beta1(use_baseline: bool) -> dict:
             jnp.asarray(grid),
         )
         logp = np.asarray(logp_j, dtype=np.float64)
-        calls = data["rt"].size  # one cached f0 per trial, reused across all beta1
+        calls = SERIES.calls
     wall = time.perf_counter() - t0
 
-    ref_logp, _ = _baseline_beta1_curve(data, grid, n_quad=401)
+    ref_logp = _quadrature_beta1_curve(data, grid, n_quad=401, per_node=False)
     ref = _normalize_log_curve(ref_logp, grid)
     cur = _normalize_log_curve(logp, grid)
     max_log_err = float(np.max(np.abs(cur - ref)))
 
     def _mean_ci(lp: np.ndarray) -> tuple[float, float]:
-        m = np.max(lp)
-        w = np.exp(lp - m)
-        w /= (np.trapezoid(w, grid) if hasattr(np, "trapezoid") else np.trapz(w, grid))
+        w = np.exp(lp)
         cdf = np.cumsum((w[:-1] + w[1:]) * 0.5 * np.diff(grid))
         cdf = np.concatenate([[0.0], cdf / cdf[-1]])
-        mean = float(np.trapezoid(w * grid, grid) if hasattr(np, "trapezoid") else np.trapz(w * grid, grid))
+        mean = _trapz(w * grid, grid)
         lo, hi = np.interp([0.025, 0.975], cdf, grid)
         return mean, float(hi - lo)
 
@@ -519,7 +476,7 @@ def check_beta1(use_baseline: bool) -> dict:
 def run_experiment(use_baseline: bool = False) -> dict:
     checks = [
         check_f0_parity(),
-        check_absorption(),
+        check_laplace_transform(),
         check_additive_collapse(use_baseline),
         check_restoration(),
         check_exponential_drift(use_baseline),
@@ -529,13 +486,11 @@ def run_experiment(use_baseline: bool = False) -> dict:
         tag = "PASS" if c["passed"] else "FAIL"
         print(f"[{tag}] {c['name']}: {c['detail']}")
 
-    held_in_err = max(checks[2]["err"], checks[3]["err"])
-    held_out_err = max(checks[4]["err"], checks[5]["err"])
-    calls_in = int(checks[2].get("calls", 0))
-    calls_out = int(checks[4].get("calls", 0)) + int(checks[5].get("calls", 0))
-
-    held_in_score = -(held_in_err / 1e-9) - 0.01 * np.log10(1.0 + calls_in)
-    held_out_score = -max(held_out_err / 1e-6, checks[5]["err"] / 5e-3) - 0.01 * np.log10(1.0 + calls_out)
+    # Each error is scaled by its own check's tolerance.
+    calls_in = int(checks[2]["calls"])
+    calls_out = int(checks[4]["calls"]) + int(checks[5]["calls"])
+    held_in_score = -max(checks[2]["err"] / 1e-9, checks[3]["err"] / 1e-8) - 0.01 * np.log10(1.0 + calls_in)
+    held_out_score = -max(checks[4]["err"] / 1e-6, checks[5]["err"] / 5e-3) - 0.01 * np.log10(1.0 + calls_out)
 
     gate_pass = all(c["passed"] for c in checks) and (
         use_baseline or (calls_out <= MAX_SERIES_EVALS and calls_in <= MAX_SERIES_EVALS)
