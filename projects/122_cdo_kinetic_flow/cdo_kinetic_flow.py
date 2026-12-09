@@ -44,13 +44,13 @@ def hmc_half_step(z, p, dc, logp, vag, key, L, h, p_refresh):
     p = jnp.where(jax.random.uniform(k_ref) < p_refresh, jax.random.normal(k_noise, (dc,)), p)
     rest = z[dc:]
     h_old = logp(z) - 0.5 * jnp.sum(p * p)
-    x_cur, p_cur, z_cur = z[:dc], p - 0.5 * h * vag(z)[1][:dc], z
+    x_cur, p_cur, z_cur = z[:dc], p + 0.5 * h * vag(z)[1][:dc], z
     for ell in range(L):
         x_cur = x_cur + h * p_cur
         z_cur = jnp.concatenate([x_cur, rest])
         if ell < L - 1:
-            p_cur = p_cur - h * vag(z_cur)[1][:dc]
-    p_cur = p_cur - 0.5 * h * vag(z_cur)[1][:dc]
+            p_cur = p_cur + h * vag(z_cur)[1][:dc]
+    p_cur = p_cur + 0.5 * h * vag(z_cur)[1][:dc]
     accept = jnp.log(jax.random.uniform(k_acc)) < logp(z_cur) - 0.5 * jnp.sum(p_cur * p_cur) - h_old
     return jnp.where(accept, z_cur, z), jnp.where(accept, p_cur, -p)
 
