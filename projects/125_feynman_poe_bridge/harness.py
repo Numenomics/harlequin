@@ -53,7 +53,6 @@ from shared.gates import (  # noqa: E402
     check_no_nans,
     check_unbiased_z,
     gate_t2_density_and_logz,
-    run_with_timeout,
 )
 from shared.metrics import (  # noqa: E402
     is_ess,
@@ -227,7 +226,6 @@ def log_result(
 
 def _sobol_dirichlet(p: np.ndarray, m: int = 16) -> np.ndarray:
     """Low-discrepancy points on the simplex with Dirichlet(p) marginal (inverse-CDF)."""
-    n = 1 << m
     u = qmc.Sobol(d=len(p) - 1, scramble=True, seed=12345).random_base2(m)
     a0 = beta.ppf(np.clip(u[:, 0], 1e-12, 1 - 1e-12), p[0], float(np.sum(p[1:])))
     a1 = beta.ppf(np.clip(u[:, 1], 1e-12, 1 - 1e-12), p[1], float(np.sum(p[2:])))

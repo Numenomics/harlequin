@@ -57,7 +57,6 @@ from shared.gates import TimeoutError as GateTimeoutError  # noqa: E402
 
 from orbit_mass import (  # noqa: E402
     OrbitProposal,
-    TiltedOrbit,
     empirical_metrics,
     enumerate_labeled,
     enumerate_orbit,
