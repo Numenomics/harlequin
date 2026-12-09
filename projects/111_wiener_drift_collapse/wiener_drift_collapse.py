@@ -277,7 +277,6 @@ def beta1_log_posterior_grid(
     All persons share the same a and t0; ``rt``/``dec`` have shape (N, M).
     ``e0_i = y_i - beta0 - beta2 u2_i - beta3 u3_i`` does not depend on beta1.
     """
-    N = rt.shape[0]
     Tj = rt - t0
     log_f0 = jax.vmap(lambda row: jnp.sum(log_first_passage_zero_drift(row, a)))(Tj)
     A_arr = 0.5 * a * jnp.sum(2.0 * dec - 1.0, axis=1)
