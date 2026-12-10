@@ -11,13 +11,13 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 wasm-bindgen = "0.2.130"
 # The real engine. Pinned so the page and the engine move together; bump deliberately.
-numenomics-core = { git = "https://github.com/Numenomics/numenomics", rev = "051c89f05cc67db06cf2e129e006fb8edd432321" }
-numenomics-diag = { git = "https://github.com/Numenomics/numenomics", rev = "051c89f05cc67db06cf2e129e006fb8edd432321" }
-numenomics-algo = { git = "https://github.com/Numenomics/numenomics", rev = "051c89f05cc67db06cf2e129e006fb8edd432321", default-features = false }
-numenomics-gpu = { git = "https://github.com/Numenomics/numenomics", rev = "051c89f05cc67db06cf2e129e006fb8edd432321" }
+numenomics-core = { git = "https://github.com/Numenomics/numenomics", rev = "70b4e8eee6f2fc3449719d8d0305a4d154e0a577" }
+numenomics-diag = { git = "https://github.com/Numenomics/numenomics", rev = "70b4e8eee6f2fc3449719d8d0305a4d154e0a577" }
+numenomics-algo = { git = "https://github.com/Numenomics/numenomics", rev = "70b4e8eee6f2fc3449719d8d0305a4d154e0a577", default-features = false }
+numenomics-gpu = { git = "https://github.com/Numenomics/numenomics", rev = "70b4e8eee6f2fc3449719d8d0305a4d154e0a577" }
 # Cascade vNext: the finished TCE engine. `default-features = false` keeps the build
 # WASM-clean (no Rayon threads, no filesystem, no clock).
-numenomics-vnext = { git = "https://github.com/Numenomics/numenomics", rev = "051c89f05cc67db06cf2e129e006fb8edd432321", default-features = false }
+numenomics-vnext = { git = "https://github.com/Numenomics/numenomics", rev = "70b4e8eee6f2fc3449719d8d0305a4d154e0a577", default-features = false }
 
 [profile.release]
 opt-level = 3
