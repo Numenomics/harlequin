@@ -1,5 +1,6 @@
-//! Metropolis-adjusted microcanonical sampler (MAMS), new in the v0.2 engine
-//! (`numenomics_algo::mams::run_mams_chain`).
+//! Metropolis-adjusted microcanonical sampler (MAMS) from the numenomics engine
+//! (`numenomics_algo::mams::run_mams_chain`), also the optional MAMS slot of Cascade
+//! vNext's stationary continuation.
 //!
 //! The engine has no per-transition entry point, so each micro-step either runs one whole engine
 //! chain (warmup and draws) or replays one of its draws. Everything numeric on the sheet is
