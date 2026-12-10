@@ -562,7 +562,7 @@ impl LaguerreSdot {
         if n2 < 1e-18 {
             return None;
         }
-        let c = 0.5 * (yj[0] * yj[0] + yj[1] * yj[1] - yi[0] * yi[0] - yi[1] * yi[1] - pi + pj);
+        let c = 0.5 * (yj[0] * yj[0] + yj[1] * yj[1] - yi[0] * yi[0] - yi[1] * yi[1] + pi - pj);
         let px = nx * c / n2;
         let py = ny * c / n2;
         let len = n2.sqrt();
