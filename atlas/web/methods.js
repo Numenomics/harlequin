@@ -5,7 +5,7 @@
 // `type: 'toggle'` a checkbox. The engine always receives a number.
 
 export const GROUPS = [
-  { key: 'flagship', title: 'Engine v0.2' },
+  { key: 'flagship', title: 'Engine' },
   { key: 'paper', title: 'From the papers' },
   { key: 'harlequin', title: 'From harlequin' },
   { key: 'baseline', title: 'Baselines' },
@@ -13,7 +13,29 @@ export const GROUPS = [
 
 export const METHODS = [
   {
-    key: 'cascade', name: 'Numenomics Cascade', short: 'Cascade', group: 'flagship', source: 'numenomics v0.2 flagship', tier: 'T2', engine: 'numenomics_algo::{transform, cascade}',
+    key: 'cascade', name: 'Numenomics Cascade (vNext)', short: 'Cascade vNext', group: 'flagship', source: 'numenomics vNext flagship', tier: 'T2', engine: 'numenomics_vnext::tce::run_tce',
+    params: [
+      {
+        label: 'Depth', type: 'choice', def: 0,
+        options: [[0, 'Let the depth law decide'], [1, 'Force Depth-1 IS (T = 0)'], [2, 'Force tempered SMC (T ≥ 1)']],
+      },
+      { label: 'T0 coupled tail', type: 'toggle', def: 1 },
+    ],
+    summary: 'One engine call runs the whole vNext pipeline: a learned reference, a pilot that prices the depth, a tempered ladder on independent islands, then a stationary finish, each stage reporting its own decision.',
+    body: '<p><b>Reference and pilot.</b> Multi-path Pathfinder starts from overdispersed points, merges paths that land in the same basin, and mixes one Gaussian per basin with a heavy-tailed defensive component. A pilot importance run from that reference measures the spread of the log weights and fits a generalized Pareto tail; the shape <i>k̂</i> is compared with the finite-variance boundary ½.</p><p><b>Depth law.</b> The pilot also measures the thermodynamic length Λ. With variance budget <i>v*</i> = α ε² and <i>W</i> free lanes, the optimal number of temperatures is <i>T*</i> = Λ² / (<i>v* W</i>); <i>T*</i> ≤ 1 keeps a single importance step (T = 0), otherwise the ladder runs at the conditional-ESS fraction 1/(1+<i>u*</i>). Tempered SMC runs a waste-free pilot ladder to tune it, then replays it frozen on independent islands. Each island gives an unbiased Ẑ, and their mean is the estimate; the page only calls it evidence when every island reached β = 1.</p><p><b>StateGraph.</b> Island stage increments become weighted edges over the rungs. MBAR pools every rung for ln Ẑ, and GLS reconciles the islands’ log-ratios; the cycle residual is a holonomy χ² with an exact p-value, so a bad ladder is visible instead of hidden.</p><p><b>Width, kernel and finish.</b> The width law reads the cost curve and picks <i>W</i> = argmax <i>B/c(B)</i>, then compares branchless ChEES-HMC with pooled <i>BdLr</i>-NUTS. Stationary chains continue until ESS ≥ <i>n</i><sub>req</sub> and nested R̂ is on target, or until a trap detector says more draws cannot help. Their pooled draws replace the ensemble’s only when they reproduce its moments, which is what <i>stationary consistent</i> reports. With the T0 tail on, L-lag coupled HMC pairs run to exact meetings and give an unbiased expectation plus a TV upper bound. The readout names the source of the draws: IS, SMC islands or stationary.</p>',
+    formula: 'T* = Λ² / (v* W), &nbsp;v* = α ε², &nbsp;CESS = 1/(1 + u*), &nbsp;u* = √(2 c<sub>sync</sub> / c<sub>eq</sub>), &nbsp;W = argmax<sub>B</sub> B/c(B)',
+    legend: [
+      { ink: 'frame', label: 'Reference q₀ ellipse; kernel metric' },
+      { ink: 'focus', label: 'Pilot particles; ladder diagnostics; latest readout draw' },
+      { ink: 'primary', label: 'Island 1 particles and evidence path' },
+      { ink: 'secondary', label: 'Island 2 particles; stationary chains' },
+      { ink: 'accept', label: 'Reference centre; island means; coupled meetings; readout mean' },
+      { ink: 'field', label: 'Coupled pair gap' },
+      { ink: 'reject', label: 'Collapsed stage' },
+    ],
+  },
+  {
+    key: 'cascade_v02', name: 'Numenomics Cascade (v0.2)', short: 'Cascade v0.2', group: 'flagship', source: 'numenomics v0.2 (legacy)', tier: 'T2', engine: 'numenomics_algo::{transform, cascade}',
     params: [
       {
         label: 'Route', type: 'choice', def: 0,
@@ -21,26 +43,26 @@ export const METHODS = [
       },
       { label: 'Funnel probe and ridge shear', type: 'toggle', def: 1 },
     ],
-    summary: 'A black-box sampler that first learns the shape of the posterior, then picks the cheapest route that a pilot run says is safe.',
-    body: '<p>Phase 1 maps the posterior. A short scout finds the typical set. A probe looks for funnels, where one coordinate sets the scale of another, and undoes them by non-centring. Then the engine finds the modes and whitens each one. New in v0.2, a basin audit throws heavy-tailed starts far out from the known modes and climbs back; a start that does not return has found a mode the search missed. Last, a curved ridge is bent straight when a check says that helps. The grid on the map is this frozen transform <i>T</i>, applied to a square grid.</p><p>Phase 2 draws a pilot from a defensive mixture with heavy-tailed parts and scores it. Importance sampling is allowed only if a conservative Pareto <i>k̂</i> is below 0.5, the pilot is efficient, and probes on the outer shells find no missing mass. Otherwise the engine uses tempered SMC when there are several modes or the shell probes found missing mass, and NUTS in the flattened coordinates for the rest. Phase 3 runs that route with fresh draws. An SMC pilot that fails its own checks hands over to NUTS.</p><p>The engine has three more routes that it no longer picks by itself: a radial importance sampler, MAMS, and a pool of independent candidates. Use the route menu to force any of the six and see how each one copes with the same plan.</p>',
+    summary: 'The preserved v0.2 Cascade driver: Phase 1 learns a frozen transform, a pilot gate scores k̂ and outer shells, and Phase 3 runs one of six discrete routes.',
+    body: '<p>Preserved alongside Cascade vNext to show the evolution of the engine. Phase 1 maps the posterior: a short scout finds the typical set, a probe looks for funnels and undoes them by non-centring, then the engine finds and whitens modes. A basin audit throws heavy-tailed starts far out from known modes and climbs back; a start that does not return has found a missed mode. Last, a curved ridge is bent straight when a check says that helps. The grid on the map is this frozen transform <i>T</i>, applied to a square grid.</p><p>Phase 2 draws a pilot from a defensive mixture with heavy-tailed parts and scores it. Importance sampling is allowed only if a conservative Pareto <i>k̂</i> is below 0.5, the pilot is efficient, and probes on the outer shells find no missing mass. Otherwise the engine uses tempered SMC when there are several modes or missing outer mass, and NUTS in the flattened coordinates for the rest. Phase 3 runs that route with fresh draws; an SMC pilot that fails its own checks escalates to NUTS.</p><p>The engine has three more routes that it no longer picks by itself: a radial importance sampler, MAMS, and a pool of independent candidates. Use the route menu to force any of the six and compare them with Cascade vNext’s continuous depth/width laws and StateGraph.</p>',
     formula: 'θ = T(z) = T<sub>nc</sub> ∘ T<sub>aff</sub> ∘ T<sub>qtm</sub>(z), &nbsp;log π̃(z) = log π(T(z)) + log |det DT(z)|',
     legend: [
-      { ink: 'frame', label: 'Frozen transform T (warped grid); basin audit' },
-      { ink: 'secondary', label: 'Scout queries; chain routes' },
-      { ink: 'focus', label: 'Funnel probes; pilot; pool candidates' },
-      { ink: 'primary', label: 'Charting queries; production' },
-      { ink: 'accept', label: 'Chart centres; whitening' },
-      { ink: 'reject', label: 'Shell audit flagged' },
+      { ink: 'frame', label: 'Frozen transform T; pilot gate' },
+      { ink: 'secondary', label: 'Scout, whitening, basin audit; candidate pool' },
+      { ink: 'focus', label: 'Funnel probe; SMC particles; active draw' },
+      { ink: 'accept', label: 'Found modes; accepted move' },
+      { ink: 'reject', label: 'Rejected move; failed check' },
+      { ink: 'primary', label: 'Draws / chain' },
     ],
   },
   {
-    key: 'mams', name: 'Microcanonical sampler (MAMS)', short: 'MAMS', group: 'flagship', source: 'numenomics v0.2', tier: 'T2', engine: 'numenomics_algo::mams',
+    key: 'mams', name: 'Microcanonical sampler (MAMS)', short: 'MAMS', group: 'flagship', source: 'numenomics vNext', tier: 'T2', engine: 'numenomics_algo::mams',
     params: [
       { label: 'Target acceptance', min: 0.5, max: 0.95, step: 0.05, def: 0.75 },
       { label: 'Steps per trajectory (0 lets the engine choose)', min: 0, max: 24, step: 1, def: 0 },
     ],
     summary: 'A particle that moves at constant speed and only changes direction, with a Metropolis test at the end of each short trajectory.',
-    body: '<p>HMC draws a new momentum for every trajectory, so its speed keeps changing. The microcanonical sampler fixes the speed. The gradient only turns the velocity, and a partial refresh nudges the direction between trajectories instead of replacing it. Successive moves therefore tend to keep going the same way, which suits high dimensions, where a random restart wastes most of its steps.</p><p>The integrator alone would be slightly biased, so each trajectory ends with a Metropolis test that makes the chain exact. During warmup the engine tunes the step size to the target acceptance and learns a scale per coordinate; the dashed ellipse is that scale. The engine runs a whole chain at a time, and the page replays its draws.</p>',
+    body: '<p>HMC draws a new momentum for every trajectory, so its speed keeps changing. The microcanonical sampler fixes the speed. The gradient only turns the velocity, and a partial refresh nudges the direction between trajectories instead of replacing it. Successive moves therefore tend to keep going the same way, which suits high dimensions, where a random restart wastes most of its steps.</p><p>The integrator alone would be slightly biased, so each trajectory ends with a Metropolis test that makes the chain exact. During warmup the engine tunes the step size to the target acceptance and learns a scale per coordinate; the dashed ellipse is that scale. The engine runs a whole chain at a time, and the page replays its draws. In Cascade vNext the same kernel is the optional MAMS slot of the stationary continuation, alongside ChEES-HMC and pooled <i>BdLr</i>-NUTS.</p>',
     formula: 'u̇ = (I − uuᵀ) ∇log π(x) / (d − 1), &nbsp;ẋ = u, &nbsp;‖u‖ = 1',
     legend: [
       { ink: 'frame', label: 'Adapted scales', dashed: true },
@@ -280,6 +302,24 @@ export const METHODS = [
     ],
   },
   {
+    key: 'laguerre_sdot', name: 'Laguerre SDOT', short: 'Laguerre SDOT', num: '82', group: 'harlequin', source: 'harlequin 82', tier: 'T2',
+    params: [
+      { label: 'Laguerre sites K', min: 4, max: 24, step: 1, def: 12 },
+      { label: 'Dual iterations', min: 10, max: 120, step: 1, def: 60 },
+    ],
+    summary: 'A Gaussian mixture whose cells are carved out by an optimal-transport dual, so each cell ends up carrying its own share of the target mass.',
+    body: '<p>A single Gaussian wastes mass on the empty space between modes and on the inside of curved shells. This method partitions the view into Laguerre power cells around a set of sites. Each cell owns the points for which its adjusted squared distance is smallest, where the adjustment is a potential <i>ψ<sub>k</sub></i>. Watch the cell edges slide as the potentials change: they are being tuned so that every cell holds a <i>1/K</i> share of the target mass. That balancing is a concave optimisation, and each step of it is one frame of the animation.</p><p>Sites are found by climbing the density from a grid of starts and then spreading out with a farthest-point filter, so one site lands per mode on a mixture and many sites wrap around a curved shell. Once the cells are balanced, each is fitted with its own full-covariance Gaussian; the ellipses show that fit, tilted to follow the local curvature. A refinement redraw from an inflated mixture moves the sites to the cell centres, rebalances and refits.</p><p>The final draws come from the weighted mixture with its analytically normalised density, and each is weighted by target over proposal. That makes the importance weights exact and the estimate asymptotically unbiased. The readouts show the mass-balance error and the effective sample size; a Pareto <i>k̂</i> near zero means the weights are well behaved. This is a small 2D version written for this page; the harlequin project runs the same idea in 4D to 10D.</p>',
+    formula: 'L<sub>k</sub>(ψ) = {x : ‖x − y<sub>k</sub>‖² − ψ<sub>k</sub> ≤ ‖x − y<sub>j</sub>‖² − ψ<sub>j</sub>}, &nbsp;q(x) = Σ<sub>k</sub> w<sub>k</sub> N(x; m<sub>k</sub>, Σ<sub>k</sub>), &nbsp;log w = log π − log q',
+    legend: [
+      { ink: 'frame', label: 'Clipped Laguerre power cells' },
+      { ink: 'accept', label: 'Sites yₖ' },
+      { ink: 'focus', label: 'Fitted cell Gaussian (1σ)' },
+      { ink: 'secondary', label: 'Cell Gaussian (2σ) and mass', dashed: true },
+      { ink: 'ghost', label: 'Site-discovery ascents' },
+      { ink: 'primary', label: 'Importance-weighted draws' },
+    ],
+  },
+  {
     key: 'coalescence', name: 'Coalescence unbiased HMC', short: 'CE-HMC', num: '10', group: 'paper', source: 'Paper 10', tier: 'T0', engine: 'numenomics_algo::coalescence',
     params: [
       { label: 'Lag L', min: 1, max: 12, step: 1, def: 4 },
@@ -312,6 +352,40 @@ export const METHODS = [
       { ink: 'focus', label: 'Disagreement' },
       { ink: 'ghost', label: 'Discarded drafts' },
       { ink: 'primary', label: 'Chain' },
+    ],
+  },
+  {
+    key: 'sheaf_atlas', name: 'Sheaf-glued local atlas', short: 'Sheaf atlas', num: '79', group: 'harlequin', source: 'harlequin 79', tier: 'T2',
+    params: [
+      { label: 'Charts (max K)', min: 1, max: 12, step: 1, def: 6 },
+      { label: 'Refinement rounds', min: 0, max: 4, step: 1, def: 2 },
+    ],
+    summary: 'Overlapping local tangent charts glued into one normalized mixture. A pilot finds the mass, Cech overlap keeps the charts connected, and weighted EM does the gluing.',
+    body: '<p>One Gaussian cannot cover a thin ring or a curved banana ridge, so this sheet covers the posterior with several. A defensive pilot — Laplace charts at the modes the page finds, plus a uniform over the view — explores the mass, and every pilot point is weighted by target over proposal. Weighted k-means++ plants <i>K</i> anchors in that cloud, each chart grows a local tangent covariance inside its Cech ball, and the pairwise Cech-nerve overlap matrix is checked: a chart whose best overlap falls below 0.15 is inflated so the nerve stays connected.</p><p>Importance-weighted EM then glues the charts into a single normalized mixture, and each refinement round draws a fresh cloud from the glued atlas and runs EM again. Final draws come from the frozen mixture with exact importance weights, so the sheet is asymptotically exact wherever the mixture covers the posterior; the readouts watch the price — the minimum Cech overlap, the effective sample fraction, and the Pareto <i>k̂</i>. This is a small 2D version written for this page; the harlequin project also handles radial shells and additive blocks exactly.</p>',
+    formula: 'q(θ) = Σ π<sub>j</sub> N(θ; μ<sub>j</sub>, Σ<sub>j</sub>), &nbsp;O<sub>jk</sub> = e<sup>−½(c<sub>j</sub>−c<sub>k</sub>)ᵀ(Σ<sub>j</sub>+Σ<sub>k</sub>)<sup>−1</sup>(c<sub>j</sub>−c<sub>k</sub>)</sup>, &nbsp;w = π / q',
+    legend: [
+      { ink: 'frame', label: 'Charts (1σ); centres C1…' },
+      { ink: 'focus', label: 'Charts (2σ)' },
+      { ink: 'ghost', label: 'Cech overlap graph; pilot' },
+      { ink: 'primary', label: 'Glued-mixture draws' },
+      { ink: 'accept', label: 'Latest draw' },
+    ],
+  },
+  {
+    key: 'sticky_zigzag', name: 'Windowed sticky Zig-Zag', short: 'Sticky Zig-Zag', num: '118', group: 'harlequin', source: 'harlequin 118', tier: 'T2',
+    params: [
+      { label: 'Window Δ', min: 0.02, max: 0.5, step: 0.01, def: 0.1 },
+      { label: 'Stickiness κ (auto on spike and slab)', min: 0, max: 1, step: 0.05, def: NaN },
+    ],
+    summary: 'Two coordinates fly at unit speed and flip one at a time at the events of a thinned clock. A coordinate that crosses zero sticks there and is released after an exponential spell.',
+    body: '<p>Each coordinate carries a velocity of ±1 and flips it at the events of a clock running at rate [v<sub>i</sub> ∂<sub>i</sub>Ψ]<sup>+</sup>, so nothing is ever rejected: candidates are drawn from a faster clock (the small grey dots) and most are thinned away. Time is cut into windows of length Δ. The speed never exceeds 1, so every path of the window stays inside the dashed box drawn where the window started, and the largest |∂<sub>i</sub>Ψ| anywhere on that box dominates the rate for the whole window, which makes thinning against it exact. The project certifies that largest value from the local linearity of its gradients; a black-box density offers no such proof, so this sheet probes a 5 × 5 grid over the same box, multiplies by a guard, and re-checks every candidate against the true rate, counting the times the fit was exceeded, as the BPS sheet does.</p><p>Each coordinate proposes its own next event for the window, and a round hands the turn to the strictly earliest one, ties going to the lower index: a coordinate fires only when its event precedes every neighbour’s, which is what makes the windowed schedule agree with a plain event-at-a-time sampler. Here the two coordinates are always each other’s neighbour, so a round has one member and the rounds run in order; on the project’s image lattice the safe set is a genuine independent set that could run in parallel.</p><p>With κ &gt; 0 a coordinate that crosses 0 stops there — the accept-coloured segment along the axis — and is released after an Exp(κ) spell, which puts an atom κ<sup>−1</sup>δ<sub>0</sub> on that coordinate’s marginal. The readouts report the spells and their mean against 1/κ. κ switches itself on for the spike-and-slab and off elsewhere, because on a smooth posterior the atom is mass the posterior does not have. Honest about that posterior: on the project’s spike-and-slab lattice, chromatic Gibbs, which draws each coordinate from its exact conditional, is more than ten times more accurate at equal wall time (RMSE 0.0015 against 0.0235). The Zig-Zag needs no conditional and its atom is exact for the measure it targets, but here the atoms sit on the axes while the needle sits off them, so read the picture as the mechanism rather than as parity.</p>',
+    formula: 'λ<sub>i</sub>(t) = [v<sub>i</sub> ∂<sub>i</sub>Ψ(x(t))]<sup>+</sup>, &nbsp;stick at x<sub>i</sub> = 0, release ~ Exp(κ<sub>i</sub>)',
+    legend: [
+      { ink: 'primary', label: 'Trajectory' },
+      { ink: 'focus', label: 'Reflections; unit velocities' },
+      { ink: 'ghost', label: 'Candidates thinned away' },
+      { ink: 'accept', label: 'Stuck spells on the axes' },
+      { ink: 'frame', label: 'Window box the bound covers', dashed: true },
     ],
   },
 ];

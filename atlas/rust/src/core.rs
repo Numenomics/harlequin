@@ -4,26 +4,30 @@
 use crate::rng::Rng;
 use crate::scene::Scene;
 use crate::targets::Target;
-use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The target as samplers see it. Every density or gradient call is counted once,
 /// so the "evaluations" readout is comparable across methods.
+///
+/// The counter is atomic rather than a `Cell` so `Oracle` is `Sync`: Cascade vNext's
+/// `Target` trait is `Send + Sync`, and its engine may evaluate the target from worker
+/// lanes (serially in the WASM build).
 pub struct Oracle {
     pub target: Target,
-    evals: Cell<u64>,
+    evals: AtomicU64,
 }
 
 impl Oracle {
     pub fn new(target: Target) -> Self {
-        Self { target, evals: Cell::new(0) }
+        Self { target, evals: AtomicU64::new(0) }
     }
 
     pub fn evals(&self) -> u64 {
-        self.evals.get()
+        self.evals.load(Ordering::Relaxed)
     }
 
     fn tick(&self, n: u64) {
-        self.evals.set(self.evals.get() + n);
+        self.evals.fetch_add(n, Ordering::Relaxed);
     }
 
     /// Log-density. Costs one evaluation.

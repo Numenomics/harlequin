@@ -1,6 +1,6 @@
 # Inference Atlas
 
-An interactive page that runs Bayesian samplers on 2D posteriors, each beside NUTS, entirely in the browser. The samplers come from the [Numenomics papers](https://github.com/Numenomics/papers), from the Cascade flagship in [`Numenomics/numenomics`](https://github.com/Numenomics/numenomics) (engine v0.2, Cascade v5.4), and from the ideas in this repository. For the engine and paper methods the page compiles the real engine to WebAssembly and calls it; it does not re-implement them.
+An interactive page that runs Bayesian samplers on 2D posteriors, each beside NUTS, entirely in the browser. The samplers come from the [Numenomics papers](https://github.com/Numenomics/papers), from the Cascade flagship in [`Numenomics/numenomics`](https://github.com/Numenomics/numenomics) (engine vNext, the Thermodynamic Continuation Engine), and from the ideas in this repository. For the engine and paper methods the page compiles the real engine to WebAssembly and calls it; it does not re-implement them.
 
 Live: <https://numenomics-mcmc-viz.m0hawk.workers.dev>
 
@@ -8,8 +8,9 @@ Live: <https://numenomics-mcmc-viz.m0hawk.workers.dev>
 
 | Index | Method | Source | Engine code it calls |
 | :-- | :-- | :-- | :-- |
-| Engine | Numenomics Cascade | `numenomics` v0.2 | `numenomics_algo::{transform, cascade, mams}` |
-| Engine | Microcanonical sampler (MAMS) | `numenomics` v0.2 | `numenomics_algo::mams` |
+| Engine | Numenomics Cascade (vNext) | `numenomics` vNext | `numenomics_vnext::tce::run_tce` |
+| Engine | Numenomics Cascade (v0.2) | `numenomics` v0.2 (legacy) | `numenomics_algo::{transform, cascade}` |
+| Engine | Microcanonical sampler (MAMS) | `numenomics` vNext | `numenomics_algo::mams` |
 | 01 | Jet-IS | Paper 01 | `numenomics_algo::jet_sheaf` |
 | 02 | Krylov–Magnus HMC | Paper 02 | `numenomics_gpu::spatial_jit_km` (CPU path) |
 | 04 | Lévy-curl transport | Paper 04 | `numenomics_algo::levy_curl` |
@@ -23,11 +24,14 @@ Live: <https://numenomics-mcmc-viz.m0hawk.workers.dev>
 | harlequin 01 | Bouncy particle sampler | [`projects/01`](../projects/01_auto_bounding_pdmp) | atlas's own 2D teaching version |
 | harlequin 09 | Mode teleportation | [`projects/09`](../projects/09_involutive_teleport) | atlas's own 2D teaching version |
 | harlequin 16 | Nested sampling | [`projects/16`](../projects/16_branchless_nested) | atlas's own 2D teaching version |
+| harlequin 79 | Sheaf-glued local atlas | [`projects/79`](../projects/79_sheaf_atlas) | atlas's own 2D teaching version |
+| harlequin 82 | Laguerre SDOT | [`projects/82`](../projects/82_laguerre_sdot) | atlas's own 2D teaching version |
+| harlequin 118 | Windowed sticky Zig-Zag | [`projects/118`](../projects/118_windowed_sticky_zigzag) | atlas's own 2D teaching version |
 | Baseline | NUTS, static HMC, random-walk Metropolis | — | atlas's own, so each leapfrog step can be shown |
 
 Paper 03 (Bayes-AFL) appears as the *Fuzzed posterior*: a random invertible warp of a mixture with an exact density. Papers 06, 09 and 12 compare models or bound expectations without drawing samples, so they have no sheet.
 
-The Cascade sheet follows the v0.2 driver stage by stage: scout, funnel probe, charting, whitening, basin audit, ridge shear, pilot gate, then one of six routes (Tier-0 defensive importance sampling, Tier-1 radial jet, Suwa–Todo pool, tempered SMC, flattened NUTS, MAMS). The route menu can force any of them. The engine's sticky Zig-Zag sampler needs a model with local factors, which a black-box 2D density does not have, so it has no sheet.
+The Cascade vNext sheet follows Cascade vNext stage by stage: the multi-path Pathfinder reference `q₀`, the pilot importance run (`k̂` against the GPD `k = ½` boundary), the depth law (`T* = Λ² / (v* W)`, conditional-ESS fraction `1/(1 + u*)`), the tempered SMC ladder, the frozen production islands, the StateGraph (MBAR plus GLS holonomy `χ²`), the width and kernel law (ChEES-HMC vs pooled `BdLr`-NUTS), the stationary continuation, and the optional `T0` coupled tail. The depth menu can force `T = 0` or `T ≥ 1`, and the coupled tail can be switched off. The preserved `cascade_v02` sheet sits alongside it to show the v0.2 driver (Phase 1 transform, pilot gate, and discrete routes A–F) for direct comparison. The engine's sticky Zig-Zag sampler needs a model with local factors, which a black-box 2D density does not have, so it has no sheet; harlequin 118's windowed sticky Zig-Zag does have one, as a 2D teaching version that probes its conservative box bound instead of certifying it.
 
 Most engine entry points run a whole batch. Where that is so, the page runs the batch and then replays its output one step at a time; each module's doc comment says which parts of the picture are engine output and which are drawn by the atlas for illustration.
 
