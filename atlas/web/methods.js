@@ -5,7 +5,7 @@
 // `type: 'toggle'` a checkbox. The engine always receives a number.
 
 export const GROUPS = [
-  { key: 'flagship', title: 'Engine vNext' },
+  { key: 'flagship', title: 'Engine' },
   { key: 'paper', title: 'From the papers' },
   { key: 'harlequin', title: 'From harlequin' },
   { key: 'baseline', title: 'Baselines' },
@@ -13,7 +13,7 @@ export const GROUPS = [
 
 export const METHODS = [
   {
-    key: 'cascade', name: 'Numenomics Cascade', short: 'Cascade', group: 'flagship', source: 'numenomics vNext flagship', tier: 'T2', engine: 'numenomics_vnext::tce::run_tce',
+    key: 'cascade', name: 'Numenomics Cascade (vNext)', short: 'Cascade vNext', group: 'flagship', source: 'numenomics vNext flagship', tier: 'T2', engine: 'numenomics_vnext::tce::run_tce',
     params: [
       {
         label: 'Depth', type: 'choice', def: 0,
@@ -32,6 +32,27 @@ export const METHODS = [
       { ink: 'accept', label: 'Reference centre; island means; coupled meetings; readout mean' },
       { ink: 'field', label: 'Coupled pair gap' },
       { ink: 'reject', label: 'Collapsed stage' },
+    ],
+  },
+  {
+    key: 'cascade_v02', name: 'Numenomics Cascade (v0.2)', short: 'Cascade v0.2', group: 'flagship', source: 'numenomics v0.2 (legacy)', tier: 'T2', engine: 'numenomics_algo::{transform, cascade}',
+    params: [
+      {
+        label: 'Route', type: 'choice', def: 0,
+        options: [[0, 'Let the gate decide'], [1, 'A: Tier-0 defensive IS'], [2, 'B: Tier-1 radial jet IS'], [3, 'C: Tempered SMC'], [4, 'D: Flattened NUTS'], [5, 'E: Flattened MAMS'], [6, 'F: Suwa–Todo pool']],
+      },
+      { label: 'Funnel probe and ridge shear', type: 'toggle', def: 1 },
+    ],
+    summary: 'The preserved v0.2 Cascade driver: Phase 1 learns a frozen transform, a pilot gate scores k̂ and outer shells, and Phase 3 runs one of six discrete routes.',
+    body: '<p>Preserved alongside Cascade vNext to show the evolution of the engine. Phase 1 maps the posterior: a short scout finds the typical set, a probe looks for funnels and undoes them by non-centring, then the engine finds and whitens modes. A basin audit throws heavy-tailed starts far out from known modes and climbs back; a start that does not return has found a missed mode. Last, a curved ridge is bent straight when a check says that helps. The grid on the map is this frozen transform <i>T</i>, applied to a square grid.</p><p>Phase 2 draws a pilot from a defensive mixture with heavy-tailed parts and scores it. Importance sampling is allowed only if a conservative Pareto <i>k̂</i> is below 0.5, the pilot is efficient, and probes on the outer shells find no missing mass. Otherwise the engine uses tempered SMC when there are several modes or missing outer mass, and NUTS in the flattened coordinates for the rest. Phase 3 runs that route with fresh draws; an SMC pilot that fails its own checks escalates to NUTS.</p><p>The engine has three more routes that it no longer picks by itself: a radial importance sampler, MAMS, and a pool of independent candidates. Use the route menu to force any of the six and compare them with Cascade vNext’s continuous depth/width laws and StateGraph.</p>',
+    formula: 'θ = T(z) = T<sub>nc</sub> ∘ T<sub>aff</sub> ∘ T<sub>qtm</sub>(z), &nbsp;log π̃(z) = log π(T(z)) + log |det DT(z)|',
+    legend: [
+      { ink: 'frame', label: 'Frozen transform T; pilot gate' },
+      { ink: 'secondary', label: 'Scout, whitening, basin audit; candidate pool' },
+      { ink: 'focus', label: 'Funnel probe; SMC particles; active draw' },
+      { ink: 'accept', label: 'Found modes; accepted move' },
+      { ink: 'reject', label: 'Rejected move; failed check' },
+      { ink: 'primary', label: 'Draws / chain' },
     ],
   },
   {
