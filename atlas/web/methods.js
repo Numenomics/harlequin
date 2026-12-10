@@ -281,6 +281,24 @@ export const METHODS = [
     ],
   },
   {
+    key: 'laguerre_sdot', name: 'Laguerre SDOT', short: 'Laguerre SDOT', num: '82', group: 'harlequin', source: 'harlequin 82', tier: 'T2',
+    params: [
+      { label: 'Laguerre sites K', min: 4, max: 24, step: 1, def: 12 },
+      { label: 'Dual iterations', min: 10, max: 120, step: 1, def: 60 },
+    ],
+    summary: 'A Gaussian mixture whose cells are carved out by an optimal-transport dual, so each cell ends up carrying its own share of the target mass.',
+    body: '<p>A single Gaussian wastes mass on the empty space between modes and on the inside of curved shells. This method partitions the view into Laguerre power cells around a set of sites. Each cell owns the points for which its adjusted squared distance is smallest, where the adjustment is a potential <i>ψ<sub>k</sub></i>. Watch the cell edges slide as the potentials change: they are being tuned so that every cell holds a <i>1/K</i> share of the target mass. That balancing is a concave optimisation, and each step of it is one frame of the animation.</p><p>Sites are found by climbing the density from a grid of starts and then spreading out with a farthest-point filter, so one site lands per mode on a mixture and many sites wrap around a curved shell. Once the cells are balanced, each is fitted with its own full-covariance Gaussian; the ellipses show that fit, tilted to follow the local curvature. A refinement redraw from an inflated mixture moves the sites to the cell centres, rebalances and refits.</p><p>The final draws come from the weighted mixture with its analytically normalised density, and each is weighted by target over proposal. That makes the importance weights exact and the estimate asymptotically unbiased. The readouts show the mass-balance error and the effective sample size; a Pareto <i>k̂</i> near zero means the weights are well behaved. This is a small 2D version written for this page; the harlequin project runs the same idea in 4D to 10D.</p>',
+    formula: 'L<sub>k</sub>(ψ) = {x : ‖x − y<sub>k</sub>‖² − ψ<sub>k</sub> ≤ ‖x − y<sub>j</sub>‖² − ψ<sub>j</sub>}, &nbsp;q(x) = Σ<sub>k</sub> w<sub>k</sub> N(x; m<sub>k</sub>, Σ<sub>k</sub>), &nbsp;log w = log π − log q',
+    legend: [
+      { ink: 'frame', label: 'Clipped Laguerre power cells' },
+      { ink: 'accept', label: 'Sites yₖ' },
+      { ink: 'focus', label: 'Fitted cell Gaussian (1σ)' },
+      { ink: 'secondary', label: 'Cell Gaussian (2σ) and mass', dashed: true },
+      { ink: 'ghost', label: 'Site-discovery ascents' },
+      { ink: 'primary', label: 'Importance-weighted draws' },
+    ],
+  },
+  {
     key: 'coalescence', name: 'Coalescence unbiased HMC', short: 'CE-HMC', num: '10', group: 'paper', source: 'Paper 10', tier: 'T0', engine: 'numenomics_algo::coalescence',
     params: [
       { label: 'Lag L', min: 1, max: 12, step: 1, def: 4 },
