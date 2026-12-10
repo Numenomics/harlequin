@@ -23,10 +23,11 @@ pub mod reparam_hmc;
 pub mod rwm;
 pub mod sheaf_atlas;
 pub mod speculative;
+pub mod sticky_zigzag;
 pub mod teleport;
 
 /// Every method key the page may request.
-pub const METHOD_KEYS: &[&str] = &["cascade", "nuts", "hmc", "rwm", "coalescence", "speculative", "jet_is", "crown_os", "levy_curl", "psis_is", "krylov_magnus", "reparam_hmc", "inla", "mbar", "mams", "bps", "teleport", "nested", "sheaf_atlas", "laguerre_sdot"];
+pub const METHOD_KEYS: &[&str] = &["cascade", "nuts", "hmc", "rwm", "coalescence", "speculative", "jet_is", "crown_os", "levy_curl", "psis_is", "krylov_magnus", "reparam_hmc", "inla", "mbar", "mams", "bps", "teleport", "nested", "sheaf_atlas", "laguerre_sdot", "sticky_zigzag"];
 
 pub fn build(key: &str, o: &Oracle, params: [f64; 2], rng: &mut Rng) -> Option<Box<dyn Sampler>> {
     Some(match key {
@@ -50,6 +51,7 @@ pub fn build(key: &str, o: &Oracle, params: [f64; 2], rng: &mut Rng) -> Option<B
         "nested" => Box::new(nested::Nested::new(o, params, rng)),
         "sheaf_atlas" => Box::new(sheaf_atlas::SheafAtlas::new(o, params, rng)),
         "laguerre_sdot" => Box::new(laguerre_sdot::LaguerreSdot::new(o, params, rng)),
+        "sticky_zigzag" => Box::new(sticky_zigzag::StickyZigZag::new(o, params, rng)),
         _ => return None,
     })
 }

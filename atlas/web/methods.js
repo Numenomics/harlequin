@@ -350,6 +350,23 @@ export const METHODS = [
       { ink: 'accept', label: 'Latest draw' },
     ],
   },
+  {
+    key: 'sticky_zigzag', name: 'Windowed sticky Zig-Zag', short: 'Sticky Zig-Zag', num: '118', group: 'harlequin', source: 'harlequin 118', tier: 'T2',
+    params: [
+      { label: 'Window Δ', min: 0.02, max: 0.5, step: 0.01, def: 0.1 },
+      { label: 'Stickiness κ (auto on spike and slab)', min: 0, max: 1, step: 0.05, def: NaN },
+    ],
+    summary: 'Two coordinates fly at unit speed and flip one at a time at the events of a thinned clock. A coordinate that crosses zero sticks there and is released after an exponential spell.',
+    body: '<p>Each coordinate carries a velocity of ±1 and flips it at the events of a clock running at rate [v<sub>i</sub> ∂<sub>i</sub>Ψ]<sup>+</sup>, so nothing is ever rejected: candidates are drawn from a faster clock (the small grey dots) and most are thinned away. Time is cut into windows of length Δ. The speed never exceeds 1, so every path of the window stays inside the dashed box drawn where the window started, and the largest |∂<sub>i</sub>Ψ| anywhere on that box dominates the rate for the whole window, which makes thinning against it exact. The project certifies that largest value from the local linearity of its gradients; a black-box density offers no such proof, so this sheet probes a 5 × 5 grid over the same box, multiplies by a guard, and re-checks every candidate against the true rate, counting the times the fit was exceeded, as the BPS sheet does.</p><p>Each coordinate proposes its own next event for the window, and a round hands the turn to the strictly earliest one, ties going to the lower index: a coordinate fires only when its event precedes every neighbour’s, which is what makes the windowed schedule agree with a plain event-at-a-time sampler. Here the two coordinates are always each other’s neighbour, so a round has one member and the rounds run in order; on the project’s image lattice the safe set is a genuine independent set that could run in parallel.</p><p>With κ &gt; 0 a coordinate that crosses 0 stops there — the accept-coloured segment along the axis — and is released after an Exp(κ) spell, which puts an atom κ<sup>−1</sup>δ<sub>0</sub> on that coordinate’s marginal. The readouts report the spells and their mean against 1/κ. κ switches itself on for the spike-and-slab and off elsewhere, because on a smooth posterior the atom is mass the posterior does not have. Honest about that posterior: on the project’s spike-and-slab lattice, chromatic Gibbs, which draws each coordinate from its exact conditional, is more than ten times more accurate at equal wall time (RMSE 0.0015 against 0.0235). The Zig-Zag needs no conditional and its atom is exact for the measure it targets, but here the atoms sit on the axes while the needle sits off them, so read the picture as the mechanism rather than as parity.</p>',
+    formula: 'λ<sub>i</sub>(t) = [v<sub>i</sub> ∂<sub>i</sub>Ψ(x(t))]<sup>+</sup>, &nbsp;stick at x<sub>i</sub> = 0, release ~ Exp(κ<sub>i</sub>)',
+    legend: [
+      { ink: 'primary', label: 'Trajectory' },
+      { ink: 'focus', label: 'Reflections; unit velocities' },
+      { ink: 'ghost', label: 'Candidates thinned away' },
+      { ink: 'accept', label: 'Stuck spells on the axes' },
+      { ink: 'frame', label: 'Window box the bound covers', dashed: true },
+    ],
+  },
 ];
 
 /** Fallback description for an engine key without a catalogue entry. */

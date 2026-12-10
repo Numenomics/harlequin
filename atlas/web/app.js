@@ -1007,7 +1007,12 @@ function showMethodNotes() {
       wrap.querySelector('input').addEventListener('change', (ev) => commit(k, ev.target.checked ? 1 : 0));
     } else {
       wrap.className = 'param range';
-      wrap.innerHTML = `<span class="row"><span>${escapeHtml(p.label)}</span><output for="${id}">${vals[k]}</output></span><input id="${id}" type="range" min="${p.min}" max="${p.max}" step="${p.step}" value="${vals[k]}" />`;
+      // A non-finite `def` means "the engine picks the default" — stickiness depends on the
+      // posterior — so the readout says `auto` and the slider parks mid-range until moved.
+      const auto = !Number.isFinite(vals[k]);
+      const shown = auto ? (p.min + p.max) / 2 : vals[k];
+      const readout = auto ? 'auto' : shown;
+      wrap.innerHTML = `<span class="row"><span>${escapeHtml(p.label)}</span><output for="${id}">${readout}</output></span><input id="${id}" type="range" min="${p.min}" max="${p.max}" step="${p.step}" value="${shown}" />`;
       const input = wrap.querySelector('input');
       const out = wrap.querySelector('output');
       input.addEventListener('input', () => (out.textContent = input.value));

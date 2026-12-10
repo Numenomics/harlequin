@@ -23,11 +23,14 @@ Live: <https://numenomics-mcmc-viz.m0hawk.workers.dev>
 | harlequin 01 | Bouncy particle sampler | [`projects/01`](../projects/01_auto_bounding_pdmp) | atlas's own 2D teaching version |
 | harlequin 09 | Mode teleportation | [`projects/09`](../projects/09_involutive_teleport) | atlas's own 2D teaching version |
 | harlequin 16 | Nested sampling | [`projects/16`](../projects/16_branchless_nested) | atlas's own 2D teaching version |
+| harlequin 79 | Sheaf-glued local atlas | [`projects/79`](../projects/79_sheaf_atlas) | atlas's own 2D teaching version |
+| harlequin 82 | Laguerre SDOT | [`projects/82`](../projects/82_laguerre_sdot) | atlas's own 2D teaching version |
+| harlequin 118 | Windowed sticky Zig-Zag | [`projects/118`](../projects/118_windowed_sticky_zigzag) | atlas's own 2D teaching version |
 | Baseline | NUTS, static HMC, random-walk Metropolis | — | atlas's own, so each leapfrog step can be shown |
 
 Paper 03 (Bayes-AFL) appears as the *Fuzzed posterior*: a random invertible warp of a mixture with an exact density. Papers 06, 09 and 12 compare models or bound expectations without drawing samples, so they have no sheet.
 
-The Cascade sheet follows Cascade vNext stage by stage: the multi-path Pathfinder reference `q₀`, the pilot importance run (`k̂` against the GPD `k = ½` boundary), the depth law (`T* = Λ² / (v* W)`, conditional-ESS fraction `1/(1 + u*)`), the tempered SMC ladder, the frozen production islands, the StateGraph (MBAR plus GLS holonomy `χ²`), the width and kernel law (ChEES-HMC vs pooled `BdLr`-NUTS), the stationary continuation, and the optional `T0` coupled tail. The depth menu can force `T = 0` or `T ≥ 1`, and the coupled tail can be switched off. The engine's sticky Zig-Zag sampler needs a model with local factors, which a black-box 2D density does not have, so it has no sheet.
+The Cascade sheet follows Cascade vNext stage by stage: the multi-path Pathfinder reference `q₀`, the pilot importance run (`k̂` against the GPD `k = ½` boundary), the depth law (`T* = Λ² / (v* W)`, conditional-ESS fraction `1/(1 + u*)`), the tempered SMC ladder, the frozen production islands, the StateGraph (MBAR plus GLS holonomy `χ²`), the width and kernel law (ChEES-HMC vs pooled `BdLr`-NUTS), the stationary continuation, and the optional `T0` coupled tail. The depth menu can force `T = 0` or `T ≥ 1`, and the coupled tail can be switched off. The engine's sticky Zig-Zag sampler needs a model with local factors, which a black-box 2D density does not have, so it has no sheet; harlequin 118's windowed sticky Zig-Zag does have one, as a 2D teaching version that probes its conservative box bound instead of certifying it.
 
 Most engine entry points run a whole batch. Where that is so, the page runs the batch and then replays its output one step at a time; each module's doc comment says which parts of the picture are engine output and which are drawn by the atlas for illustration.
 
