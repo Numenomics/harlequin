@@ -315,6 +315,23 @@ export const METHODS = [
       { ink: 'primary', label: 'Chain' },
     ],
   },
+  {
+    key: 'sheaf_atlas', name: 'Sheaf-glued local atlas', short: 'Sheaf atlas', num: '79', group: 'harlequin', source: 'harlequin 79', tier: 'T2',
+    params: [
+      { label: 'Charts (max K)', min: 1, max: 12, step: 1, def: 6 },
+      { label: 'Refinement rounds', min: 0, max: 4, step: 1, def: 2 },
+    ],
+    summary: 'Overlapping local tangent charts glued into one normalized mixture. A pilot finds the mass, Cech overlap keeps the charts connected, and weighted EM does the gluing.',
+    body: '<p>One Gaussian cannot cover a thin ring or a curved banana ridge, so this sheet covers the posterior with several. A defensive pilot — Laplace charts at the modes the page finds, plus a uniform over the view — explores the mass, and every pilot point is weighted by target over proposal. Weighted k-means++ plants <i>K</i> anchors in that cloud, each chart grows a local tangent covariance inside its Cech ball, and the pairwise Cech-nerve overlap matrix is checked: a chart whose best overlap falls below 0.15 is inflated so the nerve stays connected.</p><p>Importance-weighted EM then glues the charts into a single normalized mixture, and each refinement round draws a fresh cloud from the glued atlas and runs EM again. Final draws come from the frozen mixture with exact importance weights, so the sheet is asymptotically exact wherever the mixture covers the posterior; the readouts watch the price — the minimum Cech overlap, the effective sample fraction, and the Pareto <i>k̂</i>. This is a small 2D version written for this page; the harlequin project also handles radial shells and additive blocks exactly.</p>',
+    formula: 'q(θ) = Σ π<sub>j</sub> N(θ; μ<sub>j</sub>, Σ<sub>j</sub>), &nbsp;O<sub>jk</sub> = e<sup>−½(c<sub>j</sub>−c<sub>k</sub>)ᵀ(Σ<sub>j</sub>+Σ<sub>k</sub>)<sup>−1</sup>(c<sub>j</sub>−c<sub>k</sub>)</sup>, &nbsp;w = π / q',
+    legend: [
+      { ink: 'frame', label: 'Charts (1σ); centres C1…' },
+      { ink: 'focus', label: 'Charts (2σ)' },
+      { ink: 'ghost', label: 'Cech overlap graph; pilot' },
+      { ink: 'primary', label: 'Glued-mixture draws' },
+      { ink: 'accept', label: 'Latest draw' },
+    ],
+  },
 ];
 
 /** Fallback description for an engine key without a catalogue entry. */
