@@ -17,7 +17,7 @@ use wasm_bindgen::prelude::*;
 /// Safety cap so one "draw" can never hang the page.
 const MAX_MICRO_STEPS_PER_DRAW: usize = 20_000;
 /// Cells per axis of the reference histogram used for the distance-to-truth readout.
-const TRUTH_CELLS: usize = 20;
+pub(crate) const TRUTH_CELLS: usize = 20;
 
 #[wasm_bindgen]
 pub struct Engine {

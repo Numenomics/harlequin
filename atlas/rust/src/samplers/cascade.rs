@@ -32,8 +32,9 @@ use std::sync::Arc;
 /// Evaluation budget handed to the TCE. Small enough to stay snappy in the browser,
 /// large enough for the reference, the ensemble and a stationary pass.
 const BUDGET: usize = 160_000;
-/// Target standardized error price; `n_req = 1 / epsilon^2 = 400` particles of ESS.
-const EPSILON: f64 = 0.05;
+/// Target standardized error price derived from the 20x20 truth histogram resolution:
+/// `n_req = 1 / epsilon^2 = TRUTH_CELLS^2 = 400` particles of ESS (one per cell).
+const EPSILON: f64 = 1.0 / (crate::TRUTH_CELLS as f64);
 /// Error probability of every reported interval and test.
 const ALPHA: f64 = 0.05;
 /// Pilot particles revealed per micro-step.
@@ -250,6 +251,7 @@ impl Cascade {
         let mut err = String::new();
         for attempt in 0..3 {
             let mut cfg = self.config();
+            cfg.init = Some(o.target.init_point().to_vec());
             match attempt {
                 0 => {}
                 1 => {
