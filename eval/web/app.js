@@ -396,7 +396,7 @@
   const seedKey = `<span class="key-item"><svg class="glyph" width="22" height="14" aria-hidden="true"><circle cx="5" cy="7" r="1.8" class="seed-k"/><circle cx="11" cy="7" r="1.8" class="seed-k"/><circle cx="17" cy="7" r="1.8" class="seed-k"/></svg><span>seeds</span></span>`;
   const rhatKey = `<span class="key-item"><svg class="glyph" width="16" height="14" aria-hidden="true"><line x1="8" x2="8" y1="1" y2="13" class="ref-k"/></svg><span>R̂ = 1.01</span></span>`;
   const divKey = `<span class="key-item"><b class="note-k good">0</b><b class="note-k crit">12</b><span>divergences</span></span>`;
-  const ratioKey = (vs) => `<span class="key-item"><svg class="glyph" width="28" height="14" aria-hidden="true"><line x1="14" x2="14" y1="1" y2="13" class="unity-k"/><line x1="14" x2="26" y1="7" y2="7" class="stem-k win"/></svg><span>vNext ÷ ${esc(vs)} &gt; 1×</span></span><span class="key-item"><svg class="glyph" width="28" height="14" aria-hidden="true"><line x1="14" x2="14" y1="1" y2="13" class="unity-k"/><line x1="2" x2="14" y1="7" y2="7" class="stem-k loss"/></svg><span>&lt; 1×</span></span>`;
+  const ratioKey = (vs) => `<span class="key-item"><svg class="glyph" width="28" height="14" aria-hidden="true"><line x1="14" x2="14" y1="1" y2="13" class="unity-k"/><line x1="14" x2="26" y1="7" y2="7" class="stem-k win"/></svg><span>Cascade ÷ ${esc(vs)} &gt; 1×</span></span><span class="key-item"><svg class="glyph" width="28" height="14" aria-hidden="true"><line x1="14" x2="14" y1="1" y2="13" class="unity-k"/><line x1="2" x2="14" y1="7" y2="7" class="stem-k loss"/></svg><span>&lt; 1×</span></span>`;
 
   // Split n panels across stacked charts so each panel keeps a readable width.
   function rowCharts(host, spec) {
@@ -488,7 +488,7 @@
 
   function renderHighd() {
     const h = R.highd;
-    $("highd-dims").innerHTML = `<b>${h.n_targets}</b> targets <b>${h.n_seeds}</b> seeds <b>${h.vnext_converged}</b>/${h.n_targets} vNext CONVERGED`;
+    $("highd-dims").innerHTML = `<b>${h.n_targets}</b> targets <b>${h.n_seeds}</b> seeds <b>${h.vnext_converged}</b>/${h.n_targets} Cascade CONVERGED`;
     const sum = (k, f) => h.targets.map((t) => t[k]?.summary?.[f]);
     methodSummary("highd-sum", ["CONVERGED", "R̂ ≤ 1.01 ∧ 0 div", "Bulk ESS/s", "Tail ESS/s", "ESS / 1k evals"],
       ["vnext", "v02"].map((k) => ({
@@ -512,7 +512,7 @@
     if (view === "rel") {
       $("highd-key").innerHTML = C.legend(["v02"]) + ratioKey("v0.2");
       const groups = h.targets.filter((t) => t.vnext && t.v02).map((t) => ({
-        key: t.target, label: t.target, meta: t.vnext?.summary?.route ? `vNext ${t.vnext.summary.route}` : "",
+        key: t.target, label: t.target, meta: t.vnext?.summary?.route ? `Cascade ${t.vnext.summary.route}` : "",
         rows: [{
           method: "v02",
           tip: hdTip(t.target, "Cascade_vNext", t.vnext),
@@ -522,7 +522,7 @@
           }),
         }],
       }));
-      rowCharts(host, { aria: "High-D relative efficiency, vNext over v0.2", groups, panels: HD_REL.map((p) => ({ title: `${p.title} × v0.2`, ratio: true, better: "higher", noteRoom: 40 })), pitch: 18 });
+      rowCharts(host, { aria: "High-D relative efficiency, Cascade over v0.2", groups, panels: HD_REL.map((p) => ({ title: `${p.title} × v0.2`, ratio: true, better: "higher", noteRoom: 40 })), pitch: 18 });
     } else if (view === "frontier") {
       $("highd-key").innerHTML = C.legend(["Cascade_vNext", "v02"]);
       C.scatter(host, {
@@ -550,7 +550,7 @@
       const groups = h.targets.map((t) => ({
         key: t.target,
         label: t.target,
-        meta: t.vnext?.summary?.route ? `vNext ${t.vnext.summary.route}` : "",
+        meta: t.vnext?.summary?.route ? `Cascade ${t.vnext.summary.route}` : "",
         rows: ["vnext", "v02"].filter((k) => t[k]).map((k) => {
           const slot = t[k];
           const bslot = ghost ? bmap[t.target]?.[k] : null;
@@ -603,7 +603,7 @@
         sc("rtail", "Tail ESS", "median_tail_ess"),
         sc("evals", "Grad evals", "median_evals", "int", "log"),
         sc("kgrad", "ESS/1k evals", "median_bulk_ess_per_kgrad", undefined, "log"),
-        { key: "xbulk", label: "× v0.2 bulk", title: "vNext ÷ v0.2, bulk ESS/s", get: (r) => r.rel?.bulk_ess_per_s, html: (r) => ratioHtml(r.rel?.bulk_ess_per_s) },
+        { key: "xbulk", label: "× v0.2 bulk", title: "Cascade ÷ v0.2, bulk ESS/s", get: (r) => r.rel?.bulk_ess_per_s, html: (r) => ratioHtml(r.rel?.bulk_ess_per_s) },
         sc("mu", MU_ERR, "median_mean_err", undefined, "log"),
         sc("sd", SD_ERR, "median_sd_err"),
         sc("eps", "ε median", "median_worst_eps", undefined, "linear"),
@@ -688,7 +688,7 @@
         const vn = find(model, "Cascade_vNext");
         const rel = vn?.rel?.Plain_NUTS;
         return {
-          key: model, label: model, meta: vn?.route ? `vNext ${vn.route}` : "",
+          key: model, label: model, meta: vn?.route ? `Cascade ${vn.route}` : "",
           rows: [{
             method: "Plain_NUTS", tip: vn ? frTip(vn) : "",
             cells: REL3.map((p) => {
@@ -698,7 +698,7 @@
           }],
         };
       });
-      rowCharts(host, { aria: "Friends relative efficiency, vNext over NUTS", groups, panels: REL3.map((p) => ({ title: `${p.title} × NUTS`, ratio: true, better: "higher", noteRoom: 40 })), pitch: 18 });
+      rowCharts(host, { aria: "Friends relative efficiency, Cascade over NUTS", groups, panels: REL3.map((p) => ({ title: `${p.title} × NUTS`, ratio: true, better: "higher", noteRoom: 40 })), pitch: 18 });
     } else if (view === "frontier") {
       $("friends-key").innerHTML = C.legend(present);
       C.scatter(host, {
@@ -723,7 +723,7 @@
       const groups = f.classical_models.map((model) => {
         const vn = find(model, "Cascade_vNext");
         return {
-          key: model, label: model, meta: vn?.route ? `vNext ${vn.route}` : "",
+          key: model, label: model, meta: vn?.route ? `Cascade ${vn.route}` : "",
           rows: present.map((m) => {
             const r = find(model, m);
             if (!r) return null;
@@ -750,7 +750,7 @@
 
     const active = { gate: "rhat", min_ess: "min_ess", ess_per_kgrad: "ess_per_kgrad", ess_per_s: "ess_per_s", rhat: "max_rhat", divs: "divs", err: "max_z_err", time_s: "time_s", evals: "evals", rel: "x_min_ess", frontier: "evals" }[view];
     const num = (key, label, kind, scale) => ({ key, label, kind, spark: key === active ? { scale: scale || "log", color: (r) => C.method(r.method).color } : null });
-    const xcol = (f, label) => ({ key: `x_${f}`, label, title: `vNext ÷ NUTS, ${f}`, get: (r) => r.rel?.Plain_NUTS?.[f], html: (r) => ratioHtml(r.rel?.Plain_NUTS?.[f]) });
+    const xcol = (f, label) => ({ key: `x_${f}`, label, title: `Cascade ÷ NUTS, ${f}`, get: (r) => r.rel?.Plain_NUTS?.[f], html: (r) => ratioHtml(r.rel?.Plain_NUTS?.[f]) });
     C.table($("friends-table"), {
       columns: [
         { key: "model", label: "Model", kind: "text", get: (r) => f.classical_models.indexOf(r.model), html: (r) => esc(r.model) },
@@ -922,11 +922,11 @@
           cells: REL3.map((rp) => {
             const v = t.rel[k][rp.f];
             const vn = t.methods.Cascade_vNext;
-            return { value: nn(v) ? v : null, missing: vn?.status === "timeout" ? "vNext timeout" : "n/a", note: nn(v) ? fmt(v, "x") : null, noteCls: v >= 1 ? "good" : "crit" };
+            return { value: nn(v) ? v : null, missing: vn?.status === "timeout" ? "Cascade timeout" : "n/a", note: nn(v) ? fmt(v, "x") : null, noteCls: v >= 1 ? "good" : "crit" };
           }),
         })),
       }));
-      rowCharts(host, { aria: "Relative efficiency, Cascade vNext over NUTS and nutpie", groups, panels: REL3.map((rp) => ({ title: `${rp.title}, vNext ÷ comparator`, ratio: true, better: "higher", noteRoom: 40 })), pitch: 14 });
+      rowCharts(host, { aria: "Relative efficiency, Cascade over NUTS and nutpie", groups, panels: REL3.map((rp) => ({ title: `${rp.title}, Cascade ÷ comparator`, ratio: true, better: "higher", noteRoom: 40 })), pitch: 14 });
     } else if (view === "frontier" || view === "frontier_err") {
       const err = view === "frontier_err";
       $("paper-key").innerHTML = C.legend(present) + `<span class="key-item"><span class="rail-k">timeout</span></span>`;
@@ -981,8 +981,8 @@
     }));
     const active = { gate: "max_rhat", rhat: "max_rhat", divs: "divs", min_ess: "min_ess", ess_per_kgrad: "ess_per_kgrad", ess_per_s: "ess_per_s", err: "mean_err", time_s: "time_s", evals: "evals", rel: "x_Plain_NUTS", frontier: "evals", frontier_err: "evals" }[view];
     const num = (key, label, kind, scale) => ({ key, label, kind, get: (r) => r.c[key], spark: key === active ? { scale: scale || PAPER_PANELS[key]?.scale || "linear", color: (r) => C.method(r.m).color } : null });
-    const xcol = (k) => ({ key: `x_${k}`, label: `× ${C.method(k).short}`, title: `vNext ÷ ${C.method(k).label}, min bulk ESS`, get: (r) => (r.m === "Cascade_vNext" ? r.t.rel?.[k]?.min_ess : null), html: (r) => (r.m === "Cascade_vNext" ? ratioHtml(r.t.rel?.[k]?.min_ess) : "") });
-    const xk = (k) => ({ key: `xk_${k}`, label: `× ${C.method(k).short} /1k`, title: `vNext ÷ ${C.method(k).label}, ESS per 1k grad evals`, get: (r) => (r.m === "Cascade_vNext" ? r.t.rel?.[k]?.ess_per_kgrad : null), html: (r) => (r.m === "Cascade_vNext" ? ratioHtml(r.t.rel?.[k]?.ess_per_kgrad) : "") });
+    const xcol = (k) => ({ key: `x_${k}`, label: `× ${C.method(k).short}`, title: `Cascade ÷ ${C.method(k).label}, min bulk ESS`, get: (r) => (r.m === "Cascade_vNext" ? r.t.rel?.[k]?.min_ess : null), html: (r) => (r.m === "Cascade_vNext" ? ratioHtml(r.t.rel?.[k]?.min_ess) : "") });
+    const xk = (k) => ({ key: `xk_${k}`, label: `× ${C.method(k).short} /1k`, title: `Cascade ÷ ${C.method(k).label}, ESS per 1k grad evals`, get: (r) => (r.m === "Cascade_vNext" ? r.t.rel?.[k]?.ess_per_kgrad : null), html: (r) => (r.m === "Cascade_vNext" ? ratioHtml(r.t.rel?.[k]?.ess_per_kgrad) : "") });
     C.table($("paper-table"), {
       columns: [
         { key: "suite", label: "Suite", kind: "text", get: (r) => r.t.suite, html: (r) => esc(SUITE_LABEL[r.t.suite] || r.t.suite) },

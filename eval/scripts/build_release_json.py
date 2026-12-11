@@ -755,14 +755,14 @@ def build_summary(atlas: dict[str, Any], highd: dict[str, Any], friends: dict[st
         },
         {
             "key": "rel_nuts", "tab": "paper", "label": "Relative ESS",
-            "shape": "vNext ÷ NUTS", "headline": _xfmt(r_ess), "value": r_ess,
+            "shape": "Cascade ÷ NUTS", "headline": _xfmt(r_ess), "value": r_ess,
             "wins": w_ess, "total": n_ess,
             "sub": f"≥1× on {w_ess}/{n_ess} · ESS/s {_xfmt(r_s)}" + (f" · ÷Nutpie {_xfmt(nutpie_rel.get('median'))}" if nutpie_rel.get("n") else ""),
             "criterion": f"median MinESS ratio · {pop} posteriors",
         },
         {
             "key": "kgrad", "tab": "paper", "label": "ESS / 1k grad evals",
-            "shape": "vNext median", "headline": _nfmt(k_v), "value": k_v,
+            "shape": "Cascade median", "headline": _nfmt(k_v), "value": k_v,
             "wins": w_kg, "total": n_kg,
             "sub": f"NUTS {_nfmt(k_n)}" + (f" · Nutpie {_nfmt(k_p)}" if k_p is not None else "") + f" · ratio {_xfmt(r_kg)}",
             "criterion": f"≥ NUTS on {w_kg}/{n_kg} · min bulk ESS ÷ (evals/1000)",
@@ -822,8 +822,8 @@ def main() -> None:
     else:
         specs = [
             (DEFAULT_SCRATCH / "sota_bench_13", "3c665b32", "4-suite + 24 paper/OOD", "2026-12-11", 295, False),
-            (DEFAULT_SCRATCH / "sota_bench_9", "bcddd967", "vNext RQMC + DoF", "2026-12-11", 281, False),
-            (DEFAULT_SCRATCH / "sota_bench_3c", "4527f33", "Baseline vNext", "2026-12-10", 281, True),
+            (DEFAULT_SCRATCH / "sota_bench_9", "bcddd967", "Cascade RQMC + DoF", "2026-12-11", 281, False),
+            (DEFAULT_SCRATCH / "sota_bench_3c", "4527f33", "Cascade Baseline", "2026-12-10", 281, True),
         ]
 
     index_path = DATA_DIR / "releases.json"

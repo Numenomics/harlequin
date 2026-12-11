@@ -17,9 +17,9 @@
 
   // One entity → one colour and one shape, everywhere on the page.
   const METHODS = {
-    vnext_eps004: { label: "vNext ε=0.04", short: "vNext .04", color: "--m-blue", shape: "circle" },
-    vnext:        { label: "vNext ε=0.10", short: "vNext .10", color: "--m-blue", shape: "circle", hollow: true },
-    Cascade_vNext:{ label: "Cascade vNext", short: "vNext", color: "--m-blue", shape: "circle" },
+    vnext_eps004: { label: "Cascade ε=0.04", short: "Cascade .04", color: "--m-blue", shape: "circle" },
+    vnext:        { label: "Cascade ε=0.10", short: "Cascade .10", color: "--m-blue", shape: "circle", hollow: true },
+    Cascade_vNext:{ label: "Cascade", short: "Cascade", color: "--m-blue", shape: "circle" },
     cascade_v02:  { label: "Cascade v0.2", short: "v0.2", color: "--m-orange", shape: "square" },
     Cascade_v02:  { label: "Cascade v0.2", short: "v0.2", color: "--m-orange", shape: "square" },
     v02:          { label: "Cascade v0.2", short: "v0.2", color: "--m-orange", shape: "square" },
