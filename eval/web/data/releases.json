@@ -1,27 +1,122 @@
 {
+  "schema": 2,
   "default_rev": "3c665b32",
-  "baseline_rev": "4527f33",
+  "baseline_rev": "bcddd967",
   "releases": [
     {
       "rev": "3c665b32",
-      "label": "3c665b32 (4-Suite + 24 Paper/OOD)",
+      "label": "4-suite + 24 paper/OOD",
       "date": "2026-12-11",
-      "hardware_badge": "Colab 8x x86_64 \u00b7 50 GiB",
-      "lean_theorems": 295
+      "hardware_badge": "Colab 8× x86_64 · 50 GiB",
+      "lean_theorems": 295,
+      "summary": [
+        {
+          "key": "atlas",
+          "label": "Atlas",
+          "shape": "17×18",
+          "criterion": "median TV ≤ best non-oracle",
+          "wins": 17,
+          "total": 17
+        },
+        {
+          "key": "highd",
+          "label": "High-D",
+          "shape": "7",
+          "criterion": "bias-ESS/s ≥ v0.2",
+          "wins": 5,
+          "total": 7
+        },
+        {
+          "key": "friends",
+          "label": "Friends",
+          "shape": "5+2",
+          "criterion": "top MinESS · top Acc %",
+          "wins": 5,
+          "total": 7
+        },
+        {
+          "key": "paper",
+          "label": "Paper",
+          "shape": "16",
+          "criterion": "top median MinESS",
+          "wins": 8,
+          "total": 16
+        },
+        {
+          "key": "ood",
+          "label": "Locked OOD",
+          "shape": "8",
+          "criterion": "top median MinESS",
+          "wins": 5,
+          "total": 8
+        }
+      ]
     },
     {
       "rev": "bcddd967",
-      "label": "bcddd967 (vNext RQMC + DoF)",
+      "label": "vNext RQMC + DoF",
       "date": "2026-12-11",
-      "hardware_badge": "Colab 8x x86_64 \u00b7 50 GiB",
-      "lean_theorems": 281
+      "hardware_badge": "Colab 8× x86_64 · 50 GiB",
+      "lean_theorems": 281,
+      "summary": [
+        {
+          "key": "atlas",
+          "label": "Atlas",
+          "shape": "17×18",
+          "criterion": "median TV ≤ best non-oracle",
+          "wins": 17,
+          "total": 17
+        },
+        {
+          "key": "highd",
+          "label": "High-D",
+          "shape": "7",
+          "criterion": "bias-ESS/s ≥ v0.2",
+          "wins": 6,
+          "total": 7
+        },
+        {
+          "key": "friends",
+          "label": "Friends",
+          "shape": "5+2",
+          "criterion": "top MinESS · top Acc %",
+          "wins": 5,
+          "total": 7
+        }
+      ]
     },
     {
       "rev": "4527f33",
-      "label": "4527f33 (Baseline vNext)",
+      "label": "Baseline vNext",
       "date": "2026-12-10",
-      "hardware_badge": "Colab 8x x86_64 \u00b7 50 GiB",
-      "lean_theorems": 281
+      "hardware_badge": "Colab 8× x86_64 · 50 GiB",
+      "lean_theorems": 281,
+      "summary": [
+        {
+          "key": "atlas",
+          "label": "Atlas",
+          "shape": "17×21",
+          "criterion": "median TV ≤ best non-oracle",
+          "wins": 0,
+          "total": 17
+        },
+        {
+          "key": "highd",
+          "label": "High-D",
+          "shape": "7",
+          "criterion": "bias-ESS/s ≥ v0.2",
+          "wins": 4,
+          "total": 7
+        },
+        {
+          "key": "friends",
+          "label": "Friends",
+          "shape": "5+0",
+          "criterion": "top MinESS · top Acc %",
+          "wins": 5,
+          "total": 5
+        }
+      ]
     }
   ]
 }
