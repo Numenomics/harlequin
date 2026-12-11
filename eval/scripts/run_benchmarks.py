@@ -53,8 +53,15 @@ def revision(root):
     ).strip()
 
 
-def build(path, name):
-    args = ["cargo", "build", "--locked", "--release", "--message-format=json"]
+def build(path, name, *options):
+    args = [
+        "cargo",
+        "build",
+        "--locked",
+        "--release",
+        "--message-format=json-render-diagnostics",
+        *options,
+    ]
     output = subprocess.check_output(args, cwd=path, text=True)
     for line in output.splitlines():
         obj = json.loads(line)
@@ -161,6 +168,12 @@ def execute(job, programs, env):
             str(seed),
         ]
     )
+    return run_worker(job, command, env)
+
+
+def run_worker(job, command, env):
+    suite, target, method, _seed = job
+    atlas = suite == "atlas"
     identity = dict(zip(KEYS, job))
     if not atlas:
         identity.update(
@@ -182,8 +195,11 @@ def execute(job, programs, env):
             raise ValueError(f"Worker output does not match the protocol for {job}")
         if row["status"] == "unknown_method":
             raise ValueError(f"Unknown method {method}")
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
         row = {**identity, "status": "timeout"}
+        for line in (exc.stderr or b"").splitlines():
+            if line.startswith(b"benchmark_phase "):
+                row["last_phase"] = line.split()[-1].decode()
     except (subprocess.CalledProcessError, OSError, json.JSONDecodeError) as exc:
         row = {**identity, "status": "worker_failed", "reason": type(exc).__name__}
         if isinstance(exc, subprocess.CalledProcessError):
@@ -205,7 +221,7 @@ def validate(rows, expected):
             raise ValueError(f"Duplicate or unexpected run {key}")
         pending.remove(key)
         if not row.get("status") or any(
-            row.get(k) != v for k, v in classify(row).items()
+            k not in row or row[k] != v for k, v in classify(row).items()
         ):
             raise ValueError(f"Invalid observations for {key}")
         for k in (
