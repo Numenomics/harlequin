@@ -494,7 +494,7 @@ dependencies = [
 [[package]]
 name = "numenomics-algo"
 version = "0.2.0"
-source = "git+https://github.com/Numenomics/numenomics?rev=bcddd967f169b6c2d8b2c6c83a74b5256138484d#bcddd967f169b6c2d8b2c6c83a74b5256138484d"
+source = "git+https://github.com/Numenomics/numenomics?rev=3c665b32ce5be59e46c87de29e1321576dfa1ad7#3c665b32ce5be59e46c87de29e1321576dfa1ad7"
 dependencies = [
  "faer",
  "numenomics-core",
@@ -505,7 +505,7 @@ dependencies = [
 [[package]]
 name = "numenomics-cert-pdmp"
 version = "0.2.0"
-source = "git+https://github.com/Numenomics/numenomics?rev=bcddd967f169b6c2d8b2c6c83a74b5256138484d#bcddd967f169b6c2d8b2c6c83a74b5256138484d"
+source = "git+https://github.com/Numenomics/numenomics?rev=3c665b32ce5be59e46c87de29e1321576dfa1ad7#3c665b32ce5be59e46c87de29e1321576dfa1ad7"
 dependencies = [
  "faer",
  "numenomics-algo",
@@ -517,7 +517,7 @@ dependencies = [
 [[package]]
 name = "numenomics-core"
 version = "0.2.0"
-source = "git+https://github.com/Numenomics/numenomics?rev=bcddd967f169b6c2d8b2c6c83a74b5256138484d#bcddd967f169b6c2d8b2c6c83a74b5256138484d"
+source = "git+https://github.com/Numenomics/numenomics?rev=3c665b32ce5be59e46c87de29e1321576dfa1ad7#3c665b32ce5be59e46c87de29e1321576dfa1ad7"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -526,7 +526,7 @@ dependencies = [
 [[package]]
 name = "numenomics-diag"
 version = "0.2.0"
-source = "git+https://github.com/Numenomics/numenomics?rev=bcddd967f169b6c2d8b2c6c83a74b5256138484d#bcddd967f169b6c2d8b2c6c83a74b5256138484d"
+source = "git+https://github.com/Numenomics/numenomics?rev=3c665b32ce5be59e46c87de29e1321576dfa1ad7#3c665b32ce5be59e46c87de29e1321576dfa1ad7"
 dependencies = [
  "numenomics-core",
  "serde",
@@ -536,7 +536,7 @@ dependencies = [
 [[package]]
 name = "numenomics-gpu"
 version = "0.2.0"
-source = "git+https://github.com/Numenomics/numenomics?rev=bcddd967f169b6c2d8b2c6c83a74b5256138484d#bcddd967f169b6c2d8b2c6c83a74b5256138484d"
+source = "git+https://github.com/Numenomics/numenomics?rev=3c665b32ce5be59e46c87de29e1321576dfa1ad7#3c665b32ce5be59e46c87de29e1321576dfa1ad7"
 dependencies = [
  "numenomics-core",
  "numenomics-diag",
@@ -548,7 +548,7 @@ dependencies = [
 [[package]]
 name = "numenomics-ir"
 version = "0.2.0"
-source = "git+https://github.com/Numenomics/numenomics?rev=bcddd967f169b6c2d8b2c6c83a74b5256138484d#bcddd967f169b6c2d8b2c6c83a74b5256138484d"
+source = "git+https://github.com/Numenomics/numenomics?rev=3c665b32ce5be59e46c87de29e1321576dfa1ad7#3c665b32ce5be59e46c87de29e1321576dfa1ad7"
 dependencies = [
  "numenomics-core",
  "serde",
@@ -559,7 +559,7 @@ dependencies = [
 [[package]]
 name = "numenomics-sbi"
 version = "0.2.0"
-source = "git+https://github.com/Numenomics/numenomics?rev=bcddd967f169b6c2d8b2c6c83a74b5256138484d#bcddd967f169b6c2d8b2c6c83a74b5256138484d"
+source = "git+https://github.com/Numenomics/numenomics?rev=3c665b32ce5be59e46c87de29e1321576dfa1ad7#3c665b32ce5be59e46c87de29e1321576dfa1ad7"
 dependencies = [
  "faer",
  "numenomics-core",
@@ -571,7 +571,7 @@ dependencies = [
 [[package]]
 name = "numenomics-vnext"
 version = "0.2.0"
-source = "git+https://github.com/Numenomics/numenomics?rev=bcddd967f169b6c2d8b2c6c83a74b5256138484d#bcddd967f169b6c2d8b2c6c83a74b5256138484d"
+source = "git+https://github.com/Numenomics/numenomics?rev=3c665b32ce5be59e46c87de29e1321576dfa1ad7#3c665b32ce5be59e46c87de29e1321576dfa1ad7"
 dependencies = [
  "numenomics-algo",
  "numenomics-cert-pdmp",
