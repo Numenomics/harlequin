@@ -292,10 +292,10 @@ impl Cascade {
                     .fold(f64::NEG_INFINITY, f64::max);
                 self.out = Some(r);
                 self.go(Stage::Reference);
-                self.set_phase("Cascade vNext: the TCE engine ran the pipeline; replaying it", Tone::Active);
+                self.set_phase("Cascade: the TCE engine ran the pipeline; replaying it", Tone::Active);
             }
             None => {
-                self.note = format!("Cascade vNext failed ({err})");
+                self.note = format!("Cascade failed ({err})");
                 self.set_phase(self.note.clone(), Tone::Bad);
                 self.go(Stage::Done);
             }
