@@ -161,7 +161,7 @@ export const METHODS = [
       { label: 'Tilted envelopes', type: 'toggle', def: 0 },
     ],
     summary: 'Boxes with proven bounds on the density give a certified interval for Z and exact independent draws.',
-    body: '<p>The engine splits the view into boxes and bounds the density on each with interval arithmetic, always splitting where the bounds are furthest apart. An independent verifier re-checks every bound and sums them into a certified interval for <i>Z</i>. Only then does the engine draw, by rejection from the bounds, so every draw is exact.</p><p>The target here is the posterior cut off at the edges of the view. The draws are exact for that cut-off posterior, and the <i>Z</i> interval covers only the mass inside the view. The motorcycle posterior has no interval model, so this sheet declines it.</p>',
+    body: '<p>The engine splits the view into boxes and bounds the density on each with interval arithmetic, always splitting where the bounds are furthest apart. An independent verifier re-checks every bound and sums them into a certified interval for <i>Z</i>. Only then does the engine draw, by rejection from the bounds, so every draw is exact.</p><p>The target here is the posterior cut off at the edges of the view. The draws are exact for that cut-off posterior, and the <i>Z</i> interval covers only the mass inside the view. Posteriors whose density needs a Cholesky factor, a quadrature or a deep composition have no interval model, so this sheet declines them.</p>',
     formula: 'π(x) ≤ e<sup>aᵀx + c</sup> on each box B<sub>k</sub>, &nbsp;Z ∈ [Σ Z<sub>k</sub><sup>lo</sup>, Σ Z<sub>k</sub><sup>hi</sup>]',
     legend: [
       { ink: 'field', label: 'Boxes, shaded by mass' },
