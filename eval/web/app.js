@@ -1,5 +1,7 @@
-/* Numenomics Eval — page controller: loads release JSON (schema 2) and maps
- * every exported metric onto the EvalCharts primitives. */
+/* Numenomics Eval — page controller: loads release JSON (schema 3) and maps
+ * every exported metric onto the EvalCharts primitives, in the vocabulary
+ * samplers are judged by: rank-normalised R̂ ≤ 1.01, divergences, bulk/tail
+ * ESS, ESS per 1k gradient evaluations and relative efficiency vs NUTS. */
 (() => {
   "use strict";
   const C = window.EvalCharts;
@@ -11,12 +13,12 @@
     cache: new Map(),
     rev: null,
     base: null,
-    tab: "atlas",
+    tab: "paper",
     atlas: { metric: "tv", enc: "tv", pinTarget: null, pinMethod: null, ghost: true, paretoTarget: null },
-    highd: { metric: "bess", ghost: true },
-    friends: { metric: "min_ess", ghost: true },
+    highd: { metric: "gated", ghost: true },
+    friends: { metric: "gate", ghost: true },
     nn: { metric: "acc_pct" },
-    paper: { suite: "all", metric: "min_ess" },
+    paper: { suite: "all", metric: "gate" },
   };
 
   /* ================================================================ data */
@@ -36,6 +38,9 @@
   let B = null; // baseline release (or null)
 
   /* ================================================================ widgets */
+
+  const segSyncs = [];
+  const syncSegs = () => segSyncs.forEach((f) => f());
 
   function bindSeg(id, get, set) {
     const host = $(id);
@@ -62,6 +67,7 @@
       n.focus();
     });
     sync();
+    segSyncs.push(sync);
     return sync;
   }
 
@@ -86,12 +92,21 @@
       rel.filter((r) => r.rev !== state.rev).map((r) => `<option value="${r.rev}">${r.rev}</option>`).join("") +
       `<option value="none">none</option>`;
     $("baseline-select").value = state.base || "none";
+    const tc = {
+      paper: R.paper_evals ? R.paper_evals.n_targets : "—",
+      highd: R.highd.n_targets,
+      friends: `${R.friends.n_classical}+${R.friends.n_nn}`,
+      atlas: R.atlas.n_targets,
+    };
+    for (const [k, v] of Object.entries(tc)) $(`tc-${k}`).textContent = v;
     $("foot").innerHTML = `<span>${esc(R.rev)}</span><span>${esc(R.date)}</span><span>${esc(R.hardware)}</span><span>schema ${R.schema}</span>`;
   }
 
+  // scoreboard key → the view it opens
+  const SCORE_VIEW = { conv: ["paper", "gate"], rel_nuts: ["paper", "rel"], kgrad: ["paper", "ess_per_kgrad"], highd: ["highd", "gated"], atlas: ["atlas", "tv"] };
+
   function renderScoreboard() {
     const chron = [...state.manifest.releases].reverse();
-    const tabOf = { atlas: "atlas", highd: "highd", friends: "friends", paper: "paper", ood: "paper" };
     const baseSum = B ? B.summary : [];
     $("scoreboard").innerHTML = R.summary.map((g) => {
       const bg = baseSum.find((x) => x.key === g.key);
@@ -99,16 +114,17 @@
       let delta;
       if (!B) delta = `<span class="delta none">no baseline</span>`;
       else if (!bg) delta = `<span class="delta new">new vs ${esc(B.rev)}</span>`;
+      else if (bg.total !== g.total) delta = `<span class="delta new">n ${bg.total}→${g.total} vs ${esc(B.rev)}</span>`;
       else {
         const d = g.wins - bg.wins;
         const cls = d > 0 ? "up" : d < 0 ? "down" : "flat";
         const ic = d > 0 ? "▲" : d < 0 ? "▼" : "=";
         delta = `<span class="delta ${cls}"><b aria-hidden="true">${ic}</b>${d > 0 ? "+" : ""}${d} vs ${esc(B.rev)}</span>`;
       }
-      // release spark: win fraction across all releases, oldest → newest
+      // release spark: pass fraction across all releases, oldest → newest
       const pts = chron.map((r) => {
         const s = (r.summary || []).find((x) => x.key === g.key);
-        return s ? { rev: r.rev, f: s.wins / s.total } : null;
+        return s && s.total ? { rev: r.rev, f: s.wins / s.total } : null;
       });
       const W = 84, H = 26;
       const xs = (i) => 4 + (i * (W - 8)) / Math.max(1, pts.length - 1);
@@ -122,19 +138,25 @@
         dots += `<circle cx="${xs(i).toFixed(1)}" cy="${ys(p.f).toFixed(1)}" r="${now ? 3.4 : 2.4}" class="${now ? "now" : was ? "was" : ""}"><title>${p.rev}: ${Math.round(p.f * 100)}%</title></circle>`;
       });
       const spark = `<svg class="spark-svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" aria-hidden="true"><line x1="4" x2="${W - 4}" y1="${ys(1)}" y2="${ys(1)}" class="cap"/><line x1="4" x2="${W - 4}" y1="${ys(0)}" y2="${ys(0)}" class="cap"/><path d="${path}"/>${dots}</svg>`;
-      return `<button type="button" class="score" data-tab="${tabOf[g.key]}" data-key="${g.key}" aria-label="${esc(g.label)}: ${g.wins} of ${g.total}">
+      const head = g.headline ?? `${g.wins}/${g.total}`;
+      const [hb, hs] = head.includes("/") ? [head.split("/")[0], `/${head.split("/")[1]}`] : [head, ""];
+      const tone = g.key === "rel_nuts" || g.key === "kgrad" ? (g.wins * 2 >= g.total ? "" : " low") : "";
+      return `<button type="button" class="score s-${g.key}" data-key="${g.key}" aria-label="${esc(g.label)} ${esc(g.shape)}: ${esc(head)}; ${esc(g.sub || "")}">
         <span class="s-name">${esc(g.label)} <em>${esc(g.shape)}</em></span>
-        <span class="s-frac"><b>${g.wins}</b><span>/${g.total}</span></span>
+        <span class="s-frac${tone}"><b>${esc(hb)}</b><span>${esc(hs)}</span></span>
         <span class="pips" style="--n:${g.total}">${pips}</span>
+        <span class="s-sub">${esc(g.sub || "")}</span>
         <span class="s-foot">${delta}${spark}</span>
         <span class="s-crit">${esc(g.criterion)}</span>
       </button>`;
     }).join("");
     $("scoreboard").querySelectorAll(".score").forEach((b) =>
       b.addEventListener("click", () => {
-        if (b.dataset.key === "ood") state.paper.suite = "ood";
-        if (b.dataset.key === "paper") state.paper.suite = "all";
-        setTab(b.dataset.tab, true);
+        const [tab, view] = SCORE_VIEW[b.dataset.key] || ["paper", null];
+        if (view) state[tab === "atlas" ? "atlas" : tab].metric = view;
+        if (tab === "paper") state.paper.suite = "all";
+        syncSegs();
+        setTab(tab, true);
       })
     );
   }
@@ -218,10 +240,10 @@
         return { method: m, x: c.median_time_s, y: c.tv.median, label: C.method(m).short, context: !isFocus, tip: atlasTip(t, m, c) };
       }).filter(Boolean);
       C.scatter(host, {
-        aria: `TV versus wall time for ${t}`,
+        aria: `Total variation versus wall time for ${t}`,
         panels: [{ title: t, points: pts }],
         x: { scale: "log", label: "median wall time (s), log" },
-        y: { scale: "log", label: "median TV", better: "lower" },
+        y: { scale: "log", label: "median TV = ½∑|p̂ − p|", better: "lower" },
         front: true,
         height: 380,
       });
@@ -244,7 +266,7 @@
         }),
       }));
       const panel = {
-        tv: { title: "TV to truth", unit: "median, IQR, 10 seeds", scale: "log", better: "lower" },
+        tv: { title: "TV = ½∑|p̂ − p|", unit: "median, IQR, 10 seeds", scale: "log", better: "lower" },
         time: { title: "Wall time", unit: "s", scale: "log", better: "lower" },
         ok: { title: "Completion", unit: "ok / 10", scale: "linear", better: "higher", bar: true, min: 0, max: 10 },
       }[metric];
@@ -272,7 +294,7 @@
     const a = R.atlas;
     const enc = state.atlas.enc;
     const def = {
-      tv: { kind: "log", label: "median TV", get: (c) => c.tv?.median, text: (v) => v.toFixed(3).replace(/^0\./, "."), best: (c) => c.rank === 1 },
+      tv: { kind: "log", label: "median TV = ½∑|p̂ − p|", get: (c) => c.tv?.median, text: (v) => v.toFixed(3).replace(/^0\./, "."), best: (c) => c.rank === 1 },
       rel: { kind: "log", label: "median TV ÷ row best", get: (c) => c.rel_best, text: (v) => (v < 10 ? v.toFixed(2) : v.toFixed(0)), best: (c) => c.rank === 1, fmt: (v) => fmt(v, "x") },
       time: { kind: "log", label: "median wall time (s)", get: (c) => c.median_time_s, text: (v) => fmt(v), best: null },
       rank: { kind: "linear", label: `rank of ${a.methods.length}`, get: (c) => c.rank, text: (v) => String(v), best: (c) => c.rank === 1, fmt: (v) => String(Math.round(v)) },
@@ -350,24 +372,91 @@
     });
   }
 
+  /* ================================================================ shared sampler vocabulary */
+
+  // Every tab that runs MCMC speaks the same panels: rank-normalised R̂ on a
+  // log(R̂ − 1) axis with the Vehtari et al. (2021) 1.01 line, divergences as
+  // a green 0 or a red count, bulk/tail ESS, ESS per 1k gradient evaluations,
+  // standardised moment errors and vNext ÷ comparator lollipops centred at 1×.
+  const RHAT_PANEL = { title: "max R̂", unit: "rank-normalised split-R̂", scale: "log", better: "lower", tick: C.rhatTick, axis: "", refs: [{ v: 0.01, label: "1.01" }] };
+  const DIV_PANEL = { title: "Divergences", scale: "linear", better: "lower", bar: true, noteRoom: 26 };
+  const MU_ERR = "|μ̂ − μ*| / σ*";
+  const SD_ERR = "|σ̂ − σ*| / σ*";
+  const nn = (v) => v !== null && v !== undefined && Number.isFinite(v);
+  const median = (vs) => {
+    const s = vs.filter(nn).sort((a, b) => a - b);
+    if (!s.length) return null;
+    const m = s.length >> 1;
+    return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+  };
+  const divNote = (v) => (nn(v) ? { note: v === 0 ? "0" : fmt(v, "int"), noteCls: v === 0 ? "good" : "crit" } : {});
+  const gateHtml = (pass, text) => (pass === null || pass === undefined ? "—" : pass ? status("ok", text || "pass") : status("fail", text || "fail"));
+  const ratioCls = (v) => (nn(v) ? (v >= 1 ? "up" : "down") : "");
+  const ratioHtml = (v) => (nn(v) ? `<span class="ratio ${ratioCls(v)}">${fmt(v, "x")}</span>` : "—");
+  const seedKey = `<span class="key-item"><svg class="glyph" width="22" height="14" aria-hidden="true"><circle cx="5" cy="7" r="1.8" class="seed-k"/><circle cx="11" cy="7" r="1.8" class="seed-k"/><circle cx="17" cy="7" r="1.8" class="seed-k"/></svg><span>seeds</span></span>`;
+  const rhatKey = `<span class="key-item"><svg class="glyph" width="16" height="14" aria-hidden="true"><line x1="8" x2="8" y1="1" y2="13" class="ref-k"/></svg><span>R̂ = 1.01</span></span>`;
+  const divKey = `<span class="key-item"><b class="note-k good">0</b><b class="note-k crit">12</b><span>divergences</span></span>`;
+  const ratioKey = (vs) => `<span class="key-item"><svg class="glyph" width="28" height="14" aria-hidden="true"><line x1="14" x2="14" y1="1" y2="13" class="unity-k"/><line x1="14" x2="26" y1="7" y2="7" class="stem-k win"/></svg><span>Cascade ÷ ${esc(vs)} &gt; 1×</span></span><span class="key-item"><svg class="glyph" width="28" height="14" aria-hidden="true"><line x1="14" x2="14" y1="1" y2="13" class="unity-k"/><line x1="2" x2="14" y1="7" y2="7" class="stem-k loss"/></svg><span>&lt; 1×</span></span>`;
+
+  // Split n panels across stacked charts so each panel keeps a readable width.
+  function rowCharts(host, spec) {
+    const W = host.clientWidth || host.parentElement.clientWidth || 800;
+    const per = Math.max(1, Math.min(spec.panels.length, Math.floor((W - (W < 620 ? 136 : 228)) / 230)));
+    const chunks = [];
+    for (let i = 0; i < spec.panels.length; i += per) chunks.push([i, Math.min(spec.panels.length, i + per)]);
+    host.innerHTML = chunks.map(() => `<div class="sub-host"></div>`).join("");
+    [...host.children].forEach((h, k) => {
+      const [a, b] = chunks[k];
+      C.rowChart(h, {
+        ...spec,
+        panels: spec.panels.slice(a, b),
+        groups: spec.groups.map((g) => ({ ...g, rows: g.rows.map((r) => ({ ...r, cells: r.cells.slice(a, b) })) })),
+      });
+    });
+  }
+
+  // methods × headline diagnostics, shown in each panel header
+  function methodSummary(id, cols, rows) {
+    $(id).innerHTML = `<table class="wins"><thead><tr><th></th>${cols.map((c) => `<th scope="col">${c}</th>`).join("")}</tr></thead><tbody>${rows
+      .map((r) => `<tr><th scope="row">${mcell(r.m)}</th>${r.cells.map((c) => `<td>${c}</td>`).join("")}</tr>`)
+      .join("")}</tbody></table>`;
+  }
+  const frac = (k, n) => (n ? `<b>${k}</b>/${n}` : "—");
+  // median over the targets that report the metric; flags a short sample (censored / no grads)
+  const medN = (vs, total) => {
+    const n = vs.filter(nn).length;
+    return `<b>${fmt(median(vs))}</b>${n && n < total ? ` <span class="dim">n=${n}</span>` : ""}`;
+  };
+
   /* ================================================================ high-d */
 
-  const HD_METRICS = {
-    bess: [{ title: "Bias-ESS/s", unit: "worst moment", scale: "log", better: "higher", f: "median_bias_ess_per_s", s: "bias_ess_per_s_worst" }],
-    eps: [{ title: "Worst moment error ε", scale: "linear", better: "lower", f: "median_worst_eps", s: "worst_eps", hi: "max_worst_eps", tol: true }],
-    tte: [
-      { title: "Time to ε, exec", unit: "s", scale: "log", better: "lower", f: "median_time_to_eps_exec_s", s: "time_to_eps_exec_s", missing: "censored" },
-      { title: "Time to ε, total", unit: "s", scale: "log", better: "lower", f: "median_time_to_eps_total_s", s: "time_to_eps_total_s", missing: "censored" },
-    ],
-    gated: [
-      { title: "Gated bulk ESS/s", scale: "log", better: "higher", f: "median_gated_bulk_min_ess_per_s", s: "gated_bulk_min_ess_per_s", missing: "censored" },
-      { title: "Gated tail ESS/s", scale: "log", better: "higher", f: "median_gated_tail_min_ess_per_s", s: "gated_tail_min_ess_per_s", missing: "censored" },
-    ],
-    div: [
-      { title: "Divergences", unit: "total, 3 seeds", scale: "linear", better: "lower", bar: true, f: "total_divergences", s: "n_divergences" },
-      { title: "Censored", unit: "%", scale: "linear", better: "lower", bar: true, min: 0, max: 100, f: "censored_rate", pct: true },
-    ],
+  // f = summary field, s = per-run field, x = value transform
+  const HD_PANELS = {
+    bulk_s: { title: "Bulk ESS/s", unit: "R̂-gated, min over coords", scale: "log", better: "higher", f: "median_gated_bulk_min_ess_per_s", s: "gated_bulk_min_ess_per_s", missing: "censored" },
+    tail_s: { title: "Tail ESS/s", unit: "R̂-gated, min over coords", scale: "log", better: "higher", f: "median_gated_tail_min_ess_per_s", s: "gated_tail_min_ess_per_s", missing: "censored" },
+    bulk: { title: "Bulk ESS", unit: "min over coords", scale: "log", better: "higher", f: "median_bulk_ess", s: "raw_bulk_min_ess" },
+    tail: { title: "Tail ESS", unit: "min over coords", scale: "log", better: "higher", f: "median_tail_ess", s: "raw_tail_min_ess" },
+    rhat: { ...RHAT_PANEL, f: "median_max_rhat", s: "max_rhat", x: C.rhatX, missing: "n/a" },
+    divs: { ...DIV_PANEL, unit: "total, all seeds", f: "total_divergences", s: null, div: true },
+    bulk_k: { title: "Bulk ESS / 1k grad evals", scale: "log", better: "higher", f: "median_bulk_ess_per_kgrad", s: "bulk_ess_per_kgrad", missing: "no grads" },
+    tail_k: { title: "Tail ESS / 1k grad evals", scale: "log", better: "higher", f: "median_tail_ess_per_kgrad", s: "tail_ess_per_kgrad", missing: "no grads" },
+    bess: { title: "Bias-ESS/s", unit: "worst moment", scale: "log", better: "higher", f: "median_bias_ess_per_s", s: "bias_ess_per_s_worst" },
+    mu: { title: MU_ERR, unit: "max over coords", scale: "log", better: "lower", f: "median_mean_err", s: "mean_err_max" },
+    sd: { title: SD_ERR, unit: "max over coords", scale: "log", better: "lower", f: "median_sd_err", s: "sd_err_max" },
+    eps: { title: "Worst moment error ε", scale: "linear", better: "lower", f: "median_worst_eps", s: "worst_eps", hi: "max_worst_eps", tol: true },
+    tte_exec: { title: "Time to ε, exec", unit: "s", scale: "log", better: "lower", f: "median_time_to_eps_exec_s", s: "time_to_eps_exec_s", missing: "censored" },
+    tte_total: { title: "Time to ε, total", unit: "s", scale: "log", better: "lower", f: "median_time_to_eps_total_s", s: "time_to_eps_total_s", missing: "censored" },
+    cens: { title: "Censored", unit: "%", scale: "linear", better: "lower", bar: true, min: 0, max: 100, f: "censored_rate", pct: true },
   };
+  const HD_VIEWS = {
+    gated: ["bulk_s", "tail_s"], bulk_tail: ["bulk", "tail"], rhat: ["rhat", "divs"], kgrad: ["bulk_k", "tail_k"],
+    bess: ["bess"], err: ["mu", "sd"], eps: ["eps"], tte: ["tte_exec", "tte_total"], div: ["divs", "cens"],
+  };
+  const HD_REL = [
+    { title: "Bulk ESS/s", f: "bulk_ess_per_s" },
+    { title: "Tail ESS/s", f: "tail_ess_per_s" },
+    { title: "Bias-ESS/s", f: "bias_ess_per_s" },
+  ];
 
   function hdTip(t, k, slot) {
     if (!slot) return "";
@@ -375,64 +464,124 @@
     const runs = slot.runs;
     return C.tipRows(`${C.glyphIcon(k, 12)} ${esc(C.method(k).label)}`, esc(t), [
       ["Route", esc(s.route)],
-      ["Converged", `${Math.round((s.converged_rate ?? 0) * runs.length)}/${runs.length}`],
+      ["Status", `${Math.round((s.converged_rate ?? 0) * runs.length)}/${runs.length} CONVERGED`],
+      ["max R̂ median / worst", `${fmt(s.median_max_rhat, "rhat")} / ${fmt(s.max_max_rhat, "rhat")}`],
+      ["R̂ ≤ 1.01", `${s.rhat_ok}/${s.rhat_n}`],
+      ["Divergences", fmt(s.total_divergences, "int")],
+      ["Bulk / tail ESS", `${fmt(s.median_bulk_ess)} / ${fmt(s.median_tail_ess)}`],
+      ["Bulk / tail ESS/s", `${fmt(s.median_gated_bulk_min_ess_per_s)} / ${fmt(s.median_gated_tail_min_ess_per_s)}`],
+      ["Grad evals", fmt(s.median_evals, "int")],
+      ["Bulk ESS / 1k evals", fmt(s.median_bulk_ess_per_kgrad)],
+      [MU_ERR, fmt(s.median_mean_err)],
+      [SD_ERR, fmt(s.median_sd_err)],
       ["Worst ε median / max", `${fmt(s.median_worst_eps)} / ${fmt(s.max_worst_eps)}`],
       ["Bias-ESS/s", fmt(s.median_bias_ess_per_s)],
       ["Time to ε exec / total", `${fmt(s.median_time_to_eps_exec_s)} / ${fmt(s.median_time_to_eps_total_s)}`],
-      ["Total / exec time", `${fmt(s.median_total_time_s)} / ${fmt(s.median_exec_time_s)}`],
-      ["Gated bulk / tail ESS/s", `${fmt(s.median_gated_bulk_min_ess_per_s)} / ${fmt(s.median_gated_tail_min_ess_per_s)}`],
-      ["Divergences", fmt(s.total_divergences, "int")],
       ["Censored / timed out", `${fmt(s.censored_rate, "pct")} / ${fmt(s.timed_out_rate, "pct")}`],
       ["Certificates", `${(s.certificates || []).length}`],
       ["Seed status", `<span class="seeds">${runs.map((r) => esc(r.status)).join("  ")}</span>`],
-      ["Seed ε", `<span class="seeds">${seedList(runs.map((r) => r.worst_eps))}</span>`],
+      ["Seed R̂", `<span class="seeds">${runs.map((r) => fmt(r.max_rhat, "rhat")).join("  ")}</span>`],
     ]);
   }
 
+  const HD_KEY = (k) => (k === "vnext" ? "Cascade_vNext" : "v02");
+
   function renderHighd() {
     const h = R.highd;
-    $("highd-dims").innerHTML = `<b>${h.n_targets}</b> targets <b>${h.n_seeds}</b> seeds <b>${h.vnext_converged}</b>/${h.n_targets} vNext converged`;
-    const ghost = state.highd.ghost && B;
-    const bmap = Object.fromEntries((B?.highd?.targets || []).map((t) => [t.target, t]));
-    $("highd-ghost").closest(".check").hidden = !B;
-    $("highd-key").innerHTML = C.legend(["Cascade_vNext", "v02"]) + (ghost ? `<span class="key-item"><svg class="glyph" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="3.6" class="ghost-k"/></svg><span>${esc(B.rev)} median</span></span>` : "") + `<span class="key-item"><svg class="glyph" width="22" height="14" aria-hidden="true"><circle cx="5" cy="7" r="1.8" class="seed-k"/><circle cx="11" cy="7" r="1.8" class="seed-k"/><circle cx="17" cy="7" r="1.8" class="seed-k"/></svg><span>seeds</span></span>`;
-    const specs = HD_METRICS[state.highd.metric];
-    const tol = h.targets[0]?.vnext?.runs?.[0]?.eps_tol;
-    const panels = specs.map((p) => ({ ...p, refs: p.tol && tol ? [{ v: tol, label: `tol ${tol}` }] : [] }));
-    const val = (s, p) => {
-      const v = s?.[p.f];
-      return v === null || v === undefined ? null : p.pct ? v * 100 : v;
-    };
-    const groups = h.targets.map((t) => ({
-      key: t.target,
-      label: t.target,
-      meta: t.vnext?.summary?.route ? `vNext ${t.vnext.summary.route}` : "",
-      rows: ["vnext", "v02"].filter((k) => t[k]).map((k) => {
-        const slot = t[k];
-        const bslot = ghost ? bmap[t.target]?.[k] : null;
-        return {
-          method: k === "vnext" ? "Cascade_vNext" : "v02",
-          tip: hdTip(t.target, k === "vnext" ? "Cascade_vNext" : "v02", slot),
-          cells: panels.map((p) => ({
-            value: val(slot.summary, p),
-            hi: p.hi ? slot.summary[p.hi] : null,
-            lo: p.hi ? Math.min(...slot.runs.map((r) => r[p.s]).filter((v) => v !== null)) : null,
-            seeds: p.s ? slot.runs.map((r) => r[p.s]) : [],
-            ghost: bslot ? val(bslot.summary, p) : null,
-            missing: p.missing,
-            mark: p.bar,
-          })),
-        };
-      }),
-    }));
-    C.rowChart($("highd-fig"), { aria: "High-D comparison", groups, panels, pitch: 15 });
+    $("highd-dims").innerHTML = `<b>${h.n_targets}</b> targets <b>${h.n_seeds}</b> seeds <b>${h.vnext_converged}</b>/${h.n_targets} Cascade CONVERGED`;
+    const sum = (k, f) => h.targets.map((t) => t[k]?.summary?.[f]);
+    methodSummary("highd-sum", ["CONVERGED", "R̂ ≤ 1.01 ∧ 0 div", "Bulk ESS/s", "Tail ESS/s", "ESS / 1k evals"],
+      ["vnext", "v02"].map((k) => ({
+        m: HD_KEY(k),
+        cells: [
+          frac(h.targets.filter((t) => (t[k]?.summary?.converged_rate ?? 0) > 0.5).length, h.n_targets),
+          frac(h.gate?.[k] ?? 0, h.n_targets),
+          medN(sum(k, "median_gated_bulk_min_ess_per_s"), h.n_targets),
+          medN(sum(k, "median_gated_tail_min_ess_per_s"), h.n_targets),
+          medN(sum(k, "median_bulk_ess_per_kgrad"), h.n_targets),
+        ],
+      })));
 
-    const active = { bess: "bess", eps: "eps", tte: "tte_exec", gated: "bulk", div: "divs" }[state.highd.metric];
+    const view = state.highd.metric;
+    const ghost = state.highd.ghost && B && view !== "rel" && view !== "frontier";
+    const bmap = Object.fromEntries((B?.highd?.targets || []).map((t) => [t.target, t]));
+    $("highd-ghost").closest(".check").hidden = !B || view === "rel" || view === "frontier";
+    const ghostKey = ghost ? `<span class="key-item"><svg class="glyph" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="3.6" class="ghost-k"/></svg><span>${esc(B.rev)} median</span></span>` : "";
+    const host = $("highd-fig");
+
+    if (view === "rel") {
+      $("highd-key").innerHTML = C.legend(["v02"]) + ratioKey("v0.2");
+      const groups = h.targets.filter((t) => t.vnext && t.v02).map((t) => ({
+        key: t.target, label: t.target, meta: t.vnext?.summary?.route ? `Cascade ${t.vnext.summary.route}` : "",
+        rows: [{
+          method: "v02",
+          tip: hdTip(t.target, "Cascade_vNext", t.vnext),
+          cells: HD_REL.map((p) => {
+            const v = t.rel_v02?.[p.f];
+            return { value: nn(v) ? v : null, missing: "v0.2 censored", note: nn(v) ? fmt(v, "x") : null, noteCls: v >= 1 ? "good" : "crit" };
+          }),
+        }],
+      }));
+      rowCharts(host, { aria: "High-D relative efficiency, Cascade over v0.2", groups, panels: HD_REL.map((p) => ({ title: `${p.title} × v0.2`, ratio: true, better: "higher", noteRoom: 40 })), pitch: 18 });
+    } else if (view === "frontier") {
+      $("highd-key").innerHTML = C.legend(["Cascade_vNext", "v02"]);
+      C.scatter(host, {
+        aria: "High-D bulk ESS against gradient evaluations",
+        panels: h.targets.map((t) => ({
+          title: t.target,
+          points: ["vnext", "v02"].filter((k) => t[k]).map((k) => ({
+            method: HD_KEY(k), x: t[k].summary.median_evals, y: t[k].summary.median_bulk_ess, label: C.method(HD_KEY(k)).short, tip: hdTip(t.target, HD_KEY(k), t[k]),
+          })),
+        })),
+        x: { scale: "log", label: "grad evals, log", better: "← cheaper" },
+        y: { scale: "log", label: "min bulk ESS", better: "higher" },
+        sharedX: false, front: true, height: 210, cols: { wide: 4, narrow: 2 },
+      });
+    } else {
+      $("highd-key").innerHTML = C.legend(["Cascade_vNext", "v02"]) + ghostKey + seedKey + (view === "rhat" || view === "div" ? (view === "rhat" ? rhatKey : "") + divKey : "");
+      const specs = HD_VIEWS[view].map((k) => HD_PANELS[k]);
+      const tol = h.targets[0]?.vnext?.runs?.[0]?.eps_tol;
+      const panels = specs.map((p) => ({ ...p, refs: p.tol && tol ? [{ v: tol, label: `tol ${tol}` }] : p.refs || [] }));
+      const val = (s, p) => {
+        const v = s?.[p.f];
+        if (!nn(v)) return null;
+        return p.pct ? v * 100 : p.x ? p.x(v) : v;
+      };
+      const groups = h.targets.map((t) => ({
+        key: t.target,
+        label: t.target,
+        meta: t.vnext?.summary?.route ? `Cascade ${t.vnext.summary.route}` : "",
+        rows: ["vnext", "v02"].filter((k) => t[k]).map((k) => {
+          const slot = t[k];
+          const bslot = ghost ? bmap[t.target]?.[k] : null;
+          return {
+            method: HD_KEY(k),
+            tip: hdTip(t.target, HD_KEY(k), slot),
+            cells: panels.map((p) => {
+              const v = val(slot.summary, p);
+              const seeds = p.s ? slot.runs.map((r) => (nn(r[p.s]) ? (p.x ? p.x(r[p.s]) : r[p.s]) : null)) : [];
+              return {
+                value: p.scale === "log" && !(v > 0) ? null : v,
+                hi: p.hi ? slot.summary[p.hi] : null,
+                lo: p.hi ? Math.min(...slot.runs.map((r) => r[p.s]).filter(nn)) : null,
+                seeds: p.scale === "log" ? seeds.map((x) => (x > 0 ? x : null)) : seeds,
+                ghost: bslot && val(bslot.summary, p) !== null ? val(bslot.summary, p) : null,
+                missing: p.missing || "n/a",
+                mark: p.bar,
+                ...(p.div ? divNote(v) : {}),
+              };
+            }),
+          };
+        }),
+      }));
+      rowCharts(host, { aria: "High-D comparison", groups, panels, pitch: 15 });
+    }
+
+    const active = { gated: "bulk", bulk_tail: "rbulk", rhat: "rhat", kgrad: "kgrad", bess: "bess", err: "mu", eps: "eps", tte: "tte_exec", div: "divs", rel: "xbulk", frontier: "evals" }[view];
     const rows = [];
     h.targets.forEach((t, i) => ["vnext", "v02"].forEach((k) => {
       if (!t[k]) return;
-      const s = t[k].summary;
-      rows.push({ i, t: t.target, k: k === "vnext" ? "Cascade_vNext" : "v02", s, runs: t[k].runs });
+      rows.push({ i, t: t.target, k: HD_KEY(k), s: t[k].summary, runs: t[k].runs, rel: k === "vnext" ? t.rel_v02 : null });
     }));
     const sc = (key, label, f, kind, scale) => ({ key, label, kind, get: (r) => r.s[f], spark: key === active ? { scale, color: (r) => C.method(r.k).color } : null });
     C.table($("highd-table"), {
@@ -442,17 +591,27 @@
         { key: "route", label: "Route", kind: "text", get: (r) => r.s.route, html: (r) => pill(r.s.route) },
         { key: "conv", label: "Status", kind: "text", get: (r) => r.s.converged_rate, html: (r) => {
           const n = r.runs.length, c = Math.round((r.s.converged_rate ?? 0) * n);
-          return status(c === n ? "ok" : c === 0 ? "fail" : "incomplete", `${c}/${n} conv`);
+          return status(c === n ? "ok" : c === 0 ? "fail" : "incomplete", `${c}/${n} CONVERGED`);
         } },
+        { key: "gate", label: "R̂≤1.01 ∧ 0 div", kind: "text", get: (r) => (r.s.gate ? 1 : 0), html: (r) => gateHtml(r.s.gate) },
+        sc("rhat", "max R̂", "median_max_rhat", "rhat", "linear"),
+        { key: "rhok", label: "R̂ ≤ 1.01", kind: "text", get: (r) => r.s.rhat_ok, html: (r) => `${r.s.rhat_ok}/${r.s.rhat_n}` },
+        sc("divs", "Divs", "total_divergences", "int", "linear"),
+        sc("bulk", "Bulk ESS/s", "median_gated_bulk_min_ess_per_s", undefined, "log"),
+        sc("tail", "Tail ESS/s", "median_gated_tail_min_ess_per_s", undefined, "log"),
+        sc("rbulk", "Bulk ESS", "median_bulk_ess", undefined, "log"),
+        sc("rtail", "Tail ESS", "median_tail_ess"),
+        sc("evals", "Grad evals", "median_evals", "int", "log"),
+        sc("kgrad", "ESS/1k evals", "median_bulk_ess_per_kgrad", undefined, "log"),
+        { key: "xbulk", label: "× v0.2 bulk", title: "Cascade ÷ v0.2, bulk ESS/s", get: (r) => r.rel?.bulk_ess_per_s, html: (r) => ratioHtml(r.rel?.bulk_ess_per_s) },
+        sc("mu", MU_ERR, "median_mean_err", undefined, "log"),
+        sc("sd", SD_ERR, "median_sd_err"),
         sc("eps", "ε median", "median_worst_eps", undefined, "linear"),
         sc("epsmax", "ε max", "max_worst_eps"),
         sc("bess", "Bias-ESS/s", "median_bias_ess_per_s", undefined, "log"),
         sc("tte_exec", "t→ε exec", "median_time_to_eps_exec_s", undefined, "log"),
         sc("tte_total", "t→ε total", "median_time_to_eps_total_s"),
         sc("ttime", "Total s", "median_total_time_s"),
-        sc("bulk", "Bulk ESS/s", "median_gated_bulk_min_ess_per_s", undefined, "log"),
-        sc("tail", "Tail ESS/s", "median_gated_tail_min_ess_per_s"),
-        sc("divs", "Divs", "total_divergences", "int", "linear"),
         { key: "cens", label: "Censored", kind: "pct", get: (r) => r.s.censored_rate },
         { key: "tout", label: "Timed out", kind: "pct", get: (r) => r.s.timed_out_rate },
         { key: "cert", label: "Certs", kind: "int", title: "certificate claims", get: (r) => (r.s.certificates || []).length },
@@ -464,23 +623,38 @@
 
   /* ================================================================ friends */
 
-  const FR_METRICS = {
-    min_ess: { title: "MinESS", scale: "log", better: "higher" },
-    ess_per_s: { title: "ESS/s", scale: "log", better: "higher" },
-    max_rhat: { title: "Max R̂", scale: "linear", better: "lower", zero: false, refs: [{ v: 1.01, label: "1.01" }] },
-    divs: { title: "Divergences", scale: "linear", better: "lower", bar: true },
-    time_s: { title: "Wall time", unit: "s", scale: "log", better: "lower" },
-    evals: { title: "Gradient evals", scale: "log", better: "lower" },
+  const FR_PANELS = {
+    rhat: { ...RHAT_PANEL, f: "max_rhat", x: C.rhatX },
+    divs: { ...DIV_PANEL, f: "divs", div: true },
+    min_ess: { title: "min bulk ESS", scale: "log", better: "higher", f: "min_ess" },
+    ess_per_kgrad: { title: "ESS / 1k grad evals", scale: "log", better: "higher", f: "ess_per_kgrad" },
+    ess_per_s: { title: "ESS/s", scale: "log", better: "higher", f: "ess_per_s" },
+    z: { title: `max ${MU_ERR}`, scale: "log", better: "lower", f: "max_z_err", missing: "no reference" },
+    sdr: { title: `max ${SD_ERR}`, scale: "log", better: "lower", f: "max_sd_rel", missing: "no reference" },
+    time_s: { title: "Wall time", unit: "s", scale: "log", better: "lower", f: "time_s" },
+    evals: { title: "Grad evals", scale: "log", better: "lower", f: "evals" },
   };
+  const FR_VIEWS = {
+    gate: ["rhat", "divs", "min_ess", "ess_per_kgrad"], min_ess: ["min_ess"], ess_per_kgrad: ["ess_per_kgrad"], ess_per_s: ["ess_per_s"],
+    rhat: ["rhat"], divs: ["divs"], err: ["z", "sdr"], time_s: ["time_s"], evals: ["evals"],
+  };
+  const REL3 = [
+    { title: "MinESS", f: "min_ess" },
+    { title: "ESS / 1k evals", f: "ess_per_kgrad" },
+    { title: "ESS/s", f: "ess_per_s" },
+  ];
   const FR_ORDER = ["Cascade_vNext", "Cascade_v02", "Plain_NUTS"];
 
   function frTip(r) {
     return C.tipRows(`${C.glyphIcon(r.method, 12)} ${esc(C.method(r.method).label)}`, esc(r.model), [
-      ["Time (s)", fmt(r.time_s)], ["Evals", fmt(r.evals, "int")], ["Divergences", fmt(r.divs, "int")],
-      ["Max R̂", fmt(r.max_rhat, "rhat")], ["MinESS", fmt(r.min_ess)], ["ESS/s", fmt(r.ess_per_s)],
+      ["R̂ ≤ 1.01 ∧ 0 div", gateHtml(r.gate)],
+      ["max R̂", fmt(r.max_rhat, "rhat")], ["Divergences", fmt(r.divs, "int")],
+      ["min bulk ESS", fmt(r.min_ess)], ["ESS / 1k evals", fmt(r.ess_per_kgrad)], ["ESS/s", fmt(r.ess_per_s)],
+      ["Time (s)", fmt(r.time_s)], ["Grad evals", fmt(r.evals, "int")],
+      r.rel?.Plain_NUTS ? ["× NUTS MinESS · /1k · /s", `${fmt(r.rel.Plain_NUTS.min_ess, "x")} · ${fmt(r.rel.Plain_NUTS.ess_per_kgrad, "x")} · ${fmt(r.rel.Plain_NUTS.ess_per_s, "x")}`] : null,
       r.route ? ["Route", esc(r.route)] : null, r.ok !== null && r.ok !== undefined ? ["ok", String(r.ok)] : null,
-      r.max_z_err !== null && r.max_z_err !== undefined ? ["Max z err", fmt(r.max_z_err)] : null,
-      r.max_sd_rel !== null && r.max_sd_rel !== undefined ? ["Max SD rel", fmt(r.max_sd_rel)] : null,
+      nn(r.max_z_err) ? [`max ${MU_ERR}`, fmt(r.max_z_err)] : null,
+      nn(r.max_sd_rel) ? [`max ${SD_ERR}`, fmt(r.max_sd_rel)] : null,
       r.low_d_logM_ess != null ? ["Low-d logM ESS", fmt(r.low_d_logM_ess)] : null,
       r.elpd != null ? ["ELPD", fmt(r.elpd)] : null, r.brier != null ? ["Brier", fmt(r.brier)] : null,
       r.fn_ess != null ? ["Fn ESS", fmt(r.fn_ess)] : null, r.fn_rhat != null ? ["Fn R̂", fmt(r.fn_rhat, "rhat")] : null,
@@ -490,44 +664,106 @@
   function renderFriends() {
     const f = R.friends;
     $("friends-dims").innerHTML = `<b>${f.n_classical}</b> classical <b>${f.n_nn}</b> NN/BNN`;
-    const mk = state.friends.metric;
-    const p = FR_METRICS[mk];
-    const ghost = state.friends.ghost && B;
-    $("friends-ghost").closest(".check").hidden = !B;
-    $("friends-key").innerHTML = C.legend(FR_ORDER) + (ghost ? `<span class="key-item"><svg class="glyph" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="3.6" class="ghost-k"/></svg><span>${esc(B.rev)}</span></span>` : "");
-    const bfind = (model, m) => (B?.friends?.classical || []).find((x) => x.model === model && x.method === m);
-    const groups = f.classical_models.map((model) => {
-      const vn = f.classical.find((r) => r.model === model && r.method === "Cascade_vNext");
-      return {
-        key: model,
-        label: model,
-        meta: vn?.route ? `vNext ${vn.route}, ok=${vn.ok}` : "",
-        rows: FR_ORDER.map((m) => {
-          const r = f.classical.find((x) => x.model === model && x.method === m);
-          if (!r) return null;
-          const v = r[mk];
-          const bad = p.scale === "log" && !(v > 0);
-          return {
-            method: m,
-            tip: frTip(r),
-            cells: [{ value: bad ? null : v, missing: bad ? (v === 0 ? "0" : "n/a") : null, ghost: ghost ? bfind(model, m)?.[mk] ?? null : null, mark: p.bar }],
-          };
-        }).filter(Boolean),
-      };
-    });
-    C.rowChart($("friends-fig"), { aria: `Friends ${p.title}`, groups, panels: [p], pitch: 15 });
+    const present = FR_ORDER.filter((m) => f.classical.some((r) => r.method === m));
+    methodSummary("friends-sum", ["R̂ ≤ 1.01 ∧ 0 div", "min bulk ESS", "ESS / 1k evals", "ESS/s"], present.map((m) => {
+      const rs = f.classical.filter((r) => r.method === m);
+      return { m, cells: [
+        frac(rs.filter((r) => r.gate).length, rs.length),
+        medN(rs.map((r) => r.min_ess), rs.length),
+        medN(rs.map((r) => r.ess_per_kgrad), rs.length),
+        medN(rs.map((r) => r.ess_per_s), rs.length),
+      ] };
+    }));
 
-    const num = (key, label, kind, sparkScale) => ({ key, label, kind, spark: key === mk ? { scale: sparkScale || (FR_METRICS[key]?.scale === "log" ? "log" : "linear"), color: (r) => C.method(r.method).color } : null });
+    const view = state.friends.metric;
+    const ghost = state.friends.ghost && B && view !== "rel" && view !== "frontier";
+    $("friends-ghost").closest(".check").hidden = !B || view === "rel" || view === "frontier";
+    const host = $("friends-fig");
+    const find = (model, m) => f.classical.find((x) => x.model === model && x.method === m);
+    const bfind = (model, m) => (B?.friends?.classical || []).find((x) => x.model === model && x.method === m);
+
+    if (view === "rel") {
+      $("friends-key").innerHTML = C.legend(["Plain_NUTS"]) + ratioKey("NUTS");
+      const groups = f.classical_models.map((model) => {
+        const vn = find(model, "Cascade_vNext");
+        const rel = vn?.rel?.Plain_NUTS;
+        return {
+          key: model, label: model, meta: vn?.route ? `Cascade ${vn.route}` : "",
+          rows: [{
+            method: "Plain_NUTS", tip: vn ? frTip(vn) : "",
+            cells: REL3.map((p) => {
+              const v = rel?.[p.f];
+              return { value: nn(v) ? v : null, missing: "n/a", note: nn(v) ? fmt(v, "x") : null, noteCls: v >= 1 ? "good" : "crit" };
+            }),
+          }],
+        };
+      });
+      rowCharts(host, { aria: "Friends relative efficiency, Cascade over NUTS", groups, panels: REL3.map((p) => ({ title: `${p.title} × NUTS`, ratio: true, better: "higher", noteRoom: 40 })), pitch: 18 });
+    } else if (view === "frontier") {
+      $("friends-key").innerHTML = C.legend(present);
+      C.scatter(host, {
+        aria: "Friends min ESS against gradient evaluations",
+        panels: f.classical_models.map((model) => ({
+          title: model,
+          points: present.map((m) => find(model, m)).filter(Boolean).map((r) => ({ method: r.method, x: r.evals, y: r.min_ess, label: C.method(r.method).short, tip: frTip(r) })),
+        })),
+        x: { scale: "log", label: "grad evals, log", better: "← cheaper" },
+        y: { scale: "log", label: "min bulk ESS", better: "higher" },
+        sharedX: false, front: true, height: 220, cols: { wide: 3, narrow: 1 },
+      });
+    } else {
+      const ids = FR_VIEWS[view];
+      $("friends-key").innerHTML = C.legend(present) + (ghost ? `<span class="key-item"><svg class="glyph" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="3.6" class="ghost-k"/></svg><span>${esc(B.rev)}</span></span>` : "") + (ids.includes("rhat") ? rhatKey : "") + (ids.includes("divs") ? divKey : "");
+      const panels = ids.map((k) => FR_PANELS[k]);
+      const val = (r, p) => {
+        const v = r?.[p.f];
+        if (!nn(v)) return null;
+        return p.x ? p.x(v) : v;
+      };
+      const groups = f.classical_models.map((model) => {
+        const vn = find(model, "Cascade_vNext");
+        return {
+          key: model, label: model, meta: vn?.route ? `Cascade ${vn.route}` : "",
+          rows: present.map((m) => {
+            const r = find(model, m);
+            if (!r) return null;
+            return {
+              method: m, tip: frTip(r),
+              cells: panels.map((p) => {
+                const v = val(r, p);
+                const bad = p.scale === "log" && !(v > 0);
+                const bv = ghost ? val(bfind(model, m), p) : null;
+                return {
+                  value: bad ? null : v,
+                  missing: bad ? (r[p.f] === 0 ? "0" : p.missing || "n/a") : null,
+                  ghost: bv !== null && !(p.scale === "log" && !(bv > 0)) ? bv : null,
+                  mark: p.bar,
+                  ...(p.div ? divNote(v) : {}),
+                };
+              }),
+            };
+          }).filter(Boolean),
+        };
+      });
+      rowCharts(host, { aria: "Friends diagnostics", groups, panels, pitch: 15 });
+    }
+
+    const active = { gate: "rhat", min_ess: "min_ess", ess_per_kgrad: "ess_per_kgrad", ess_per_s: "ess_per_s", rhat: "max_rhat", divs: "divs", err: "max_z_err", time_s: "time_s", evals: "evals", rel: "x_min_ess", frontier: "evals" }[view];
+    const num = (key, label, kind, scale) => ({ key, label, kind, spark: key === active ? { scale: scale || "log", color: (r) => C.method(r.method).color } : null });
+    const xcol = (f, label) => ({ key: `x_${f}`, label, title: `Cascade ÷ NUTS, ${f}`, get: (r) => r.rel?.Plain_NUTS?.[f], html: (r) => ratioHtml(r.rel?.Plain_NUTS?.[f]) });
     C.table($("friends-table"), {
       columns: [
         { key: "model", label: "Model", kind: "text", get: (r) => f.classical_models.indexOf(r.model), html: (r) => esc(r.model) },
         { key: "method", label: "Method", kind: "text", get: (r) => r.method, html: (r) => mcell(r.method) },
-        num("time_s", "Time (s)"), num("evals", "Evals", "int"), num("divs", "Divs", "int"),
-        num("max_rhat", "Max R̂", "rhat"), num("min_ess", "MinESS"), num("ess_per_s", "ESS/s"),
+        { key: "gate", label: "R̂≤1.01 ∧ 0 div", kind: "text", get: (r) => (r.gate ? 1 : 0), html: (r) => gateHtml(r.gate) },
+        num("max_rhat", "max R̂", "rhat", "linear"), num("divs", "Divs", "int", "linear"),
+        num("min_ess", "min ESS"), num("ess_per_kgrad", "ESS/1k evals"), num("ess_per_s", "ESS/s"),
+        xcol("min_ess", "× NUTS"), xcol("ess_per_kgrad", "× NUTS /1k"), xcol("ess_per_s", "× NUTS /s"),
+        num("time_s", "Time (s)"), num("evals", "Grad evals", "int"),
         { key: "route", label: "Route", kind: "text", get: (r) => r.route, html: (r) => pill(r.route) },
         { key: "ok", label: "ok", kind: "text", get: (r) => (r.ok === null || r.ok === undefined ? null : r.ok ? 1 : 0), html: (r) => (r.ok === null || r.ok === undefined ? "—" : r.ok ? status("ok", "true") : status("fail", "false")) },
-        num("max_z_err", "z err"), num("max_sd_rel", "SD rel"), num("low_d_logM_ess", "logM ESS"),
-        num("elpd", "ELPD"), num("brier", "Brier"), num("fn_ess", "Fn ESS"), { ...num("fn_rhat", "Fn R̂", "rhat") },
+        num("max_z_err", MU_ERR), num("max_sd_rel", SD_ERR), num("low_d_logM_ess", "logM ESS"),
+        num("elpd", "ELPD"), num("brier", "Brier"), num("fn_ess", "Fn ESS"), num("fn_rhat", "Fn R̂", "rhat"),
       ],
       rows: f.classical,
       sort: { key: "model", dir: 1 },
@@ -590,30 +826,41 @@
 
   /* ================================================================ paper */
 
-  const SUITE_LABEL = { nuts_hmc: "NUTS/HMC", nutpie: "Nutpie", pathfinder: "Pathfinder", bayesflow_sbi: "BayesFlow/SBI", ood_heldout: "Locked OOD" };
-  const PAPER_METRICS = {
-    min_ess: { title: "MinESS", scale: "log", better: "higher" },
-    ess_per_s: { title: "ESS/s", scale: "log", better: "higher" },
-    max_rhat: { title: "Max R̂", scale: "log", better: "lower", refs: [{ v: 1.01, label: "1.01" }] },
-    mean_err: { title: "Mean error", scale: "log", better: "lower", unv: true },
-    sd_err: { title: "SD error", scale: "log", better: "lower", unv: true },
-    time_s: { title: "Wall time", unit: "s", scale: "log", better: "lower" },
-    evals: { title: "Gradient evals", scale: "log", better: "lower" },
-    divs: { title: "Divergences", unit: "median of 3", scale: "linear", better: "lower", bar: true },
+  const SUITE_LABEL = { nuts_hmc: "NUTS/HMC", nutpie: "nutpie", pathfinder: "Pathfinder", bayesflow_sbi: "BayesFlow/sbibm", ood_heldout: "Locked OOD" };
+  const SUITE_CITE = { nuts_hmc: "Hoffman & Gelman 2014", nutpie: "nutpie", pathfinder: "Zhang et al. 2022", bayesflow_sbi: "Lueckmann et al. 2021", ood_heldout: "held out" };
+  const PAPER_PANELS = {
+    rhat: { ...RHAT_PANEL, f: "max_rhat", x: C.rhatX },
+    divs: { ...DIV_PANEL, unit: "median of seeds", f: "divs", div: true },
+    min_ess: { title: "min bulk ESS", scale: "log", better: "higher", f: "min_ess" },
+    ess_per_kgrad: { title: "ESS / 1k grad evals", scale: "log", better: "higher", f: "ess_per_kgrad" },
+    ess_per_s: { title: "ESS/s", scale: "log", better: "higher", f: "ess_per_s" },
+    mean_err: { title: MU_ERR, unit: "max over coords", scale: "log", better: "lower", f: "mean_err", unv: true },
+    sd_err: { title: SD_ERR, unit: "max over coords", scale: "log", better: "lower", f: "sd_err", unv: true },
+    time_s: { title: "Wall time", unit: "s", scale: "log", better: "lower", f: "time_s" },
+    evals: { title: "Grad evals", scale: "log", better: "lower", f: "evals" },
   };
+  const PAPER_VIEWS = {
+    gate: ["rhat", "divs", "min_ess", "ess_per_kgrad"], rhat: ["rhat"], divs: ["divs"], min_ess: ["min_ess"],
+    ess_per_kgrad: ["ess_per_kgrad"], ess_per_s: ["ess_per_s"], err: ["mean_err", "sd_err"], time_s: ["time_s"], evals: ["evals"],
+  };
+  const COMPARATORS = ["Plain_NUTS", "Nutpie"];
 
   function paperTip(t, m, c) {
     const s = c.seeds;
+    const rel = m === "Cascade_vNext" ? t.rel || {} : {};
     return C.tipRows(`${C.glyphIcon(m, 12)} ${esc(C.method(m).label)}`, `${esc(t.target)} · d=${t.dim}${t.locked_ood ? " · locked OOD" : ""}`, [
       ["Status", status(c.status, `${c.status} ${c.ok_count}/${c.n}`)],
+      ["R̂ ≤ 1.01 ∧ 0 div", gateHtml(c.gate)],
+      ["max R̂", fmt(c.max_rhat, "rhat")], ["R̂ ≤ 1.01 seeds", `${c.rhat_ok}/${c.ran}`],
+      ["Divergences", fmt(c.divs)], ["Div-free seeds", `${c.div_free}/${c.ran}`],
+      ["min bulk ESS", fmt(c.min_ess)], ["ESS / 1k grad evals", fmt(c.ess_per_kgrad)], ["ESS/s", fmt(c.ess_per_s)],
+      ...COMPARATORS.filter((k) => rel[k]).map((k) => [`× ${C.method(k).short} MinESS · /1k · /s`, `${fmt(rel[k].min_ess, "x")} · ${fmt(rel[k].ess_per_kgrad, "x")} · ${fmt(rel[k].ess_per_s, "x")}`]),
+      [MU_ERR, fmt(c.mean_err)], [SD_ERR, fmt(c.sd_err)], ["Sliced W1", fmt(c.sliced_w1)],
+      ["Time (s)", fmt(c.time_s)], ["Grad evals", fmt(c.evals, "int")],
       ["Timeouts / incomplete", `${c.timeout_count} / ${c.incomplete_count}`],
-      ["Unverified", `${c.unverified_count}`],
-      ["Time (s)", fmt(c.time_s)], ["Evals", fmt(c.evals, "int")], ["Divergences", fmt(c.divs)],
-      ["Max R̂", fmt(c.max_rhat, "rhat")], ["MinESS", fmt(c.min_ess)], ["ESS/s", fmt(c.ess_per_s)],
-      ["Mean err", fmt(c.mean_err)], ["SD err", fmt(c.sd_err)], ["Sliced W1", fmt(c.sliced_w1)],
       ["Seed status", `<span class="seeds">${s.status.map(esc).join("  ")}</span>`],
-      ["Seed MinESS", `<span class="seeds">${seedList(s.min_ess)}</span>`],
-      ["Seed time", `<span class="seeds">${seedList(s.time_s)}</span>`],
+      ["Seed R̂", `<span class="seeds">${(s.max_rhat || []).map((v) => fmt(v, "rhat")).join("  ")}</span>`],
+      ["Seed min ESS", `<span class="seeds">${seedList(s.min_ess)}</span>`],
     ]);
   }
 
@@ -621,8 +868,9 @@
     const p = R.paper_evals;
     $("paper-body").hidden = !p;
     $("paper-empty").hidden = !!p;
+    $("paper-sum").hidden = !p;
     if (!p) {
-      const has = state.manifest.releases.find((r) => (r.summary || []).some((g) => g.key === "paper"));
+      const has = state.manifest.releases.find((r) => (r.summary || []).some((g) => g.key === "conv" && g.total > (R.friends?.n_classical ?? 0)));
       $("paper-dims").textContent = "";
       $("paper-empty").innerHTML = `<p>No paper or OOD runs in ${esc(R.rev)}.</p>${has ? `<button type="button" class="chip-btn" id="paper-jump">Open ${esc(has.rev)}</button>` : ""}`;
       const j = $("paper-jump");
@@ -640,50 +888,117 @@
     }
     const pick = (t) => state.paper.suite === "all" || (state.paper.suite === "ood" ? t.locked_ood : t.suite === state.paper.suite);
     const targets = p.targets.filter(pick);
-    const mk = state.paper.metric;
-    const spec = PAPER_METRICS[mk];
     const present = p.methods.filter((m) => targets.some((t) => t.methods[m]));
-    $("paper-key").innerHTML = C.legend(present) + `<span class="key-item"><svg class="glyph" width="22" height="14" aria-hidden="true"><circle cx="5" cy="7" r="1.8" class="seed-k"/><circle cx="11" cy="7" r="1.8" class="seed-k"/><circle cx="17" cy="7" r="1.8" class="seed-k"/></svg><span>seeds</span></span>`;
-    const groups = targets.map((t) => ({
-      key: t.target,
-      label: t.target.replace(/^(hg14_|nutpie_|pf_|sbibm_|ood_)/, ""),
-      meta: `${SUITE_LABEL[t.suite] || t.suite}, d=${t.dim}${t.locked_ood ? ", locked" : ""}`,
-      rows: p.methods.filter((m) => t.methods[m]).map((m) => {
-        const c = t.methods[m];
-        const v = c[mk];
-        const okv = v !== null && v !== undefined && (spec.scale !== "log" || v > 0);
-        let missing = c.status === "timeout" ? "timeout" : spec.unv && c.unverified_count ? "no reference" : "n/a";
-        return {
-          method: m,
-          tip: paperTip(t, m, c),
-          cells: [{
-            value: okv ? v : null,
-            seeds: (c.seeds[mk] || []).map((x) => (spec.scale === "log" && !(x > 0) ? null : x)),
-            missing,
-            mark: spec.bar,
-            flag: c.status !== "ok" && c.status !== "unverified" && okv ? `${c.ok_count}/${c.n} ok` : null,
-          }],
-        };
-      }),
+    const comps = COMPARATORS.filter((k) => targets.some((t) => t.rel?.[k]));
+
+    // per-method headline diagnostics for the filtered targets
+    methodSummary("paper-sum", ["R̂ ≤ 1.01 ∧ 0 div", "min bulk ESS", "ESS / 1k evals", "ESS/s", ...comps.map((k) => `× ${esc(C.method(k).short)} <span class="dim">MinESS</span>`)], present.map((m) => {
+      const cs = targets.map((t) => t.methods[m]).filter(Boolean);
+      return { m, cells: [
+        frac(cs.filter((c) => c.gate).length, cs.length),
+        medN(cs.map((c) => c.min_ess), cs.length),
+        medN(cs.map((c) => c.ess_per_kgrad), cs.length),
+        medN(cs.map((c) => c.ess_per_s), cs.length),
+        ...comps.map((k) => {
+          if (m !== "Cascade_vNext") return "";
+          const v = median(targets.map((t) => t.rel?.[k]?.min_ess));
+          return `<b class="ratio ${ratioCls(v)}">${fmt(v, "x")}</b>`;
+        }),
+      ] };
     }));
-    C.rowChart($("paper-fig"), { aria: `Paper suites ${spec.title}`, groups, panels: [spec], pitch: 12 });
+
+    const view = state.paper.metric;
+    const host = $("paper-fig");
+    const short = (t) => t.target.replace(/^(hg14_|nutpie_|pf_|sbibm_|ood_)/, "");
+    const meta = (t) => `${SUITE_LABEL[t.suite] || t.suite} · d=${t.dim}${t.locked_ood ? " · locked" : ""}`;
+
+    if (view === "rel") {
+      $("paper-key").innerHTML = C.legend(comps) + ratioKey("comparator");
+      const groups = targets.filter((t) => comps.some((k) => t.rel?.[k])).map((t) => ({
+        key: t.target, label: short(t), meta: meta(t),
+        rows: comps.filter((k) => t.rel?.[k]).map((k) => ({
+          method: k,
+          tip: paperTip(t, "Cascade_vNext", t.methods.Cascade_vNext),
+          cells: REL3.map((rp) => {
+            const v = t.rel[k][rp.f];
+            const vn = t.methods.Cascade_vNext;
+            return { value: nn(v) ? v : null, missing: vn?.status === "timeout" ? "Cascade timeout" : "n/a", note: nn(v) ? fmt(v, "x") : null, noteCls: v >= 1 ? "good" : "crit" };
+          }),
+        })),
+      }));
+      rowCharts(host, { aria: "Relative efficiency, Cascade over NUTS and nutpie", groups, panels: REL3.map((rp) => ({ title: `${rp.title}, Cascade ÷ comparator`, ratio: true, better: "higher", noteRoom: 40 })), pitch: 14 });
+    } else if (view === "frontier" || view === "frontier_err") {
+      const err = view === "frontier_err";
+      $("paper-key").innerHTML = C.legend(present) + `<span class="key-item"><span class="rail-k">timeout</span></span>`;
+      C.scatter(host, {
+        aria: `${err ? "Standardised mean error" : "Min bulk ESS"} against gradient evaluations, per posterior`,
+        panels: targets.map((t) => ({
+          title: short(t),
+          sub: `d=${t.dim}`,
+          points: present.filter((m) => t.methods[m]).map((m) => {
+            const c = t.methods[m];
+            return { method: m, x: c.evals, y: err ? c.mean_err : c.min_ess, label: C.method(m).short, timeout: c.status === "timeout" && !(c.evals > 0), tip: paperTip(t, m, c) };
+          }),
+        })),
+        x: { scale: "log", label: "grad evals, log", better: "← cheaper" },
+        y: { scale: "log", label: err ? MU_ERR : "min bulk ESS", better: err ? "lower" : "higher" },
+        sharedX: false, front: true, height: 200, cols: { wide: 4, narrow: 2 },
+      });
+    } else {
+      const ids = PAPER_VIEWS[view];
+      const panels = ids.map((k) => PAPER_PANELS[k]);
+      $("paper-key").innerHTML = C.legend(present) + seedKey + (ids.includes("rhat") ? rhatKey : "") + (ids.includes("divs") ? divKey : "");
+      const val = (v, sp) => (!nn(v) ? null : sp.x ? sp.x(v) : v);
+      const groups = targets.map((t) => ({
+        key: t.target, label: short(t), meta: meta(t),
+        rows: p.methods.filter((m) => t.methods[m]).map((m) => {
+          const c = t.methods[m];
+          return {
+            method: m,
+            tip: paperTip(t, m, c),
+            cells: panels.map((sp) => {
+              const v = val(c[sp.f], sp);
+              const okv = v !== null && (sp.scale !== "log" || v > 0);
+              const missing = c.status === "timeout" ? "timeout" : sp.unv && c.unverified_count ? "no reference" : "n/a";
+              return {
+                value: okv ? v : null,
+                seeds: sp.div ? [] : (c.seeds[sp.f] || []).map((x) => val(x, sp)).map((x) => (sp.scale === "log" && !(x > 0) ? null : x)),
+                missing,
+                mark: sp.bar,
+                flag: !sp.div && ids.length === 1 && c.status !== "ok" && c.status !== "unverified" && okv ? `${c.ok_count}/${c.n} ok` : null,
+                ...(sp.div && okv ? divNote(v) : {}),
+              };
+            }),
+          };
+        }),
+      }));
+      rowCharts(host, { aria: `Paper suites ${panels.map((x) => x.title).join(", ")}`, groups, panels, pitch: 12 });
+    }
 
     const rows = [];
     targets.forEach((t, i) => p.methods.forEach((m) => {
       if (t.methods[m]) rows.push({ i, t, m, c: t.methods[m] });
     }));
-    const num = (key, label, kind) => ({ key, label, kind, get: (r) => r.c[key], spark: key === mk ? { scale: PAPER_METRICS[key]?.scale || "linear", color: (r) => C.method(r.m).color } : null });
+    const active = { gate: "max_rhat", rhat: "max_rhat", divs: "divs", min_ess: "min_ess", ess_per_kgrad: "ess_per_kgrad", ess_per_s: "ess_per_s", err: "mean_err", time_s: "time_s", evals: "evals", rel: "x_Plain_NUTS", frontier: "evals", frontier_err: "evals" }[view];
+    const num = (key, label, kind, scale) => ({ key, label, kind, get: (r) => r.c[key], spark: key === active ? { scale: scale || PAPER_PANELS[key]?.scale || "linear", color: (r) => C.method(r.m).color } : null });
+    const xcol = (k) => ({ key: `x_${k}`, label: `× ${C.method(k).short}`, title: `Cascade ÷ ${C.method(k).label}, min bulk ESS`, get: (r) => (r.m === "Cascade_vNext" ? r.t.rel?.[k]?.min_ess : null), html: (r) => (r.m === "Cascade_vNext" ? ratioHtml(r.t.rel?.[k]?.min_ess) : "") });
+    const xk = (k) => ({ key: `xk_${k}`, label: `× ${C.method(k).short} /1k`, title: `Cascade ÷ ${C.method(k).label}, ESS per 1k grad evals`, get: (r) => (r.m === "Cascade_vNext" ? r.t.rel?.[k]?.ess_per_kgrad : null), html: (r) => (r.m === "Cascade_vNext" ? ratioHtml(r.t.rel?.[k]?.ess_per_kgrad) : "") });
     C.table($("paper-table"), {
       columns: [
         { key: "suite", label: "Suite", kind: "text", get: (r) => r.t.suite, html: (r) => esc(SUITE_LABEL[r.t.suite] || r.t.suite) },
         { key: "target", label: "Target", kind: "text", get: (r) => r.i, html: (r) => `${r.t.locked_ood ? '<span class="lock-b" title="locked held-out OOD">⊘ locked</span> ' : ""}${esc(r.t.target)}` },
-        { key: "dim", label: "Dim", kind: "int", get: (r) => r.t.dim },
+        { key: "dim", label: "d", kind: "int", get: (r) => r.t.dim },
         { key: "method", label: "Method", kind: "text", get: (r) => r.m, html: (r) => mcell(r.m) },
-        { key: "status", label: "Status", kind: "text", get: (r) => r.c.status, html: (r) => status(r.c.status, r.c.status) },
-        { key: "ok", label: "OK", kind: "text", get: (r) => r.c.ok_count, html: (r) => `${r.c.ok_count}/${r.c.n}` },
-        num("time_s", "Time (s)"), num("evals", "Evals", "int"), num("divs", "Divs"),
-        num("max_rhat", "Max R̂", "rhat"), num("min_ess", "MinESS"), num("ess_per_s", "ESS/s"),
-        num("mean_err", "Mean err"), num("sd_err", "SD err"), num("sliced_w1", "Sliced W1"),
+        { key: "gate", label: "R̂≤1.01 ∧ 0 div", kind: "text", get: (r) => (r.c.gate ? 1 : 0), html: (r) => gateHtml(r.c.gate) },
+        num("max_rhat", "max R̂", "rhat", "linear"),
+        { key: "rhok", label: "R̂ ≤ 1.01", kind: "text", get: (r) => r.c.rhat_ok, html: (r) => `${r.c.rhat_ok}/${r.c.ran}` },
+        num("divs", "Divs"),
+        { key: "dfree", label: "0-div seeds", kind: "text", get: (r) => r.c.div_free, html: (r) => `${r.c.div_free}/${r.c.ran}` },
+        num("min_ess", "min ESS"), num("ess_per_kgrad", "ESS/1k evals"), num("ess_per_s", "ESS/s"),
+        ...COMPARATORS.flatMap((k) => [xcol(k), xk(k)]),
+        num("mean_err", MU_ERR), num("sd_err", SD_ERR), num("sliced_w1", "Sliced W1"),
+        num("time_s", "Time (s)"), num("evals", "Grad evals", "int"),
+        { key: "status", label: "Status", kind: "text", get: (r) => r.c.status, html: (r) => status(r.c.status, `${r.c.status} ${r.c.ok_count}/${r.c.n}`) },
         { key: "timeout_count", label: "Timeouts", kind: "int", get: (r) => r.c.timeout_count },
         { key: "unverified_count", label: "Unverified", kind: "int", get: (r) => r.c.unverified_count },
       ],
@@ -711,7 +1026,10 @@
       if (on && focus) b.focus();
     });
     document.querySelectorAll(".panel").forEach((p) => (p.hidden = p.id !== `panel-${tab}`));
-    document.querySelectorAll(".score").forEach((s) => s.classList.toggle("active", s.dataset.tab === tab && (tab !== "paper" || (s.dataset.key === "ood") === (state.paper.suite === "ood"))));
+    document.querySelectorAll(".score").forEach((s) => {
+      const [t, v] = SCORE_VIEW[s.dataset.key] || [];
+      s.classList.toggle("active", t === tab && (t !== "paper" || v === state.paper.metric));
+    });
     writeHash();
     renderActive();
   }
@@ -757,7 +1075,7 @@
     bindSeg("highd-metric", () => state.highd.metric, (v) => { state.highd.metric = v; renderHighd(); });
     bindSeg("friends-metric", () => state.friends.metric, (v) => { state.friends.metric = v; renderFriends(); });
     bindSeg("nn-metric", () => state.nn.metric, (v) => { state.nn.metric = v; renderNN(); });
-    bindSeg("paper-metric", () => state.paper.metric, (v) => { state.paper.metric = v; renderPaper(); });
+    bindSeg("paper-metric", () => state.paper.metric, (v) => { state.paper.metric = v; setTab("paper"); });
     $("atlas-target").addEventListener("change", (e) => { state.atlas.paretoTarget = e.target.value; renderAtlas(); });
     $("atlas-ghost").addEventListener("change", (e) => { state.atlas.ghost = e.target.checked; renderAtlas(); });
     $("highd-ghost").addEventListener("change", (e) => { state.highd.ghost = e.target.checked; renderHighd(); });

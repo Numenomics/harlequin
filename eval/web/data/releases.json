@@ -1,5 +1,5 @@
 {
-  "schema": 2,
+  "schema": 3,
   "default_rev": "3c665b32",
   "baseline_rev": "bcddd967",
   "releases": [
@@ -11,110 +11,193 @@
       "lean_theorems": 295,
       "summary": [
         {
-          "key": "atlas",
-          "label": "Atlas",
-          "shape": "17×18",
-          "criterion": "median TV ≤ best non-oracle",
-          "wins": 17,
-          "total": 17
+          "key": "conv",
+          "tab": "paper",
+          "label": "Convergence",
+          "shape": "R̂ ≤ 1.01 · 0 div",
+          "headline": "2/29",
+          "wins": 2,
+          "total": 29,
+          "sub": "NUTS 8/29 · Nutpie 5/20",
+          "criterion": "median rank-normalised R̂ ≤ 1.01 ∧ divs = 0 · 24+5 posteriors"
+        },
+        {
+          "key": "rel_nuts",
+          "tab": "paper",
+          "label": "Relative ESS",
+          "shape": "Cascade ÷ NUTS",
+          "headline": "3.34×",
+          "value": 3.3423,
+          "wins": 18,
+          "total": 27,
+          "sub": "≥1× on 18/27 · ESS/s 0.29× · ÷Nutpie 1.84×",
+          "criterion": "median MinESS ratio · 24+5 posteriors"
+        },
+        {
+          "key": "kgrad",
+          "tab": "paper",
+          "label": "ESS / 1k grad evals",
+          "shape": "Cascade median",
+          "headline": "4.59",
+          "value": 4.58681,
+          "wins": 16,
+          "total": 27,
+          "sub": "NUTS 0.793 · Nutpie 0.845 · ratio 1.76×",
+          "criterion": "≥ NUTS on 16/27 · min bulk ESS ÷ (evals/1000)"
         },
         {
           "key": "highd",
+          "tab": "highd",
           "label": "High-D",
-          "shape": "7",
-          "criterion": "bias-ESS/s ≥ v0.2",
-          "wins": 5,
-          "total": 7
+          "shape": "7 targets",
+          "headline": "6/7",
+          "wins": 6,
+          "total": 7,
+          "sub": "Bulk ESS/s ≥ v0.2 6/7 · Tail 6/7",
+          "criterion": "CONVERGED (ε ≤ tol, R̂ gate) · Bulk/Tail ESS/s"
         },
         {
-          "key": "friends",
-          "label": "Friends",
-          "shape": "5+2",
-          "criterion": "top MinESS · top Acc %",
-          "wins": 5,
-          "total": 7
-        },
-        {
-          "key": "paper",
-          "label": "Paper",
-          "shape": "16",
-          "criterion": "top median MinESS",
-          "wins": 8,
-          "total": 16
-        },
-        {
-          "key": "ood",
-          "label": "Locked OOD",
-          "shape": "8",
-          "criterion": "top median MinESS",
-          "wins": 5,
-          "total": 8
+          "key": "atlas",
+          "tab": "atlas",
+          "label": "2D ground truth",
+          "shape": "TV = ½∑|p̂ − p|",
+          "headline": "17/17",
+          "wins": 17,
+          "total": 17,
+          "sub": "18 samplers · 10 seeds",
+          "criterion": "median TV ≤ best non-oracle sampler"
         }
       ]
     },
     {
       "rev": "bcddd967",
-      "label": "vNext RQMC + DoF",
+      "label": "Cascade RQMC + DoF",
       "date": "2026-12-11",
       "hardware_badge": "Colab 8× x86_64 · 50 GiB",
       "lean_theorems": 281,
       "summary": [
         {
-          "key": "atlas",
-          "label": "Atlas",
-          "shape": "17×18",
-          "criterion": "median TV ≤ best non-oracle",
-          "wins": 17,
-          "total": 17
+          "key": "conv",
+          "tab": "paper",
+          "label": "Convergence",
+          "shape": "R̂ ≤ 1.01 · 0 div",
+          "headline": "1/5",
+          "wins": 1,
+          "total": 5,
+          "sub": "NUTS 0/5",
+          "criterion": "median rank-normalised R̂ ≤ 1.01 ∧ divs = 0 · 5 posteriors"
+        },
+        {
+          "key": "rel_nuts",
+          "tab": "paper",
+          "label": "Relative ESS",
+          "shape": "Cascade ÷ NUTS",
+          "headline": "8.47×",
+          "value": 8.4687,
+          "wins": 5,
+          "total": 5,
+          "sub": "≥1× on 5/5 · ESS/s 1.02×",
+          "criterion": "median MinESS ratio · 5 posteriors"
+        },
+        {
+          "key": "kgrad",
+          "tab": "paper",
+          "label": "ESS / 1k grad evals",
+          "shape": "Cascade median",
+          "headline": "15.3",
+          "value": 15.27,
+          "wins": 5,
+          "total": 5,
+          "sub": "NUTS 1.12 · ratio 3.74×",
+          "criterion": "≥ NUTS on 5/5 · min bulk ESS ÷ (evals/1000)"
         },
         {
           "key": "highd",
+          "tab": "highd",
           "label": "High-D",
-          "shape": "7",
-          "criterion": "bias-ESS/s ≥ v0.2",
+          "shape": "7 targets",
+          "headline": "6/7",
           "wins": 6,
-          "total": 7
+          "total": 7,
+          "sub": "Bulk ESS/s ≥ v0.2 6/7 · Tail 6/7",
+          "criterion": "CONVERGED (ε ≤ tol, R̂ gate) · Bulk/Tail ESS/s"
         },
         {
-          "key": "friends",
-          "label": "Friends",
-          "shape": "5+2",
-          "criterion": "top MinESS · top Acc %",
-          "wins": 5,
-          "total": 7
+          "key": "atlas",
+          "tab": "atlas",
+          "label": "2D ground truth",
+          "shape": "TV = ½∑|p̂ − p|",
+          "headline": "17/17",
+          "wins": 17,
+          "total": 17,
+          "sub": "18 samplers · 10 seeds",
+          "criterion": "median TV ≤ best non-oracle sampler"
         }
       ]
     },
     {
       "rev": "4527f33",
-      "label": "Baseline vNext",
+      "label": "Cascade Baseline",
       "date": "2026-12-10",
       "hardware_badge": "Colab 8× x86_64 · 50 GiB",
       "lean_theorems": 281,
       "summary": [
         {
-          "key": "atlas",
-          "label": "Atlas",
-          "shape": "17×21",
-          "criterion": "median TV ≤ best non-oracle",
+          "key": "conv",
+          "tab": "paper",
+          "label": "Convergence",
+          "shape": "R̂ ≤ 1.01 · 0 div",
+          "headline": "0/5",
           "wins": 0,
-          "total": 17
+          "total": 5,
+          "sub": "NUTS 0/5",
+          "criterion": "median rank-normalised R̂ ≤ 1.01 ∧ divs = 0 · 5 posteriors"
+        },
+        {
+          "key": "rel_nuts",
+          "tab": "paper",
+          "label": "Relative ESS",
+          "shape": "Cascade ÷ NUTS",
+          "headline": "5.66×",
+          "value": 5.6591,
+          "wins": 5,
+          "total": 5,
+          "sub": "≥1× on 5/5 · ESS/s 0.77×",
+          "criterion": "median MinESS ratio · 5 posteriors"
+        },
+        {
+          "key": "kgrad",
+          "tab": "paper",
+          "label": "ESS / 1k grad evals",
+          "shape": "Cascade median",
+          "headline": "8.82",
+          "value": 8.82032,
+          "wins": 4,
+          "total": 5,
+          "sub": "NUTS 1.12 · ratio 9.66×",
+          "criterion": "≥ NUTS on 4/5 · min bulk ESS ÷ (evals/1000)"
         },
         {
           "key": "highd",
+          "tab": "highd",
           "label": "High-D",
-          "shape": "7",
-          "criterion": "bias-ESS/s ≥ v0.2",
+          "shape": "7 targets",
+          "headline": "4/7",
           "wins": 4,
-          "total": 7
+          "total": 7,
+          "sub": "Bulk ESS/s ≥ v0.2 4/7 · Tail 4/7",
+          "criterion": "CONVERGED (ε ≤ tol, R̂ gate) · Bulk/Tail ESS/s"
         },
         {
-          "key": "friends",
-          "label": "Friends",
-          "shape": "5+0",
-          "criterion": "top MinESS · top Acc %",
-          "wins": 5,
-          "total": 5
+          "key": "atlas",
+          "tab": "atlas",
+          "label": "2D ground truth",
+          "shape": "TV = ½∑|p̂ − p|",
+          "headline": "0/17",
+          "wins": 0,
+          "total": 17,
+          "sub": "21 samplers · 10 seeds",
+          "criterion": "median TV ≤ best non-oracle sampler"
         }
       ]
     }

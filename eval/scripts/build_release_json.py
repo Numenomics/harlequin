@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
 """Deterministic parser that converts sota_bench_* raw outputs into
-versioned JSON files (schema 2) for the Numenomics Eval Dashboard.
+versioned JSON files (schema 3) for the Numenomics Eval Dashboard.
 
 Every metric captured in the raw Colab outputs is exported, both as
 per-seed arrays and as summary statistics, so the dashboard never has
-to hide a column.
+to hide a column. Schema 3 adds the sampler-judging vocabulary of the
+Stan / Vehtari et al. (2021) / Pathfinder / nutpie papers:
+
+  ess_per_kgrad   min bulk ESS per 1,000 gradient evaluations
+  rhat_ok         seeds with rank-normalised split-R-hat <= 1.01
+  gate            median R-hat <= 1.01 and median divergences == 0
+  rel             relative efficiency, vNext / comparator, on
+                  MinESS, ESS per 1k grad evals and ESS/s
 
 Usage:
   python3 harlequin/eval/scripts/build_release_json.py
@@ -23,7 +30,10 @@ import re
 import statistics
 from typing import Any, Iterable
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+
+RHAT_GATE = 1.01  # Vehtari, Gelman, Simpson, Carpenter & Buerkner (2021)
+REL_METRICS = ["min_ess", "ess_per_kgrad", "ess_per_s"]
 
 EVAL_ROOT = pathlib.Path(__file__).resolve().parents[1]
 DATA_DIR = EVAL_ROOT / "web" / "data"
@@ -56,8 +66,9 @@ PAPER_SUITE_ORDER = ["nuts_hmc", "nutpie", "pathfinder", "bayesflow_sbi", "ood_h
 PAPER_METHOD_ORDER = ["Cascade_vNext", "Plain_NUTS", "Nutpie", "MultiPathfinder", "TailFlow_SBI"]
 PAPER_METRICS = [
     "time_s", "evals", "divs", "max_rhat", "min_ess", "ess_per_s",
-    "mean_err", "sd_err", "sliced_w1",
+    "mean_err", "sd_err", "sliced_w1", "ess_per_kgrad",
 ]
+PAPER_COMPARATORS = ["Plain_NUTS", "Nutpie"]
 
 HIGHD_RUN_FIELDS = [
     "compile_time_s", "exec_time_s", "total_time_s", "worst_eps", "mean_eps",
@@ -128,6 +139,31 @@ def describe(values: Iterable[float | None]) -> dict[str, Any] | None:
 def median_or_none(values: Iterable[float | None]) -> float | None:
     clean = [v for v in values if v is not None]
     return rnd(statistics.median(clean)) if clean else None
+
+
+def per_kgrad(ess: float | None, evals: float | None) -> float | None:
+    """ESS per 1,000 gradient evaluations (hardware-independent efficiency)."""
+    if ess is None or evals is None or evals <= 0:
+        return None
+    return ess / (evals / 1000.0)
+
+
+def ratio(a: float | None, b: float | None) -> float | None:
+    if a is None or b is None or a <= 0 or b <= 0:
+        return None
+    return rnd(a / b, 5)
+
+
+def rel_block(ours: dict[str, Any] | None, theirs: dict[str, Any] | None, metrics: list[str]) -> dict[str, Any] | None:
+    if not ours or not theirs:
+        return None
+    return {m: ratio(ours.get(m), theirs.get(m)) for m in metrics}
+
+
+def gate_pass(rhat: float | None, divs: float | None) -> bool | None:
+    if rhat is None:
+        return None
+    return rhat <= RHAT_GATE and (divs or 0) == 0
 
 
 def first_existing(*paths: pathlib.Path) -> pathlib.Path | None:
@@ -344,7 +380,35 @@ def parse_highd(bench_dir: pathlib.Path) -> dict[str, Any]:
         row = out[t]
         for k in ("vnext", "v02"):
             if k in row:
-                row[k]["runs"].sort(key=lambda x: x["seed"] if x["seed"] is not None else 0)
+                runs = row[k]["runs"]
+                runs.sort(key=lambda x: x["seed"] if x["seed"] is not None else 0)
+                for r in runs:
+                    r["bulk_ess_per_kgrad"] = rnd(per_kgrad(r["raw_bulk_min_ess"], num(r["evals"])))
+                    r["tail_ess_per_kgrad"] = rnd(per_kgrad(r["raw_tail_min_ess"], num(r["evals"])))
+                summ = row[k]["summary"]
+                live = [r for r in runs if not r.get("timed_out")]
+                rh = [r["max_rhat"] for r in live]
+                summ.update({
+                    "median_max_rhat": median_or_none(rh),
+                    "max_max_rhat": rnd(max((v for v in rh if v is not None), default=None)) if any(v is not None for v in rh) else None,
+                    "rhat_ok": sum(1 for v in rh if v is not None and v <= RHAT_GATE),
+                    "rhat_n": len(runs),
+                    "div_free": sum(1 for r in live if (r["n_divergences"] or 0) == 0),
+                    "median_bulk_ess": median_or_none(r["raw_bulk_min_ess"] for r in runs),
+                    "median_tail_ess": median_or_none(r["raw_tail_min_ess"] for r in runs),
+                    "median_evals": median_or_none(num(r["evals"]) for r in runs),
+                    "median_bulk_ess_per_kgrad": median_or_none(r["bulk_ess_per_kgrad"] for r in runs),
+                    "median_tail_ess_per_kgrad": median_or_none(r["tail_ess_per_kgrad"] for r in runs),
+                    "median_mean_err": median_or_none(r["mean_err_max"] for r in runs),
+                    "median_sd_err": median_or_none(r["sd_err_max"] for r in runs),
+                })
+                summ["gate"] = gate_pass(summ["median_max_rhat"], summ.get("median_divergences"))
+        vs, bs = (row.get("vnext") or {}).get("summary"), (row.get("v02") or {}).get("summary")
+        row["rel_v02"] = {
+            "bulk_ess_per_s": ratio((vs or {}).get("median_gated_bulk_min_ess_per_s"), (bs or {}).get("median_gated_bulk_min_ess_per_s")),
+            "tail_ess_per_s": ratio((vs or {}).get("median_gated_tail_min_ess_per_s"), (bs or {}).get("median_gated_tail_min_ess_per_s")),
+            "bias_ess_per_s": ratio((vs or {}).get("median_bias_ess_per_s"), (bs or {}).get("median_bias_ess_per_s")),
+        } if vs and bs else None
         targets.append(row)
 
     def s(row: dict[str, Any], k: str, f: str) -> float | None:
@@ -352,12 +416,18 @@ def parse_highd(bench_dir: pathlib.Path) -> dict[str, Any]:
 
     wins = sum(1 for row in targets if (s(row, "vnext", "median_bias_ess_per_s") or 0) >= (s(row, "v02", "median_bias_ess_per_s") or 0))
     converged = sum(1 for row in targets if (s(row, "vnext", "converged_rate") or 0) > 0.5)
+    wins_bulk = sum(1 for row in targets if (s(row, "vnext", "median_gated_bulk_min_ess_per_s") or 0) >= (s(row, "v02", "median_gated_bulk_min_ess_per_s") or 0) and (s(row, "vnext", "median_gated_bulk_min_ess_per_s") or 0) > 0)
+    wins_tail = sum(1 for row in targets if (s(row, "vnext", "median_gated_tail_min_ess_per_s") or 0) >= (s(row, "v02", "median_gated_tail_min_ess_per_s") or 0) and (s(row, "vnext", "median_gated_tail_min_ess_per_s") or 0) > 0)
+    gate = {k: sum(1 for row in targets if ((row.get(k) or {}).get("summary") or {}).get("gate")) for k in ("vnext", "v02")}
     return {
         "hardware": raw.get("hardware", "8 CPU cores (x86_64)"),
         "n_targets": len(targets),
         "n_seeds": max((len((row.get("vnext") or {}).get("runs", [])) for row in targets), default=0),
         "vnext_wins_bias_ess": wins,
         "vnext_converged": converged,
+        "vnext_wins_bulk_ess_s": wins_bulk,
+        "vnext_wins_tail_ess_s": wins_tail,
+        "gate": gate,
         "targets": targets,
     }
 
@@ -455,7 +525,13 @@ def parse_friends(bench_dir: pathlib.Path) -> dict[str, Any]:
 
     by_model: dict[str, dict[str, dict[str, Any]]] = {}
     for r in classical:
+        r["ess_per_kgrad"] = rnd(per_kgrad(r["min_ess"] or None, r["evals"]))
+        r["gate"] = gate_pass(r["max_rhat"], r["divs"])
         by_model.setdefault(r["model"], {})[r["method"]] = r
+    for rows in by_model.values():
+        vn = rows.get("Cascade_vNext")
+        if vn:
+            vn["rel"] = {"Plain_NUTS": rel_block(vn, rows.get("Plain_NUTS"), REL_METRICS)}
     wins_classical = 0
     for rows in by_model.values():
         vn = (rows.get("Cascade_vNext") or {}).get("min_ess") or 0
@@ -471,7 +547,9 @@ def parse_friends(bench_dir: pathlib.Path) -> dict[str, Any]:
         if vn and vn["acc_pct"] is not None and best is not None and vn["acc_pct"] >= best:
             wins_nn += 1
 
+    gate = {m: sum(1 for r in classical if r["method"] == m and r["gate"]) for m in dict.fromkeys(r["method"] for r in classical)}
     return {
+        "gate": gate,
         "n_classical": len(by_model),
         "n_nn": len(datasets),
         "classical_models": list(by_model.keys()),
@@ -517,6 +595,8 @@ def parse_paper_evals(bench_dir: pathlib.Path) -> dict[str, Any] | None:
             "locked_ood": bool(r.get("locked_ood", False)),
             "first_seen": len(meta),
         })
+        r = dict(r)
+        r["ess_per_kgrad"] = per_kgrad(num(r.get("min_ess")), num(r.get("evals")))
         grouped.setdefault((key[0], key[1], str(r["method"])), []).append(r)
 
     rank = {s: i for i, s in enumerate(PAPER_SUITE_ORDER)}
@@ -551,10 +631,18 @@ def parse_paper_evals(bench_dir: pathlib.Path) -> dict[str, Any] | None:
                 vals = [num(r.get(f)) for r in items]
                 cell[f] = median_or_none(vals)
                 cell["seeds"][f] = [rnd(v) for v in vals]
+            ran = [r for r in items if r.get("status") != "timeout"]
+            rh = [num(r.get("max_rhat")) for r in ran]
+            cell["rhat_ok"] = sum(1 for v in rh if v is not None and v <= RHAT_GATE)
+            cell["div_free"] = sum(1 for r in ran if (num(r.get("divs")) or 0) == 0)
+            cell["ran"] = len(ran)
+            cell["gate"] = gate_pass(cell["max_rhat"], cell["divs"]) if ran else False
             mo[m] = cell
+        vn = mo.get("Cascade_vNext")
         targets.append({
             "suite": k[0], "target": k[1], "dim": meta[k]["dim"],
             "locked_ood": meta[k]["locked_ood"], "methods": mo,
+            "rel": {c: rel_block(vn, mo.get(c), REL_METRICS) for c in PAPER_COMPARATORS if mo.get(c) and vn},
         })
 
     def wins(subset: list[dict[str, Any]]) -> int:
@@ -568,7 +656,24 @@ def parse_paper_evals(bench_dir: pathlib.Path) -> dict[str, Any] | None:
 
     paper = [t for t in targets if not t["locked_ood"]]
     ood = [t for t in targets if t["locked_ood"]]
+    gate = {m: sum(1 for t in targets if (t["methods"].get(m) or {}).get("gate")) for m in methods}
+    present = {m: sum(1 for t in targets if m in t["methods"]) for m in methods}
+    rel_summary: dict[str, Any] = {}
+    for c in PAPER_COMPARATORS:
+        rel_summary[c] = {}
+        for f in REL_METRICS:
+            vals = [t["rel"][c][f] for t in targets if c in t["rel"] and t["rel"][c] and t["rel"][c][f] is not None]
+            rel_summary[c][f] = {
+                "median": median_or_none(vals),
+                "wins": sum(1 for v in vals if v >= 1.0),
+                "n": len(vals),
+            }
+    kgrad = {m: median_or_none((t["methods"].get(m) or {}).get("ess_per_kgrad") for t in targets) for m in methods}
     return {
+        "gate": gate,
+        "present": present,
+        "rel_summary": rel_summary,
+        "median_ess_per_kgrad": kgrad,
         "n_targets": len(targets),
         "n_paper": len(paper),
         "n_ood_targets": len(ood),
@@ -586,45 +691,97 @@ def parse_paper_evals(bench_dir: pathlib.Path) -> dict[str, Any] | None:
 # release assembly
 # ---------------------------------------------------------------------------
 
+def _xfmt(v: float | None) -> str:
+    if v is None:
+        return "—"
+    return f"{v:.2f}×" if v < 10 else f"{v:.0f}×"
+
+
+def _nfmt(v: float | None) -> str:
+    if v is None:
+        return "—"
+    return f"{v:.0f}" if v >= 100 else f"{v:.3g}"
+
+
 def build_summary(atlas: dict[str, Any], highd: dict[str, Any], friends: dict[str, Any], paper: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Five scoreboard columns, each in the vocabulary samplers are judged by.
+
+    Convergence, relative ESS and ESS per 1k grad evals pool the Paper & OOD
+    targets with the Friends classical models (every benchmark that runs NUTS
+    beside vNext). High-D and the 2D Atlas keep their own populations.
+    """
     pv = atlas["primary_vnext"]
-    groups = [
+    p_targets = (paper or {}).get("targets", [])
+    fr = friends["classical"]
+
+    # ---- convergence gate: median R-hat <= 1.01 and 0 divergences
+    def gate_count(method: str) -> tuple[int, int]:
+        cells = [t["methods"][method] for t in p_targets if method in t["methods"]]
+        cells += [r for r in fr if r["method"] == method]
+        return sum(1 for c in cells if c.get("gate")), len(cells)
+    gv, nv = gate_count("Cascade_vNext")
+    gn, nn = gate_count("Plain_NUTS")
+    gp, np_ = gate_count("Nutpie")
+    conv_sub = f"NUTS {gn}/{nn}" + (f" · Nutpie {gp}/{np_}" if np_ else "")
+
+    # ---- relative efficiency vs NUTS, pooled
+    rel_rows = [t["rel"].get("Plain_NUTS") for t in p_targets]
+    rel_rows += [(r.get("rel") or {}).get("Plain_NUTS") for r in fr if r["method"] == "Cascade_vNext"]
+    rel_rows = [r for r in rel_rows if r]
+
+    def rel_med(f: str) -> tuple[float | None, int, int]:
+        vals = [r[f] for r in rel_rows if r.get(f) is not None]
+        return median_or_none(vals), sum(1 for v in vals if v >= 1.0), len(vals)
+    r_ess, w_ess, n_ess = rel_med("min_ess")
+    r_kg, w_kg, n_kg = rel_med("ess_per_kgrad")
+    r_s, _, _ = rel_med("ess_per_s")
+    nutpie_rel = ((paper or {}).get("rel_summary") or {}).get("Nutpie", {}).get("min_ess", {})
+
+    # ---- ESS per 1k grad evals, pooled medians
+    def kgrad(method: str) -> float | None:
+        vals = [(t["methods"].get(method) or {}).get("ess_per_kgrad") for t in p_targets]
+        vals += [r.get("ess_per_kgrad") for r in fr if r["method"] == method]
+        return median_or_none(vals)
+    k_v, k_n, k_p = kgrad("Cascade_vNext"), kgrad("Plain_NUTS"), kgrad("Nutpie")
+
+    hd_bulk, hd_tail = highd.get("vnext_wins_bulk_ess_s", 0), highd.get("vnext_wins_tail_ess_s", 0)
+    pop = f"{len(p_targets)}+{friends['n_classical']}" if p_targets else str(friends["n_classical"])
+    return [
         {
-            "key": "atlas", "label": "Atlas",
-            "shape": f"{atlas['n_targets']}×{atlas['n_baseline_methods']}",
-            "criterion": "median TV ≤ best non-oracle",
+            "key": "conv", "tab": "paper", "label": "Convergence",
+            "shape": "R̂ ≤ 1.01 · 0 div", "headline": f"{gv}/{nv}",
+            "wins": gv, "total": nv, "sub": conv_sub,
+            "criterion": f"median rank-normalised R̂ ≤ 1.01 ∧ divs = 0 · {pop} posteriors",
+        },
+        {
+            "key": "rel_nuts", "tab": "paper", "label": "Relative ESS",
+            "shape": "Cascade ÷ NUTS", "headline": _xfmt(r_ess), "value": r_ess,
+            "wins": w_ess, "total": n_ess,
+            "sub": f"≥1× on {w_ess}/{n_ess} · ESS/s {_xfmt(r_s)}" + (f" · ÷Nutpie {_xfmt(nutpie_rel.get('median'))}" if nutpie_rel.get("n") else ""),
+            "criterion": f"median MinESS ratio · {pop} posteriors",
+        },
+        {
+            "key": "kgrad", "tab": "paper", "label": "ESS / 1k grad evals",
+            "shape": "Cascade median", "headline": _nfmt(k_v), "value": k_v,
+            "wins": w_kg, "total": n_kg,
+            "sub": f"NUTS {_nfmt(k_n)}" + (f" · Nutpie {_nfmt(k_p)}" if k_p is not None else "") + f" · ratio {_xfmt(r_kg)}",
+            "criterion": f"≥ NUTS on {w_kg}/{n_kg} · min bulk ESS ÷ (evals/1000)",
+        },
+        {
+            "key": "highd", "tab": "highd", "label": "High-D",
+            "shape": f"{highd['n_targets']} targets", "headline": f"{highd['vnext_converged']}/{highd['n_targets']}",
+            "wins": highd["vnext_converged"], "total": highd["n_targets"],
+            "sub": f"Bulk ESS/s ≥ v0.2 {hd_bulk}/{highd['n_targets']} · Tail {hd_tail}/{highd['n_targets']}",
+            "criterion": "CONVERGED (ε ≤ tol, R̂ gate) · Bulk/Tail ESS/s",
+        },
+        {
+            "key": "atlas", "tab": "atlas", "label": "2D ground truth",
+            "shape": "TV = ½∑|p̂ − p|", "headline": f"{atlas['wins'][pv]['vs_general']}/{atlas['n_targets']}",
             "wins": atlas["wins"][pv]["vs_general"], "total": atlas["n_targets"],
-        },
-        {
-            "key": "highd", "label": "High-D",
-            "shape": str(highd["n_targets"]),
-            "criterion": "bias-ESS/s ≥ v0.2",
-            "wins": highd["vnext_wins_bias_ess"], "total": highd["n_targets"],
-        },
-        {
-            "key": "friends", "label": "Friends",
-            "shape": f"{friends['n_classical']}+{friends['n_nn']}",
-            "criterion": "top MinESS · top Acc %",
-            "wins": friends["wins_classical_min_ess"] + friends["wins_nn_acc"],
-            "total": friends["n_classical"] + friends["n_nn"],
+            "sub": f"{atlas['n_baseline_methods']} samplers · {atlas['n_seeds']} seeds",
+            "criterion": "median TV ≤ best non-oracle sampler",
         },
     ]
-    if paper:
-        groups += [
-            {
-                "key": "paper", "label": "Paper",
-                "shape": str(paper["n_paper"]),
-                "criterion": "top median MinESS",
-                "wins": paper["wins_paper_min_ess"], "total": paper["n_paper"],
-            },
-            {
-                "key": "ood", "label": "Locked OOD",
-                "shape": str(paper["n_ood_targets"]),
-                "criterion": "top median MinESS",
-                "wins": paper["wins_ood_min_ess"], "total": paper["n_ood_targets"],
-            },
-        ]
-    return groups
 
 
 def build_release(bench_dir: pathlib.Path, rev: str, label: str, date: str, lean_theorems: int, is_baseline_3c: bool = False) -> dict[str, Any]:
@@ -665,8 +822,8 @@ def main() -> None:
     else:
         specs = [
             (DEFAULT_SCRATCH / "sota_bench_13", "3c665b32", "4-suite + 24 paper/OOD", "2026-12-11", 295, False),
-            (DEFAULT_SCRATCH / "sota_bench_9", "bcddd967", "vNext RQMC + DoF", "2026-12-11", 281, False),
-            (DEFAULT_SCRATCH / "sota_bench_3c", "4527f33", "Baseline vNext", "2026-12-10", 281, True),
+            (DEFAULT_SCRATCH / "sota_bench_9", "bcddd967", "Cascade RQMC + DoF", "2026-12-11", 281, False),
+            (DEFAULT_SCRATCH / "sota_bench_3c", "4527f33", "Cascade Baseline", "2026-12-10", 281, True),
         ]
 
     index_path = DATA_DIR / "releases.json"

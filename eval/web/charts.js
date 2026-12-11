@@ -2,8 +2,10 @@
  *
  * Four primitives, each driven by a plain-data spec:
  *   rowChart  — grouped rows (target → method sub-rows), median mark,
- *               IQR whisker, per-seed dots, baseline ghost, 1..n panels
- *   scatter   — Pareto scatter with a timeout rail, 1..n panels
+ *               IQR whisker, per-seed dots, baseline ghost, 1..n panels;
+ *               `ratio` panels draw log-ratio lollipops centred at 1×
+ *   scatter   — Pareto / efficiency-frontier scatter with a timeout rail,
+ *               1..n small-multiple panels
  *   matrix    — targets × methods heatmap with pinning
  *   table     — sortable numeric table with inline sparkbars
  * plus the shared method key, number formatting and one tooltip.
@@ -15,9 +17,9 @@
 
   // One entity → one colour and one shape, everywhere on the page.
   const METHODS = {
-    vnext_eps004: { label: "vNext ε=0.04", short: "vNext .04", color: "--m-blue", shape: "circle" },
-    vnext:        { label: "vNext ε=0.10", short: "vNext .10", color: "--m-blue", shape: "circle", hollow: true },
-    Cascade_vNext:{ label: "Cascade vNext", short: "vNext", color: "--m-blue", shape: "circle" },
+    vnext_eps004: { label: "Cascade ε=0.04", short: "Cascade .04", color: "--m-blue", shape: "circle" },
+    vnext:        { label: "Cascade ε=0.10", short: "Cascade .10", color: "--m-blue", shape: "circle", hollow: true },
+    Cascade_vNext:{ label: "Cascade", short: "Cascade", color: "--m-blue", shape: "circle" },
     cascade_v02:  { label: "Cascade v0.2", short: "v0.2", color: "--m-orange", shape: "square" },
     Cascade_v02:  { label: "Cascade v0.2", short: "v0.2", color: "--m-orange", shape: "square" },
     v02:          { label: "Cascade v0.2", short: "v0.2", color: "--m-orange", shape: "square" },
@@ -145,7 +147,18 @@
     return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * p;
   }
 
-  function tickLabel(v, kind) {
+  // R̂ lives on a log(R̂ − 1) axis so 1.001, 1.01 and 1.1 are equally far apart.
+  const RHAT_FLOOR = 1e-4;
+  const rhatX = (r) => (r === null || r === undefined || !Number.isFinite(r) ? null : Math.max(r - 1, RHAT_FLOOR));
+  function rhatTick(v) {
+    if (v >= 1) return String(Number((1 + v).toPrecision(3)));
+    const d = Math.max(1, Math.ceil(-Math.log10(v) - 1e-9));
+    return (1 + v).toFixed(d);
+  }
+  const ratioTick = (v) => `${v >= 1 ? Number(v.toPrecision(2)) : Number(v.toPrecision(1))}×`;
+
+  function tickLabel(v, kind, f) {
+    if (f) return f(v);
     if (kind === "log") {
       const e = Math.log10(v);
       if (Math.abs(e - Math.round(e)) < 1e-9 && (e < -2 || e > 5)) return `1e${Math.round(e)}`;
@@ -220,7 +233,7 @@
       out += `<line class="${t.major ? "grid" : "grid minor"}" x1="${x}" x2="${x}" y1="${y0}" y2="${y1}"/>`;
       if (showLabels && (t.major || sc.ticks.length < 14) && x - lastX >= 34) {
         lastX = x;
-        out += `<text class="tick" x="${x}" y="${y1 + 13}" text-anchor="middle">${tickLabel(t.v, sc.kind)}</text>`;
+        out += `<text class="tick" x="${x}" y="${y1 + 13}" text-anchor="middle">${tickLabel(t.v, sc.kind, sc.tickFmt)}</text>`;
       }
     }
     if (label) out += `<text class="axis-label" x="${x0}" y="${y1 + 28}">${esc(label)}</text>`;
@@ -232,10 +245,12 @@
   /* spec = {
    *   groups: [{ key, label, meta, badge, rows: [{ method, cells: [cell…], tip }] }],
    *   panels: [{ title, scale: "log"|"linear", unit, better: "lower"|"higher",
-   *              bar: bool, min, max, refs: [{ v, label }] }],
+   *              bar: bool, min, max, refs: [{ v, label }], tick: fn(v) → label,
+   *              ratio: bool — log-ratio lollipop from 1×, stem coloured win / loss }],
    *   highlight: groupKey, onGroup: fn(key)
    * }
-   * cell = { value, lo, hi, seeds: [number|null], ghost, missing: "timeout"|… }
+   * cell = { value, lo, hi, seeds: [number|null], ghost, missing: "timeout"|…,
+   *          note: text right of the mark, noteCls: "good"|"crit" }
    */
   function rowChart(host, spec) {
     const W = width(host);
@@ -250,10 +265,12 @@
     const plotX0 = labelW + glyphW;
     const panelW = (W - plotX0 - 12 - gap * (panels.length - 1)) / panels.length;
     let y = top;
+    // a group is never shorter than its two-line label (name + meta)
     const layout = spec.groups.map((g) => {
+      const h = Math.max(g.rows.length * pitch, g.meta ? 26 : 14);
       const y0 = y;
-      y += g.rows.length * pitch + groupGap;
-      return { g, y0, y1: y - groupGap };
+      y += h + groupGap;
+      return { g, y0, y1: y - groupGap, inset: (h - g.rows.length * pitch) / 2 };
     });
     const H = y + 34;
 
@@ -265,8 +282,16 @@
         vals.push(c.value, c.lo, c.hi, c.ghost, ...(c.seeds || []));
       }
       for (const rf of p.refs || []) vals.push(rf.v);
+      if (p.ratio) {
+        // symmetric about 1× so wins and losses get equal room
+        const m = Math.max(2, ...vals.filter((v) => v > 0).map((v) => Math.max(v, 1 / v)));
+        vals.push(m, 1 / m);
+      }
       const x0 = plotX0 + i * (panelW + gap);
-      return { x0, sc: makeScale(p.scale, vals, x0 + 6, x0 + panelW - 6, { min: p.min, max: p.max, zero: p.zero }) };
+      const room = p.noteRoom || 0;
+      const sc = makeScale(p.ratio ? "log" : p.scale, vals, x0 + 6 + (p.ratio ? room : 0), x0 + panelW - 6 - room, { min: p.min, max: p.max, zero: p.zero });
+      sc.tickFmt = p.tick || (p.ratio ? ratioTick : null);
+      return { x0, sc };
     });
 
     const tips = [];
@@ -282,14 +307,18 @@
       const dir = p.better === "lower" ? "← better" : p.better === "higher" ? "better →" : "";
       svg += `<text class="panel-title" x="${x0 + 6}" y="14">${esc(p.title)}${p.unit && panelW > 340 ? ` <tspan class="unit">${esc(p.unit)}</tspan>` : ""}</text>`;
       if (dir && panelW > 240) svg += `<text class="better" x="${x0 + panelW - 6}" y="14" text-anchor="end">${dir}</text>`;
-      svg += axisSvg(sc, x0 + 6, top - 8, H - 34, p.scale === "log" ? "log scale" : "");
+      svg += axisSvg(sc, x0 + 6, top - 8, H - 34, p.axis ?? (p.scale === "log" || p.ratio ? "log scale" : ""));
+      if (p.ratio) {
+        const x = sc.s(1);
+        svg += `<line class="unity" x1="${x}" x2="${x}" y1="${top - 8}" y2="${H - 34}"/>`;
+      }
       for (const rf of p.refs || []) {
         const x = sc.s(rf.v);
         svg += `<line class="ref" x1="${x}" x2="${x}" y1="${top - 8}" y2="${H - 34}"/><text class="ref-label" x="${x + 3}" y="${top - 1}">${esc(rf.label)}</text>`;
       }
     });
     // rows
-    layout.forEach(({ g, y0, y1 }) => {
+    layout.forEach(({ g, y0, y1, inset }) => {
       const cy = (y0 + y1) / 2;
       const lbl = narrow && g.label.length > 18 ? g.label.slice(0, 17) + "…" : g.label;
       svg += `<g class="glabel" ${spec.onGroup ? `data-group="${esc(g.key)}" tabindex="0" role="button"` : ""}>`;
@@ -297,7 +326,7 @@
       if (g.meta) svg += `<text class="gmeta" x="4" y="${cy + 10}">${esc(g.meta)}</text>`;
       svg += `</g>`;
       g.rows.forEach((r, ri) => {
-        const ry = y0 + ri * pitch + pitch / 2;
+        const ry = y0 + inset + ri * pitch + pitch / 2;
         svg += glyph(r.method, labelW + 8, ry, 3.6);
         const ti = tips.push(r.tip || "") - 1;
         svg += `<rect class="hit" x="${labelW}" y="${ry - pitch / 2}" width="${W - labelW}" height="${pitch}" data-tip="${ti}"/>`;
@@ -308,6 +337,10 @@
           if (c.value === null || c.value === undefined) {
             if (c.missing) svg += `<text class="missing" x="${x0 + 8}" y="${ry + 3.5}">${esc(c.missing)}</text>`;
             return;
+          }
+          if (p.ratio) {
+            const x1 = sc.s(1), xv = sc.s(c.value);
+            svg += `<line class="stem ${c.value >= 1 ? "win" : "loss"}" x1="${x1}" x2="${xv}" y1="${ry}" y2="${ry}" pointer-events="none"/>`;
           }
           if (p.bar) {
             const xb = sc.s(sc.kind === "log" ? sc.lo : Math.max(0, sc.lo));
@@ -325,7 +358,18 @@
             svg += `<line class="ghost-link" x1="${gx}" x2="${sc.s(c.value)}" y1="${ry}" y2="${ry}" pointer-events="none"/>`;
             svg += `<circle class="ghost" cx="${gx}" cy="${ry}" r="3.4" pointer-events="none"/>`;
           }
-          if (!p.bar || c.mark) svg += glyph(r.method, sc.s(c.value), ry, 4.2, 'class="mark" pointer-events="none"');
+          if ((!p.bar || c.mark) && !c.noMark) svg += glyph(r.method, sc.s(c.value), ry, 4.2, 'class="mark" pointer-events="none"');
+          if (c.note !== undefined && c.note !== null) {
+            if (p.ratio) {
+              // label sits beyond the lollipop head, away from its stem
+              const left = c.value < 1;
+              svg += `<text class="note ${c.noteCls || ""}" x="${sc.s(c.value) + (left ? -7 : 7)}" y="${ry + 3.5}"${left ? ' text-anchor="end"' : ""}>${esc(c.note)}</text>`;
+            } else {
+              const tail = [c.value, c.hi, ...(c.seeds || [])].filter((v) => v !== null && v !== undefined);
+              const nx = p.bar ? Math.max(sc.s(c.value), sc.s(Math.max(0, sc.lo))) : sc.s(Math.max(...tail));
+              svg += `<text class="note ${c.noteCls || ""}" x="${nx + 7}" y="${ry + 3.5}">${esc(c.note)}</text>`;
+            }
+          }
           if (c.flag) {
             const fx = Math.max(c.value, c.hi ?? c.value, ...(c.seeds || []).filter((s) => s !== null && s !== undefined));
             svg += `<text class="flag" x="${sc.s(fx) + 7}" y="${ry + 3.5}">${esc(c.flag)}</text>`;
@@ -348,19 +392,21 @@
 
   /* ------------------------------------------------------------ scatter */
 
-  /* spec = { panels: [{ title, points: [{ method, x, y, label, tip, timeout }] }],
-   *          x: { scale, label }, y: { scale, label, better }, front: bool, height } */
+  /* spec = { panels: [{ title, sub, points: [{ method, x, y, label, tip, timeout }] }],
+   *          x: { scale, label, better }, y: { scale, label, better, tick, refs },
+   *          front: bool, height, cols: { wide, narrow } } */
   function scatter(host, spec) {
     const W = width(host);
     const n = spec.panels.length;
-    const cols = W < 680 ? 1 : n;
+    const cols = Math.min(n, spec.cols ? (W < 680 ? spec.cols.narrow : spec.cols.wide) : (W < 680 ? 1 : n));
     const rows = Math.ceil(n / cols);
     const pw = (W - (cols - 1) * 24) / cols;
     const ph = spec.height || 300;
     const railH = spec.panels.some((p) => p.points.some((q) => q.timeout)) ? 34 : 0;
     const m = { l: 52, r: 16, t: 28, b: 40 };
+    const xWord = spec.x.better || "← faster";
     const H = rows * (ph + railH) + (rows - 1) * 20;
-    const allX = spec.panels.flatMap((p) => p.points.map((q) => q.x));
+    const allX = spec.panels.flatMap((p) => p.points.map((q) => q.x)).filter((v) => spec.x.scale !== "log" || v > 0);
     const tips = [];
     let svg = "";
 
@@ -369,23 +415,36 @@
       const oy = Math.floor(i / cols) * (ph + railH + 20);
       const x0 = ox + m.l, x1 = ox + pw - m.r;
       const y0 = oy + m.t, y1 = oy + ph - m.b;
-      const sx = makeScale(spec.x.scale, allX, x0, x1, { zero: false });
+      const px = p.points.map((q) => q.x).filter((v) => v !== null && v !== undefined && (spec.x.scale !== "log" || v > 0));
+      const sx = makeScale(spec.x.scale, spec.sharedX === false && px.length ? px : allX, x0, x1, { zero: false });
       const ys = p.points.filter((q) => !q.timeout).map((q) => q.y);
       const syRaw = makeScale(spec.y.scale, ys, 0, 1, { zero: spec.y.zero ?? false, min: spec.y.min, max: spec.y.max });
       const sy = { ...syRaw, s: (v) => y1 - syRaw.s(v) * (y1 - y0) };
 
-      svg += `<text class="panel-title" x="${x0}" y="${oy + 14}">${esc(p.title)}</text>`;
-      if (spec.y.better) svg += `<text class="better" x="${x1}" y="${oy + 14}" text-anchor="end">${spec.y.better === "higher" ? "↑ better" : "↓ better"} · ← faster</text>`;
+      const small = pw < 300;
+      const ttl = small && p.title.length > 24 ? p.title.slice(0, 23) + "…" : p.title;
+      svg += `<text class="panel-title" x="${ox + 4}" y="${oy + 14}">${esc(ttl)}${p.sub && !small ? ` <tspan class="unit">${esc(p.sub)}</tspan>` : ""}</text>`;
+      if (spec.y.better && !small) svg += `<text class="better" x="${x1}" y="${oy + 14}" text-anchor="end">${spec.y.better === "higher" ? "↑ better" : "↓ better"} · ${esc(xWord)}</text>`;
+      let lastY = Infinity;
       for (const t of sy.ticks) {
         const y = sy.s(t.v);
         svg += `<line class="${t.major ? "grid" : "grid minor"}" x1="${x0}" x2="${x1}" y1="${y}" y2="${y}"/>`;
-        svg += `<text class="tick" x="${x0 - 6}" y="${y + 3.5}" text-anchor="end">${tickLabel(t.v, sy.kind)}</text>`;
+        if (lastY - y >= 12) {
+          lastY = y;
+          svg += `<text class="tick" x="${x0 - 6}" y="${y + 3.5}" text-anchor="end">${tickLabel(t.v, sy.kind, spec.y.tick)}</text>`;
+        }
+      }
+      for (const rf of spec.y.refs || []) {
+        if (rf.v < sy.lo || rf.v > sy.hi) continue;
+        const y = sy.s(rf.v);
+        svg += `<line class="ref" x1="${x0}" x2="${x1}" y1="${y}" y2="${y}"/><text class="ref-label" x="${x1 - 2}" y="${y - 3}" text-anchor="end">${esc(rf.label)}</text>`;
       }
       svg += axisSvg(sx, x0, y0, y1, "");
       svg += `<text class="axis-label" x="${x1}" y="${y1 + 28 + railH}" text-anchor="end">${esc(spec.x.label)}</text>`;
       svg += `<text class="axis-label" x="${ox + 4}" y="${y0 - 2}" transform="rotate(-90 ${ox + 4} ${y0 - 2})" text-anchor="end" dy="10">${esc(spec.y.label)}</text>`;
 
-      const live = p.points.filter((q) => !q.timeout && q.y !== null && q.y !== undefined && q.x !== null);
+      const live = p.points.filter((q) => !q.timeout && q.y !== null && q.y !== undefined && q.x !== null && q.x !== undefined &&
+        (spec.x.scale !== "log" || q.x > 0) && (spec.y.scale !== "log" || q.y > 0));
       if (spec.front && live.length > 1) {
         const hi = spec.y.better === "higher";
         const sorted = [...live].sort((a, b) => a.x - b.x || (hi ? b.y - a.y : a.y - b.y));
@@ -402,15 +461,30 @@
       }
       // grey context points first, focus methods on top
       const order = [...live].sort((a, b) => (a.context ? 0 : 1) - (b.context ? 0 : 1));
+      // greedy label placement: try four corners, drop the label if all collide
+      const placed = [];
+      const place = (X, Y, text) => {
+        const w = text.length * 6.1 + 2, h = 12;
+        const cands = [[X + 8, Y - 6, "start"], [X + 8, Y + 14, "start"], [X - 8, Y - 6, "end"], [X - 8, Y + 14, "end"]];
+        for (const [tx, ty, anchor] of cands) {
+          const l = anchor === "end" ? tx - w : tx;
+          const box = { l, r: l + w, t: ty - h + 2, b: ty + 2 };
+          if (box.l < x0 - 4 || box.r > x1 + 14) continue;
+          if (placed.some((q) => box.l < q.r && box.r > q.l && box.t < q.b && box.b > q.t)) continue;
+          placed.push(box);
+          return `<text class="pt-label" x="${tx}" y="${ty}"${anchor === "end" ? ' text-anchor="end"' : ""}>${esc(text)}</text>`;
+        }
+        return "";
+      };
       for (const q of order) {
         const X = sx.s(q.x), Y = sy.s(q.y);
         const ti = tips.push(q.tip || "") - 1;
         if (q.context) svg += `<circle class="ctx" cx="${X}" cy="${Y}" r="3.4"/>`;
         else svg += glyph(q.method, X, Y, 5.2);
-        if (q.label && (!q.context || q._front)) svg += `<text class="pt-label" x="${X + 8}" y="${Y - 6}">${esc(q.label)}</text>`;
+        if (q.label && !small && (!q.context || q._front)) svg += place(X, Y, q.label);
         svg += `<circle class="hit" cx="${X}" cy="${Y}" r="10" data-tip="${ti}"/>`;
       }
-      if (railH) {
+      if (railH && p.points.some((q) => q.timeout)) {
         const ry = y1 + railH - 6;
         svg += `<rect class="rail" x="${x0}" y="${ry - 9}" width="${x1 - x0}" height="18" rx="3"/>`;
         svg += `<text class="rail-label" x="${x0 + 6}" y="${ry + 4}">timeout</text>`;
@@ -552,5 +626,5 @@
     );
   }
 
-  window.EvalCharts = { METHODS, method, glyph, glyphIcon, legend, esc, fmt, rowChart, scatter, matrix, table, tipRows, hideTip: tip.hide };
+  window.EvalCharts = { METHODS, method, glyph, glyphIcon, legend, esc, fmt, rowChart, scatter, matrix, table, tipRows, hideTip: tip.hide, rhatX, rhatTick, ratioTick };
 })();
