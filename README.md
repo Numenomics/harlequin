@@ -1,14 +1,10 @@
 # Harlequin
 
-A 125-idea Bayesian inference showroom and taxonomy ([`ONTOLOGY.md`](ONTOLOGY.md)), built in JAX, BlackJAX, and `uv`. Each folder under `projects/` holds one self-contained prototype, a verification harness, and a README describing the math, guarantees, and failure modes.
+Harlequin contains three ways to explore Bayesian inference.
 
-**Live sampler showroom: [Inference Atlas](https://numenomics-mcmc-viz.m0hawk.workers.dev)**. Every Numenomics paper sampler and the Cascade flagship, running in your browser on 21 posteriors, each beside NUTS.
-
-> **Scope:** `shared/` is frozen as a lightweight prototype verification harness for this catalog. Real-posterior benchmarks, Frontier cases, GPU workloads, and leaderboard evaluation live in [`Numenomics/apin`](https://github.com/Numenomics/apin).
-
-## Inference Atlas
-
-[`atlas/`](atlas/README.md) is the interactive showroom: samplers from the Numenomics papers and the Numenomics Cascade flagship, running the real `numenomics` engine compiled to WebAssembly on twenty-one 2D posteriors, each beside NUTS. Live at [numenomics-mcmc-viz.m0hawk.workers.dev](https://numenomics-mcmc-viz.m0hawk.workers.dev).
+- [Inference Atlas](https://numenomics-mcmc-viz.m0hawk.workers.dev) runs samplers beside NUTS in the browser. See the [WebAssembly implementation](atlas/README.md).
+- [Cascade benchmarks](https://numenomics-eval.m0hawk.workers.dev) compares completed runs, diagnostics, accuracy and cost. The [evaluation guide](eval/README.md) explains the datasets and reproduction limits.
+- The [catalog](ONTOLOGY.md) organizes 125 prototypes. Each project has a mathematical description and a Python verification harness. The shared harness targets small synthetic examples. The [apin arena](https://github.com/Numenomics/apin) scores independent submissions.
 
 ## Catalog overview
 

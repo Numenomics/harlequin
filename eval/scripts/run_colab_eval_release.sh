@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
-# Reproducible single-command runner for Numenomics Eval Dashboard releases.
-# Spins up a standardized Colab CPU worker (8 vCPU x86_64, 50 GiB RAM), runs all
-# benchmark suites at a given numenomics git rev, downloads outputs, rebuilds
-# web/data/releases/<rev>.json, and stops the Colab session cleanly on exit.
-#
+# Run the three engine suites. Supply the matching Atlas TSV files separately.
+# See eval/README.md for the two inputs and their provenance requirements.
 # Usage:
 #   ./harlequin/eval/scripts/run_colab_eval_release.sh <numenomics-git-rev> [out-dir]
 #
@@ -12,7 +9,6 @@
 #   COLAB_START_CMD   Optional command to start/attach the Colab runtime
 #   COLAB_STOP_CMD    Optional command to stop the Colab runtime
 #   NUMEN_REPO_URL    Git remote URL for numenomics
-#   LEAN_THEOREMS     Audited Lean 4 theorem count (default: 295)
 
 set -euo pipefail
 
@@ -22,7 +18,13 @@ EVAL_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 OUT_DIR="${2:-${EVAL_DIR}/.bench_runs/${REV}}"
 COLAB_HOST="${COLAB_HOST:-colab-cpu}"
 NUMEN_REPO_URL="${NUMEN_REPO_URL:-https://github.com/Numenomics/numenomics.git}"
-LEAN_THEOREMS="${LEAN_THEOREMS:-295}"
+[[ "$REV" =~ ^[0-9a-fA-F]{7,40}$ ]] || { echo "Expected a commit hash" >&2; exit 2; }
+for file in atlas_raw.tsv atlas_vnext_eps004_raw.tsv; do
+  if [[ ! -s "$OUT_DIR/atlas/$file" ]]; then
+    echo "Missing Atlas input for $REV at $OUT_DIR/atlas/$file" >&2
+    exit 2
+  fi
+done
 REMOTE_WORK="/content/work/eval_${REV}"
 
 cleanup() {
@@ -56,22 +58,16 @@ ssh "${COLAB_HOST}" "bash -lc '
   git checkout -f ${REV}
 '"
 
-echo "[colab] Running Suite 1: Harlequin Inference Atlas (17x18, eps=0.10 & eps=0.04)..."
-ssh "${COLAB_HOST}" "bash -lc '
-  set -euo pipefail
-  cd ${REMOTE_WORK}/numenomics
-  cargo run --release --manifest-path benchmarks/atlas_sota/Cargo.toml -- \
-    --out ${REMOTE_WORK}/atlas_raw.tsv
-  cargo run --release --manifest-path benchmarks/atlas_sota/Cargo.toml -- \
-    --methods vnext --eps 0.04 --out ${REMOTE_WORK}/atlas_vnext_eps004_raw.tsv
-'"
-
 echo "[colab] Running Suite 2: High-D vnext_bakeoff (7 targets, 3 seeds)..."
 ssh "${COLAB_HOST}" "bash -lc '
   set -euo pipefail
   cd ${REMOTE_WORK}/numenomics
-  python3 benchmarks/vnext_bakeoff/score_vnext_bakeoff.py \
-    --out-json ${REMOTE_WORK}/vnext_vs_v02.json
+  python3 benchmarks/vnext_bakeoff/score_vnext_bakeoff.py prepare \
+    --repo-root . --out ${REMOTE_WORK}/inputs.json
+  cargo run --release --manifest-path benchmarks/vnext_bakeoff/rust_vnext_bakeoff/Cargo.toml -- \
+    ${REMOTE_WORK}/inputs.json ${REMOTE_WORK}/vnext_vs_v02_raw.json
+  python3 benchmarks/vnext_bakeoff/score_vnext_bakeoff.py score \
+    --raw-json ${REMOTE_WORK}/vnext_vs_v02_raw.json --out-dir ${REMOTE_WORK}
 '"
 
 echo "[colab] Running Suite 3: Friends Benchmark (5 classical + 2 real NN/BNN)..."
@@ -92,8 +88,6 @@ ssh "${COLAB_HOST}" "bash -lc '
 '"
 
 echo "[colab] Downloading benchmark artifacts to ${OUT_DIR}..."
-scp "${COLAB_HOST}:${REMOTE_WORK}/atlas_raw.tsv" "${OUT_DIR}/atlas/atlas_raw.tsv"
-scp "${COLAB_HOST}:${REMOTE_WORK}/atlas_vnext_eps004_raw.tsv" "${OUT_DIR}/atlas/atlas_vnext_eps004_raw.tsv"
 scp "${COLAB_HOST}:${REMOTE_WORK}/vnext_vs_v02.json" "${OUT_DIR}/vnext_bakeoff/vnext_vs_v02.json"
 scp "${COLAB_HOST}:${REMOTE_WORK}/friends_stdout.txt" "${OUT_DIR}/friends/friends_stdout.txt"
 scp "${COLAB_HOST}:${REMOTE_WORK}/friends_stderr.txt" "${OUT_DIR}/friends/friends_stderr.txt"
@@ -105,7 +99,6 @@ echo "[local] Building release JSON for ${REV}..."
 python3 "${SCRIPT_DIR}/build_release_json.py" \
   --bench-dir "${OUT_DIR}" \
   --rev "${REV}" \
-  --date "$(date -u +%Y-%m-%d)" \
-  --lean-theorems "${LEAN_THEOREMS}"
+  --date "$(date -u +%Y-%m-%d)"
 
 echo "[done] Release ${REV} ready in ${EVAL_DIR}/web/data/releases/${REV}.json"

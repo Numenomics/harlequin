@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Cascade Eval</title>
+  <title>Cascade benchmarks</title>
   <meta name="color-scheme" content="light dark">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -14,34 +14,31 @@
 <body>
   <header class="top">
     <div class="wrap top-row">
-      <h1 class="brand">Cascade <span>Eval</span></h1>
+      <h1 class="brand">Cascade benchmarks</h1>
       <div class="pickers">
         <label class="picker">
           <span>Release</span>
           <select id="release-select"></select>
         </label>
         <label class="picker">
-          <span>vs</span>
+          <span>Compare with</span>
           <select id="baseline-select"></select>
         </label>
       </div>
       <div class="badges">
         <span class="badge" id="hw-badge" title="Hardware">—</span>
-        <span class="badge lean" id="lean-badge" title="Audited Lean 4 theorems">—</span>
+        <a id="download" download>Download results (JSON)</a>
       </div>
     </div>
   </header>
 
-  <section class="scoreboard wrap" aria-label="Cascade against NUTS, nutpie and ground truth">
-    <div class="score-grid" id="scoreboard"></div>
-  </section>
 
   <nav class="tabs-bar" aria-label="Benchmark groups">
     <div class="wrap tabs" role="tablist" id="tabs">
-      <button role="tab" id="tab-paper" aria-controls="panel-paper" data-tab="paper" aria-selected="true">Paper &amp; OOD <em id="tc-paper"></em></button>
-      <button role="tab" id="tab-highd" aria-controls="panel-highd" data-tab="highd" aria-selected="false" tabindex="-1">High-D <em id="tc-highd"></em></button>
-      <button role="tab" id="tab-friends" aria-controls="panel-friends" data-tab="friends" aria-selected="false" tabindex="-1">Friends <em id="tc-friends"></em></button>
-      <button role="tab" id="tab-atlas" aria-controls="panel-atlas" data-tab="atlas" aria-selected="false" tabindex="-1">2D Ground-Truth Atlas <em id="tc-atlas"></em></button>
+      <button role="tab" id="tab-paper" aria-controls="panel-paper" data-tab="paper" aria-selected="true">Posterior models <em id="tc-paper"></em></button>
+      <button role="tab" id="tab-highd" aria-controls="panel-highd" data-tab="highd" aria-selected="false" tabindex="-1">High dimensions <em id="tc-highd"></em></button>
+      <button role="tab" id="tab-friends" aria-controls="panel-friends" data-tab="friends" aria-selected="false" tabindex="-1">Applied models <em id="tc-friends"></em></button>
+      <button role="tab" id="tab-atlas" aria-controls="panel-atlas" data-tab="atlas" aria-selected="false" tabindex="-1">2D distributions <em id="tc-atlas"></em></button>
     </div>
   </nav>
 
@@ -49,37 +46,45 @@
     <!-- ======================================================= PAPER -->
     <section class="panel" id="panel-paper" role="tabpanel" aria-labelledby="tab-paper">
       <header class="panel-head">
-        <h2>Paper suites &amp; locked OOD</h2>
+        <h2>Run completion by method</h2>
         <p class="dims" id="paper-dims"></p>
-        <p class="cites"><span>NUTS · Hoffman &amp; Gelman 2014</span><span>nutpie</span><span>Pathfinder · Zhang et al. 2022</span><span>BayesFlow · sbibm</span><span>R̂ / ESS · Vehtari et al. 2021</span></p>
-        <div class="win-grid" id="paper-sum"></div>
+
+        <div class="pills" role="radiogroup" aria-label="Model group" id="paper-suite"></div>
+        <div id="run-summary"></div>
       </header>
       <div id="paper-body">
+        <h3>Chain diagnostics</h3>
+        <p class="guide">The screen requires R̂ ≤ 1.01 and zero divergences. The median column uses available values, including partial runs. The stricter column requires every seed to finish and pass. The two NUTS variants use the same local sampler with different metric adaptation.</p>
+        <div class="win-grid" id="paper-sum"></div>
+        <details class="guide">
+          <summary>How to read the measurements</summary>
+          <p>R̂ measures agreement between chains. Cascade reports the larger of nested and split R̂ for stationary runs. NUTS reports rank-normalized split R̂. A low value alone cannot rule out missed modes.</p>
+          <p>Effective sample size (ESS) measures how much information the draws carry. Cascade can report importance-weight ESS after refinement. NUTS reports minimum bulk ESS. The ratios below include partial runs and compare different estimators. They cannot establish a speed advantage.</p>
+          <p>Each model has one result per seed and method. Charts show medians of available values, including partial results. A dash means no value was reported. Evaluations can include density calls without gradients. The simulator tests use TailFlow. The Pathfinder tests use the local implementation.</p>
+        </details>
         <div class="fig">
+
           <div class="controls">
-            <div class="pills" role="radiogroup" aria-label="Suite filter" id="paper-suite"></div>
-          </div>
-          <div class="controls">
-            <div class="seg" role="radiogroup" aria-label="Paper metric" id="paper-metric">
-              <button role="radio" data-v="gate" aria-checked="true">R̂ · Divs · ESS</button>
-              <button role="radio" data-v="rel" aria-checked="false">× NUTS · × nutpie</button>
-              <button role="radio" data-v="ess_per_kgrad" aria-checked="false">ESS / 1k grad evals</button>
-              <button role="radio" data-v="frontier" aria-checked="false">ESS vs grad evals</button>
-              <button role="radio" data-v="frontier_err" aria-checked="false">|μ̂ − μ*|/σ* vs grad evals</button>
+            <div class="seg" role="radiogroup" aria-label="Posterior metric" id="paper-metric">
+              <button role="radio" data-v="gate" aria-checked="true">Diagnostics</button>
+              <button role="radio" data-v="rel" aria-checked="false">Efficiency ratios</button>
+              <button role="radio" data-v="ess_per_kgrad" aria-checked="false">ESS / 1k evaluations</button>
+              <button role="radio" data-v="frontier" aria-checked="false">ESS vs evaluations</button>
+              <button role="radio" data-v="frontier_err" aria-checked="false">|μ̂ − μ*|/σ* vs evaluations</button>
               <button role="radio" data-v="rhat" aria-checked="false">max R̂</button>
               <button role="radio" data-v="divs" aria-checked="false">Divergences</button>
-              <button role="radio" data-v="min_ess" aria-checked="false">min bulk ESS</button>
+              <button role="radio" data-v="min_ess" aria-checked="false">Reported ESS</button>
               <button role="radio" data-v="ess_per_s" aria-checked="false">ESS/s</button>
               <button role="radio" data-v="err" aria-checked="false">|μ̂ − μ*|/σ* · |σ̂ − σ*|/σ*</button>
               <button role="radio" data-v="time_s" aria-checked="false">Wall time (s)</button>
-              <button role="radio" data-v="evals" aria-checked="false">Grad evals</button>
+              <button role="radio" data-v="evals" aria-checked="false">Evaluations</button>
             </div>
           </div>
           <div class="key" id="paper-key"></div>
           <div class="host" id="paper-fig"></div>
         </div>
         <div class="fig">
-          <div class="fig-head"><h3>All metrics</h3></div>
+          <div class="fig-head"><h3>Results by model</h3></div>
           <div class="host" id="paper-table"></div>
         </div>
       </div>
@@ -89,32 +94,33 @@
     <!-- ======================================================= HIGH-D -->
     <section class="panel" id="panel-highd" role="tabpanel" aria-labelledby="tab-highd" hidden>
       <header class="panel-head">
-        <h2>High-D bake-off</h2>
+        <h2>Accuracy and sampling speed</h2>
         <p class="dims" id="highd-dims"></p>
+        <p class="guide">The accuracy test requires the reference error and R̂ to meet this suite’s tolerances on a majority of seeds. The separate diagnostic screen checks median R̂ and divergences. Speed is measured against Cascade v0.2.</p>
         <div class="win-grid" id="highd-sum"></div>
       </header>
       <div class="fig">
         <div class="controls">
           <div class="seg" role="radiogroup" aria-label="High-D metric" id="highd-metric">
             <button role="radio" data-v="gated" aria-checked="true">Bulk &amp; Tail ESS/s</button>
-            <button role="radio" data-v="rhat" aria-checked="false">max R̂ · Divs</button>
+            <button role="radio" data-v="rhat" aria-checked="false">max R̂ · Divergences</button>
             <button role="radio" data-v="bulk_tail" aria-checked="false">Bulk &amp; Tail ESS</button>
-            <button role="radio" data-v="kgrad" aria-checked="false">ESS / 1k grad evals</button>
+            <button role="radio" data-v="kgrad" aria-checked="false">ESS / 1k evaluations</button>
             <button role="radio" data-v="rel" aria-checked="false">× v0.2</button>
-            <button role="radio" data-v="frontier" aria-checked="false">ESS vs grad evals</button>
+            <button role="radio" data-v="frontier" aria-checked="false">ESS vs evaluations</button>
             <button role="radio" data-v="err" aria-checked="false">|μ̂ − μ*|/σ* · |σ̂ − σ*|/σ*</button>
             <button role="radio" data-v="eps" aria-checked="false">Worst moment error ε</button>
             <button role="radio" data-v="tte" aria-checked="false">Time to ε (s)</button>
             <button role="radio" data-v="bess" aria-checked="false">Bias-ESS/s</button>
-            <button role="radio" data-v="div" aria-checked="false">Divs &amp; censored %</button>
+            <button role="radio" data-v="div" aria-checked="false">Divergences &amp; censored %</button>
           </div>
-          <label class="check"><input type="checkbox" id="highd-ghost" checked> Baseline ghost</label>
+          <label class="check"><input type="checkbox" id="highd-ghost" checked> Show comparison release</label>
         </div>
         <div class="key" id="highd-key"></div>
         <div class="host" id="highd-fig"></div>
       </div>
       <div class="fig">
-        <div class="fig-head"><h3>All metrics</h3></div>
+        <div class="fig-head"><h3>Results by model</h3></div>
         <div class="host" id="highd-table"></div>
       </div>
     </section>
@@ -122,34 +128,35 @@
     <!-- ======================================================= FRIENDS -->
     <section class="panel" id="panel-friends" role="tabpanel" aria-labelledby="tab-friends" hidden>
       <header class="panel-head">
-        <h2>Friends benchmark</h2>
+        <h2>Applied models</h2>
         <p class="dims" id="friends-dims"></p>
+        <p class="guide">The first table covers the classical models. Neural network results below measure prediction and calibration on held-out data.</p>
         <div class="win-grid" id="friends-sum"></div>
       </header>
       <div class="fig">
         <div class="fig-head"><h3>Classical models</h3></div>
         <div class="controls">
           <div class="seg" role="radiogroup" aria-label="Classical metric" id="friends-metric">
-            <button role="radio" data-v="gate" aria-checked="true">R̂ · Divs · ESS</button>
+            <button role="radio" data-v="gate" aria-checked="true">Diagnostics</button>
             <button role="radio" data-v="rel" aria-checked="false">× NUTS</button>
-            <button role="radio" data-v="ess_per_kgrad" aria-checked="false">ESS / 1k grad evals</button>
-            <button role="radio" data-v="frontier" aria-checked="false">ESS vs grad evals</button>
-            <button role="radio" data-v="min_ess" aria-checked="false">min bulk ESS</button>
+            <button role="radio" data-v="ess_per_kgrad" aria-checked="false">ESS / 1k evaluations</button>
+            <button role="radio" data-v="frontier" aria-checked="false">ESS vs evaluations</button>
+            <button role="radio" data-v="min_ess" aria-checked="false">Reported ESS</button>
             <button role="radio" data-v="ess_per_s" aria-checked="false">ESS/s</button>
             <button role="radio" data-v="rhat" aria-checked="false">max R̂</button>
             <button role="radio" data-v="divs" aria-checked="false">Divergences</button>
             <button role="radio" data-v="err" aria-checked="false">|μ̂ − μ*|/σ* · |σ̂ − σ*|/σ*</button>
             <button role="radio" data-v="time_s" aria-checked="false">Wall time</button>
-            <button role="radio" data-v="evals" aria-checked="false">Grad evals</button>
+            <button role="radio" data-v="evals" aria-checked="false">Evaluations</button>
           </div>
-          <label class="check"><input type="checkbox" id="friends-ghost" checked> Baseline ghost</label>
+          <label class="check"><input type="checkbox" id="friends-ghost" checked> Show comparison release</label>
         </div>
         <div class="key" id="friends-key"></div>
         <div class="host" id="friends-fig"></div>
         <div class="host" id="friends-table"></div>
       </div>
       <div class="fig" id="nn-block">
-        <div class="fig-head"><h3>Real NN / BNN</h3></div>
+        <div class="fig-head"><h3>Neural network predictions</h3></div>
         <div class="controls">
           <div class="seg" role="radiogroup" aria-label="NN y-axis metric" id="nn-metric">
             <button role="radio" data-v="acc_pct" aria-checked="true">Acc %</button>
@@ -167,9 +174,10 @@
     <!-- ======================================================= ATLAS -->
     <section class="panel" id="panel-atlas" role="tabpanel" aria-labelledby="tab-atlas" hidden>
       <header class="panel-head">
-        <h2>2D Ground-Truth Atlas</h2>
+        <h2>2D distributions</h2>
         <p class="dims" id="atlas-dims"></p>
-        <p class="cites"><span>Total Variation, TV = ½∑|p̂ − p| over the truth grid</span></p>
+        <p class="guide">Lower total variation (TV) means a closer match to the reference grid. Counts include ties and use all reported TV values. The general comparison excludes the two methods with oracle access. The two ε settings can use different amounts of computation.</p>
+        <p class="guide" id="atlas-note"></p>
         <div class="win-grid" id="atlas-wins"></div>
       </header>
 
@@ -178,14 +186,14 @@
           <div class="seg" role="radiogroup" aria-label="Atlas metric" id="atlas-metric">
             <button role="radio" data-v="tv" aria-checked="true">Total Variation (TV = ½∑|p̂ − p|)</button>
             <button role="radio" data-v="time" aria-checked="false">Wall time (s)</button>
-            <button role="radio" data-v="ok" aria-checked="false">Completion (ok/10)</button>
+            <button role="radio" data-v="ok" aria-checked="false">Completed runs</button>
             <button role="radio" data-v="pareto" aria-checked="false">TV vs time Pareto</button>
           </div>
           <label class="picker small" id="atlas-target-wrap" hidden>
             <span>Target</span>
             <select id="atlas-target"></select>
           </label>
-          <label class="check"><input type="checkbox" id="atlas-ghost" checked> Baseline ghost</label>
+          <label class="check"><input type="checkbox" id="atlas-ghost" checked> Show comparison release</label>
         </div>
         <div class="key" id="atlas-key"></div>
         <div class="host" id="atlas-fig"></div>
@@ -199,7 +207,7 @@
             <button role="radio" data-v="rel" aria-checked="false">TV ÷ row best</button>
             <button role="radio" data-v="time" aria-checked="false">Time (s)</button>
             <button role="radio" data-v="rank" aria-checked="false">Rank</button>
-            <button role="radio" data-v="ok" aria-checked="false">OK/10</button>
+            <button role="radio" data-v="ok" aria-checked="false">Completed</button>
           </div>
         </div>
         <div class="host" id="atlas-matrix"></div>
@@ -218,6 +226,7 @@
   <footer class="wrap foot" id="foot"></footer>
 
   <script src="charts.js"></script>
+  <script src="results.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

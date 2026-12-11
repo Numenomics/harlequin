@@ -14,7 +14,7 @@ Stan / Vehtari et al. (2021) / Pathfinder / nutpie papers:
                   MinESS, ESS per 1k grad evals and ESS/s
 
 Usage:
-  python3 harlequin/eval/scripts/build_release_json.py
+  python3 harlequin/eval/scripts/build_release_json.py --archive-root /path/to/archives
   python3 harlequin/eval/scripts/build_release_json.py \
       --bench-dir /path/to/sota_bench_X --rev abc1234 --date 2026-12-11
 """
@@ -38,14 +38,6 @@ REL_METRICS = ["min_ess", "ess_per_kgrad", "ess_per_s"]
 EVAL_ROOT = pathlib.Path(__file__).resolve().parents[1]
 DATA_DIR = EVAL_ROOT / "web" / "data"
 RELEASES_DIR = DATA_DIR / "releases"
-
-DEFAULT_SCRATCH = pathlib.Path(
-    "/home/m0hawk/.t3/userdata/providers/antigravity/"
-    "ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32/"
-    "antigravity-acp/brain/e3966f82-efb5-4b02-8e08-ed2e30fc0b1c/scratch"
-)
-
-HARDWARE_BADGE = "Colab 8× x86_64 · 50 GiB"
 
 ORACLE_METHODS = {"crown_os", "teleport"}
 
@@ -161,9 +153,9 @@ def rel_block(ours: dict[str, Any] | None, theirs: dict[str, Any] | None, metric
 
 
 def gate_pass(rhat: float | None, divs: float | None) -> bool | None:
-    if rhat is None:
+    if rhat is None or divs is None:
         return None
-    return rhat <= RHAT_GATE and (divs or 0) == 0
+    return rhat <= RHAT_GATE and divs == 0
 
 
 def first_existing(*paths: pathlib.Path) -> pathlib.Path | None:
@@ -420,7 +412,7 @@ def parse_highd(bench_dir: pathlib.Path) -> dict[str, Any]:
     wins_tail = sum(1 for row in targets if (s(row, "vnext", "median_gated_tail_min_ess_per_s") or 0) >= (s(row, "v02", "median_gated_tail_min_ess_per_s") or 0) and (s(row, "vnext", "median_gated_tail_min_ess_per_s") or 0) > 0)
     gate = {k: sum(1 for row in targets if ((row.get(k) or {}).get("summary") or {}).get("gate")) for k in ("vnext", "v02")}
     return {
-        "hardware": raw.get("hardware", "8 CPU cores (x86_64)"),
+        "hardware": raw.get("hardware", "Hardware unspecified"),
         "n_targets": len(targets),
         "n_seeds": max((len((row.get("vnext") or {}).get("runs", [])) for row in targets), default=0),
         "vnext_wins_bias_ess": wins,
@@ -634,7 +626,7 @@ def parse_paper_evals(bench_dir: pathlib.Path) -> dict[str, Any] | None:
             ran = [r for r in items if r.get("status") != "timeout"]
             rh = [num(r.get("max_rhat")) for r in ran]
             cell["rhat_ok"] = sum(1 for v in rh if v is not None and v <= RHAT_GATE)
-            cell["div_free"] = sum(1 for r in ran if (num(r.get("divs")) or 0) == 0)
+            cell["div_free"] = sum(1 for r in ran if num(r.get("divs")) == 0)
             cell["ran"] = len(ran)
             cell["gate"] = gate_pass(cell["max_rhat"], cell["divs"]) if ran else False
             mo[m] = cell
@@ -784,7 +776,7 @@ def build_summary(atlas: dict[str, Any], highd: dict[str, Any], friends: dict[st
     ]
 
 
-def build_release(bench_dir: pathlib.Path, rev: str, label: str, date: str, lean_theorems: int, is_baseline_3c: bool = False) -> dict[str, Any]:
+def build_release(bench_dir: pathlib.Path, rev: str, label: str, date: str, lean_theorems: int | None, is_baseline_3c: bool = False) -> dict[str, Any]:
     atlas = parse_atlas(bench_dir, is_baseline_3c=is_baseline_3c)
     highd = parse_highd(bench_dir)
     friends = parse_friends(bench_dir)
@@ -795,7 +787,7 @@ def build_release(bench_dir: pathlib.Path, rev: str, label: str, date: str, lean
         "label": label,
         "date": date,
         "hardware": highd["hardware"],
-        "hardware_badge": HARDWARE_BADGE,
+        "hardware_badge": highd["hardware"],
         "lean_theorems": lean_theorems,
         "summary": build_summary(atlas, highd, friends, paper),
         "atlas": atlas,
@@ -807,24 +799,28 @@ def build_release(bench_dir: pathlib.Path, rev: str, label: str, date: str, lean
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build Numenomics Eval Dashboard release JSONs.")
-    parser.add_argument("--bench-dir", type=pathlib.Path, help="Optional single bench dir to add/update")
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--bench-dir", type=pathlib.Path, help="Single release directory")
+    inputs.add_argument("--archive-root", type=pathlib.Path, help="Rebuild the four historical releases")
     parser.add_argument("--rev", type=str, help="Git rev for --bench-dir")
     parser.add_argument("--label", type=str, default="", help="Display label for --rev")
-    parser.add_argument("--date", type=str, default="2026-12-11", help="Release date YYYY-MM-DD")
-    parser.add_argument("--lean-theorems", type=int, default=295, help="Audited Lean 4 theorem count")
+    parser.add_argument("--date", type=str, help="Release date YYYY-MM-DD")
+    parser.add_argument("--lean-theorems", type=int, help="Audited Lean 4 theorem count")
     parser.add_argument("--baseline-3c", action="store_true", help="Use sota_bench_3c column/method mapping")
     args = parser.parse_args()
 
+    if args.bench_dir and (not args.date or not re.fullmatch(r"[a-fA-F0-9]{7,64}", args.rev or "")):
+        parser.error("--bench-dir requires --date and a hexadecimal --rev (7 to 64 characters)")
     RELEASES_DIR.mkdir(parents=True, exist_ok=True)
 
     if args.bench_dir and args.rev:
         specs = [(args.bench_dir, args.rev, args.label or args.rev, args.date, args.lean_theorems, args.baseline_3c)]
     else:
         specs = [
-            (DEFAULT_SCRATCH / "sota_bench_16", "9ed045a", "Cascade Symmetry-Quotient", "2026-12-11", 295, False),
-            (DEFAULT_SCRATCH / "sota_bench_13", "3c665b32", "Cascade Shear + ZV + MCI", "2026-12-11", 295, False),
-            (DEFAULT_SCRATCH / "sota_bench_9", "bcddd967", "Cascade RQMC + DoF", "2026-12-11", 281, False),
-            (DEFAULT_SCRATCH / "sota_bench_3c", "4527f33", "Cascade Baseline", "2026-12-10", 281, True),
+            (args.archive_root / "sota_bench_16", "9ed045a", "Cascade Symmetry-Quotient", "2026-12-11", 295, False),
+            (args.archive_root / "sota_bench_13", "3c665b32", "Cascade Shear + ZV + MCI", "2026-12-11", 295, False),
+            (args.archive_root / "sota_bench_9", "bcddd967", "Cascade RQMC + DoF", "2026-12-11", 281, False),
+            (args.archive_root / "sota_bench_3c", "4527f33", "Cascade Baseline", "2026-12-10", 281, True),
         ]
 
     index_path = DATA_DIR / "releases.json"
@@ -835,6 +831,8 @@ def main() -> None:
 
     for bench_dir, rev, label, date, lean_n, is_3c in specs:
         payload = build_release(bench_dir, rev, label, date, lean_n, is_baseline_3c=is_3c)
+        if args.archive_root:
+            payload["hardware_badge"] = "Colab 8× x86_64 · 50 GiB"
         out_file = RELEASES_DIR / f"{rev}.json"
         out_file.write_text(json.dumps(payload, separators=(",", ":"), ensure_ascii=False) + "\n")
         print(f"Wrote {out_file} ({out_file.stat().st_size:,} bytes)")
