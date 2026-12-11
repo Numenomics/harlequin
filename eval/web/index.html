@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Numenomics Eval</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="instrument-bar">
+    <div class="bar-inner">
+      <div class="brand-cluster">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <h1 class="brand-title">Numenomics Eval</h1>
+        <span class="rev-pill" id="active-rev-badge">—</span>
+      </div>
+
+      <div class="control-cluster">
+        <label class="select-field">
+          <span class="field-label">Release</span>
+          <select id="release-select" aria-label="Release"></select>
+        </label>
+        <label class="select-field">
+          <span class="field-label">Baseline</span>
+          <select id="baseline-select" aria-label="Baseline"></select>
+        </label>
+      </div>
+
+      <div class="telemetry-cluster">
+        <span class="spec-chip" id="hw-badge">—</span>
+        <span class="spec-chip spec-lean" id="lean-badge">—</span>
+      </div>
+    </div>
+
+    <div class="bar-sub">
+      <nav class="suite-tabs" role="tablist" aria-label="Eval Suites">
+        <button class="suite-tab active" data-suite="atlas" role="tab" aria-selected="true">Atlas 17×18</button>
+        <button class="suite-tab" data-suite="highd" role="tab" aria-selected="false">High-D Bakeoff (7)</button>
+        <button class="suite-tab" data-suite="friends" role="tab" aria-selected="false">Friends &amp; BNN (7)</button>
+        <button class="suite-tab" data-suite="paper" role="tab" aria-selected="false">Paper &amp; OOD Suites</button>
+      </nav>
+      <div class="gauge-strip" id="gauge-strip"></div>
+    </div>
+  </header>
+
+  <main class="bench-stage">
+    <section id="panel-atlas" class="suite-panel active" role="tabpanel">
+      <div class="panel-toolbar">
+        <h2 class="panel-title">Harlequin Inference Atlas — Total Variation Distance (17 Targets × 18 Baselines)</h2>
+        <div class="toolbar-controls">
+          <div class="segmented" id="atlas-stat-toggle">
+            <button class="seg-btn active" data-stat="median_tv">Median TV</button>
+            <button class="seg-btn" data-stat="mean_tv">Mean TV</button>
+          </div>
+          <div class="segmented" id="atlas-sort-toggle">
+            <button class="seg-btn active" data-sort="target">Target</button>
+            <button class="seg-btn" data-sort="margin">Margin</button>
+            <button class="seg-btn" data-sort="vnext">vNext TV</button>
+          </div>
+          <label class="toggle-check">
+            <input type="checkbox" id="atlas-delta-toggle" checked>
+            <span>Delta vs Baseline</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="legend-bar" id="atlas-legend"></div>
+
+      <div class="figure-plate">
+        <div class="figure-head">
+          <span class="figure-name">TV Dumbbell &amp; Release Delta</span>
+          <span class="figure-unit">TV ∈ [0, 1] · lower is better</span>
+        </div>
+        <div id="chart-atlas-dumbbell" class="svg-host"></div>
+      </div>
+
+      <div class="figure-plate">
+        <div class="figure-head">
+          <span class="figure-name">17 × 18 Sampler Matrix (Normalized Relative to Per-Target Best)</span>
+          <span class="figure-unit">cell = median TV · hover for rank &amp; time</span>
+        </div>
+        <div id="chart-atlas-heatmap" class="svg-host"></div>
+      </div>
+    </section>
+
+    <section id="panel-highd" class="suite-panel" role="tabpanel">
+      <div class="panel-toolbar">
+        <h2 class="panel-title">High-D Bakeoff — Cascade vNext vs Cascade v0.2 (7 Targets)</h2>
+        <div class="toolbar-controls">
+          <div class="segmented" id="highd-sort-toggle">
+            <button class="seg-btn active" data-sort="default">Suite Order</button>
+            <button class="seg-btn" data-sort="ess">Bias-ESS/s</button>
+            <button class="seg-btn" data-sort="time">Time-to-ε</button>
+          </div>
+          <label class="toggle-check">
+            <input type="checkbox" id="highd-delta-toggle" checked>
+            <span>Delta vs Baseline</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="split-grid">
+        <div class="figure-plate">
+          <div class="figure-head">
+            <span class="figure-name">Ground-Truth Bias-ESS / sec (log10)</span>
+            <span class="figure-unit">higher is better</span>
+          </div>
+          <div id="chart-highd-ess" class="svg-host"></div>
+        </div>
+
+        <div class="figure-plate">
+          <div class="figure-head">
+            <span class="figure-name">Time-to-ε (exec sec, log10)</span>
+            <span class="figure-unit">lower is better · C = censored</span>
+          </div>
+          <div id="chart-highd-time" class="svg-host"></div>
+        </div>
+      </div>
+
+      <div class="figure-plate">
+        <div class="figure-head">
+          <span class="figure-name">Convergence, Route, Divergences &amp; Lean/T0–T2 Certificates</span>
+          <span class="figure-unit">3-seed medians</span>
+        </div>
+        <div id="chart-highd-matrix" class="svg-host"></div>
+      </div>
+    </section>
+
+    <section id="panel-friends" class="suite-panel" role="tabpanel">
+      <div class="panel-toolbar">
+        <h2 class="panel-title">Friends Benchmark — Classical Hierarchical &amp; Real NN/BNN</h2>
+        <div class="toolbar-controls">
+          <div class="segmented" id="friends-metric-toggle">
+            <button class="seg-btn active" data-metric="min_ess">MinESS</button>
+            <button class="seg-btn" data-metric="ess_per_s">ESS / sec</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="split-grid">
+        <div class="figure-plate">
+          <div class="figure-head">
+            <span class="figure-name">Classical 5 Targets — MinESS &amp; ESS/s (log10)</span>
+            <span class="figure-unit">Cascade vNext · Cascade v0.2 · Plain NUTS</span>
+          </div>
+          <div id="chart-friends-classical" class="svg-host"></div>
+        </div>
+
+        <div class="figure-plate">
+          <div class="figure-head">
+            <span class="figure-name">Diagnostics — Max Rhat &amp; Divergences</span>
+            <span class="figure-unit">Rhat ≤ 1.01 target</span>
+          </div>
+          <div id="chart-friends-diag" class="svg-host"></div>
+        </div>
+      </div>
+
+      <div class="figure-plate">
+        <div class="figure-head">
+          <span class="figure-name">Real NN / BNN Pareto — Test Accuracy vs Wall Time (log10)</span>
+          <span class="figure-unit">size = 1/ECE · color = method · digits (d=612) &amp; breast_cancer (d=259)</span>
+        </div>
+        <div id="chart-friends-bnn" class="svg-host"></div>
+      </div>
+    </section>
+
+    <section id="panel-paper" class="suite-panel" role="tabpanel">
+      <div class="panel-toolbar">
+        <h2 class="panel-title">Paper Eval Suites &amp; Held-Out OOD</h2>
+        <div class="toolbar-controls">
+          <div class="segmented" id="paper-filter-toggle">
+            <button class="seg-btn active" data-filter="all">All</button>
+            <button class="seg-btn" data-filter="NUTS">NUTS / HMC</button>
+            <button class="seg-btn" data-filter="Nutpie">Nutpie</button>
+            <button class="seg-btn" data-filter="Pathfinder">Pathfinder</button>
+            <button class="seg-btn" data-filter="BayesFlow">BayesFlow / SBI</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="figure-plate">
+        <div class="figure-head">
+          <span class="figure-name">Overlapping Paper Targets (Benchmarked)</span>
+          <span class="figure-unit">TV (lower better) &amp; Bias-ESS/s (higher better)</span>
+        </div>
+        <div id="chart-paper-overlap" class="svg-host"></div>
+      </div>
+
+      <div class="figure-plate">
+        <div class="figure-head">
+          <span class="figure-name">Schema-Driven Suite Slots — posteriordb · sbibm · ood_heldout</span>
+          <span class="figure-unit">auto-populated on future release ingest</span>
+        </div>
+        <div id="chart-paper-slots" class="svg-host"></div>
+      </div>
+    </section>
+  </main>
+
+  <div id="tooltip" class="tooltip" role="status" aria-hidden="true"></div>
+
+  <script src="charts.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,20 @@
+{
+  "default_rev": "bcddd967",
+  "baseline_rev": "4527f33",
+  "releases": [
+    {
+      "rev": "bcddd967",
+      "label": "bcddd967 (vNext RQMC + DoF)",
+      "date": "2026-12-11",
+      "hardware_badge": "Colab 8x x86_64 \u00b7 50 GiB",
+      "lean_theorems": 281
+    },
+    {
+      "rev": "4527f33",
+      "label": "4527f33 (Baseline vNext)",
+      "date": "2026-12-10",
+      "hardware_badge": "Colab 8x x86_64 \u00b7 50 GiB",
+      "lean_theorems": 281
+    }
+  ]
+}
