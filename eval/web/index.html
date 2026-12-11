@@ -40,7 +40,7 @@
         <button class="suite-tab active" data-suite="atlas" role="tab" aria-selected="true">Atlas 17×18</button>
         <button class="suite-tab" data-suite="highd" role="tab" aria-selected="false">High-D Bakeoff (7)</button>
         <button class="suite-tab" data-suite="friends" role="tab" aria-selected="false">Friends &amp; BNN (7)</button>
-        <button class="suite-tab" data-suite="paper" role="tab" aria-selected="false">Paper &amp; OOD Suites</button>
+        <button class="suite-tab" data-suite="paper" role="tab" aria-selected="false">Paper &amp; Locked OOD (24)</button>
       </nav>
       <div class="gauge-strip" id="gauge-strip"></div>
     </div>
@@ -169,32 +169,45 @@
 
     <section id="panel-paper" class="suite-panel" role="tabpanel">
       <div class="panel-toolbar">
-        <h2 class="panel-title">Paper Eval Suites &amp; Held-Out OOD</h2>
+        <h2 class="panel-title">Paper &amp; Locked OOD Suites — 24 Targets × 3 Seeds</h2>
         <div class="toolbar-controls">
           <div class="segmented" id="paper-filter-toggle">
-            <button class="seg-btn active" data-filter="all">All</button>
-            <button class="seg-btn" data-filter="NUTS">NUTS / HMC</button>
-            <button class="seg-btn" data-filter="Nutpie">Nutpie</button>
-            <button class="seg-btn" data-filter="Pathfinder">Pathfinder</button>
-            <button class="seg-btn" data-filter="BayesFlow">BayesFlow / SBI</button>
+            <button class="seg-btn active" data-filter="all">all</button>
+            <button class="seg-btn" data-filter="nuts_hmc">nuts_hmc</button>
+            <button class="seg-btn" data-filter="nutpie">nutpie</button>
+            <button class="seg-btn" data-filter="pathfinder">pathfinder</button>
+            <button class="seg-btn" data-filter="bayesflow_sbi">bayesflow_sbi</button>
+            <button class="seg-btn" data-filter="ood_heldout">ood_heldout</button>
           </div>
         </div>
       </div>
 
-      <div class="figure-plate">
-        <div class="figure-head">
-          <span class="figure-name">Overlapping Paper Targets (Benchmarked)</span>
-          <span class="figure-unit">TV (lower better) &amp; Bias-ESS/s (higher better)</span>
+      <div class="legend-bar" id="paper-legend"></div>
+
+      <div class="split-grid">
+        <div class="figure-plate">
+          <div class="figure-head">
+            <span class="figure-name">MinESS (3-seed median, log10)</span>
+            <span class="figure-unit">higher is better · lock = held-out OOD</span>
+          </div>
+          <div id="chart-paper-miness" class="svg-host"></div>
         </div>
-        <div id="chart-paper-overlap" class="svg-host"></div>
+
+        <div class="figure-plate">
+          <div class="figure-head">
+            <span class="figure-name">ESS / sec (3-seed median, log10)</span>
+            <span class="figure-unit">higher is better · 30s timeout</span>
+          </div>
+          <div id="chart-paper-essps" class="svg-host"></div>
+        </div>
       </div>
 
       <div class="figure-plate">
         <div class="figure-head">
-          <span class="figure-name">Schema-Driven Suite Slots — posteriordb · sbibm · ood_heldout</span>
-          <span class="figure-unit">auto-populated on future release ingest</span>
+          <span class="figure-name">MaxRhat &amp; OK-Rate Strip</span>
+          <span class="figure-unit">Rhat ≤ 1.01 target · ok_count / 3 seeds</span>
         </div>
-        <div id="chart-paper-slots" class="svg-host"></div>
+        <div id="chart-paper-rhat" class="svg-host"></div>
       </div>
     </section>
   </main>

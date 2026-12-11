@@ -366,6 +366,111 @@ def parse_friends(bench_dir: pathlib.Path) -> dict[str, Any]:
     }
 
 
+PAPER_SUITE_ORDER = [
+    "nuts_hmc",
+    "nutpie",
+    "pathfinder",
+    "bayesflow_sbi",
+    "ood_heldout",
+]
+
+PAPER_METHOD_ORDER = [
+    "Cascade_vNext",
+    "Plain_NUTS",
+    "Nutpie",
+    "MultiPathfinder",
+    "TailFlow_SBI",
+]
+
+
+def _median_or_none(vals: list[float | None], digits: int = 4) -> float | None:
+    clean = [v for v in vals if v is not None]
+    if not clean:
+        return None
+    return round(statistics.median(clean), digits)
+
+
+def parse_paper_evals(bench_dir: pathlib.Path) -> dict[str, Any] | None:
+    path = bench_dir / "paper_evals" / "paper_evals.json"
+    if not path.exists():
+        path = bench_dir / "paper_evals.json"
+    if not path.exists():
+        return None
+
+    raw = json.loads(path.read_text())
+    if not isinstance(raw, list) or not raw:
+        return None
+
+    target_meta: dict[tuple[str, str], dict[str, Any]] = {}
+    grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+
+    for row in raw:
+        suite = str(row["suite"]).strip()
+        target = str(row["target"]).strip()
+        method = str(row["method"]).strip()
+        st_key = (suite, target)
+        if st_key not in target_meta:
+            target_meta[st_key] = {
+                "suite": suite,
+                "target": target,
+                "dim": _safe_int(row.get("dim")),
+                "locked_ood": bool(row.get("locked_ood", False)),
+            }
+        grouped.setdefault((suite, target, method), []).append(row)
+
+    suite_rank = {s: i for i, s in enumerate(PAPER_SUITE_ORDER)}
+    ordered_keys = sorted(
+        target_meta.keys(),
+        key=lambda k: (suite_rank.get(k[0], 999), list(target_meta.keys()).index(k)),
+    )
+
+    present_suites = [s for s in PAPER_SUITE_ORDER if any(k[0] == s for k in ordered_keys)]
+    for s in sorted({k[0] for k in ordered_keys}):
+        if s not in present_suites:
+            present_suites.append(s)
+
+    present_methods = [m for m in PAPER_METHOD_ORDER if any(k[2] == m for k in grouped)]
+    for m in sorted({k[2] for k in grouped}):
+        if m not in present_methods:
+            present_methods.append(m)
+
+    targets_out: list[dict[str, Any]] = []
+    for st_key in ordered_keys:
+        meta = target_meta[st_key]
+        suite, target = st_key
+        methods_out: dict[str, Any] = {}
+        for m in present_methods:
+            items = grouped.get((suite, target, m), [])
+            if not items:
+                continue
+            methods_out[m] = {
+                "time_s": _median_or_none([_safe_float(r.get("time_s")) for r in items], 4),
+                "max_rhat": _median_or_none([_safe_float(r.get("max_rhat")) for r in items], 4),
+                "min_ess": _median_or_none([_safe_float(r.get("min_ess")) for r in items], 2),
+                "ess_per_s": _median_or_none([_safe_float(r.get("ess_per_s")) for r in items], 2),
+                "mean_err": _median_or_none([_safe_float(r.get("mean_err")) for r in items], 4),
+                "sd_err": _median_or_none([_safe_float(r.get("sd_err")) for r in items], 4),
+                "ok_count": sum(1 for r in items if r.get("status") == "ok"),
+                "timeout_count": sum(1 for r in items if r.get("status") == "timeout"),
+                "total_seeds": len(items),
+            }
+        targets_out.append({
+            "suite": suite,
+            "target": target,
+            "dim": meta["dim"],
+            "locked_ood": meta["locked_ood"],
+            "methods": methods_out,
+        })
+
+    return {
+        "n_targets": len(targets_out),
+        "n_ood_targets": sum(1 for t in targets_out if t["locked_ood"]),
+        "suites": present_suites,
+        "methods": present_methods,
+        "targets": targets_out,
+    }
+
+
 def build_paper_suites(atlas: dict[str, Any], highd: dict[str, Any]) -> dict[str, Any]:
     atlas_map = {t["target"]: t for t in atlas["targets"]}
     highd_map = {t["target"]: t for t in highd["targets"]}
@@ -442,6 +547,7 @@ def build_release(
     atlas = parse_atlas(bench_dir, is_baseline_3c=is_baseline_3c)
     highd = parse_highd(bench_dir)
     friends = parse_friends(bench_dir)
+    paper_evals = parse_paper_evals(bench_dir)
     paper_suites = build_paper_suites(atlas, highd)
 
     return {
@@ -454,6 +560,7 @@ def build_release(
         "atlas": atlas,
         "highd": highd,
         "friends": friends,
+        "paper_evals": paper_evals,
         "paper_suites": paper_suites,
     }
 
@@ -475,6 +582,7 @@ def main() -> None:
         specs.append((args.bench_dir, args.rev, args.label or args.rev, args.date, args.lean_theorems, args.baseline_3c))
     else:
         specs = [
+            (DEFAULT_SCRATCH / "sota_bench_13", "3c665b32", "3c665b32 (4-Suite + 24 Paper/OOD)", "2026-12-11", 295, False),
             (DEFAULT_SCRATCH / "sota_bench_9", "bcddd967", "bcddd967 (vNext RQMC + DoF)", "2026-12-11", 281, False),
             (DEFAULT_SCRATCH / "sota_bench_3c", "4527f33", "4527f33 (Baseline vNext)", "2026-12-10", 281, True),
         ]

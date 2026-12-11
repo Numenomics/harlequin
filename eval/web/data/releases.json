@@ -1,7 +1,14 @@
 {
-  "default_rev": "bcddd967",
+  "default_rev": "3c665b32",
   "baseline_rev": "4527f33",
   "releases": [
+    {
+      "rev": "3c665b32",
+      "label": "3c665b32 (4-Suite + 24 Paper/OOD)",
+      "date": "2026-12-11",
+      "hardware_badge": "Colab 8x x86_64 \u00b7 50 GiB",
+      "lean_theorems": 295
+    },
     {
       "rev": "bcddd967",
       "label": "bcddd967 (vNext RQMC + DoF)",
