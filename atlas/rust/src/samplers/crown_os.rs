@@ -576,6 +576,12 @@ impl AtlasBox {
             // The Gaussian-process marginal needs a Cholesky factor of a 34 × 34 kernel matrix;
             // there is no interval enclosure for it here, so `self_check` fails and the sheet stops.
             TargetId::Motorcycle => N::c(f64::NAN),
+            // The periodic GP needs a Cholesky factor, the meta-d′ and ordinal models need
+            // normal CDFs inside quadrature, and the network is a deep composition: no
+            // interval enclosure is provided, so the sheet declines them.
+            TargetId::GpPeriodic | TargetId::MetaD | TargetId::Ordinal | TargetId::NeuralNet => {
+                N::c(f64::NAN)
+            }
             TargetId::Fuzzed => self.fuzzed(x, y),
         }
     }
@@ -996,7 +1002,14 @@ mod tests {
         let mut rng = Rng::new(17);
         for id in ALL_TARGETS {
             let t = AtlasBox::new(Target::new(id, 3));
-            if id == TargetId::Motorcycle {
+            if matches!(
+                id,
+                TargetId::Motorcycle
+                    | TargetId::GpPeriodic
+                    | TargetId::MetaD
+                    | TargetId::Ordinal
+                    | TargetId::NeuralNet
+            ) {
                 // No interval model: the sheet must refuse it rather than certify nonsense.
                 assert!(!t.self_check());
                 let o = Oracle::new(Target::new(id, 3));

@@ -23,9 +23,13 @@ pub enum TargetId {
     SpikeSlab,
     Comb,
     Fuzzed,
+    GpPeriodic,
+    MetaD,
+    Ordinal,
+    NeuralNet,
 }
 
-pub const ALL_TARGETS: [TargetId; 17] = [
+pub const ALL_TARGETS: [TargetId; 21] = [
     TargetId::Banana,
     TargetId::Funnel,
     TargetId::EightSchools,
@@ -42,6 +46,10 @@ pub const ALL_TARGETS: [TargetId; 17] = [
     TargetId::Bod,
     TargetId::Mixture,
     TargetId::Comb,
+    TargetId::GpPeriodic,
+    TargetId::MetaD,
+    TargetId::Ordinal,
+    TargetId::NeuralNet,
     TargetId::Fuzzed,
 ];
 
@@ -65,6 +73,10 @@ impl TargetId {
             Self::SpikeSlab => "spike_slab",
             Self::Comb => "comb",
             Self::Fuzzed => "fuzzed",
+            Self::GpPeriodic => "gp_periodic",
+            Self::MetaD => "meta_d",
+            Self::Ordinal => "ordinal",
+            Self::NeuralNet => "neural_net",
         }
     }
 
@@ -325,6 +337,365 @@ fn log_sigmoid(t: f64) -> f64 {
     }
 }
 
+
+/// Standard normal CDF from the Abramowitz–Stegun 7.1.26 erf approximation
+/// (|error| < 1.5e-7), which is plenty for a picture and keeps the density cheap.
+fn norm_cdf(x: f64) -> f64 {
+    let z = x / std::f64::consts::SQRT_2;
+    let t = 1.0 / (1.0 + 0.3275911 * z.abs());
+    let poly = t
+        * (0.254829592
+            + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+    let erf = 1.0 - poly * (-z * z).exp();
+    0.5 * (1.0 + if z >= 0.0 { erf } else { -erf })
+}
+
+// ---------------------------------------------------------------------------
+// Periodic Gaussian process
+// ---------------------------------------------------------------------------
+
+/// Ten readings of a noisy sine wave, standardised. The record spans 1.2 time units,
+/// barely two cycles, so the period is only loosely identified.
+pub const GP_PERIODIC_T: [f64; 10] = [
+    0.0,
+    0.1333333333,
+    0.2666666667,
+    0.4,
+    0.5333333333,
+    0.6666666667,
+    0.8,
+    0.9333333333,
+    1.0666666667,
+    1.2,
+];
+pub const GP_PERIODIC_Y: [f64; 10] = [
+    0.8373810430,
+    0.4699829994,
+    1.2993676967,
+    -0.9906788608,
+    -1.8904217604,
+    -0.6083012841,
+    0.4445285917,
+    1.3386619923,
+    -0.6363958558,
+    -0.2641245620,
+];
+
+/// `log p(log period, log length-scale)` for `y ~ N(0, α² (K + λ I))` with the periodic
+/// squared-exponential kernel `K_ij = exp(-2 sin²(π Δt / p) / ℓ²)`, noise-to-signal
+/// `λ = 0.2` fixed and `α² ~ InvGamma(1, 1)` integrated out.
+fn gp_periodic_log_prob(log_period: f64, log_ell: f64) -> f64 {
+    const N: usize = 10;
+    const LAM: f64 = 0.2;
+    let p = log_period.exp();
+    let inv_ell2 = 1.0 / (log_ell.exp() * log_ell.exp());
+    if !(p.is_finite() && inv_ell2.is_finite() && p > 0.0) {
+        return f64::NEG_INFINITY;
+    }
+    let mut l = [[0.0f64; N]; N];
+    let mut log_det = 0.0;
+    for i in 0..N {
+        for j in 0..=i {
+            let s = (std::f64::consts::PI * (GP_PERIODIC_T[i] - GP_PERIODIC_T[j]) / p).sin();
+            let mut v = (-2.0 * s * s * inv_ell2).exp();
+            if i == j {
+                v += LAM;
+            }
+            for k in 0..j {
+                v -= l[i][k] * l[j][k];
+            }
+            if i == j {
+                if !(v > 0.0) {
+                    return f64::NEG_INFINITY;
+                }
+                l[i][i] = v.sqrt();
+                log_det += 2.0 * l[i][i].ln();
+            } else {
+                l[i][j] = v / l[j][j];
+            }
+        }
+    }
+    let mut quad = 0.0;
+    let mut w = [0.0f64; N];
+    for i in 0..N {
+        let mut v = GP_PERIODIC_Y[i];
+        for k in 0..i {
+            v -= l[i][k] * w[k];
+        }
+        w[i] = v / l[i][i];
+        quad += w[i] * w[i];
+    }
+    let prior = -0.5 * ((log_period - 0.7f64.ln()) / 0.5).powi(2)
+        - 0.5 * ((log_ell - 0.8f64.ln()) / 1.0).powi(2);
+    -0.5 * log_det - (1.0 + 0.5 * N as f64) * (1.0 + 0.5 * quad).ln() + prior
+}
+
+// ---------------------------------------------------------------------------
+// Meta-d′ confidence ratings
+// ---------------------------------------------------------------------------
+
+/// Aggregated confidence counts `[stimulus][response][confidence]` for 900 trials from a
+/// single observer with `d′ = 1.3`, type-1 criterion `c = 0.3`, `M = 0.9` and equal
+/// confidence-criterion gaps of 0.5.
+const METAD_COUNTS: [[[u32; 3]; 2]; 2] =
+    [[[80, 83, 222], [34, 15, 14]], [[69, 55, 49], [91, 80, 108]]];
+
+/// The joint probability of response `r` and confidence `k` given stimulus `s`, with the
+/// meta-d′ model's truncated type-2 distribution and hmetad's cumulative log-gap criteria.
+fn metad_prob(s: usize, r: usize, k: usize, m: f64, gap: f64) -> f64 {
+    let d1 = 1.3;
+    let c = 0.3;
+    let md = m * d1;
+    let ms = s as f64 * d1 - 0.5 * d1;
+    let msm = s as f64 * md - 0.5 * md;
+    let m0 = [c - gap, c - 2.0 * gap];
+    let m1 = [c + gap, c + 2.0 * gap];
+    let pr = if r == 1 {
+        1.0 - norm_cdf(c - ms)
+    } else {
+        norm_cdf(c - ms)
+    };
+    let (num, den) = if r == 0 {
+        let den = norm_cdf(c - msm);
+        let num = match k {
+            0 => den - norm_cdf(m0[0] - msm),
+            1 => norm_cdf(m0[0] - msm) - norm_cdf(m0[1] - msm),
+            _ => norm_cdf(m0[1] - msm),
+        };
+        (num, den)
+    } else {
+        let den = 1.0 - norm_cdf(c - msm);
+        let num = match k {
+            0 => norm_cdf(m1[0] - msm) - norm_cdf(c - msm),
+            1 => norm_cdf(m1[1] - msm) - norm_cdf(m1[0] - msm),
+            _ => 1.0 - norm_cdf(m1[1] - msm),
+        };
+        (num, den)
+    };
+    pr * num / den.max(1e-300)
+}
+
+/// `log p(log M, log gap | counts)` in the hmetad parameterisation: the M-ratio and the
+/// successive confidence-criterion differences are modelled on the log scale, so every
+/// parameter is unconstrained.
+fn metad_log_prob(log_m: f64, log_gap: f64) -> f64 {
+    let m = log_m.exp();
+    let gap = log_gap.exp();
+    let mut ll = 0.0;
+    for s in 0..2 {
+        for r in 0..2 {
+            for k in 0..3 {
+                let n = METAD_COUNTS[s][r][k] as f64;
+                if n > 0.0 {
+                    ll += n * metad_prob(s, r, k, m, gap).max(1e-300).ln();
+                }
+            }
+        }
+    }
+    ll - 0.5 * (log_m / 0.25).powi(2) - 0.5 * ((log_gap - 0.5f64.ln()) / 0.25).powi(2)
+}
+
+// ---------------------------------------------------------------------------
+// Multilevel ordinal regression
+// ---------------------------------------------------------------------------
+
+const ORDINAL_X: [f64; 12] = [
+    -0.0068267799,
+    1.0461432923,
+    0.7415884213,
+    0.7239565416,
+    1.6187762233,
+    -1.2055581426,
+    -0.6269554711,
+    -1.3206632116,
+    -0.1077525079,
+    0.9987636553,
+    -0.0219478863,
+    0.4958800665,
+];
+const ORDINAL_Y: [usize; 12] = [1, 3, 2, 3, 2, 1, 2, 2, 2, 4, 2, 4];
+const ORDINAL_SUBJ: [usize; 12] = [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1];
+const ORDINAL_ITEM: [usize; 12] = [0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1];
+const ORDINAL_KAPPA: [f64; 3] = [-1.0, 0.0, 1.0];
+const ORDINAL_ITEM_SD: f64 = 0.4;
+
+/// Two-point Gauss–Hermite rule for a standard normal expectation: exact for the mean
+/// and variance of each intercept, which is what a picture needs.
+const GH2_NODES: [f64; 2] = [-1.0, 1.0];
+const GH2_WEIGHTS: [f64; 2] = [0.5, 0.5];
+
+/// `log p(β, log σ_subject | y)` for an ordered probit with crossed subject and item
+/// random intercepts (two subjects, two items). The four intercepts are shared by every
+/// observation and integrated out together by two-point Gauss–Hermite quadrature; the
+/// item scale is fixed at 0.4.
+/// The crossed random-effects marginal: every subject and item intercept is shared by
+/// all of that subject's or item's observations, so the product over observations sits
+/// inside the integral.
+fn ordinal_marginal(
+    x: &[f64],
+    y: &[usize],
+    subj: &[usize],
+    item: &[usize],
+    n_subj: usize,
+    n_item: usize,
+    beta: f64,
+    log_sig: f64,
+) -> f64 {
+    let sig = log_sig.exp();
+    let mut acc = 0.0;
+    for sm in 0..(1usize << n_subj) {
+        let mut z = [0.0f64; 8];
+        let mut wz = 1.0;
+        for j in 0..n_subj {
+            let high = (sm >> j) & 1 == 1;
+            z[j] = GH2_NODES[high as usize];
+            wz *= GH2_WEIGHTS[high as usize];
+        }
+        for im in 0..(1usize << n_item) {
+            let mut u = [0.0f64; 8];
+            let mut wu = 1.0;
+            for j in 0..n_item {
+                let high = (im >> j) & 1 == 1;
+                u[j] = GH2_NODES[high as usize];
+                wu *= GH2_WEIGHTS[high as usize];
+            }
+            let mut prod = 1.0;
+            for t in 0..x.len() {
+                let yy = y[t];
+                let lo = if yy == 1 {
+                    f64::NEG_INFINITY
+                } else {
+                    ORDINAL_KAPPA[yy - 2]
+                };
+                let hi = if yy == 4 {
+                    f64::INFINITY
+                } else {
+                    ORDINAL_KAPPA[yy - 1]
+                };
+                let eta = beta * x[t] + sig * z[subj[t]] + ORDINAL_ITEM_SD * u[item[t]];
+                prod *= (norm_cdf(hi - eta) - norm_cdf(lo - eta)).max(1e-300);
+            }
+            acc += wz * wu * prod;
+        }
+    }
+    acc.ln()
+}
+
+fn ordinal_log_prob(beta: f64, log_sig: f64) -> f64 {
+    let lp = -0.5 * beta * beta - 0.5 * ((log_sig - 0.4f64.ln()) / 0.5).powi(2);
+    lp + ordinal_marginal(
+        &ORDINAL_X,
+        &ORDINAL_Y,
+        &ORDINAL_SUBJ,
+        &ORDINAL_ITEM,
+        2,
+        2,
+        beta,
+        log_sig,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Neural-network weights
+// ---------------------------------------------------------------------------
+
+const NN_X: [[f64; 2]; 60] = [
+    [0.527987, -0.64],
+    [0.559434, -0.207476],
+    [0.634795, -0.028198],
+    [0.484999, 0.074771],
+    [0.528695, 0.574273],
+    [0.437549, 0.418948],
+    [0.282768, 0.94662],
+    [0.282275, 0.708],
+    [0.172128, 0.92872],
+    [0.035386, 1.144243],
+    [-0.077079, 1.384697],
+    [-0.145207, 1.337739],
+    [-0.230569, 1.581087],
+    [-0.493746, 1.495889],
+    [-0.571819, 1.529874],
+    [-0.717601, 1.553513],
+    [-0.755025, 1.490083],
+    [-0.946279, 1.431573],
+    [-1.067245, 1.244353],
+    [-1.089439, 1.18193],
+    [-1.130883, 1.291141],
+    [-1.448534, 1.103759],
+    [-1.477096, 0.923261],
+    [-1.478679, 0.509015],
+    [-1.567652, 0.538157],
+    [-1.5435, 0.230839],
+    [-1.605028, 0.036456],
+    [-1.712097, -0.144071],
+    [-1.609446, -0.189456],
+    [-1.548376, -0.400217],
+    [-0.508119, 0.640257],
+    [-0.601515, 0.309449],
+    [-0.446375, 0.052458],
+    [-0.493201, -0.113821],
+    [-0.418121, -0.360174],
+    [-0.412346, -0.480552],
+    [-0.324867, -0.797742],
+    [-0.189588, -1.018337],
+    [-0.24386, -1.16773],
+    [0.004806, -1.18849],
+    [-0.022215, -1.396509],
+    [0.186804, -1.479014],
+    [0.187973, -1.345772],
+    [0.314751, -1.507277],
+    [0.520596, -1.546058],
+    [0.641819, -1.328489],
+    [0.733653, -1.621527],
+    [0.764184, -1.445618],
+    [0.98456, -1.318051],
+    [1.089818, -1.316342],
+    [1.178753, -1.207898],
+    [1.338669, -1.057716],
+    [1.424923, -0.628144],
+    [1.531638, -0.884461],
+    [1.688032, -0.467695],
+    [1.561818, -0.205061],
+    [1.674056, -0.186258],
+    [1.662441, -0.020331],
+    [1.729601, 0.448329],
+    [1.710598, 0.589056],
+];
+const NN_Y: [f64; 60] = [
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+    1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+    1.0, 1.0, 1.0,
+];
+const NN_W1: [[f64; 6]; 2] = [
+    [0.47243, -2.654662, 0.47243, 0.47243, -0.47243, -0.47243],
+    [-0.33649, -0.600364, -0.33649, -0.33649, 0.33649, 0.33649],
+];
+const NN_B1: [f64; 6] = [
+    -0.001471, 0.046074, -0.001471, -0.001471, 0.001471, 0.001471,
+];
+const NN_W2: [f64; 6] = [1.376666, 2.521828, 1.376666, 1.376666, -1.376666, -1.376666];
+const NN_B2: f64 = -0.029591614057250967;
+/// The hidden unit whose two incoming weights are the axes.
+const NN_UNIT: usize = 1;
+
+/// `log p(w₁, w₂ | data)` for a six-unit tanh network on two moons, with all other
+/// weights fixed at their fitted values and a unit Gaussian prior on the two shown.
+fn nn_log_prob(w1: f64, w2: f64) -> f64 {
+    let mut ll = 0.0;
+    for i in 0..60 {
+        let mut z = NN_B2;
+        for j in 0..6 {
+            let a0 = if j == NN_UNIT { w1 } else { NN_W1[0][j] };
+            let a1 = if j == NN_UNIT { w2 } else { NN_W1[1][j] };
+            let h = (NN_X[i][0] * a0 + NN_X[i][1] * a1 + NN_B1[j]).tanh();
+            z += h * NN_W2[j];
+        }
+        ll += NN_Y[i] * z - log_add_exp(0.0, z);
+    }
+    ll - 0.5 * (w1 * w1 + w2 * w2)
+}
+
 #[derive(Clone, Debug)]
 pub struct Target {
     pub id: TargetId,
@@ -367,6 +738,10 @@ impl Target {
             TargetId::SpikeSlab => "Spike and slab",
             TargetId::Comb => "Frequency comb",
             TargetId::Fuzzed => "Fuzzed posterior",
+            TargetId::GpPeriodic => "Periodic GP",
+            TargetId::MetaD => "Meta-d′ confidence",
+            TargetId::Ordinal => "Multilevel ordinal",
+            TargetId::NeuralNet => "Neural-network weights",
         }
     }
 
@@ -389,6 +764,10 @@ impl Target {
             TargetId::SpikeSlab => "A needle holding half the mass inside a broad Gaussian that holds the rest. A step size that suits one is 23 times wrong for the other.",
             TargetId::Comb => "Frequency against amplitude of a sinusoid read five times, about once per time unit (simulated). Such readings cannot tell a frequency from its aliases, so the posterior is a row of teeth, alternately up and down, joined along zero amplitude.",
             TargetId::Fuzzed => "A random invertible warp of a two-component mixture, generated like a Bayes-AFL test case. The density is exact. Reroll for a new one.",
+            TargetId::GpPeriodic => "Gaussian-process regression with a periodic kernel on ten noisy readings of a sine wave. The signal variance is integrated out exactly, leaving the period against the length-scale; the record covers barely two cycles, so several periods fit almost as well.",
+            TargetId::MetaD => "The meta-d′ model for confidence ratings in the hmetad parameterisation: log M = log(meta-d′/d′) against a log confidence-criterion gap, with d′ and the type-1 criterion fixed. The ridge is the trade-off between metacognitive efficiency and how far the confidence criteria spread.",
+            TargetId::Ordinal => "A four-level ordinal regression with crossed subject and item random intercepts (two subjects, two items). All four intercepts are integrated out together by Gauss–Hermite quadrature, leaving the fixed effect against the between-subject scale.",
+            TargetId::NeuralNet => "Two first-layer weights of a six-unit tanh network trained on two moons, with every other weight fixed at its fitted value. The symmetric hidden units mirror the modes, as they do in a full network posterior.",
         }
     }
 
@@ -401,13 +780,27 @@ impl Target {
             TargetId::Bod => ("log ceiling θ₁", "log rate θ₂"),
             TargetId::Mixture => ("mean μ₁ (min)", "mean μ₂ (min)"),
             TargetId::Comb => ("frequency f", "amplitude A"),
+            TargetId::GpPeriodic => ("log period p", "log length-scale ℓ"),
+            TargetId::MetaD => ("log M = log(meta-d′/d′)", "log criterion gap"),
+            TargetId::Ordinal => ("fixed effect β", "log σ_subject"),
+            TargetId::NeuralNet => ("w₁ (input 1 → unit 2)", "w₂ (input 2 → unit 2)"),
             _ => ("x₁", "x₂"),
         }
     }
 
     /// Whether both axes share units (letterbox to equal aspect).
     pub fn equal_aspect(&self) -> bool {
-        !matches!(self.id, TargetId::EightSchools | TargetId::Funnel | TargetId::Motorcycle | TargetId::Bod | TargetId::Comb)
+        !matches!(
+            self.id,
+            TargetId::EightSchools
+                | TargetId::Funnel
+                | TargetId::Motorcycle
+                | TargetId::Bod
+                | TargetId::Comb
+                | TargetId::GpPeriodic
+                | TargetId::MetaD
+                | TargetId::Ordinal
+        )
     }
 
     /// Viewport [xmin, xmax, ymin, ymax].
@@ -433,6 +826,10 @@ impl Target {
             TargetId::Mixture => [0.9, 5.5, 0.9, 5.5],
             TargetId::SpikeSlab => [-5.0, 5.0, -5.0, 5.0],
             TargetId::Comb => [-0.2, 1.7, -2.4, 2.4],
+            TargetId::GpPeriodic => [-2.4, 1.4, -2.8, 2.3],
+            TargetId::MetaD => [-0.8, 0.4, -1.6, -0.2],
+            TargetId::Ordinal => [-2.5, 2.5, -2.0, 1.0],
+            TargetId::NeuralNet => [-4.5, 2.5, -6.0, 1.0],
             TargetId::Fuzzed => {
                 let flow = self.flow.as_ref().expect("fuzzed target has a flow");
                 let mut rng = Rng::new(7 + self.seed as u64);
@@ -477,6 +874,10 @@ impl Target {
             TargetId::Mixture => [3.2, 3.6],
             TargetId::SpikeSlab => [-2.4, 1.8],
             TargetId::Comb => [1.5, 0.3],
+            TargetId::GpPeriodic => [0.6, -1.8],
+            TargetId::MetaD => [0.2, -0.5],
+            TargetId::Ordinal => [2.0, 0.5],
+            TargetId::NeuralNet => [1.5, -1.0],
             TargetId::Fuzzed => {
                 let b = self.bounds;
                 [b[0] + 0.35 * (b[1] - b[0]), b[2] + 0.55 * (b[3] - b[2])]
@@ -569,6 +970,10 @@ impl Target {
                 acc
             }
             TargetId::Comb => comb_log_prob(x, y),
+            TargetId::GpPeriodic => gp_periodic_log_prob(x, y),
+            TargetId::MetaD => metad_log_prob(x, y),
+            TargetId::Ordinal => ordinal_log_prob(x, y),
+            TargetId::NeuralNet => nn_log_prob(x, y),
             TargetId::Fuzzed => self.flow.as_ref().map_or(f64::NEG_INFINITY, |f| f.log_prob(p)),
         }
     }
@@ -748,6 +1153,21 @@ mod tests {
             let floor = if t.id == TargetId::StudentT { 0.85 } else { 0.97 };
             assert!(frac > floor, "{:?}: only {:.3} of mass inside bounds", t.id, frac);
         }
+    }
+
+    #[test]
+    fn ordinal_keeps_subject_and_item_intercepts_apart() {
+        // If the crossed intercepts collapse into one global intercept, the marginal is the
+        // pooled one. Reusing subjects and items must change it.
+        let x = ORDINAL_X;
+        let y = ORDINAL_Y;
+        let crossed = ordinal_marginal(&x, &y, &ORDINAL_SUBJ, &ORDINAL_ITEM, 2, 2, 0.7, -0.6);
+        let pooled = ordinal_marginal(&x, &y, &[0; 12], &[0; 12], 1, 1, 0.7, -0.6);
+        assert!(crossed.is_finite() && pooled.is_finite());
+        assert!(
+            (crossed - pooled).abs() > 1e-3,
+            "collapsing the intercepts must change the marginal: {crossed} vs {pooled}"
+        );
     }
 
     #[test]
