@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Deterministic parser that converts sota_bench_* raw outputs into
-versioned JSON files for the Numenomics Eval Dashboard.
+versioned JSON files (schema 2) for the Numenomics Eval Dashboard.
+
+Every metric captured in the raw Colab outputs is exported, both as
+per-seed arrays and as summary statistics, so the dashboard never has
+to hide a column.
 
 Usage:
   python3 harlequin/eval/scripts/build_release_json.py
@@ -17,7 +21,9 @@ import math
 import pathlib
 import re
 import statistics
-from typing import Any
+from typing import Any, Iterable
+
+SCHEMA_VERSION = 2
 
 EVAL_ROOT = pathlib.Path(__file__).resolve().parents[1]
 DATA_DIR = EVAL_ROOT / "web" / "data"
@@ -29,265 +35,359 @@ DEFAULT_SCRATCH = pathlib.Path(
     "antigravity-acp/brain/e3966f82-efb5-4b02-8e08-ed2e30fc0b1c/scratch"
 )
 
+HARDWARE_BADGE = "Colab 8× x86_64 · 50 GiB"
+
 ORACLE_METHODS = {"crown_os", "teleport"}
 
 ATLAS_TARGET_ORDER = [
-    "banana",
-    "funnel",
-    "eight_schools",
-    "two_moons",
-    "four_modes",
-    "ring_of_eight",
-    "spike_slab",
-    "student_t",
-    "donut",
-    "stiff_gaussian",
-    "logistic",
-    "squiggle",
-    "motorcycle",
-    "bod",
-    "mixture",
-    "comb",
-    "fuzzed",
+    "banana", "funnel", "eight_schools", "two_moons", "four_modes",
+    "ring_of_eight", "spike_slab", "student_t", "donut", "stiff_gaussian",
+    "logistic", "squiggle", "motorcycle", "bod", "mixture", "comb", "fuzzed",
 ]
 
-METHOD_ALIASES_3C = {
-    "cascade": "vnext",
-    "cascade_v02": "cascade_v02",
-}
+# Raw method name -> dashboard method id, per bench layout.
+METHOD_ALIASES_3C = {"cascade": "vnext", "cascade_v02": "cascade_v02"}
+METHOD_ALIASES_9 = {"cascade": "cascade_v02", "vnext": "vnext"}
 
-METHOD_ALIASES_9 = {
-    "cascade": "cascade_v02",
-    "vnext": "vnext",
-}
+VNEXT_004 = "vnext_eps004"
+VNEXT_010 = "vnext"
+
+PAPER_SUITE_ORDER = ["nuts_hmc", "nutpie", "pathfinder", "bayesflow_sbi", "ood_heldout"]
+PAPER_METHOD_ORDER = ["Cascade_vNext", "Plain_NUTS", "Nutpie", "MultiPathfinder", "TailFlow_SBI"]
+PAPER_METRICS = [
+    "time_s", "evals", "divs", "max_rhat", "min_ess", "ess_per_s",
+    "mean_err", "sd_err", "sliced_w1",
+]
+
+HIGHD_RUN_FIELDS = [
+    "compile_time_s", "exec_time_s", "total_time_s", "worst_eps", "mean_eps",
+    "mean_err_max", "sd_err_max", "tail_err_max", "mode_weight_err",
+    "custom_event_err_max", "log_z_err", "bias_ess_worst", "bias_ess_per_s_worst",
+    "bias_ess_mean", "bias_ess_per_s_mean", "max_rhat", "rhat_gate", "eps_tol",
+    "raw_bulk_min_ess", "raw_tail_min_ess", "gated_bulk_min_ess_per_s",
+    "gated_tail_min_ess_per_s", "n_divergences", "time_to_eps_total_s",
+    "time_to_eps_exec_s",
+]
 
 
-def _safe_float(val: str | float | int | None) -> float | None:
-    if val is None:
+# ---------------------------------------------------------------------------
+# small numeric helpers
+# ---------------------------------------------------------------------------
+
+def num(val: Any) -> float | None:
+    """Parse a finite float; NaN, inf, dashes and blanks become None."""
+    if val is None or isinstance(val, bool):
         return None
     if isinstance(val, (int, float)):
-        return None if (math.isnan(val) or math.isinf(val)) else float(val)
-    s = str(val).strip()
-    if not s or s.lower() in {"nan", "inf", "-inf", "—", "-", "na", "null"}:
-        return None
-    try:
-        f = float(s)
-        return None if (math.isnan(f) or math.isinf(f)) else f
-    except ValueError:
-        return None
+        f = float(val)
+    else:
+        s = str(val).strip()
+        if not s or s.lower() in {"nan", "inf", "-inf", "—", "-", "na", "null", "none"}:
+            return None
+        try:
+            f = float(s)
+        except ValueError:
+            return None
+    return None if (math.isnan(f) or math.isinf(f)) else f
 
 
-def _safe_int(val: str | int | None) -> int | None:
+def rnd(val: float | None, digits: int = 6) -> float | None:
     if val is None:
         return None
-    if isinstance(val, int):
-        return val
-    s = str(val).strip()
-    if not s or s in {"—", "-", "na"}:
-        return None
-    try:
-        return int(float(s))
-    except ValueError:
-        return None
+    if val != 0 and abs(val) >= 1e6:
+        return round(val, 1)
+    return float(f"{val:.{digits}g}")
 
 
-def _agg_stats(values: list[float], ok_flags: list[bool], times: list[float]) -> dict[str, Any]:
-    if not values:
-        return {"median_tv": None, "mean_tv": None, "min_tv": None, "max_tv": None, "n": 0, "fail_count": 0, "median_time_s": None}
+def quantile(sorted_vals: list[float], q: float) -> float:
+    """Linear-interpolated quantile (numpy default, type 7)."""
+    if len(sorted_vals) == 1:
+        return sorted_vals[0]
+    pos = (len(sorted_vals) - 1) * q
+    lo = math.floor(pos)
+    hi = math.ceil(pos)
+    return sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * (pos - lo)
+
+
+def describe(values: Iterable[float | None]) -> dict[str, Any] | None:
+    """median / mean / quartiles / range for the non-null values."""
+    clean = sorted(v for v in values if v is not None)
+    if not clean:
+        return None
     return {
-        "median_tv": round(statistics.median(values), 6),
-        "mean_tv": round(statistics.mean(values), 6),
-        "min_tv": round(min(values), 6),
-        "max_tv": round(max(values), 6),
-        "n": len(values),
-        "fail_count": sum(1 for ok in ok_flags if not ok),
-        "median_time_s": round(statistics.median(times), 4) if times else None,
+        "median": rnd(statistics.median(clean)),
+        "mean": rnd(statistics.fmean(clean)),
+        "q25": rnd(quantile(clean, 0.25)),
+        "q75": rnd(quantile(clean, 0.75)),
+        "min": rnd(clean[0]),
+        "max": rnd(clean[-1]),
+        "n": len(clean),
     }
 
 
-def parse_atlas(bench_dir: pathlib.Path, is_baseline_3c: bool = False) -> dict[str, Any]:
-    raw_path = bench_dir / "atlas" / "atlas_raw.tsv"
-    if not raw_path.exists():
-        raw_path = bench_dir / "atlas_sota_results.tsv"
-    eps004_path = bench_dir / "atlas" / "atlas_vnext_eps004_raw.tsv"
+def median_or_none(values: Iterable[float | None]) -> float | None:
+    clean = [v for v in values if v is not None]
+    return rnd(statistics.median(clean)) if clean else None
 
-    aliases = METHOD_ALIASES_3C if is_baseline_3c else METHOD_ALIASES_9
-    grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
 
-    with open(raw_path, newline="") as f:
+def first_existing(*paths: pathlib.Path) -> pathlib.Path | None:
+    for p in paths:
+        if p.exists():
+            return p
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Atlas: 17 targets x N methods x 10 seeds
+# ---------------------------------------------------------------------------
+
+def _read_atlas_rows(path: pathlib.Path, aliases: dict[str, str], force_method: str | None = None) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    with open(path, newline="") as f:
         for row in csv.DictReader(f, delimiter="\t"):
-            target = row["target"].strip()
             raw_method = row["method"].strip()
-            method = aliases.get(raw_method, raw_method)
-            tv = _safe_float(row.get("tv"))
-            if tv is None:
-                continue
+            method = force_method or aliases.get(raw_method, raw_method)
             if "ok" in row:
                 ok = row["ok"].strip().lower() == "true"
             else:
                 ok = row.get("failed", "0").strip() == "0"
             if "time_s" in row:
-                t_s = _safe_float(row.get("time_s")) or 0.0
+                time_s = num(row.get("time_s"))
             elif "wall_ms" in row:
-                t_s = (_safe_float(row.get("wall_ms")) or 0.0) / 1000.0
+                ms = num(row.get("wall_ms"))
+                time_s = ms / 1000.0 if ms is not None else None
             else:
-                t_s = 0.0
-            grouped.setdefault((target, method), []).append({"tv": tv, "ok": ok, "time_s": t_s})
+                time_s = None
+            rows.append({
+                "target": row["target"].strip(),
+                "method": method,
+                "seed": int(float(row.get("seed", 0) or 0)),
+                "tv": num(row.get("tv")),
+                "ok": ok,
+                "draws": num(row.get("draws")),
+                "time_s": time_s,
+                "ess": num(row.get("ess")),
+                "evals": num(row.get("evals")),
+            })
+    return rows
 
-    eps004_grouped: dict[str, list[dict[str, Any]]] = {}
-    if eps004_path.exists():
-        with open(eps004_path, newline="") as f:
-            for row in csv.DictReader(f, delimiter="\t"):
-                target = row["target"].strip()
-                tv = _safe_float(row.get("tv"))
-                if tv is None:
-                    continue
-                ok = row.get("ok", "true").strip().lower() == "true"
-                t_s = _safe_float(row.get("time_s")) or 0.0
-                eps004_grouped.setdefault(target, []).append({"tv": tv, "ok": ok, "time_s": t_s})
 
-    all_targets = [t for t in ATLAS_TARGET_ORDER if any(k[0] == t for k in grouped)]
-    for t in sorted({k[0] for k in grouped}):
-        if t not in all_targets:
-            all_targets.append(t)
+def _atlas_cell(items: list[dict[str, Any]]) -> dict[str, Any]:
+    items = sorted(items, key=lambda r: r["seed"])
+    tv = [r["tv"] for r in items]
+    times = [r["time_s"] for r in items]
+    draws = [r["draws"] for r in items]
+    dps = [
+        (d / t) if (d is not None and t) else None
+        for d, t in zip(draws, times)
+    ]
+    tv_stats = describe(tv) or {}
+    cell: dict[str, Any] = {
+        "seeds": {
+            "seed": [r["seed"] for r in items],
+            "tv": [rnd(v) for v in tv],
+            "ok": [r["ok"] for r in items],
+            "draws": [None if v is None else int(v) for v in draws],
+            "time_s": [rnd(v, 4) for v in times],
+        },
+        "tv": tv_stats,
+        "n": len(items),
+        "ok_count": sum(1 for r in items if r["ok"]),
+        "median_time_s": median_or_none(times),
+        "time": describe(times),
+        "median_draws": median_or_none(draws),
+        "draws_per_s": median_or_none(dps),
+    }
+    if any(r["ess"] is not None for r in items):
+        cell["seeds"]["ess"] = [rnd(r["ess"], 5) for r in items]
+        cell["median_ess"] = median_or_none(r["ess"] for r in items)
+    if any(r["evals"] is not None for r in items):
+        cell["seeds"]["evals"] = [None if r["evals"] is None else int(r["evals"]) for r in items]
+        cell["median_evals"] = median_or_none(r["evals"] for r in items)
+    return cell
 
-    all_methods = sorted({k[1] for k in grouped})
-    baseline_methods = [m for m in all_methods if m != "vnext"]
 
-    targets_out: list[dict[str, Any]] = []
-    wins_eps010 = {"vs_v02": 0, "vs_general": 0, "vs_all": 0}
-    wins_eps004 = {"vs_v02": 0, "vs_general": 0, "vs_all": 0}
+def parse_atlas(bench_dir: pathlib.Path, is_baseline_3c: bool = False) -> dict[str, Any]:
+    raw_path = first_existing(bench_dir / "atlas" / "atlas_raw.tsv", bench_dir / "atlas_sota_results.tsv")
+    if raw_path is None:
+        raise FileNotFoundError(f"no atlas TSV in {bench_dir}")
+    aliases = METHOD_ALIASES_3C if is_baseline_3c else METHOD_ALIASES_9
+    rows = _read_atlas_rows(raw_path, aliases)
+    eps004_path = bench_dir / "atlas" / "atlas_vnext_eps004_raw.tsv"
+    has_004 = eps004_path.exists()
+    if has_004:
+        rows += _read_atlas_rows(eps004_path, aliases, force_method=VNEXT_004)
 
-    for target in all_targets:
-        method_stats: dict[str, dict[str, Any]] = {}
-        for m in all_methods:
-            items = grouped.get((target, m), [])
+    grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for r in rows:
+        grouped.setdefault((r["target"], r["method"]), []).append(r)
+
+    targets = [t for t in ATLAS_TARGET_ORDER if any(k[0] == t for k in grouped)]
+    targets += sorted({k[0] for k in grouped} - set(targets))
+
+    present = {k[1] for k in grouped}
+    baselines = sorted(present - {VNEXT_004, VNEXT_010})
+    methods = ([VNEXT_004] if has_004 else []) + [VNEXT_010] + baselines
+
+    cells: dict[str, dict[str, Any]] = {}
+    per_target: dict[str, Any] = {}
+    wins = {
+        key: {"vs_v02": 0, "vs_general": 0, "vs_all": 0}
+        for key in ([VNEXT_004] if has_004 else []) + [VNEXT_010]
+    }
+
+    for t in targets:
+        row_cells: dict[str, Any] = {}
+        for m in methods:
+            items = grouped.get((t, m))
             if items:
-                method_stats[m] = _agg_stats(
-                    [x["tv"] for x in items],
-                    [x["ok"] for x in items],
-                    [x["time_s"] for x in items],
-                )
+                row_cells[m] = _atlas_cell(items)
 
-        eps004_stats = None
-        if target in eps004_grouped:
-            items = eps004_grouped[target]
-            eps004_stats = _agg_stats(
-                [x["tv"] for x in items],
-                [x["ok"] for x in items],
-                [x["time_s"] for x in items],
-            )
+        # rank every method in the row by median TV (1 = lowest TV)
+        med = {m: c["tv"].get("median") for m, c in row_cells.items() if c["tv"]}
+        order = sorted(med.items(), key=lambda kv: kv[1])
+        best_val = order[0][1] if order else None
+        for m, c in row_cells.items():
+            v = med.get(m)
+            c["rank"] = (1 + sum(1 for _, o in order if o < v)) if v is not None else None
+            c["rel_best"] = rnd(v / best_val, 5) if (v is not None and best_val) else None
 
-        # Rank baseline methods by median TV
-        ranked_base = sorted(
-            [(m, method_stats[m]["median_tv"]) for m in baseline_methods if m in method_stats and method_stats[m]["median_tv"] is not None],
-            key=lambda kv: kv[1],
-        )
-        best_all_m, best_all_tv = ranked_base[0]
-        ranked_gen = [(m, tv) for m, tv in ranked_base if m not in ORACLE_METHODS]
-        best_gen_m, best_gen_tv = ranked_gen[0]
+        base_order = [(m, v) for m, v in order if m in baselines]
+        gen_order = [(m, v) for m, v in base_order if m not in ORACLE_METHODS]
+        best_all = base_order[0] if base_order else (None, None)
+        best_gen = gen_order[0] if gen_order else (None, None)
+        v02 = med.get("cascade_v02")
 
-        v02_tv = method_stats.get("cascade_v02", {}).get("median_tv")
-        vnext_010_tv = method_stats.get("vnext", {}).get("median_tv")
-        vnext_004_tv = eps004_stats["median_tv"] if eps004_stats else None
+        for vkey in wins:
+            vv = med.get(vkey)
+            if vv is None:
+                continue
+            if v02 is not None and vv <= v02:
+                wins[vkey]["vs_v02"] += 1
+            if best_gen[1] is not None and vv <= best_gen[1]:
+                wins[vkey]["vs_general"] += 1
+            if best_all[1] is not None and vv <= best_all[1]:
+                wins[vkey]["vs_all"] += 1
 
-        if vnext_010_tv is not None:
-            if v02_tv is not None and vnext_010_tv <= v02_tv:
-                wins_eps010["vs_v02"] += 1
-            if vnext_010_tv <= best_gen_tv:
-                wins_eps010["vs_general"] += 1
-            if vnext_010_tv <= best_all_tv:
-                wins_eps010["vs_all"] += 1
+        cells[t] = row_cells
+        per_target[t] = {
+            "best_general": {"method": best_gen[0], "median_tv": best_gen[1]},
+            "best_all": {"method": best_all[0], "median_tv": best_all[1]},
+            "best_any": {"method": order[0][0] if order else None, "median_tv": best_val},
+        }
 
-        if vnext_004_tv is not None:
-            if v02_tv is not None and vnext_004_tv <= v02_tv:
-                wins_eps004["vs_v02"] += 1
-            if vnext_004_tv <= best_gen_tv:
-                wins_eps004["vs_general"] += 1
-            if vnext_004_tv <= best_all_tv:
-                wins_eps004["vs_all"] += 1
-
-        targets_out.append({
-            "target": target,
-            "vnext_eps010": method_stats.get("vnext"),
-            "vnext_eps004": eps004_stats,
-            "cascade_v02": method_stats.get("cascade_v02"),
-            "best_general": {"method": best_gen_m, "median_tv": best_gen_tv},
-            "best_all": {"method": best_all_m, "median_tv": best_all_tv},
-            "crown_os": method_stats.get("crown_os"),
-            "methods": method_stats,
-        })
-
+    n_seeds = max((c["n"] for row in cells.values() for c in row.values()), default=0)
     return {
-        "n_targets": len(all_targets),
-        "n_baseline_methods": len(baseline_methods),
-        "oracle_methods": sorted(ORACLE_METHODS),
-        "methods": (["vnext_eps004"] if eps004_grouped else []) + ["vnext"] + [m for m in baseline_methods],
-        "baseline_methods": baseline_methods,
-        "wins_eps010": wins_eps010,
-        "wins_eps004": wins_eps004 if eps004_grouped else None,
-        "targets": targets_out,
+        "n_targets": len(targets),
+        "n_seeds": n_seeds,
+        "n_baseline_methods": len(baselines),
+        "oracle_methods": sorted(ORACLE_METHODS & set(baselines)),
+        "methods": methods,
+        "baseline_methods": baselines,
+        "targets": targets,
+        "per_target": per_target,
+        "cells": cells,
+        "wins": wins,
+        "primary_vnext": VNEXT_004 if has_004 else VNEXT_010,
     }
 
 
+# ---------------------------------------------------------------------------
+# High-D vnext_bakeoff: 7 targets x {vNext, v0.2} x 3 seeds
+# ---------------------------------------------------------------------------
+
 def parse_highd(bench_dir: pathlib.Path) -> dict[str, Any]:
-    path = bench_dir / "vnext_bakeoff" / "vnext_vs_v02.json"
-    if not path.exists():
-        path = bench_dir / "vnext_vs_v02.json"
+    path = first_existing(bench_dir / "vnext_bakeoff" / "vnext_vs_v02.json", bench_dir / "vnext_vs_v02.json")
+    if path is None:
+        raise FileNotFoundError(f"no vnext_vs_v02.json in {bench_dir}")
     raw = json.loads(path.read_text())
 
-    by_target: dict[str, dict[str, Any]] = {}
-    target_order: list[str] = []
+    def mkey(method: str) -> str:
+        return "vnext" if method == "Cascade_vNext" else "v02"
+
+    order: list[str] = []
+    out: dict[str, dict[str, Any]] = {}
     for s in raw.get("summaries", []):
         t = s["target_name"]
-        if t not in by_target:
-            by_target[t] = {"target": t}
-            target_order.append(t)
-        key = "vnext" if s["method"] == "Cascade_vNext" else "v02"
-        by_target[t][key] = {
-            "method": s["method"],
-            "route": s.get("route"),
-            "n_seeds": s.get("n_seeds"),
-            "censored_rate": s.get("censored_rate"),
-            "converged_rate": s.get("converged_rate"),
-            "median_worst_eps": _safe_float(s.get("median_worst_eps")),
-            "median_bias_ess_per_s": _safe_float(s.get("median_bias_ess_per_s")),
-            "median_time_to_eps_exec_s": _safe_float(s.get("median_time_to_eps_exec_s")),
-            "median_time_to_eps_total_s": _safe_float(s.get("median_time_to_eps_total_s")),
-            "median_total_time_s": _safe_float(s.get("median_total_time_s")),
-            "median_gated_bulk_min_ess_per_s": _safe_float(s.get("median_gated_bulk_min_ess_per_s")),
-            "median_gated_tail_min_ess_per_s": _safe_float(s.get("median_gated_tail_min_ess_per_s")),
-            "total_divergences": s.get("total_divergences", 0),
-            "certificates": s.get("claims_summary", []),
-        }
+        if t not in out:
+            out[t] = {"target": t}
+            order.append(t)
+        summ = {k: (rnd(num(v)) if isinstance(v, (int, float)) and not isinstance(v, bool) else v)
+                for k, v in s.items() if k not in {"target_name", "claims_summary"}}
+        summ["certificates"] = s.get("claims_summary", [])
+        out[t][mkey(s["method"])] = {"summary": summ, "runs": []}
 
-    targets = [by_target[t] for t in target_order]
-    vnext_converged = sum(1 for row in targets if (row.get("vnext", {}).get("converged_rate") or 0) > 0.5)
-    vnext_wins_ess = sum(
-        1 for row in targets
-        if (row.get("vnext", {}).get("median_bias_ess_per_s") or 0) >= (row.get("v02", {}).get("median_bias_ess_per_s") or 0)
-    )
+    for r in raw.get("runs", []):
+        t = r["target_name"]
+        k = mkey(r["method"])
+        slot = out.setdefault(t, {"target": t}).setdefault(k, {"summary": {}, "runs": []})
+        if t not in order:
+            order.append(t)
+        extra = r.get("extra") or {}
+        run = {"seed": r.get("seed")}
+        for f in HIGHD_RUN_FIELDS:
+            run[f] = rnd(num(r.get(f)))
+        run.update({
+            "converged": bool(r.get("converged")),
+            "censored": bool(r.get("censored")),
+            "status": r.get("status"),
+            "route": extra.get("route"),
+            "evals": extra.get("evals"),
+            "completed": extra.get("completed"),
+            "timed_out": extra.get("timed_out"),
+            "n_claims": len(extra.get("claims") or []),
+        })
+        slot["runs"].append(run)
 
+    targets = []
+    for t in order:
+        row = out[t]
+        for k in ("vnext", "v02"):
+            if k in row:
+                row[k]["runs"].sort(key=lambda x: x["seed"] if x["seed"] is not None else 0)
+        targets.append(row)
+
+    def s(row: dict[str, Any], k: str, f: str) -> float | None:
+        return num(((row.get(k) or {}).get("summary") or {}).get(f))
+
+    wins = sum(1 for row in targets if (s(row, "vnext", "median_bias_ess_per_s") or 0) >= (s(row, "v02", "median_bias_ess_per_s") or 0))
+    converged = sum(1 for row in targets if (s(row, "vnext", "converged_rate") or 0) > 0.5)
     return {
         "hardware": raw.get("hardware", "8 CPU cores (x86_64)"),
         "n_targets": len(targets),
-        "vnext_converged": vnext_converged,
-        "vnext_wins_bias_ess": vnext_wins_ess,
+        "n_seeds": max((len((row.get("vnext") or {}).get("runs", [])) for row in targets), default=0),
+        "vnext_wins_bias_ess": wins,
+        "vnext_converged": converged,
         "targets": targets,
     }
 
 
+# ---------------------------------------------------------------------------
+# Friends: 5 classical models + 2 real NN/BNN datasets
+# ---------------------------------------------------------------------------
+
+KV_RE = re.compile(r"(\w+)=(\S+)")
+
+
+def _kv(details: str) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in KV_RE.findall(details):
+        if v in {"true", "false"}:
+            out[k] = v == "true"
+        else:
+            f = num(v)
+            out[k] = f if f is not None else v
+    return out
+
+
 def parse_friends(bench_dir: pathlib.Path) -> dict[str, Any]:
-    path = bench_dir / "friends" / "friends_stdout.txt"
-    if not path.exists():
-        path = bench_dir / "friends_benchmark.txt"
-    text = path.read_text()
-
+    path = first_existing(bench_dir / "friends" / "friends_stdout.txt", bench_dir / "friends_benchmark.txt")
+    if path is None:
+        raise FileNotFoundError(f"no friends output in {bench_dir}")
     classical: list[dict[str, Any]] = []
-    nn_bnn: list[dict[str, Any]] = []
+    nn: list[dict[str, Any]] = []
     section = None
-
-    for line in text.splitlines():
+    for line in path.read_text().splitlines():
         s = line.strip()
         if "=== FRIENDS BENCHMARK SCOREBOARD ===" in s:
             section = "classical"
@@ -295,273 +395,256 @@ def parse_friends(bench_dir: pathlib.Path) -> dict[str, Any]:
         if "=== REAL NEURAL NETWORK BENCHMARKS" in s:
             section = "nn"
             continue
-        if not s or s.startswith("Model ") or s.startswith("---"):
+        if not s or s.startswith("Model ") or s.startswith("---") or s.startswith("==="):
             continue
-
         parts = s.split()
         if section == "classical" and len(parts) >= 8:
-            model, method = parts[0], parts[1]
-            if method not in {"Cascade_vNext", "Cascade_v02", "Plain_NUTS"}:
+            if parts[1] not in {"Cascade_vNext", "Cascade_v02", "Plain_NUTS"}:
                 continue
-            details = " ".join(parts[8:])
-            route_m = re.search(r"route=(\S+)", details)
-            ok_m = re.search(r"ok=(\S+)", details)
-            elpd_m = re.search(r"elpd=(\S+)", details)
-            fn_ess_m = re.search(r"fn_ess=(\S+)", details)
+            kv = _kv(" ".join(parts[8:]))
             classical.append({
-                "model": model,
-                "method": method,
-                "time_s": _safe_float(parts[2]),
-                "evals": _safe_int(parts[3]),
-                "divergences": _safe_int(parts[4]),
-                "max_rhat": _safe_float(parts[5]),
-                "min_ess": _safe_float(parts[6]),
-                "ess_per_s": _safe_float(parts[7]),
-                "route": route_m.group(1) if route_m else None,
-                "ok": (ok_m.group(1) == "true") if ok_m else None,
-                "elpd": _safe_float(elpd_m.group(1)) if elpd_m else None,
-                "fn_ess": _safe_float(fn_ess_m.group(1)) if fn_ess_m else None,
-                "details": details,
+                "model": parts[0],
+                "method": parts[1],
+                "time_s": num(parts[2]),
+                "evals": num(parts[3]),
+                "divs": num(parts[4]),
+                "max_rhat": num(parts[5]),
+                "min_ess": num(parts[6]),
+                "ess_per_s": num(parts[7]),
+                "route": kv.get("route"),
+                "ok": kv.get("ok"),
+                "max_z_err": kv.get("max_z_err"),
+                "max_sd_rel": kv.get("max_sd_rel"),
+                "low_d_logM_ess": kv.get("low_d_logM_ess"),
+                "elpd": kv.get("elpd"),
+                "brier": kv.get("brier"),
+                "fn_ess": kv.get("fn_ess"),
+                "fn_rhat": kv.get("fn_rhat"),
             })
-        elif section == "nn" and len(parts) >= 11:
-            model, method = parts[0], parts[1]
+        elif section == "nn" and len(parts) >= 12:
+            model = parts[0]
             dataset = "digits_bnn_64_8_10" if model.startswith("digits") else "breast_cancer_bnn"
-            dim = 612 if dataset == "digits_bnn_64_8_10" else 259
-            details = " ".join(parts[11:])
-            nn_bnn.append({
+            details = " ".join(parts[12:])
+            timeout = "TIMEOUT" in details
+            kv = _kv(details)
+            row = {
                 "dataset": dataset,
-                "dim": dim,
+                "dim": 612 if dataset == "digits_bnn_64_8_10" else 259,
                 "model": model,
-                "method": method,
-                "time_s": _safe_float(parts[2]),
-                "evals": _safe_int(parts[3]),
-                "divergences": _safe_int(parts[4]),
-                "acc_pct": _safe_float(parts[5]),
-                "nll": _safe_float(parts[6]),
-                "elpd": _safe_float(parts[7]),
-                "ece": _safe_float(parts[8]),
-                "fn_rhat": _safe_float(parts[9]),
-                "fn_ess": _safe_float(parts[10]),
-                "timeout": "TIMEOUT" in details,
-                "details": details,
-            })
+                "method": parts[1],
+                "time_s": num(parts[2]),
+                "evals": num(parts[3]),
+                "divs": num(parts[4]),
+                "acc_pct": num(parts[5]),
+                "nll": num(parts[6]),
+                "elpd": num(parts[7]),
+                "ece": num(parts[8]),
+                "fn_rhat": num(parts[9]),
+                "fn_ess": num(parts[10]),
+                "fn_ess_per_s": num(parts[11]),
+                "timeout": timeout,
+                "lp_map": kv.get("lp_map"),
+                "draws": kv.get("draws"),
+                "ensemble_k": kv.get("K"),
+            }
+            if timeout:
+                # a timed-out run has no predictive output; 0 % / inf are sentinels
+                for k in ("acc_pct", "nll", "elpd", "ece", "fn_rhat", "fn_ess", "fn_ess_per_s"):
+                    row[k] = None
+            nn.append(row)
 
-    # Count classical targets where Cascade_vNext has highest MinESS
     by_model: dict[str, dict[str, dict[str, Any]]] = {}
-    for row in classical:
-        by_model.setdefault(row["model"], {})[row["method"]] = row
-    vnext_wins = 0
-    for m_rows in by_model.values():
-        vn = m_rows.get("Cascade_vNext", {}).get("min_ess") or 0
-        others = [r.get("min_ess") or 0 for k, r in m_rows.items() if k != "Cascade_vNext"]
-        if vn >= max(others, default=0):
-            vnext_wins += 1
+    for r in classical:
+        by_model.setdefault(r["model"], {})[r["method"]] = r
+    wins_classical = 0
+    for rows in by_model.values():
+        vn = (rows.get("Cascade_vNext") or {}).get("min_ess") or 0
+        if vn > 0 and vn >= max(((r.get("min_ess") or 0) for k, r in rows.items() if k != "Cascade_vNext"), default=0):
+            wins_classical += 1
+
+    datasets = list(dict.fromkeys(r["dataset"] for r in nn))
+    wins_nn = 0
+    for d in datasets:
+        rows = [r for r in nn if r["dataset"] == d]
+        vn = next((r for r in rows if r["method"] == "Cascade_vNext"), None)
+        best = max((r["acc_pct"] for r in rows if r["acc_pct"] is not None), default=None)
+        if vn and vn["acc_pct"] is not None and best is not None and vn["acc_pct"] >= best:
+            wins_nn += 1
 
     return {
         "n_classical": len(by_model),
-        "vnext_wins_min_ess": vnext_wins,
+        "n_nn": len(datasets),
         "classical_models": list(by_model.keys()),
+        "nn_datasets": datasets,
+        "wins_classical_min_ess": wins_classical,
+        "wins_nn_acc": wins_nn,
         "classical": classical,
-        "nn_bnn": nn_bnn,
+        "nn_bnn": nn,
     }
 
 
-PAPER_SUITE_ORDER = [
-    "nuts_hmc",
-    "nutpie",
-    "pathfinder",
-    "bayesflow_sbi",
-    "ood_heldout",
-]
+# ---------------------------------------------------------------------------
+# Paper eval suites + locked held-out OOD: 24 targets x 3 seeds
+# ---------------------------------------------------------------------------
 
-PAPER_METHOD_ORDER = [
-    "Cascade_vNext",
-    "Plain_NUTS",
-    "Nutpie",
-    "MultiPathfinder",
-    "TailFlow_SBI",
-]
-
-
-def _median_or_none(vals: list[float | None], digits: int = 4) -> float | None:
-    clean = [v for v in vals if v is not None]
-    if not clean:
-        return None
-    return round(statistics.median(clean), digits)
+def _paper_status(ok: int, timeout: int, incomplete: int, unverified: int, n: int) -> str:
+    if n and timeout == n:
+        return "timeout"
+    if ok == n and unverified == n:
+        return "unverified"
+    if ok == n:
+        return "ok"
+    if ok == 0 and timeout:
+        return "timeout"
+    return "incomplete"
 
 
 def parse_paper_evals(bench_dir: pathlib.Path) -> dict[str, Any] | None:
-    path = bench_dir / "paper_evals" / "paper_evals.json"
-    if not path.exists():
-        path = bench_dir / "paper_evals.json"
-    if not path.exists():
+    path = first_existing(bench_dir / "paper_evals" / "paper_evals.json", bench_dir / "paper_evals.json")
+    if path is None:
         return None
-
     raw = json.loads(path.read_text())
     if not isinstance(raw, list) or not raw:
         return None
 
-    target_meta: dict[tuple[str, str], dict[str, Any]] = {}
+    meta: dict[tuple[str, str], dict[str, Any]] = {}
     grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    for r in raw:
+        key = (str(r["suite"]), str(r["target"]))
+        meta.setdefault(key, {
+            "suite": key[0], "target": key[1],
+            "dim": int(r["dim"]) if r.get("dim") is not None else None,
+            "locked_ood": bool(r.get("locked_ood", False)),
+            "first_seen": len(meta),
+        })
+        grouped.setdefault((key[0], key[1], str(r["method"])), []).append(r)
 
-    for row in raw:
-        suite = str(row["suite"]).strip()
-        target = str(row["target"]).strip()
-        method = str(row["method"]).strip()
-        st_key = (suite, target)
-        if st_key not in target_meta:
-            target_meta[st_key] = {
-                "suite": suite,
-                "target": target,
-                "dim": _safe_int(row.get("dim")),
-                "locked_ood": bool(row.get("locked_ood", False)),
-            }
-        grouped.setdefault((suite, target, method), []).append(row)
+    rank = {s: i for i, s in enumerate(PAPER_SUITE_ORDER)}
+    keys = sorted(meta, key=lambda k: (rank.get(k[0], 99), meta[k]["first_seen"]))
+    suites = [s for s in PAPER_SUITE_ORDER if any(k[0] == s for k in keys)]
+    suites += sorted({k[0] for k in keys} - set(suites))
+    methods = [m for m in PAPER_METHOD_ORDER if any(k[2] == m for k in grouped)]
+    methods += sorted({k[2] for k in grouped} - set(methods))
 
-    suite_rank = {s: i for i, s in enumerate(PAPER_SUITE_ORDER)}
-    ordered_keys = sorted(
-        target_meta.keys(),
-        key=lambda k: (suite_rank.get(k[0], 999), list(target_meta.keys()).index(k)),
-    )
-
-    present_suites = [s for s in PAPER_SUITE_ORDER if any(k[0] == s for k in ordered_keys)]
-    for s in sorted({k[0] for k in ordered_keys}):
-        if s not in present_suites:
-            present_suites.append(s)
-
-    present_methods = [m for m in PAPER_METHOD_ORDER if any(k[2] == m for k in grouped)]
-    for m in sorted({k[2] for k in grouped}):
-        if m not in present_methods:
-            present_methods.append(m)
-
-    targets_out: list[dict[str, Any]] = []
-    for st_key in ordered_keys:
-        meta = target_meta[st_key]
-        suite, target = st_key
-        methods_out: dict[str, Any] = {}
-        for m in present_methods:
-            items = grouped.get((suite, target, m), [])
+    targets = []
+    for k in keys:
+        mo: dict[str, Any] = {}
+        for m in methods:
+            items = sorted(grouped.get((k[0], k[1], m), []), key=lambda r: r.get("seed", 0))
             if not items:
                 continue
-            methods_out[m] = {
-                "time_s": _median_or_none([_safe_float(r.get("time_s")) for r in items], 4),
-                "max_rhat": _median_or_none([_safe_float(r.get("max_rhat")) for r in items], 4),
-                "min_ess": _median_or_none([_safe_float(r.get("min_ess")) for r in items], 2),
-                "ess_per_s": _median_or_none([_safe_float(r.get("ess_per_s")) for r in items], 2),
-                "mean_err": _median_or_none([_safe_float(r.get("mean_err")) for r in items], 4),
-                "sd_err": _median_or_none([_safe_float(r.get("sd_err")) for r in items], 4),
-                "ok_count": sum(1 for r in items if r.get("status") == "ok"),
-                "timeout_count": sum(1 for r in items if r.get("status") == "timeout"),
-                "total_seeds": len(items),
+            n = len(items)
+            ok = sum(1 for r in items if r.get("status") == "ok")
+            to = sum(1 for r in items if r.get("status") == "timeout")
+            inc = sum(1 for r in items if r.get("status") == "incomplete")
+            unv = sum(1 for r in items if r.get("status") == "ok" and num(r.get("mean_err")) is None)
+            cell: dict[str, Any] = {
+                "n": n, "ok_count": ok, "timeout_count": to,
+                "incomplete_count": inc, "unverified_count": unv,
+                "status": _paper_status(ok, to, inc, unv, n),
+                "seeds": {
+                    "seed": [r.get("seed") for r in items],
+                    "status": [r.get("status") for r in items],
+                },
             }
-        targets_out.append({
-            "suite": suite,
-            "target": target,
-            "dim": meta["dim"],
-            "locked_ood": meta["locked_ood"],
-            "methods": methods_out,
+            for f in PAPER_METRICS:
+                vals = [num(r.get(f)) for r in items]
+                cell[f] = median_or_none(vals)
+                cell["seeds"][f] = [rnd(v) for v in vals]
+            mo[m] = cell
+        targets.append({
+            "suite": k[0], "target": k[1], "dim": meta[k]["dim"],
+            "locked_ood": meta[k]["locked_ood"], "methods": mo,
         })
 
+    def wins(subset: list[dict[str, Any]]) -> int:
+        w = 0
+        for t in subset:
+            vn = (t["methods"].get("Cascade_vNext") or {}).get("min_ess")
+            others = [c.get("min_ess") for m, c in t["methods"].items() if m != "Cascade_vNext"]
+            if vn is not None and vn >= max((o for o in others if o is not None), default=0):
+                w += 1
+        return w
+
+    paper = [t for t in targets if not t["locked_ood"]]
+    ood = [t for t in targets if t["locked_ood"]]
     return {
-        "n_targets": len(targets_out),
-        "n_ood_targets": sum(1 for t in targets_out if t["locked_ood"]),
-        "suites": present_suites,
-        "methods": present_methods,
-        "targets": targets_out,
+        "n_targets": len(targets),
+        "n_paper": len(paper),
+        "n_ood_targets": len(ood),
+        "n_seeds": max((c["n"] for t in targets for c in t["methods"].values()), default=0),
+        "suites": suites,
+        "suite_counts": {s: sum(1 for t in targets if t["suite"] == s) for s in suites},
+        "methods": methods,
+        "wins_paper_min_ess": wins(paper),
+        "wins_ood_min_ess": wins(ood),
+        "targets": targets,
     }
 
 
-def build_paper_suites(atlas: dict[str, Any], highd: dict[str, Any]) -> dict[str, Any]:
-    atlas_map = {t["target"]: t for t in atlas["targets"]}
-    highd_map = {t["target"]: t for t in highd["targets"]}
+# ---------------------------------------------------------------------------
+# release assembly
+# ---------------------------------------------------------------------------
 
-    def _atlas_overlap(name: str, suite_tag: str, dim: int, ref_competitors: list[str]) -> dict[str, Any]:
-        row = atlas_map.get(name, {})
-        vnext_004 = (row.get("vnext_eps004") or {}).get("median_tv")
-        vnext_010 = (row.get("vnext_eps010") or {}).get("median_tv")
-        v02 = (row.get("cascade_v02") or {}).get("median_tv")
-        nuts = (row.get("methods", {}).get("nuts") or {}).get("median_tv")
-        hmc = (row.get("methods", {}).get("hmc") or {}).get("median_tv")
-        return {
-            "target": name,
-            "suite": suite_tag,
-            "dim": dim,
-            "status": "benchmarked",
-            "metric": "median_tv",
-            "vnext_val": vnext_004 if vnext_004 is not None else vnext_010,
-            "v02_val": v02,
-            "nuts_val": nuts,
-            "hmc_val": hmc,
-            "competitors": ref_competitors,
-        }
-
-    def _highd_overlap(name: str, suite_tag: str, dim: int, ref_competitors: list[str]) -> dict[str, Any]:
-        row = highd_map.get(name, {})
-        vn = row.get("vnext", {})
-        v02 = row.get("v02", {})
-        return {
-            "target": name,
-            "suite": suite_tag,
-            "dim": dim,
-            "status": "benchmarked",
-            "metric": "bias_ess_per_s",
-            "vnext_val": vn.get("median_bias_ess_per_s"),
-            "v02_val": v02.get("median_bias_ess_per_s"),
-            "vnext_eps": vn.get("median_worst_eps"),
-            "v02_eps": v02.get("median_worst_eps"),
-            "vnext_route": vn.get("route"),
-            "competitors": ref_competitors,
-        }
-
-    overlapping = [
-        _atlas_overlap("eight_schools", "NUTS / Pathfinder / Nutpie", 10, ["nuts", "hmc", "nutpie", "pathfinder"]),
-        _atlas_overlap("funnel", "NUTS / Nutpie", 11, ["nuts", "hmc", "nutpie"]),
-        _atlas_overlap("two_moons", "BayesFlow / SBIBM", 2, ["bayesflow", "sbibm_snpe"]),
-        _highd_overlap("rosenbrock_20d", "NUTS / Pathfinder", 20, ["nuts", "pathfinder"]),
-        _highd_overlap("ill_cond_gauss_100d", "Nutpie / Pathfinder", 100, ["nutpie", "pathfinder"]),
-        _highd_overlap("ddm_hierarchical_N30_M10", "Cognitive / HDDM", 63, ["nuts", "nutpie"]),
-        _highd_overlap("motorcycle_hsgp", "Stan / HSGP", 66, ["nuts", "nutpie"]),
-        _highd_overlap("birthdays_additive_gp", "Stan / GP", 142, ["nuts", "nutpie"]),
+def build_summary(atlas: dict[str, Any], highd: dict[str, Any], friends: dict[str, Any], paper: dict[str, Any] | None) -> list[dict[str, Any]]:
+    pv = atlas["primary_vnext"]
+    groups = [
+        {
+            "key": "atlas", "label": "Atlas",
+            "shape": f"{atlas['n_targets']}×{atlas['n_baseline_methods']}",
+            "criterion": "median TV ≤ best non-oracle",
+            "wins": atlas["wins"][pv]["vs_general"], "total": atlas["n_targets"],
+        },
+        {
+            "key": "highd", "label": "High-D",
+            "shape": str(highd["n_targets"]),
+            "criterion": "bias-ESS/s ≥ v0.2",
+            "wins": highd["vnext_wins_bias_ess"], "total": highd["n_targets"],
+        },
+        {
+            "key": "friends", "label": "Friends",
+            "shape": f"{friends['n_classical']}+{friends['n_nn']}",
+            "criterion": "top MinESS · top Acc %",
+            "wins": friends["wins_classical_min_ess"] + friends["wins_nn_acc"],
+            "total": friends["n_classical"] + friends["n_nn"],
+        },
     ]
+    if paper:
+        groups += [
+            {
+                "key": "paper", "label": "Paper",
+                "shape": str(paper["n_paper"]),
+                "criterion": "top median MinESS",
+                "wins": paper["wins_paper_min_ess"], "total": paper["n_paper"],
+            },
+            {
+                "key": "ood", "label": "Locked OOD",
+                "shape": str(paper["n_ood_targets"]),
+                "criterion": "top median MinESS",
+                "wins": paper["wins_ood_min_ess"], "total": paper["n_ood_targets"],
+            },
+        ]
+    return groups
 
-    upcoming_slots = [
-        {"suite": "posteriordb", "competitors": ["Stan NUTS", "Nutpie", "Pathfinder"], "targets": ["diamonds", "surgical_ranef", "mesquite", "kilpisjarvi", "radon_hierarchical", "glmm_poisson"], "status": "schema_ready"},
-        {"suite": "sbibm", "competitors": ["BayesFlow", "SNPE-C", "NPE", "SMC-ABC"], "targets": ["slcp", "lotka_volterra", "sir", "bernoulli_glm", "gaussian_linear_uniform"], "status": "schema_ready"},
-        {"suite": "ood_heldout", "competitors": ["Cascade v0.2", "Nutpie", "Deep Ens"], "targets": ["mnist_bnn_lenet", "cox_ph_survival", "spatial_icar_scotland", "ode_lotka_stiff"], "status": "schema_ready"},
-    ]
 
-    return {
-        "overlapping_benchmarked": overlapping,
-        "upcoming_slots": upcoming_slots,
-    }
-
-
-def build_release(
-    bench_dir: pathlib.Path,
-    rev: str,
-    label: str,
-    date: str,
-    lean_theorems: int,
-    is_baseline_3c: bool = False,
-) -> dict[str, Any]:
+def build_release(bench_dir: pathlib.Path, rev: str, label: str, date: str, lean_theorems: int, is_baseline_3c: bool = False) -> dict[str, Any]:
     atlas = parse_atlas(bench_dir, is_baseline_3c=is_baseline_3c)
     highd = parse_highd(bench_dir)
     friends = parse_friends(bench_dir)
-    paper_evals = parse_paper_evals(bench_dir)
-    paper_suites = build_paper_suites(atlas, highd)
-
+    paper = parse_paper_evals(bench_dir)
     return {
+        "schema": SCHEMA_VERSION,
         "rev": rev,
         "label": label,
         "date": date,
         "hardware": highd["hardware"],
-        "hardware_badge": "Colab 8x x86_64 · 50 GiB",
+        "hardware_badge": HARDWARE_BADGE,
         "lean_theorems": lean_theorems,
+        "summary": build_summary(atlas, highd, friends, paper),
         "atlas": atlas,
         "highd": highd,
         "friends": friends,
-        "paper_evals": paper_evals,
-        "paper_suites": paper_suites,
+        "paper_evals": paper,
     }
 
 
@@ -571,47 +654,46 @@ def main() -> None:
     parser.add_argument("--rev", type=str, help="Git rev for --bench-dir")
     parser.add_argument("--label", type=str, default="", help="Display label for --rev")
     parser.add_argument("--date", type=str, default="2026-12-11", help="Release date YYYY-MM-DD")
-    parser.add_argument("--lean-theorems", type=int, default=281, help="Audited Lean 4 theorem count")
+    parser.add_argument("--lean-theorems", type=int, default=295, help="Audited Lean 4 theorem count")
     parser.add_argument("--baseline-3c", action="store_true", help="Use sota_bench_3c column/method mapping")
     args = parser.parse_args()
 
     RELEASES_DIR.mkdir(parents=True, exist_ok=True)
 
-    specs: list[tuple[pathlib.Path, str, str, str, int, bool]] = []
     if args.bench_dir and args.rev:
-        specs.append((args.bench_dir, args.rev, args.label or args.rev, args.date, args.lean_theorems, args.baseline_3c))
+        specs = [(args.bench_dir, args.rev, args.label or args.rev, args.date, args.lean_theorems, args.baseline_3c)]
     else:
         specs = [
-            (DEFAULT_SCRATCH / "sota_bench_13", "3c665b32", "3c665b32 (4-Suite + 24 Paper/OOD)", "2026-12-11", 295, False),
-            (DEFAULT_SCRATCH / "sota_bench_9", "bcddd967", "bcddd967 (vNext RQMC + DoF)", "2026-12-11", 281, False),
-            (DEFAULT_SCRATCH / "sota_bench_3c", "4527f33", "4527f33 (Baseline vNext)", "2026-12-10", 281, True),
+            (DEFAULT_SCRATCH / "sota_bench_13", "3c665b32", "4-suite + 24 paper/OOD", "2026-12-11", 295, False),
+            (DEFAULT_SCRATCH / "sota_bench_9", "bcddd967", "vNext RQMC + DoF", "2026-12-11", 281, False),
+            (DEFAULT_SCRATCH / "sota_bench_3c", "4527f33", "Baseline vNext", "2026-12-10", 281, True),
         ]
 
-    index_entries: list[dict[str, Any]] = []
     index_path = DATA_DIR / "releases.json"
+    entries: list[dict[str, Any]] = []
     if args.bench_dir and index_path.exists():
         existing = json.loads(index_path.read_text())
-        index_entries = [r for r in existing.get("releases", []) if r["rev"] != args.rev]
+        entries = [r for r in existing.get("releases", []) if r["rev"] != args.rev]
 
     for bench_dir, rev, label, date, lean_n, is_3c in specs:
         payload = build_release(bench_dir, rev, label, date, lean_n, is_baseline_3c=is_3c)
         out_file = RELEASES_DIR / f"{rev}.json"
-        out_file.write_text(json.dumps(payload, indent=2) + "\n")
+        out_file.write_text(json.dumps(payload, separators=(",", ":"), ensure_ascii=False) + "\n")
         print(f"Wrote {out_file} ({out_file.stat().st_size:,} bytes)")
-        index_entries.insert(0 if args.bench_dir else len(index_entries), {
-            "rev": rev,
-            "label": label,
-            "date": date,
-            "hardware_badge": payload["hardware_badge"],
-            "lean_theorems": lean_n,
-        })
+        entry = {
+            "rev": rev, "label": label, "date": date,
+            "hardware_badge": payload["hardware_badge"], "lean_theorems": lean_n,
+            "summary": payload["summary"],
+        }
+        entries.insert(0 if args.bench_dir else len(entries), entry)
 
     manifest = {
-        "default_rev": index_entries[0]["rev"],
-        "baseline_rev": index_entries[-1]["rev"] if len(index_entries) > 1 else index_entries[0]["rev"],
-        "releases": index_entries,
+        "schema": SCHEMA_VERSION,
+        "default_rev": entries[0]["rev"],
+        "baseline_rev": entries[1]["rev"] if len(entries) > 1 else entries[0]["rev"],
+        "releases": entries,
     }
-    index_path.write_text(json.dumps(manifest, indent=2) + "\n")
+    index_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
     print(f"Wrote {index_path}")
 
 

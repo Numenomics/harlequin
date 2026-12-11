@@ -2,217 +2,199 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Numenomics Eval</title>
+  <meta name="color-scheme" content="light dark">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <header class="instrument-bar">
-    <div class="bar-inner">
-      <div class="brand-cluster">
-        <span class="brand-mark" aria-hidden="true"></span>
-        <h1 class="brand-title">Numenomics Eval</h1>
-        <span class="rev-pill" id="active-rev-badge">—</span>
-      </div>
-
-      <div class="control-cluster">
-        <label class="select-field">
-          <span class="field-label">Release</span>
-          <select id="release-select" aria-label="Release"></select>
+  <header class="top">
+    <div class="wrap top-row">
+      <h1 class="brand">Numenomics <span>Eval</span></h1>
+      <div class="pickers">
+        <label class="picker">
+          <span>Release</span>
+          <select id="release-select"></select>
         </label>
-        <label class="select-field">
-          <span class="field-label">Baseline</span>
-          <select id="baseline-select" aria-label="Baseline"></select>
+        <label class="picker">
+          <span>vs</span>
+          <select id="baseline-select"></select>
         </label>
       </div>
-
-      <div class="telemetry-cluster">
-        <span class="spec-chip" id="hw-badge">—</span>
-        <span class="spec-chip spec-lean" id="lean-badge">—</span>
+      <div class="badges">
+        <span class="badge" id="hw-badge" title="Hardware">—</span>
+        <span class="badge lean" id="lean-badge" title="Audited Lean 4 theorems">—</span>
       </div>
-    </div>
-
-    <div class="bar-sub">
-      <nav class="suite-tabs" role="tablist" aria-label="Eval Suites">
-        <button class="suite-tab active" data-suite="atlas" role="tab" aria-selected="true">Atlas 17×18</button>
-        <button class="suite-tab" data-suite="highd" role="tab" aria-selected="false">High-D Bakeoff (7)</button>
-        <button class="suite-tab" data-suite="friends" role="tab" aria-selected="false">Friends &amp; BNN (7)</button>
-        <button class="suite-tab" data-suite="paper" role="tab" aria-selected="false">Paper &amp; Locked OOD (24)</button>
-      </nav>
-      <div class="gauge-strip" id="gauge-strip"></div>
     </div>
   </header>
 
-  <main class="bench-stage">
-    <section id="panel-atlas" class="suite-panel active" role="tabpanel">
-      <div class="panel-toolbar">
-        <h2 class="panel-title">Harlequin Inference Atlas — Total Variation Distance (17 Targets × 18 Baselines)</h2>
-        <div class="toolbar-controls">
-          <div class="segmented" id="atlas-stat-toggle">
-            <button class="seg-btn active" data-stat="median_tv">Median TV</button>
-            <button class="seg-btn" data-stat="mean_tv">Mean TV</button>
+  <section class="scoreboard wrap" aria-label="vNext win rate by benchmark group">
+    <div class="score-grid" id="scoreboard"></div>
+  </section>
+
+  <nav class="tabs-bar" aria-label="Benchmark groups">
+    <div class="wrap tabs" role="tablist" id="tabs">
+      <button role="tab" id="tab-atlas" aria-controls="panel-atlas" data-tab="atlas" aria-selected="true">Atlas</button>
+      <button role="tab" id="tab-highd" aria-controls="panel-highd" data-tab="highd" aria-selected="false" tabindex="-1">High-D</button>
+      <button role="tab" id="tab-friends" aria-controls="panel-friends" data-tab="friends" aria-selected="false" tabindex="-1">Friends</button>
+      <button role="tab" id="tab-paper" aria-controls="panel-paper" data-tab="paper" aria-selected="false" tabindex="-1">Paper &amp; OOD</button>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <!-- ======================================================= ATLAS -->
+    <section class="panel" id="panel-atlas" role="tabpanel" aria-labelledby="tab-atlas">
+      <header class="panel-head">
+        <h2>Inference Atlas</h2>
+        <p class="dims" id="atlas-dims"></p>
+        <div class="win-grid" id="atlas-wins"></div>
+      </header>
+
+      <div class="fig">
+        <div class="controls">
+          <div class="seg" role="radiogroup" aria-label="Atlas metric" id="atlas-metric">
+            <button role="radio" data-v="tv" aria-checked="true">TV to truth</button>
+            <button role="radio" data-v="time" aria-checked="false">Wall time (s)</button>
+            <button role="radio" data-v="ok" aria-checked="false">Completion (ok/10)</button>
+            <button role="radio" data-v="pareto" aria-checked="false">TV vs time Pareto</button>
           </div>
-          <div class="segmented" id="atlas-sort-toggle">
-            <button class="seg-btn active" data-sort="target">Target</button>
-            <button class="seg-btn" data-sort="margin">Margin</button>
-            <button class="seg-btn" data-sort="vnext">vNext TV</button>
-          </div>
-          <label class="toggle-check">
-            <input type="checkbox" id="atlas-delta-toggle" checked>
-            <span>Delta vs Baseline</span>
+          <label class="picker small" id="atlas-target-wrap" hidden>
+            <span>Target</span>
+            <select id="atlas-target"></select>
           </label>
+          <label class="check"><input type="checkbox" id="atlas-ghost" checked> Baseline ghost</label>
         </div>
+        <div class="key" id="atlas-key"></div>
+        <div class="host" id="atlas-fig"></div>
       </div>
 
-      <div class="legend-bar" id="atlas-legend"></div>
-
-      <div class="figure-plate">
-        <div class="figure-head">
-          <span class="figure-name">TV Dumbbell &amp; Release Delta</span>
-          <span class="figure-unit">TV ∈ [0, 1] · lower is better</span>
+      <div class="fig">
+        <div class="fig-head">
+          <h3>Sampler matrix</h3>
+          <div class="seg" role="radiogroup" aria-label="Matrix cell encoding" id="atlas-enc">
+            <button role="radio" data-v="tv" aria-checked="true">TV</button>
+            <button role="radio" data-v="rel" aria-checked="false">Relative to best</button>
+            <button role="radio" data-v="time" aria-checked="false">Time (s)</button>
+            <button role="radio" data-v="rank" aria-checked="false">Rank</button>
+            <button role="radio" data-v="ok" aria-checked="false">OK/10</button>
+          </div>
         </div>
-        <div id="chart-atlas-dumbbell" class="svg-host"></div>
+        <div class="host" id="atlas-matrix"></div>
       </div>
 
-      <div class="figure-plate">
-        <div class="figure-head">
-          <span class="figure-name">17 × 18 Sampler Matrix (Normalized Relative to Per-Target Best)</span>
-          <span class="figure-unit">cell = median TV · hover for rank &amp; time</span>
+      <div class="fig">
+        <div class="fig-head">
+          <h3 id="atlas-detail-title">Pinned</h3>
+          <button type="button" class="chip-btn" id="atlas-unpin" hidden>Unpin</button>
         </div>
-        <div id="chart-atlas-heatmap" class="svg-host"></div>
+        <div class="host" id="atlas-detail"></div>
       </div>
     </section>
 
-    <section id="panel-highd" class="suite-panel" role="tabpanel">
-      <div class="panel-toolbar">
-        <h2 class="panel-title">High-D Bakeoff — Cascade vNext vs Cascade v0.2 (7 Targets)</h2>
-        <div class="toolbar-controls">
-          <div class="segmented" id="highd-sort-toggle">
-            <button class="seg-btn active" data-sort="default">Suite Order</button>
-            <button class="seg-btn" data-sort="ess">Bias-ESS/s</button>
-            <button class="seg-btn" data-sort="time">Time-to-ε</button>
+    <!-- ======================================================= HIGH-D -->
+    <section class="panel" id="panel-highd" role="tabpanel" aria-labelledby="tab-highd" hidden>
+      <header class="panel-head">
+        <h2>High-D bake-off</h2>
+        <p class="dims" id="highd-dims"></p>
+      </header>
+      <div class="fig">
+        <div class="controls">
+          <div class="seg" role="radiogroup" aria-label="High-D metric" id="highd-metric">
+            <button role="radio" data-v="bess" aria-checked="true">Bias-ESS/s</button>
+            <button role="radio" data-v="eps" aria-checked="false">Worst moment error (ε)</button>
+            <button role="radio" data-v="tte" aria-checked="false">Time to ε (s)</button>
+            <button role="radio" data-v="gated" aria-checked="false">Bulk &amp; tail ESS/s</button>
+            <button role="radio" data-v="div" aria-checked="false">Divergences &amp; censored %</button>
           </div>
-          <label class="toggle-check">
-            <input type="checkbox" id="highd-delta-toggle" checked>
-            <span>Delta vs Baseline</span>
-          </label>
+          <label class="check"><input type="checkbox" id="highd-ghost" checked> Baseline ghost</label>
         </div>
+        <div class="key" id="highd-key"></div>
+        <div class="host" id="highd-fig"></div>
       </div>
-
-      <div class="split-grid">
-        <div class="figure-plate">
-          <div class="figure-head">
-            <span class="figure-name">Ground-Truth Bias-ESS / sec (log10)</span>
-            <span class="figure-unit">higher is better</span>
-          </div>
-          <div id="chart-highd-ess" class="svg-host"></div>
-        </div>
-
-        <div class="figure-plate">
-          <div class="figure-head">
-            <span class="figure-name">Time-to-ε (exec sec, log10)</span>
-            <span class="figure-unit">lower is better · C = censored</span>
-          </div>
-          <div id="chart-highd-time" class="svg-host"></div>
-        </div>
-      </div>
-
-      <div class="figure-plate">
-        <div class="figure-head">
-          <span class="figure-name">Convergence, Route, Divergences &amp; Lean/T0–T2 Certificates</span>
-          <span class="figure-unit">3-seed medians</span>
-        </div>
-        <div id="chart-highd-matrix" class="svg-host"></div>
+      <div class="fig">
+        <div class="fig-head"><h3>All metrics</h3></div>
+        <div class="host" id="highd-table"></div>
       </div>
     </section>
 
-    <section id="panel-friends" class="suite-panel" role="tabpanel">
-      <div class="panel-toolbar">
-        <h2 class="panel-title">Friends Benchmark — Classical Hierarchical &amp; Real NN/BNN</h2>
-        <div class="toolbar-controls">
-          <div class="segmented" id="friends-metric-toggle">
-            <button class="seg-btn active" data-metric="min_ess">MinESS</button>
-            <button class="seg-btn" data-metric="ess_per_s">ESS / sec</button>
+    <!-- ======================================================= FRIENDS -->
+    <section class="panel" id="panel-friends" role="tabpanel" aria-labelledby="tab-friends" hidden>
+      <header class="panel-head">
+        <h2>Friends benchmark</h2>
+        <p class="dims" id="friends-dims"></p>
+      </header>
+      <div class="fig">
+        <div class="fig-head"><h3>Classical models</h3></div>
+        <div class="controls">
+          <div class="seg" role="radiogroup" aria-label="Classical metric" id="friends-metric">
+            <button role="radio" data-v="min_ess" aria-checked="true">MinESS</button>
+            <button role="radio" data-v="ess_per_s" aria-checked="false">ESS/s</button>
+            <button role="radio" data-v="max_rhat" aria-checked="false">MaxRhat</button>
+            <button role="radio" data-v="divs" aria-checked="false">Divergences</button>
+            <button role="radio" data-v="time_s" aria-checked="false">Wall time</button>
+            <button role="radio" data-v="evals" aria-checked="false">Evals</button>
           </div>
+          <label class="check"><input type="checkbox" id="friends-ghost" checked> Baseline ghost</label>
         </div>
+        <div class="key" id="friends-key"></div>
+        <div class="host" id="friends-fig"></div>
+        <div class="host" id="friends-table"></div>
       </div>
-
-      <div class="split-grid">
-        <div class="figure-plate">
-          <div class="figure-head">
-            <span class="figure-name">Classical 5 Targets — MinESS &amp; ESS/s (log10)</span>
-            <span class="figure-unit">Cascade vNext · Cascade v0.2 · Plain NUTS</span>
+      <div class="fig" id="nn-block">
+        <div class="fig-head"><h3>Real NN / BNN</h3></div>
+        <div class="controls">
+          <div class="seg" role="radiogroup" aria-label="NN y-axis metric" id="nn-metric">
+            <button role="radio" data-v="acc_pct" aria-checked="true">Acc %</button>
+            <button role="radio" data-v="nll" aria-checked="false">NLL</button>
+            <button role="radio" data-v="elpd" aria-checked="false">ELPD</button>
+            <button role="radio" data-v="ece" aria-checked="false">ECE</button>
           </div>
-          <div id="chart-friends-classical" class="svg-host"></div>
         </div>
-
-        <div class="figure-plate">
-          <div class="figure-head">
-            <span class="figure-name">Diagnostics — Max Rhat &amp; Divergences</span>
-            <span class="figure-unit">Rhat ≤ 1.01 target</span>
-          </div>
-          <div id="chart-friends-diag" class="svg-host"></div>
-        </div>
-      </div>
-
-      <div class="figure-plate">
-        <div class="figure-head">
-          <span class="figure-name">Real NN / BNN Pareto — Test Accuracy vs Wall Time (log10)</span>
-          <span class="figure-unit">size = 1/ECE · color = method · digits (d=612) &amp; breast_cancer (d=259)</span>
-        </div>
-        <div id="chart-friends-bnn" class="svg-host"></div>
+        <div class="key" id="nn-key"></div>
+        <div class="host" id="nn-fig"></div>
+        <div class="host" id="nn-table"></div>
       </div>
     </section>
 
-    <section id="panel-paper" class="suite-panel" role="tabpanel">
-      <div class="panel-toolbar">
-        <h2 class="panel-title">Paper &amp; Locked OOD Suites — 24 Targets × 3 Seeds</h2>
-        <div class="toolbar-controls">
-          <div class="segmented" id="paper-filter-toggle">
-            <button class="seg-btn active" data-filter="all">all</button>
-            <button class="seg-btn" data-filter="nuts_hmc">nuts_hmc</button>
-            <button class="seg-btn" data-filter="nutpie">nutpie</button>
-            <button class="seg-btn" data-filter="pathfinder">pathfinder</button>
-            <button class="seg-btn" data-filter="bayesflow_sbi">bayesflow_sbi</button>
-            <button class="seg-btn" data-filter="ood_heldout">ood_heldout</button>
+    <!-- ======================================================= PAPER -->
+    <section class="panel" id="panel-paper" role="tabpanel" aria-labelledby="tab-paper" hidden>
+      <header class="panel-head">
+        <h2>Paper suites &amp; locked OOD</h2>
+        <p class="dims" id="paper-dims"></p>
+      </header>
+      <div id="paper-body">
+        <div class="fig">
+          <div class="controls">
+            <div class="pills" role="radiogroup" aria-label="Suite filter" id="paper-suite"></div>
           </div>
+          <div class="controls">
+            <div class="seg" role="radiogroup" aria-label="Paper metric" id="paper-metric">
+              <button role="radio" data-v="min_ess" aria-checked="true">MinESS</button>
+              <button role="radio" data-v="ess_per_s" aria-checked="false">ESS/s</button>
+              <button role="radio" data-v="max_rhat" aria-checked="false">MaxRhat</button>
+              <button role="radio" data-v="mean_err" aria-checked="false">Mean error</button>
+              <button role="radio" data-v="sd_err" aria-checked="false">SD error</button>
+              <button role="radio" data-v="time_s" aria-checked="false">Wall time (s)</button>
+              <button role="radio" data-v="evals" aria-checked="false">Evals</button>
+              <button role="radio" data-v="divs" aria-checked="false">Divergences</button>
+            </div>
+          </div>
+          <div class="key" id="paper-key"></div>
+          <div class="host" id="paper-fig"></div>
+        </div>
+        <div class="fig">
+          <div class="fig-head"><h3>All metrics</h3></div>
+          <div class="host" id="paper-table"></div>
         </div>
       </div>
-
-      <div class="legend-bar" id="paper-legend"></div>
-
-      <div class="split-grid">
-        <div class="figure-plate">
-          <div class="figure-head">
-            <span class="figure-name">MinESS (3-seed median, log10)</span>
-            <span class="figure-unit">higher is better · lock = held-out OOD</span>
-          </div>
-          <div id="chart-paper-miness" class="svg-host"></div>
-        </div>
-
-        <div class="figure-plate">
-          <div class="figure-head">
-            <span class="figure-name">ESS / sec (3-seed median, log10)</span>
-            <span class="figure-unit">higher is better · 30s timeout</span>
-          </div>
-          <div id="chart-paper-essps" class="svg-host"></div>
-        </div>
-      </div>
-
-      <div class="figure-plate">
-        <div class="figure-head">
-          <span class="figure-name">MaxRhat &amp; OK-Rate Strip</span>
-          <span class="figure-unit">Rhat ≤ 1.01 target · ok_count / 3 seeds</span>
-        </div>
-        <div id="chart-paper-rhat" class="svg-host"></div>
-      </div>
+      <div class="empty" id="paper-empty" hidden></div>
     </section>
   </main>
 
-  <div id="tooltip" class="tooltip" role="status" aria-hidden="true"></div>
+  <footer class="wrap foot" id="foot"></footer>
 
   <script src="charts.js"></script>
   <script src="app.js"></script>
