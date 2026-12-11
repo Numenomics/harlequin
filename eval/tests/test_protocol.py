@@ -9,6 +9,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import run_benchmarks as runs
 from build_release_json import atlas_summary, posterior_summary
+from stopping_trial import cases
 
 
 class ProtocolTests(unittest.TestCase):
@@ -55,6 +56,18 @@ class ProtocolTests(unittest.TestCase):
         self.assertFalse(
             any(job[0] == "ood_heldout" for job in runs.schedule("posterior-dev"))
         )
+
+    def test_stopping_trial_excludes_locked_cases_and_duplicate_funnel(self):
+        self.assertEqual(len(set(cases())), 24)
+        self.assertFalse(any(job[0] == "ood_heldout" for job in cases()))
+        self.assertEqual(sum("funnel" in job[1] for job in cases()), 3)
+
+    def test_borderline_failure_survives_export(self):
+        row = {**self.rows[1], "max_rhat": 1.0100001, "divs": 0}
+        row.update(runs.classify(row))
+        cell = posterior_summary([row])["targets"][0]["methods"]["Cascade_vNext"]
+        self.assertFalse(cell["gate"])
+        self.assertGreater(cell["seeds"]["max_rhat"][0], 1.01)
 
     def test_partial_draws_and_unsupported_metrics(self):
         runs.validate(self.rows, self.jobs)

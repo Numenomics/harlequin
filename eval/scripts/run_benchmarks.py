@@ -28,6 +28,8 @@ MODES = ("atlas-check", "posterior-dev", "release")
 
 
 def schedule(mode):
+    if mode not in MODES:
+        raise ValueError(f"Unknown run mode {mode}")
     for suite, spec in DESIGN.items():
         if mode == "atlas-check" and suite != "atlas":
             continue
@@ -62,7 +64,11 @@ def build(path, name, *options):
         "--message-format=json-render-diagnostics",
         *options,
     ]
+    root = ROOT.parent if path == ROOT / "atlas-bench" else ENGINE
+    before = revision(root)
     output = subprocess.check_output(args, cwd=path, text=True)
+    if revision(root) != before:
+        raise ValueError(f"Checkout changed while building {name}")
     for line in output.splitlines():
         obj = json.loads(line)
         if obj.get("executable") and obj["target"]["name"] == name:
@@ -220,6 +226,21 @@ def validate(rows, expected):
         if type(key[-1]) is not int or key not in pending:
             raise ValueError(f"Duplicate or unexpected run {key}")
         pending.remove(key)
+        suite, target, _method, _ = key
+        if suite != "atlas" and (
+            row.get("dim") != DESIGN[suite]["targets"][target]
+            or row.get("locked_ood") is not (suite == "ood_heldout")
+        ):
+            raise ValueError(f"Target definition mismatch for {key}")
+        if row.get("wall_s") is None or row.get("time_s") is None:
+            raise ValueError(f"Missing timing for {key}")
+        if any(
+            row.get(k) is not None and type(row[k]) is not int
+            for k in ("draws", "divs")
+        ):
+            raise ValueError(f"Noninteger count for {key}")
+        if row.get("tv") is not None and row["tv"] > 1.0:
+            raise ValueError(f"Out-of-range TV for {key}")
         if not row.get("status") or any(
             k not in row or row[k] != v for k, v in classify(row).items()
         ):
@@ -254,7 +275,7 @@ def read_run(folder, mode, rev):
         or meta["mode"] != mode
         or not meta["engine"].startswith(rev)
         or meta["protocol_sha256"] != digest(PROTOCOL)
-        or meta["records_sha256"] != digest(path)
+        or meta.get("records_sha256") != digest(path)
     ):
         raise ValueError("Run manifest mismatch")
     if mode == "release" and any(

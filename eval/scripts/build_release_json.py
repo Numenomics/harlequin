@@ -644,7 +644,12 @@ def posterior_summary(raw):
             for f in PAPER_METRICS:
                 vals = [num(r.get(f)) for r in items]
                 cell[f] = median_or_none(vals)
-                cell["seeds"][f] = [rnd(v) for v in vals]
+                # Rounding just above 1.01 can turn a failure into a pass in the viewer.
+                if f == "max_rhat" and "completed" in items[0]:
+                    cell[f] = statistics.median(v for v in vals if v is not None) if any(v is not None for v in vals) else None
+                    cell["seeds"][f] = vals
+                else:
+                    cell["seeds"][f] = [rnd(v) for v in vals]
             ran = [r for r in items if r.get("status") != "timeout"]
             rh = [num(r.get("max_rhat")) for r in ran]
             cell["rhat_ok"] = sum(1 for v in rh if v is not None and v <= RHAT_GATE)
@@ -718,7 +723,7 @@ def _nfmt(v: float | None) -> str:
 
 
 def build_summary(atlas: dict[str, Any], highd: dict[str, Any], friends: dict[str, Any], paper: dict[str, Any] | None) -> list[dict[str, Any]]:
-    """Five scoreboard columns, each in the vocabulary samplers are judged by.
+    """Five historical scoreboard columns, each in the vocabulary samplers are judged by.
 
     Convergence, relative ESS and ESS per 1k grad evals pool the Paper & OOD
     targets with the Friends classical models (every benchmark that runs NUTS
@@ -847,7 +852,9 @@ def build_release(bench_dir: pathlib.Path, rev: str, label: str, date: str, lean
         "hardware": highd["hardware"],
         "hardware_badge": highd["hardware"],
         "lean_theorems": lean_theorems,
-        "summary": build_summary(atlas, highd, friends, paper),
+        # Legacy consumers still expect five historical columns. Avoid generating
+        # new pooled ESS comparisons across incompatible estimators.
+        "summary": build_summary(atlas, highd, friends, paper) if archived else [],
         "atlas": atlas,
         "highd": highd,
         "friends": friends,
