@@ -1,11 +1,77 @@
 {
   "schema": 3,
-  "default_rev": "3c665b32",
-  "baseline_rev": "bcddd967",
+  "default_rev": "9ed045a",
+  "baseline_rev": "3c665b32",
   "releases": [
     {
+      "rev": "9ed045a",
+      "label": "Cascade Symmetry-Quotient",
+      "date": "2026-12-11",
+      "hardware_badge": "Colab 8× x86_64 · 50 GiB",
+      "lean_theorems": 295,
+      "summary": [
+        {
+          "key": "conv",
+          "tab": "paper",
+          "label": "Convergence",
+          "shape": "R̂ ≤ 1.01 · 0 div",
+          "headline": "1/29",
+          "wins": 1,
+          "total": 29,
+          "sub": "NUTS 8/29 · Nutpie 5/20",
+          "criterion": "median rank-normalised R̂ ≤ 1.01 ∧ divs = 0 · 24+5 posteriors"
+        },
+        {
+          "key": "rel_nuts",
+          "tab": "paper",
+          "label": "Relative ESS",
+          "shape": "Cascade ÷ NUTS",
+          "headline": "2.75×",
+          "value": 2.7547,
+          "wins": 17,
+          "total": 27,
+          "sub": "≥1× on 17/27 · ESS/s 0.27× · ÷Nutpie 1.84×",
+          "criterion": "median MinESS ratio · 24+5 posteriors"
+        },
+        {
+          "key": "kgrad",
+          "tab": "paper",
+          "label": "ESS / 1k grad evals",
+          "shape": "Cascade median",
+          "headline": "4.59",
+          "value": 4.58681,
+          "wins": 15,
+          "total": 27,
+          "sub": "NUTS 0.793 · Nutpie 0.845 · ratio 1.51×",
+          "criterion": "≥ NUTS on 15/27 · min bulk ESS ÷ (evals/1000)"
+        },
+        {
+          "key": "highd",
+          "tab": "highd",
+          "label": "High-D",
+          "shape": "7 targets",
+          "headline": "6/7",
+          "wins": 6,
+          "total": 7,
+          "sub": "Bulk ESS/s ≥ v0.2 6/7 · Tail 6/7",
+          "criterion": "CONVERGED (ε ≤ tol, R̂ gate) · Bulk/Tail ESS/s"
+        },
+        {
+          "key": "atlas",
+          "tab": "atlas",
+          "label": "2D ground truth",
+          "shape": "TV = ½∑|p̂ − p|",
+          "headline": "16/17",
+          "wins": 16,
+          "total": 17,
+          "sub": "18 samplers · 10 seeds",
+          "criterion": "median TV ≤ best non-oracle sampler"
+        }
+      ]
+    },
+    {
       "rev": "3c665b32",
-      "label": "4-suite + 24 paper/OOD",
+      "label": "Cascade Shear + ZV + MCI",
       "date": "2026-12-11",
       "hardware_badge": "Colab 8× x86_64 · 50 GiB",
       "lean_theorems": 295,

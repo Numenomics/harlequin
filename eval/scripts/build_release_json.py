@@ -821,7 +821,8 @@ def main() -> None:
         specs = [(args.bench_dir, args.rev, args.label or args.rev, args.date, args.lean_theorems, args.baseline_3c)]
     else:
         specs = [
-            (DEFAULT_SCRATCH / "sota_bench_13", "3c665b32", "4-suite + 24 paper/OOD", "2026-12-11", 295, False),
+            (DEFAULT_SCRATCH / "sota_bench_16", "9ed045a", "Cascade Symmetry-Quotient", "2026-12-11", 295, False),
+            (DEFAULT_SCRATCH / "sota_bench_13", "3c665b32", "Cascade Shear + ZV + MCI", "2026-12-11", 295, False),
             (DEFAULT_SCRATCH / "sota_bench_9", "bcddd967", "Cascade RQMC + DoF", "2026-12-11", 281, False),
             (DEFAULT_SCRATCH / "sota_bench_3c", "4527f33", "Cascade Baseline", "2026-12-10", 281, True),
         ]
