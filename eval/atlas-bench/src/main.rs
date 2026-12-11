@@ -135,7 +135,9 @@ fn baseline(id: TargetId, method: &str, seed: u32) -> Value {
     let tv = score(
         &Target::new(id, 1),
         points
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .take(LIMIT)
             .map(|p| (p[0], p[1], if weighted { p[2] } else { 1.0 })),
     );
@@ -177,7 +179,9 @@ mod tests {
             let xyw = e.samples(e.sample_count());
             let tv = score(
                 &t,
-                xyw.chunks_exact(3)
+                xyw.as_chunks::<3>()
+                    .0
+                    .iter()
                     .map(|p| (p[0], p[1], if e.draw_kind() == 1 { p[2] } else { 1.0 })),
             )
             .unwrap();

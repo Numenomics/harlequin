@@ -47,3 +47,18 @@ cargo test --locked --release --manifest-path eval/atlas-bench/Cargo.toml
 ```
 
 For local viewing, serve `eval/web/` as static files. The [Worker configuration](wrangler.toml) publishes only that directory.
+
+## Development experiments
+
+Run the following from the Harlequin root. Use the same CPU allocation for every arm. The first two commands enable the engine’s benchmark feature only in the example binary. Normal inference keeps the production stopping rule.
+
+```bash
+python3 eval/scripts/stopping_trial.py eval/.bench_runs/stopping
+cargo test --locked --release --manifest-path ../numenomics/benchmarks/paper_evals/Cargo.toml --features stopping-trial --example funnel
+python3 eval/scripts/funnel_trial.py eval/.bench_runs/funnel
+uv run --frozen --no-install-project --python 3.13 python eval/scripts/funnel_reference.py eval/.bench_runs/reference
+```
+
+The stopping trial alternates execution order. Each arm gets the same three seeds, evaluation budget and 30-second process deadline. The capped arm adds a limit of 1.01 to both stationary R̂ summaries and retains the production ESS and trap checks. A divergence still fails the screen. Each chain file contains a pair of arrays with the stationary chains in original coordinates followed by the final sample. The final sample may come from a different estimator. The last phase includes readout and benchmark scoring. Process times include chain export.
+
+The funnel trial compares a hand-coded density, a compiled joint model and a compiled marginal model with Gaussian reconstruction. It repeats all three with final importance refinement disabled. The reference script uses the locked NumPyro implementation and independent draws from the exact distribution. It scores all samples in the same ten coordinates. Its wall times include process startup and JIT compilation. The external diagnostic screen is left empty because the script measures divergence counts and reference errors without computing R̂.

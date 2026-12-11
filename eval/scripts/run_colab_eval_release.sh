@@ -8,7 +8,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT_DIR="${3:-$SCRIPT_DIR/../.bench_runs/$REV}"
 COLAB_HOST="${COLAB_HOST:-colab-cpu}"
 for commit in "$REV" "$HARLEQUIN_REV"; do
-  [[ "$commit" =~ ^[0-9a-f]{7,40}$ ]] || { echo "Expected a lowercase commit hash" >&2; exit 2; }
+  [[ "$commit" =~ ^[0-9a-f]{7,64}$ ]] || { echo "Expected a lowercase commit hash" >&2; exit 2; }
 done
 [[ ! -e "$OUT_DIR" ]] || { echo "Use a fresh output directory" >&2; exit 2; }
 
