@@ -61,6 +61,13 @@
       { label: "High-D", val: release.highd.vnext_converged, max: release.highd.n_targets, bVal: baseline ? baseline.highd.vnext_converged : null },
       { label: "Friends", val: release.friends.vnext_wins_min_ess, max: release.friends.n_classical, bVal: baseline ? baseline.friends.vnext_wins_min_ess : null },
     ];
+    if (release.paper_evals && release.paper_evals.targets) {
+      const peOk = release.paper_evals.targets.filter((t) => (t.methods?.Cascade_vNext?.ok_count ?? 0) > 0).length;
+      const bPeOk = baseline?.paper_evals?.targets
+        ? baseline.paper_evals.targets.filter((t) => (t.methods?.Cascade_vNext?.ok_count ?? 0) > 0).length
+        : null;
+      gauges.push({ label: "Paper/OOD", val: peOk, max: release.paper_evals.n_targets, bVal: bPeOk });
+    }
 
     const svg = el("svg", { viewBox: `0 0 ${gauges.length * 126} 34`, width: gauges.length * 126, height: 34 });
     gauges.forEach((g, i) => {
@@ -561,66 +568,213 @@
     });
   }
 
-  function renderPaperOverlap(container, release, filter) {
-    const all = release.paper_suites?.overlapping_benchmarked || [];
-    const rows = filter === "all" ? all : all.filter((r) => r.suite.toLowerCase().includes(filter.toLowerCase()));
-    const rowH = 34;
-    const W = 1040;
-    const H = 30 + rows.length * rowH + 10;
-    const svg = clearAndSvg(container, W, H);
+  const PAPER_METHODS = [
+    { id: "Cascade_vNext", short: "vN", color: C.vnext },
+    { id: "Plain_NUTS", short: "NUTS", color: C.nuts },
+    { id: "Nutpie", short: "Np", color: C.pass },
+    { id: "MultiPathfinder", short: "PF", color: C.oracle },
+    { id: "TailFlow_SBI", short: "SBI", color: C.v02 },
+  ];
 
-    const headers = [
-      { t: "Target", x: 10 },
-      { t: "Dim", x: 195 },
-      { t: "Suite", x: 245 },
-      { t: "Metric", x: 425 },
-      { t: "vNext", x: 525 },
-      { t: "v0.2", x: 615 },
-      { t: "NUTS / HMC", x: 705 },
-      { t: "Comparison Bar (vNext vs v0.2)", x: 825 },
-    ];
-    headers.forEach((h) => svg.appendChild(el("text", { x: h.x, y: 18, fill: C.muted, "font-size": 10.5, "font-family": "Space Grotesk, sans-serif", "font-weight": 700 }, h.t)));
-    svg.appendChild(el("line", { x1: 0, y1: 24, x2: W, y2: 24, stroke: C.hairStrong }));
+  function drawLockIcon(svg, x, y) {
+    const g = el("g", { transform: `translate(${x}, ${y})`, "data-tip": "locked_ood (held-out OOD target)" });
+    g.appendChild(el("path", {
+      d: "M2.5 4.5 V3 a2 2 0 0 1 4 0 v1.5",
+      fill: "none", stroke: C.oracle, "stroke-width": 1.3,
+    }));
+    g.appendChild(el("rect", {
+      x: 1, y: 4.5, width: 7, height: 5.5, rx: 1,
+      fill: "#F3E8FF", stroke: C.oracle, "stroke-width": 1.2,
+    }));
+    svg.appendChild(g);
+  }
 
-    rows.forEach((r, i) => {
-      const y = 30 + i * rowH;
-      if (i % 2 === 1) svg.appendChild(el("rect", { x: 0, y, width: W, height: rowH, fill: "#F8FAFC" }));
-      svg.appendChild(el("text", { x: 10, y: y + 21, fill: C.ink, "font-size": 11, "font-family": "IBM Plex Mono, monospace", "font-weight": 600 }, r.target));
-      svg.appendChild(el("text", { x: 195, y: y + 21, fill: C.muted, "font-size": 10.5, "font-family": "IBM Plex Mono, monospace" }, String(r.dim)));
-      svg.appendChild(el("text", { x: 245, y: y + 21, fill: C.ink, "font-size": 10.5, "font-family": "Space Grotesk, sans-serif" }, r.suite));
-      svg.appendChild(el("text", { x: 425, y: y + 21, fill: C.muted, "font-size": 10, "font-family": "IBM Plex Mono, monospace" }, r.metric));
-      svg.appendChild(el("text", { x: 525, y: y + 21, fill: C.vnext004, "font-size": 10.5, "font-family": "IBM Plex Mono, monospace", "font-weight": 600 }, fmt(r.vnext_val, 4)));
-      svg.appendChild(el("text", { x: 615, y: y + 21, fill: C.v02, "font-size": 10.5, "font-family": "IBM Plex Mono, monospace" }, fmt(r.v02_val, 4)));
-      const nh = r.nuts_val !== undefined && r.nuts_val !== null ? `${fmt(r.nuts_val, 3)} / ${fmt(r.hmc_val, 3)}` : "—";
-      svg.appendChild(el("text", { x: 705, y: y + 21, fill: C.muted, "font-size": 10, "font-family": "IBM Plex Mono, monospace" }, nh));
+  function renderPaperEmpty(container, release) {
+    const svg = clearAndSvg(container, 900, 72);
+    svg.appendChild(el("text", {
+      x: 450, y: 40, "text-anchor": "middle", fill: C.muted,
+      "font-size": 11.5, "font-family": "IBM Plex Mono, monospace",
+    }, `No paper_evals.json in ${release.rev} (select 3c665b32).`));
+  }
 
-      const maxB = Math.max(r.vnext_val || 0, r.v02_val || 0, 1e-6);
-      const wVn = Math.max(2, ((r.vnext_val || 0) / maxB) * 190);
-      const w02 = Math.max(2, ((r.v02_val || 0) / maxB) * 190);
-      svg.appendChild(el("rect", { x: 825, y: y + 7, width: wVn, height: 8, fill: C.vnext, "data-tip": `${r.target} · vNext: ${fmt(r.vnext_val, 4)}` }));
-      svg.appendChild(el("rect", { x: 825, y: y + 18, width: w02, height: 8, fill: C.v02, "data-tip": `${r.target} · v0.2: ${fmt(r.v02_val, 4)}` }));
+  function renderPaperMetricChart(container, release, metricKey, suiteFilter) {
+    const pe = release.paper_evals;
+    if (!pe || !pe.targets?.length) {
+      renderPaperEmpty(container, release);
+      return;
+    }
+
+    const rows = suiteFilter === "all"
+      ? pe.targets
+      : pe.targets.filter((t) => t.suite === suiteFilter);
+
+    if (!rows.length) {
+      const svg = clearAndSvg(container, 560, 60);
+      svg.appendChild(el("text", { x: 280, y: 34, "text-anchor": "middle", fill: C.muted, "font-size": 11, "font-family": "IBM Plex Mono, monospace" }, "No targets in filter."));
+      return;
+    }
+
+    const vals = rows.flatMap((t) =>
+      PAPER_METHODS.map((m) => t.methods?.[m.id]?.[metricKey]).filter((v) => v !== null && v !== undefined && v > 0)
+    );
+    const minV = vals.length ? Math.min(...vals) : 0.1;
+    const maxV = vals.length ? Math.max(...vals) : 1000;
+    const logMin = Math.floor(Math.log10(Math.max(1e-2, minV)));
+    const logMax = Math.ceil(Math.log10(Math.max(10, maxV)));
+
+    const pad = { top: 20, right: 56, bottom: 26, left: 235 };
+    const W = 600;
+    const plotW = W - pad.left - pad.right;
+
+    let totalH = pad.top + pad.bottom;
+    const rowMeta = rows.map((t) => {
+      const active = PAPER_METHODS.filter((m) => t.methods && t.methods[m.id]);
+      const h = Math.max(30, active.length * 10 + 10);
+      const y = totalH - pad.bottom;
+      totalH += h;
+      return { t, active, y, h };
+    });
+
+    const svg = clearAndSvg(container, W, totalH);
+    const xOf = (v) => {
+      const lv = Math.log10(Math.max(10 ** logMin, v));
+      return pad.left + ((lv - logMin) / Math.max(1, logMax - logMin)) * plotW;
+    };
+
+    for (let e = logMin; e <= logMax; e++) {
+      const x = xOf(10 ** e);
+      svg.appendChild(el("line", { x1: x, y1: pad.top, x2: x, y2: totalH - pad.bottom, stroke: C.hairline, "stroke-dasharray": "2,3" }));
+      const lbl = e >= 0 ? (10 ** e).toLocaleString("en-US") : (10 ** e).toString();
+      svg.appendChild(el("text", { x, y: totalH - 8, "text-anchor": "middle", fill: C.muted, "font-size": 9, "font-family": "IBM Plex Mono, monospace" }, lbl));
+    }
+
+    rowMeta.forEach(({ t, active, y, h }, idx) => {
+      if (idx % 2 === 1) {
+        svg.appendChild(el("rect", { x: 0, y, width: W, height: h, fill: "#F8FAFC" }));
+      }
+      if (t.locked_ood) {
+        drawLockIcon(svg, 4, y + h / 2 - 5);
+      }
+      svg.appendChild(el("text", {
+        x: pad.left - 8, y: y + h / 2 + 3, "text-anchor": "end",
+        fill: C.ink, "font-size": 9.5, "font-family": "IBM Plex Mono, monospace", "font-weight": 500,
+      }, `${t.target} (${t.dim}d)`));
+
+      active.forEach((m, mi) => {
+        const st = t.methods[m.id];
+        const val = st[metricKey];
+        const by = y + 5 + mi * 10;
+        const tip = `${t.target} (d=${t.dim}) · ${m.id}\nMinESS: ${fmt(st.min_ess, 1)} | ESS/s: ${fmt(st.ess_per_s, 1)}\nRhat: ${fmt(st.max_rhat, 3)} | Time: ${fmt(st.time_s, 2)}s | OK: ${st.ok_count}/${st.total_seeds}`;
+        if (val !== null && val !== undefined && val > 0) {
+          const x = xOf(val);
+          const w = Math.max(2, x - pad.left);
+          svg.appendChild(el("rect", {
+            x: pad.left, y: by + 1, width: w, height: 6, fill: m.color, opacity: 0.78, "data-tip": tip,
+          }));
+          svg.appendChild(el("circle", {
+            cx: x, cy: by + 4, r: 3.2, fill: m.color, stroke: C.surface, "stroke-width": 0.8, "data-tip": tip,
+          }));
+          svg.appendChild(el("text", {
+            x: x + 6, y: by + 7, fill: m.color, "font-size": 8, "font-family": "IBM Plex Mono, monospace", "font-weight": 600,
+          }, fmt(val, 1)));
+        } else {
+          svg.appendChild(el("text", {
+            x: pad.left + 4, y: by + 7, fill: C.fail, "font-size": 7.5, "font-family": "IBM Plex Mono, monospace", "font-weight": 600,
+            "data-tip": tip,
+          }, "TO"));
+        }
+      });
     });
   }
 
-  function renderPaperSlots(container, release) {
-    const slots = release.paper_suites?.upcoming_slots || [];
+  function renderPaperRhatStrip(container, release, suiteFilter) {
+    const pe = release.paper_evals;
+    if (!pe || !pe.targets?.length) {
+      renderPaperEmpty(container, release);
+      return;
+    }
+
+    const rows = suiteFilter === "all"
+      ? pe.targets
+      : pe.targets.filter((t) => t.suite === suiteFilter);
+
+    const rowH = 26;
+    const pad = { top: 28, right: 12, bottom: 22, left: 10 };
     const W = 1040;
-    const H = 170;
+    const H = pad.top + rows.length * rowH + pad.bottom;
     const svg = clearAndSvg(container, W, H);
-    const colW = 336;
 
-    slots.forEach((s, idx) => {
-      const x = idx * (colW + 16);
-      svg.appendChild(el("rect", { x, y: 4, width: colW, height: H - 8, fill: "#F8FAFC", stroke: C.hairStrong, "stroke-dasharray": "4,3" }));
-      svg.appendChild(el("text", { x: x + 12, y: 24, fill: C.ink, "font-size": 12.5, "font-family": "IBM Plex Mono, monospace", "font-weight": 700 }, s.suite));
-      svg.appendChild(el("rect", { x: x + colW - 96, y: 11, width: 84, height: 18, fill: C.well, stroke: C.hairline }));
-      svg.appendChild(el("text", { x: x + colW - 54, y: 23, "text-anchor": "middle", fill: C.muted, "font-size": 9.5, "font-family": "IBM Plex Mono, monospace" }, s.status));
-      svg.appendChild(el("text", { x: x + 12, y: 44, fill: C.muted, "font-size": 10, "font-family": "Space Grotesk, sans-serif" }, s.competitors.join(" · ")));
+    const rhatX0 = 365;
+    const rhatW = 360;
+    const okX0 = 750;
+    const xOfRhat = (rh) => rhatX0 + Math.min(1, Math.max(0, (rh - 1.0) / 0.25)) * rhatW;
 
-      s.targets.forEach((t, ti) => {
-        const ty = 64 + ti * 17;
-        svg.appendChild(el("circle", { cx: x + 16, cy: ty - 3, r: 2.5, fill: C.hairStrong }));
-        svg.appendChild(el("text", { x: x + 26, y: ty, fill: C.ink, "font-size": 10.5, "font-family": "IBM Plex Mono, monospace" }, t));
+    svg.appendChild(el("text", { x: 18, y: 17, fill: C.muted, "font-size": 10, "font-family": "Space Grotesk, sans-serif", "font-weight": 700 }, "Target"));
+    svg.appendChild(el("text", { x: 255, y: 17, fill: C.muted, "font-size": 10, "font-family": "Space Grotesk, sans-serif", "font-weight": 700 }, "Suite"));
+    svg.appendChild(el("text", { x: rhatX0, y: 17, fill: C.muted, "font-size": 10, "font-family": "Space Grotesk, sans-serif", "font-weight": 700 }, "MaxRhat (1.00 – 1.25+)"));
+    svg.appendChild(el("text", { x: okX0, y: 17, fill: C.muted, "font-size": 10, "font-family": "Space Grotesk, sans-serif", "font-weight": 700 }, "OK Rate (seeds)"));
+    svg.appendChild(el("line", { x1: 0, y1: 23, x2: W, y2: 23, stroke: C.hairStrong }));
+
+    [1.0, 1.01, 1.05, 1.1, 1.2, 1.25].forEach((tk) => {
+      const x = xOfRhat(tk);
+      svg.appendChild(el("line", {
+        x1: x, y1: pad.top, x2: x, y2: H - pad.bottom,
+        stroke: tk === 1.01 ? C.pass : C.hairline,
+        "stroke-dasharray": tk === 1.01 ? "4,2" : "2,3",
+      }));
+      svg.appendChild(el("text", {
+        x, y: H - 6, "text-anchor": "middle",
+        fill: tk === 1.01 ? C.pass : C.muted,
+        "font-size": 8.5, "font-family": "IBM Plex Mono, monospace",
+      }, tk === 1.25 ? "1.25+" : tk.toFixed(2)));
+    });
+
+    rows.forEach((t, idx) => {
+      const y = pad.top + idx * rowH;
+      if (idx % 2 === 1) svg.appendChild(el("rect", { x: 0, y, width: W, height: rowH, fill: "#F8FAFC" }));
+
+      if (t.locked_ood) drawLockIcon(svg, 4, y + 8);
+      svg.appendChild(el("text", {
+        x: 18, y: y + 17, fill: C.ink, "font-size": 9.5, "font-family": "IBM Plex Mono, monospace", "font-weight": 600,
+      }, `${t.target} (${t.dim}d)`));
+
+      svg.appendChild(el("rect", { x: 255, y: y + 5, width: 92, height: 16, fill: t.locked_ood ? "#F3E8FF" : C.well, stroke: t.locked_ood ? C.oracle : C.hairline }));
+      svg.appendChild(el("text", {
+        x: 301, y: y + 16, "text-anchor": "middle",
+        fill: t.locked_ood ? C.oracle : C.muted, "font-size": 8.5, "font-family": "IBM Plex Mono, monospace",
+      }, t.suite));
+
+      const active = PAPER_METHODS.filter((m) => t.methods && t.methods[m.id]);
+      active.forEach((m, mi) => {
+        const st = t.methods[m.id];
+        const rh = st.max_rhat;
+        const tip = `${t.target} · ${m.id}\nMaxRhat: ${rh !== null ? rh.toFixed(4) : "timeout"} | OK: ${st.ok_count}/${st.total_seeds}\nTime: ${fmt(st.time_s, 2)}s | MinESS: ${fmt(st.min_ess, 1)}`;
+
+        if (rh !== null) {
+          const cx = xOfRhat(rh);
+          svg.appendChild(el("circle", {
+            cx, cy: y + 13 + (mi - (active.length - 1) / 2) * 3, r: 3.8,
+            fill: m.color, stroke: C.surface, "stroke-width": 0.9, "data-tip": tip,
+          }));
+        } else {
+          svg.appendChild(el("text", {
+            x: rhatX0 + rhatW + 6, y: y + 16, fill: C.fail, "font-size": 8, "font-family": "IBM Plex Mono, monospace",
+            "data-tip": tip,
+          }, "×"));
+        }
+
+        const bx = okX0 + mi * 70;
+        const allOk = st.ok_count === st.total_seeds;
+        const noneOk = st.ok_count === 0;
+        const bg = allOk ? "#ECFDF5" : noneOk ? "#FEF2F2" : "#FFFBEB";
+        const fg = allOk ? C.pass : noneOk ? C.fail : C.warn;
+        svg.appendChild(el("rect", {
+          x: bx, y: y + 5, width: 64, height: 16, fill: bg, stroke: m.color, "stroke-width": 1, "data-tip": tip,
+        }));
+        svg.appendChild(el("text", {
+          x: bx + 32, y: y + 16, "text-anchor": "middle", fill: fg,
+          "font-size": 8.5, "font-family": "IBM Plex Mono, monospace", "font-weight": 600, "pointer-events": "none",
+        }, `${m.short} ${st.ok_count}/${st.total_seeds}`));
       });
     });
   }
@@ -634,7 +788,7 @@
     renderFriendsClassical,
     renderFriendsDiag,
     renderFriendsBNN,
-    renderPaperOverlap,
-    renderPaperSlots,
+    renderPaperMetricChart,
+    renderPaperRhatStrip,
   };
 })();

@@ -42,6 +42,24 @@
       .join("");
   }
 
+  function renderPaperLegend() {
+    const host = document.getElementById("paper-legend");
+    if (!host) return;
+    const items = [
+      { label: "Cascade_vNext", color: "#0052CC" },
+      { label: "Plain_NUTS", color: "#64748B" },
+      { label: "Nutpie", color: "#0D7A5F" },
+      { label: "MultiPathfinder", color: "#6B4C9A" },
+      { label: "TailFlow_SBI", color: "#D94E1F" },
+    ];
+    host.innerHTML = items
+      .map(
+        (it) =>
+          `<span class="legend-item"><span class="legend-swatch" style="background:${it.color}"></span><span>${it.label}</span></span>`
+      )
+      .join("");
+  }
+
   async function renderAll() {
     const release = await loadRelease(state.activeRev);
     const baseline = state.baselineRev !== state.activeRev ? await loadRelease(state.baselineRev) : null;
@@ -84,8 +102,10 @@
       window.EvalCharts.renderFriendsDiag(document.getElementById("chart-friends-diag"), release);
       window.EvalCharts.renderFriendsBNN(document.getElementById("chart-friends-bnn"), release);
     } else if (state.suite === "paper") {
-      window.EvalCharts.renderPaperOverlap(document.getElementById("chart-paper-overlap"), release, state.paperFilter);
-      window.EvalCharts.renderPaperSlots(document.getElementById("chart-paper-slots"), release);
+      renderPaperLegend();
+      window.EvalCharts.renderPaperMetricChart(document.getElementById("chart-paper-miness"), release, "min_ess", state.paperFilter);
+      window.EvalCharts.renderPaperMetricChart(document.getElementById("chart-paper-essps"), release, "ess_per_s", state.paperFilter);
+      window.EvalCharts.renderPaperRhatStrip(document.getElementById("chart-paper-rhat"), release, state.paperFilter);
     }
   }
 
