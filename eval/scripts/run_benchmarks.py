@@ -9,12 +9,16 @@ import math
 import os
 import platform
 import subprocess
+import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ENGINE = ROOT.parents[1] / "numenomics"
+BAKEOFF = ENGINE / "benchmarks/vnext_bakeoff"
+FRIENDS = ENGINE / "benchmarks/friends_benchmark"
+EXTRA = ("friends/friends_stdout.txt", "vnext_bakeoff/vnext_vs_v02.json")
 PAPER = ENGINE / "benchmarks/paper_evals"
 PROTOCOL = ROOT / "protocol.json"
 DESIGN = json.loads(PROTOCOL.read_text())
@@ -237,9 +241,38 @@ def read_run(folder, mode, rev):
         or meta["records_sha256"] != digest(path)
     ):
         raise ValueError("Run manifest mismatch")
+    if mode == "release" and any(
+        meta["auxiliary_sha256"][name] != digest(folder / name) for name in EXTRA
+    ):
+        raise ValueError("Auxiliary result hash mismatch")
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     validate(rows, schedule(mode))
     return meta, rows
+
+
+def auxiliary(folder, programs, env):
+    """Keep the original high-dimensional and applied scoring contracts."""
+    high = folder / "vnext_bakeoff"
+    high.mkdir()
+    (folder / "friends").mkdir()
+    scorer = [sys.executable, BAKEOFF / "score_vnext_bakeoff.py"]
+    inputs = high / "inputs.json"
+    raw = high / "raw.json"
+    subprocess.run(
+        [*scorer, "prepare", "--repo-root", ENGINE, "--out", inputs],
+        env=env,
+        check=True,
+    )
+    subprocess.run([programs["highd"], inputs, raw], env=env, check=True)
+    subprocess.run(
+        [*scorer, "score", "--raw-json", raw, "--out-dir", high], env=env, check=True
+    )
+    with (folder / EXTRA[0]).open("x") as out:
+        subprocess.run([programs["friends"]], stdout=out, env=env, check=True)
+    return {
+        name: digest(folder / name)
+        for name in (*EXTRA, "vnext_bakeoff/inputs.json", "vnext_bakeoff/raw.json")
+    }
 
 
 def main():
@@ -252,7 +285,24 @@ def main():
         programs["atlas"] = build(ROOT / "atlas-bench", "atlas-bench")
     if args.mode != "atlas-check":
         programs["posterior"] = build(PAPER, "paper_evals")
+    if args.mode == "release":
+        from importlib.metadata import version
+
+        versions = {
+            dep: version(dep)
+            for dep in ("jax", "jaxlib", "numpy", "scipy", "blackjax", "optax", "torch")
+        }
+        programs["highd"] = build(BAKEOFF / "rust_vnext_bakeoff", "vnext_rust_bakeoff")
+        programs["friends"] = build(FRIENDS, "friends_benchmark")
     meta = metadata(args.mode, programs)
+    if args.mode == "release":
+        meta["packages"] = versions
+        meta["friends"] = {"seed": 42, "classical_timeout_s": 45, "nn_timeout_s": 60}
+        meta["highd"] = {
+            "seeds": [0, 1, 2],
+            "cascade_timeout_s": 90,
+            "ddm_timeout_s": 180,
+        }
     env = {**os.environ, "RAYON_NUM_THREADS": str(meta["threads"])}
     args.output.mkdir(parents=True, exist_ok=False)
     manifest = args.output / "manifest.json"
@@ -265,6 +315,8 @@ def main():
             print(json.dumps(row, allow_nan=False), file=out, flush=True)
             rows.append(row)
     validate(rows, schedule(args.mode))
+    if args.mode == "release":
+        meta["auxiliary_sha256"] = auxiliary(args.output, programs, env)
     meta["records_sha256"] = digest(path)
     manifest.write_text(json.dumps(meta, indent=2) + "\n")
     print(f"Validated {len(rows)} runs in {args.output}")

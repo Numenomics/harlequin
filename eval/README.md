@@ -12,26 +12,38 @@ The static site reads the versioned JSON files in `web/data/releases/`. It requi
 
 The [posterior runner](https://github.com/Numenomics/numenomics/blob/9ed045a/benchmarks/paper_evals/src/runners.rs) calls the same NUTS implementation with position or Fisher adaptation. The historical JSON key `Nutpie` denotes the latter. The simulator group calls TailFlow. The names of model collections do not identify external software runs. Schema 3 also stores legacy pooled summaries for older clients. The page computes completion directly from the seed records.
 
-## Check a release
+## Run a benchmark
 
-From the repository root, run `node --test eval/tests/*.test.js`. For a local preview, serve `eval/web/` as static files. The [Worker configuration](wrangler.toml) publishes only that directory.
-
-To import captured outputs, put these files under a single directory for the engine revision.
-
-```text
-atlas/atlas_raw.tsv
-atlas/atlas_vnext_eps004_raw.tsv
-vnext_bakeoff/vnext_vs_v02.json
-friends/friends_stdout.txt
-paper_evals/paper_evals.json
-```
+Use clean, committed sibling checkouts named `numenomics` and `harlequin`. Run these commands from Harlequin with Python 3.11 or newer and Rust. Each command creates a new directory. On Linux, prefix the command with `taskset -c 0-7` to restrict the hardware profile and Rayon pool to those eight available CPUs.
 
 ```bash
-python3 eval/scripts/build_release_json.py --bench-dir "$RUN_DIR" --rev "$COMMIT" --date "$RUN_DATE"
+python3 eval/scripts/run_benchmarks.py atlas-check eval/.bench_runs/grid
+python3 eval/scripts/run_benchmarks.py posterior-dev eval/.bench_runs/dev
 ```
 
-Use a hexadecimal commit ID and an ISO date. The importer replaces that release and makes it the default. Review both the index and release diff before publishing. To rebuild the four archived releases, use `--archive-root` with the parent of `sota_bench_{3c,9,13,16}`.
+[The protocol](protocol.json) fixes the schedule before execution. The grid check runs Cascade on 17 targets, ten seeds and two requested accuracies. Development runs cover 16 posterior entries and exclude the locked set. Each worker has 30 seconds. The manifest records commits, source and binary hashes, device, build settings and budgets. The target sources embed or generate the data. A crash or timeout leaves one record with unavailable measurements. An interrupted parent leaves an unsealed manifest that the importer rejects.
 
-## Reproduction limits
+The [native grid runner](atlas-bench/src/main.rs) fixes the target seed at 1 and scores up to the first 1,500 draws. It normalizes in-view mass on the same 20 by 20 grid as Atlas, with six subdivisions per axis in each cell. TV measures error inside that viewport. Cascade completion means the engine established its requested claims. The comparison methods run to 1,500 draws. Only methods with all seeds complete and scored enter new grid rankings. The method key `cascade` in the historical protocol selects the Atlas v0.2 implementation. Both it and the new sampler use the sibling engine revision. The interactive page keeps its own pin.
 
-The Atlas benchmark executable used for the releases is missing from the engine revision. The interactive Atlas has a different target set. Supply both original TSV files from the same commit and hardware in `$RUN_DIR/atlas/` before invoking `bash eval/scripts/run_colab_eval_release.sh "$COMMIT" "$RUN_DIR"`. The script checks for both inputs before connecting. It runs the other three suites on a prepared SSH worker with Rust, Python and the benchmark dependencies. It cannot verify the provenance of the supplied TSVs. Keep each run in a separate directory.
+## Publishable runs
+
+Use the full schedule only after freezing a candidate. It includes the locked posterior cases. The high-dimensional and applied suites use their original runners. Install JAX, NumPy, SciPy, BlackJAX, Optax and PyTorch for reference scoring. These suites still run in batches. A batch crash prevents publishing the release.
+
+```bash
+python3 eval/scripts/run_benchmarks.py release "$RUN_DIR"
+python3 eval/scripts/build_release_json.py --bench-dir "$RUN_DIR" --rev "$ENGINE_COMMIT" --date "$RUN_DATE"
+```
+
+For a prepared Colab SSH worker, run `bash eval/scripts/run_colab_eval_release.sh "$ENGINE_COMMIT" "$HARLEQUIN_COMMIT" "$RUN_DIR"`. Push both revisions first. Set `COLAB_HOST` to the SSH alias. The script supports optional `COLAB_START_CMD` and `COLAB_STOP_CMD` hooks. The worker needs Git access to both repositories and the dependencies above. Retain the full remote run directory if you need the large raw high-dimensional chains.
+
+The importer checks hashes, run identities and coverage before writing the release and making it the default. Review the release and index diff before deployment. Use `--archive-root` with the parent of `sota_bench_{3c,9,13,16}` only to reconstruct the four historical datasets. Those captures predate manifests. A fresh run cannot recover their missing provenance.
+
+## Check the viewer and runner
+
+```bash
+node --test eval/tests/*.test.js
+python3 -m unittest discover -s eval/tests
+cargo test --locked --release --manifest-path eval/atlas-bench/Cargo.toml
+```
+
+For local viewing, serve `eval/web/` as static files. The [Worker configuration](wrangler.toml) publishes only that directory.

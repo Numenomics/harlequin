@@ -23,12 +23,15 @@ from __future__ import annotations
 
 import argparse
 import csv
+import itertools
 import json
 import math
 import pathlib
 import re
 import statistics
 from typing import Any, Iterable
+
+from run_benchmarks import read_run
 
 SCHEMA_VERSION = 3
 
@@ -226,6 +229,9 @@ def _atlas_cell(items: list[dict[str, Any]]) -> dict[str, Any]:
         "median_draws": median_or_none(draws),
         "draws_per_s": median_or_none(dps),
     }
+    if "completed" in items[0]:
+        for field in ("status", "scored_draws", "has_draws", "diagnostics_pass", "completed"):
+            cell["seeds"][field] = [r.get(field) for r in items]
     if any(r["ess"] is not None for r in items):
         cell["seeds"]["ess"] = [rnd(r["ess"], 5) for r in items]
         cell["median_ess"] = median_or_none(r["ess"] for r in items)
@@ -246,6 +252,10 @@ def parse_atlas(bench_dir: pathlib.Path, is_baseline_3c: bool = False) -> dict[s
     if has_004:
         rows += _read_atlas_rows(eps004_path, aliases, force_method=VNEXT_004)
 
+    return atlas_summary(rows, has_004)
+
+
+def atlas_summary(rows, has_004):
     grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for r in rows:
         grouped.setdefault((r["target"], r["method"]), []).append(r)
@@ -273,6 +283,11 @@ def parse_atlas(bench_dir: pathlib.Path, is_baseline_3c: bool = False) -> dict[s
 
         # rank every method in the row by median TV (1 = lowest TV)
         med = {m: c["tv"].get("median") for m, c in row_cells.items() if c["tv"]}
+        # A partial estimate remains inspectable. New releases rank a cell
+        # only if the full scheduled sample has completed with finite TV.
+        if "completed" in rows[0]:
+            med = {m: v for m, v in med.items()
+                   if row_cells[m]["ok_count"] == row_cells[m]["n"] == row_cells[m]["tv"]["n"]}
         order = sorted(med.items(), key=lambda kv: kv[1])
         best_val = order[0][1] if order else None
         for m, c in row_cells.items():
@@ -577,6 +592,10 @@ def parse_paper_evals(bench_dir: pathlib.Path) -> dict[str, Any] | None:
     if not isinstance(raw, list) or not raw:
         return None
 
+    return posterior_summary(raw)
+
+
+def posterior_summary(raw):
     meta: dict[tuple[str, str], dict[str, Any]] = {}
     grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     for r in raw:
@@ -619,6 +638,9 @@ def parse_paper_evals(bench_dir: pathlib.Path) -> dict[str, Any] | None:
                     "status": [r.get("status") for r in items],
                 },
             }
+            if "completed" in items[0]:
+                for field in ("completed", "draws", "has_draws", "diagnostics_pass", "wall_s"):
+                    cell["seeds"][field] = [r.get(field) for r in items]
             for f in PAPER_METRICS:
                 vals = [num(r.get(f)) for r in items]
                 cell[f] = median_or_none(vals)
@@ -776,12 +798,48 @@ def build_summary(atlas: dict[str, Any], highd: dict[str, Any], friends: dict[st
     ]
 
 
-def build_release(bench_dir: pathlib.Path, rev: str, label: str, date: str, lean_theorems: int | None, is_baseline_3c: bool = False) -> dict[str, Any]:
-    atlas = parse_atlas(bench_dir, is_baseline_3c=is_baseline_3c)
+def check_auxiliary(highd, friends):
+    def exact(actual, expected):
+        actual = list(actual)
+        if len(set(actual)) != len(actual) or set(actual) != set(expected):
+            raise ValueError("Missing, duplicate or unexpected auxiliary results")
+
+    models = ["eight_schools_centered", "rosenbrock_20d", "ill_cond_gauss_100d",
+              "bimodal_separated_20d", "motorcycle_hsgp", "birthdays_additive_gp",
+              "ddm_hierarchical_N30_M10"]
+    methods = ["Cascade_vNext", "Cascade_v02_Rust"]
+    exact(((r["target_name"], r["method"], r["seed"]) for r in highd["runs"]),
+          itertools.product(models, methods, range(3)))
+    exact(((r["target_name"], r["method"]) for r in highd["summaries"]),
+          itertools.product(models, methods))
+    exact(((r["model"], r["method"]) for r in friends["classical"]),
+          itertools.product(["few_group_multilevel_J4", "multilevel_ordinal_J5_K4", "hmetad_crossed_sdt",
+                             "gp_lengthscale_funnel", "bnn_2layer_xor_moons"],
+                            ["Cascade_vNext", "Cascade_v02", "Plain_NUTS"]))
+    exact(((r["dataset"], r["method"]) for r in friends["nn_bnn"]),
+          itertools.product(["digits_bnn_64_8_10", "breast_cancer_bnn"],
+                            ["Cascade_vNext", "Plain_NUTS", "LBFGS_MAP", "Laplace_Diag", "Deep_Ens_5"]))
+
+
+def build_release(bench_dir: pathlib.Path, rev: str, label: str, date: str, lean_theorems: int | None, is_baseline_3c: bool = False, *, archived=False) -> dict[str, Any]:
+    source = {}
+    if archived:
+        atlas = parse_atlas(bench_dir, is_baseline_3c=is_baseline_3c)
+        paper = parse_paper_evals(bench_dir)
+        friends = parse_friends(bench_dir)
+    else:
+        source["manifest"], rows = read_run(bench_dir, "release", rev)
+        friends = parse_friends(bench_dir)
+        check_auxiliary(json.loads((bench_dir / "vnext_bakeoff/vnext_vs_v02.json").read_text()), friends)
+        atlas = atlas_summary([
+            {**r, "method": METHOD_ALIASES_9.get(r["method"], r["method"]),
+             "tv": r.get("tv"), "draws": r.get("draws"), "evals": r.get("evals"),
+             "ess": None, "ok": r["completed"]}
+            for r in rows if r["suite"] == "atlas"], True)
+        paper = posterior_summary([r for r in rows if r["suite"] != "atlas"])
     highd = parse_highd(bench_dir)
-    friends = parse_friends(bench_dir)
-    paper = parse_paper_evals(bench_dir)
     return {
+        **source,
         "schema": SCHEMA_VERSION,
         "rev": rev,
         "label": label,
@@ -806,7 +864,6 @@ def main() -> None:
     parser.add_argument("--label", type=str, default="", help="Display label for --rev")
     parser.add_argument("--date", type=str, help="Release date YYYY-MM-DD")
     parser.add_argument("--lean-theorems", type=int, help="Audited Lean 4 theorem count")
-    parser.add_argument("--baseline-3c", action="store_true", help="Use sota_bench_3c column/method mapping")
     args = parser.parse_args()
 
     if args.bench_dir and (not args.date or not re.fullmatch(r"[a-fA-F0-9]{7,64}", args.rev or "")):
@@ -814,7 +871,7 @@ def main() -> None:
     RELEASES_DIR.mkdir(parents=True, exist_ok=True)
 
     if args.bench_dir and args.rev:
-        specs = [(args.bench_dir, args.rev, args.label or args.rev, args.date, args.lean_theorems, args.baseline_3c)]
+        specs = [(args.bench_dir, args.rev, args.label or args.rev, args.date, args.lean_theorems, False)]
     else:
         specs = [
             (args.archive_root / "sota_bench_16", "9ed045a", "Cascade Symmetry-Quotient", "2026-12-11", 295, False),
@@ -830,7 +887,7 @@ def main() -> None:
         entries = [r for r in existing.get("releases", []) if r["rev"] != args.rev]
 
     for bench_dir, rev, label, date, lean_n, is_3c in specs:
-        payload = build_release(bench_dir, rev, label, date, lean_n, is_baseline_3c=is_3c)
+        payload = build_release(bench_dir, rev, label, date, lean_n, is_baseline_3c=is_3c, archived=bool(args.archive_root))
         if args.archive_root:
             payload["hardware_badge"] = "Colab 8× x86_64 · 50 GiB"
         out_file = RELEASES_DIR / f"{rev}.json"
