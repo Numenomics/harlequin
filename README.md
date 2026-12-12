@@ -14,7 +14,7 @@ Harlequin contains three ways to explore Bayesian inference.
 
 ## Graduation to `apin`
 
-Harlequin explores breadth across inference ideas on fast synthetic targets. Promising methods graduate from this showroom into [`Numenomics/apin`](https://github.com/Numenomics/apin), where they are tested under the `(Output, Access, Workload)` evaluation model on real Stan posteriors, exact-truth Frontier cases, and GPU workloads. As ideas graduate, entries here will link to their `apin` records.
+Harlequin explores breadth across inference ideas on fast synthetic targets. Promising methods graduate from this showroom into [`Numenomics/apin`](https://github.com/Numenomics/apin), where they are tested in unpooled `(arena, hardware_profile, suite)` views under `apin`'s zero-family-leakage split registry (`dev` / `val` / `holdout`) on real Stan posteriors, exact-truth Frontier cases, and GPU workloads. As ideas graduate, entries here will link to their `apin` records.
 
 ## Repository layout
 
