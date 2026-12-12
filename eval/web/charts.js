@@ -25,7 +25,7 @@
     v02:          { label: "Cascade v0.2", short: "v0.2", color: "--m-orange", shape: "square" },
     Plain_NUTS:   { label: "NUTS (position)", short: "NUTS", color: "--m-aqua", shape: "triangle" },
     nuts:         { label: "nuts", short: "nuts", color: "--m-aqua", shape: "triangle" },
-    Nutpie:       { label: "NUTS (Fisher)", short: "Fisher NUTS", color: "--m-yellow", shape: "diamond" },
+    Nutpie:       { label: "NUTS (Fisher, local Rust — not external nutpie)", short: "Local Fisher-NUTS", color: "--m-yellow", shape: "diamond" },
     MultiPathfinder: { label: "Multi-Pathfinder", short: "Pathfinder", color: "--m-magenta", shape: "tridown" },
     TailFlow_SBI: { label: "TailFlow SBI", short: "TailFlow", color: "--m-green", shape: "plus" },
     crown_os:     { label: "crown_os (oracle)", short: "crown_os", color: "--m-violet", shape: "cross" },

@@ -60,7 +60,7 @@ class ProjectEntry:
 def load_manifest_routing(manifest_path: Path) -> tuple[int, dict[int, tuple[str, str]]]:
     """Return (total_projects, {pid: (representation_key, tier)})."""
     data = json.loads(manifest_path.read_text(encoding="utf-8"))
-    total = int(data.get("total_projects", 108))
+    total = int(data.get("total_projects", 125))
     routing: dict[int, tuple[str, str]] = {}
     for harness_file, tiers in data.get("harnesses", {}).items():
         rep = re.sub(r"^harness_", "", harness_file)

@@ -1,7 +1,7 @@
 """Shared PoC prototype harness for Numenomics/harlequin (FROZEN).
 
 This package is frozen as the proof-of-concept evaluation harness for the
-108-idea Harlequin showroom catalog. Serious real-posterior, Frontier, and
+125-idea Harlequin showroom catalog. Serious real-posterior, Frontier, and
 GPU evaluation lives in Numenomics/apin (https://github.com/Numenomics/apin).
 """
 

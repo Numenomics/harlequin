@@ -29,9 +29,28 @@
       state.cache.set(rev, fetch(`data/releases/${rev}.json`).then((r) => {
         if (!r.ok) throw new Error(`release ${rev}: HTTP ${r.status}`);
         return r.json();
-      }));
+      }).then((data) => EvalResults.normalizeRelease(data, { rev })));
     }
     return state.cache.get(rev);
+  }
+
+  function ingestApinData(data, name) {
+    const rev = (name || "apin-run").replace(/\.json$/i, "");
+    const normalized = EvalResults.normalizeRelease(data, { rev });
+    const key = normalized.rev;
+    if (normalized._blobUrl) URL.revokeObjectURL(normalized._blobUrl);
+    normalized._blobUrl = URL.createObjectURL(new Blob([JSON.stringify(normalized, null, 2)], { type: "application/json" }));
+    state.cache.set(key, Promise.resolve(normalized));
+    if (!state.manifest.releases.some((r) => r.rev === key)) {
+      state.manifest.releases.unshift({
+        rev: key,
+        label: normalized.label || key,
+        date: normalized.date || "apin",
+        hardware_badge: normalized.hardware_badge || "apin",
+        summary: normalized.summary || [],
+      });
+    }
+    return selectRelease(key, state.base);
   }
 
   let R = null; // current release
@@ -84,7 +103,8 @@
 
   function renderHeader() {
     $("hw-badge").textContent = R.hardware_badge;
-    $("download").href = `data/releases/${R.rev}.json`;
+    $("download").href = R._blobUrl || `data/releases/${R.rev}.json`;
+    $("download").download = `${R.rev}.json`;
     const rel = state.manifest.releases;
     $("release-select").innerHTML = rel.map((r) => `<option value="${r.rev}">${esc(r.date)} · ${esc(r.rev)}</option>`).join("");
     $("release-select").value = state.rev;
@@ -150,6 +170,17 @@
     $("atlas-note").textContent = R.rev === "9ed045a"
       ? "The raw files mark all 170 runs at ε = 0.04 as complete. A separate report flags 130 failures. The discrepancy is unresolved, so treat these rankings as provisional."
       : "";
+    if (!a || !a.targets.length) {
+      $("atlas-dims").textContent = "No 2D atlas records in this dataset.";
+      $("atlas-wins").innerHTML = "";
+      $("atlas-key").innerHTML = "";
+      $("atlas-fig").innerHTML = "";
+      $("atlas-matrix").innerHTML = "";
+      $("atlas-detail-title").textContent = "Pinned";
+      $("atlas-detail").innerHTML = "";
+      $("atlas-unpin").hidden = true;
+      return;
+    }
     $("atlas-dims").innerHTML = `<b>${a.n_targets}</b> targets <b>${a.n_baseline_methods}</b> comparison methods <b>${a.n_seeds}</b> seeds`;
     // win grid
     const vk = Object.keys(a.wins);
@@ -801,6 +832,13 @@
       [MU_ERR, fmt(c.mean_err)], [SD_ERR, fmt(c.sd_err)], ["Sliced W1", fmt(c.sliced_w1)],
       ["Time (s)", fmt(c.time_s)], ["Evaluations", fmt(c.evals, "int")],
       ["Timeouts / incomplete", `${c.timeout_count} / ${c.incomplete_count}`],
+      c.apin?.arena ? ["apin arena", esc(c.apin.arena)] : null,
+      c.apin?.output_contract ? ["apin contract", `${esc(c.apin.output_contract)} · ${esc(c.apin.access_contract || "—")} · ${esc(c.apin.workload || "—")}`] : null,
+      c.apin?.primary_score != null ? ["apin primary score", fmt(c.apin.primary_score)] : null,
+      c.apin && (c.apin.s_exploratory != null || c.apin.s_standard != null || c.apin.s_precision != null)
+        ? ["apin S(exp/std/prec)", `${fmt(c.apin.s_exploratory)} / ${fmt(c.apin.s_standard)} / ${fmt(c.apin.s_precision)}`]
+        : null,
+      c.apin?.method_summary ? ["Summary", esc(c.apin.method_summary)] : null,
       ["Seed status", `<span class="seeds">${s.status.map(esc).join("  ")}</span>`],
       ["Seed R̂", `<span class="seeds">${(s.max_rhat || []).map((v) => fmt(v, "rhat")).join("  ")}</span>`],
       ["Seed min ESS", `<span class="seeds">${seedList(s.min_ess)}</span>`],
@@ -844,8 +882,9 @@
         <span class="run-count">${totals[0]} of ${n} completed</span>
         <span class="sr-only">${keys.slice(1).map((k,i) => `${totals[i+1]} ${k}`).join(", ")}</span></div>`).join("");
 
+    const sumMethods = present.filter((m) => m === "Cascade_vNext" || COMPARATORS.includes(m));
     methodSummary("paper-sum", ["Models tested", "Median passes", "Every seed passes", "Mean error available"],
-      present.filter((m) => m === "Cascade_vNext" || COMPARATORS.includes(m)).map((m) => {
+      (sumMethods.length ? sumMethods : present).map((m) => {
         const cells = targets.map((t) => t.methods[m]).filter(Boolean);
         return { m, cells: [cells.length, frac(cells.filter(c => c.gate).length, cells.length),
           frac(cells.filter(c => EvalResults.allPass(c, p.n_seeds)).length, cells.length),
@@ -871,7 +910,7 @@
           }),
         })),
       }));
-      rowCharts(host, { aria: "Relative efficiency, Cascade over NUTS and Fisher NUTS", groups, panels: REL3.map((rp) => ({ title: `${rp.title}, Cascade ÷ comparator`, ratio: true, better: "higher", noteRoom: 40 })), pitch: 18 });
+      rowCharts(host, { aria: "Relative efficiency, Cascade over NUTS and Local Fisher-NUTS", groups, panels: REL3.map((rp) => ({ title: `${rp.title}, Cascade ÷ comparator`, ratio: true, better: "higher", noteRoom: 40 })), pitch: 18 });
     } else if (view === "frontier" || view === "frontier_err") {
       const err = view === "frontier_err";
       $("paper-key").innerHTML = C.legend(present) + `<span class="key-item"><span class="rail-k">timeout</span></span>`;
@@ -1028,6 +1067,19 @@
     $("highd-ghost").addEventListener("change", (e) => { state.highd.ghost = e.target.checked; renderHighd(); });
     $("friends-ghost").addEventListener("change", (e) => { state.friends.ghost = e.target.checked; renderFriends(); });
     $("atlas-unpin").addEventListener("click", () => pinAtlas(null, null));
+    $("load-apin").addEventListener("click", () => $("apin-file").click());
+    $("apin-file").addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      e.target.value = "";
+      if (!file) return;
+      try {
+        const parsed = JSON.parse(await file.text());
+        await ingestApinData(parsed, file.name);
+      } catch (err) {
+        $("paper-empty").hidden = false;
+        $("paper-empty").innerHTML = `<p>Could not load ${esc(file.name)}: ${esc(err.message)}</p>`;
+      }
+    });
     let raf = 0, lastW = window.innerWidth;
     window.addEventListener("resize", () => {
       if (window.innerWidth === lastW) return;

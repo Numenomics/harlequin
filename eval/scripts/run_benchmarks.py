@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Run the pinned Atlas and posterior design, one process per seed."""
+"""DEPRECATED / ARCHIVED: Run the pinned Atlas and posterior design, one process per seed.
+
+Live benchmarking now runs exclusively through Numenomics/apin (`apin` Spine).
+`harlequin/eval/` is retired as a live benchmark runner and remains only as a
+static historical archive + web viewer for frozen legacy releases and `apin`
+`run.json` records.
+"""
 
 import argparse
 import hashlib

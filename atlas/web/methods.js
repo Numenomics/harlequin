@@ -7,8 +7,8 @@
 export const GROUPS = [
   { key: 'flagship', title: 'Engine' },
   { key: 'paper', title: 'From the papers' },
-  { key: 'harlequin', title: 'From harlequin' },
-  { key: 'baseline', title: 'Baselines' },
+  { key: 'harlequin', title: 'From harlequin (2D teaching demos)' },
+  { key: 'baseline', title: 'Baselines (2D teaching demos)' },
 ];
 
 export const METHODS = [
@@ -71,13 +71,13 @@ export const METHODS = [
     ],
   },
   {
-    key: 'nuts', name: 'No-U-Turn Sampler', short: 'NUTS', group: 'baseline', source: 'Baseline', tier: 'T2',
+    key: 'nuts', name: 'No-U-Turn Sampler (2D teaching demo)', short: 'NUTS (2D demo)', group: 'baseline', source: 'Baseline (2D teaching demo)', tier: 'T2',
     params: [
       { label: 'Step size ε', min: 0.04, max: 0.45, step: 0.02, def: 0.16 },
       { label: 'Max tree depth', min: 2, max: 8, step: 1, def: 5 },
     ],
     summary: 'HMC that grows its trajectory in both directions until the path starts to turn back.',
-    body: '<p>Each draw starts with a random momentum. The tree doubles, each time in a random direction, adding 2<sup>depth</sup> leapfrog steps to the forward or backward end.</p><p>Building stops when any sub-span makes a U-turn, when the energy error passes 1000 (a divergence), or at the depth limit. The next state is picked from the trajectory in proportion to its weight.</p>',
+    body: '<p>Each draw starts with a random momentum. The tree doubles, each time in a random direction, adding 2<sup>depth</sup> leapfrog steps to the forward or backward end.</p><p>Building stops when any sub-span makes a U-turn, when the energy error passes 1000 (a divergence), or at the depth limit. The next state is picked from the trajectory in proportion to its weight.</p><p><i>2D teaching demo:</i> hand-rolled <code>[f64; 2]</code> visualizer written for Atlas to animate individual leapfrog steps; distinct from <code>numenomics</code>-engine-backed samplers and never used for benchmark claims.</p>',
     formula: '(q<sup>+</sup> − q<sup>−</sup>) · p<sup>±</sup> &lt; 0 &nbsp;stops the tree',
     legend: [
       { ink: 'primary', label: 'Forward branch' },
@@ -89,13 +89,13 @@ export const METHODS = [
     ],
   },
   {
-    key: 'hmc', name: 'Static HMC', short: 'HMC', group: 'baseline', source: 'Baseline', tier: 'T2',
+    key: 'hmc', name: 'Static HMC (2D teaching demo)', short: 'HMC (2D demo)', group: 'baseline', source: 'Baseline (2D teaching demo)', tier: 'T2',
     params: [
       { label: 'Step size ε', min: 0.02, max: 0.6, step: 0.02, def: 0.16 },
       { label: 'Leapfrog steps L', min: 1, max: 40, step: 1, def: 12 },
     ],
     summary: 'Hamiltonian dynamics for a fixed number of leapfrog steps, then a Metropolis test on the energy error.',
-    body: '<p>A random momentum is drawn, and the position slides along the posterior for exactly <i>L</i> steps of size <i>ε</i>. The endpoint is kept with probability min(1, e<sup>−ΔH</sup>).</p><p>With a fixed <i>L</i> the path often doubles back or overshoots. On the stiff Gaussian, any <i>ε</i> above twice the short-axis scale makes the integrator unstable.</p>',
+    body: '<p>A random momentum is drawn, and the position slides along the posterior for exactly <i>L</i> steps of size <i>ε</i>. The endpoint is kept with probability min(1, e<sup>−ΔH</sup>).</p><p>With a fixed <i>L</i> the path often doubles back or overshoots. On the stiff Gaussian, any <i>ε</i> above twice the short-axis scale makes the integrator unstable.</p><p><i>2D teaching demo:</i> hand-rolled <code>[f64; 2]</code> visualizer written for Atlas to animate individual leapfrog steps; distinct from <code>numenomics</code>-engine-backed samplers and never used for benchmark claims.</p>',
     formula: 'H(q, p) = −log π(q) + ½‖p‖², &nbsp;α = min(1, e<sup>−ΔH</sup>)',
     legend: [
       { ink: 'primary', label: 'Leapfrog path' },
@@ -106,10 +106,10 @@ export const METHODS = [
     ],
   },
   {
-    key: 'rwm', name: 'Random-walk Metropolis', short: 'RWM', group: 'baseline', source: 'Baseline', tier: 'T2',
+    key: 'rwm', name: 'Random-walk Metropolis (2D teaching demo)', short: 'RWM (2D demo)', group: 'baseline', source: 'Baseline (2D teaching demo)', tier: 'T2',
     params: [{ label: 'Proposal scale', min: 0.05, max: 3, step: 0.05, def: 0.6 }],
     summary: 'Propose a Gaussian jump, keep it with probability given by the density ratio.',
-    body: '<p>The oldest MCMC method and the slowest here. It uses no gradients, so it cannot see which way the posterior bends, and the steps must be small enough to land in the typical set.</p>',
+    body: '<p>The oldest MCMC method and the slowest here. It uses no gradients, so it cannot see which way the posterior bends, and the steps must be small enough to land in the typical set.</p><p><i>2D teaching demo:</i> hand-rolled <code>[f64; 2]</code> visualizer written for Atlas; distinct from <code>numenomics</code>-engine-backed samplers and never used for benchmark claims.</p>',
     formula: 'α = min(1, π(y) / π(x))',
     legend: [
       { ink: 'primary', label: 'Recent path' },
@@ -253,13 +253,13 @@ export const METHODS = [
     ],
   },
   {
-    key: 'bps', name: 'Bouncy particle sampler', short: 'Bouncy particle', num: '01', group: 'harlequin', source: 'harlequin 01', tier: 'T3',
+    key: 'bps', name: 'Bouncy particle sampler (2D teaching demo)', short: 'Bouncy particle', num: '01', group: 'harlequin', source: 'harlequin 01 (2D teaching demo)', tier: 'T3',
     params: [
       { label: 'Velocity refresh rate', min: 0, max: 4, step: 0.1, def: 1 },
       { label: 'Time between draws', min: 0.1, max: 2, step: 0.1, def: 0.5 },
     ],
     summary: 'A particle that flies in straight lines and bounces off the gradient. Nothing is ever rejected.',
-    body: '<p>The particle moves at constant velocity. Bounces happen at the events of a clock that runs fast when the particle is heading downhill and stops when it is heading uphill. At a bounce the velocity is mirrored in the gradient. Now and then the velocity is replaced altogether, which keeps the particle from tracing the same loop for ever.</p><p>The clock cannot be simulated directly, so candidate events are drawn from a faster clock and most are thrown away (the small grey dots). The faster clock needs an upper bound on the true rate. Here the sampler builds that bound itself: it probes the rate at both ends of a window (the dashed line), fits a curve through the probes, and takes its peak plus a margin. The fit is not a proof. Where the true rate rises above the bound, the particle bounces too rarely there and the draws are slightly off; that is why this sheet is marked approximate. Every candidate checks the bound and the readouts count the violations it sees.</p><p>Draws are the position at regular time intervals. This is a small version written for this page; the harlequin project fits a tighter bound from second-order probes.</p>',
+    body: '<p>The particle moves at constant velocity. Bounces happen at the events of a clock that runs fast when the particle is heading downhill and stops when it is heading uphill. At a bounce the velocity is mirrored in the gradient. Now and then the velocity is replaced altogether, which keeps the particle from tracing the same loop for ever.</p><p>The clock cannot be simulated directly, so candidate events are drawn from a faster clock and most are thrown away (the small grey dots). The faster clock needs an upper bound on the true rate. Here the sampler builds that bound itself: it probes the rate at both ends of a window (the dashed line), fits a curve through the probes, and takes its peak plus a margin. The fit is not a proof. Where the true rate rises above the bound, the particle bounces too rarely there and the draws are slightly off; that is why this sheet is marked approximate. Every candidate checks the bound and the readouts count the violations it sees.</p><p>Draws are the position at regular time intervals. This is a hand-rolled <code>[f64; 2]</code> 2D teaching demo written for this page (distinct from <code>numenomics</code>-engine-backed samplers and never used for benchmark claims); the harlequin project fits a tighter bound from second-order probes.</p>',
     formula: 'λ(t) = max(0, −v · ∇log π(x + t v)), &nbsp;v′ = v − 2 (v·g) g / ‖g‖² at a bounce',
     legend: [
       { ink: 'primary', label: 'Flight path' },
@@ -270,13 +270,13 @@ export const METHODS = [
     ],
   },
   {
-    key: 'teleport', name: 'Mode teleportation', short: 'Teleportation', num: '09', group: 'harlequin', source: 'harlequin 09', tier: 'T2',
+    key: 'teleport', name: 'Mode teleportation (2D teaching demo)', short: 'Teleportation', num: '09', group: 'harlequin', source: 'harlequin 09 (2D teaching demo)', tier: 'T2',
     params: [
       { label: 'Share of moves that teleport', min: 0, max: 0.9, step: 0.05, def: 0.3 },
       { label: 'HMC step size ε', min: 0.02, max: 0.6, step: 0.02, def: 0.15 },
     ],
     summary: 'A chain that jumps between modes by mirroring itself across the line halfway between two of them.',
-    body: '<p>Before sampling, a search from a grid of starts finds the mode centres (the numbered rings) and freezes them. A teleport picks two centres at random and reflects the current point in the perpendicular bisector of the pair, shown as the dashed line. Reflecting twice returns to the start, so the move is its own reverse and the acceptance is simply the density ratio between the two points.</p><p>The mirror maps one mode exactly onto the other when the two have the same shape. On four modes and ring of eight nearly every teleport that starts in one of the pair is accepted. Where modes differ in shape, as on two moons, the mirrored point lands off the mass and the move is rejected. Between teleports a short HMC move explores the current mode. This is a small version written for this page.</p>',
+    body: '<p>Before sampling, a search from a grid of starts finds the mode centres (the numbered rings) and freezes them. A teleport picks two centres at random and reflects the current point in the perpendicular bisector of the pair, shown as the dashed line. Reflecting twice returns to the start, so the move is its own reverse and the acceptance is simply the density ratio between the two points.</p><p>The mirror maps one mode exactly onto the other when the two have the same shape. On four modes and ring of eight nearly every teleport that starts in one of the pair is accepted. Where modes differ in shape, as on two moons, the mirrored point lands off the mass and the move is rejected. Between teleports a short HMC move explores the current mode. This is a hand-rolled <code>[f64; 2]</code> 2D teaching demo written for this page (distinct from <code>numenomics</code>-engine-backed samplers and never used for benchmark claims).</p>',
     formula: 'R(x) = x − 2 n nᵀ(x − m), &nbsp;α = min(1, π(R x) / π(x))',
     legend: [
       { ink: 'frame', label: 'Mode centres; mirror line' },
@@ -287,13 +287,13 @@ export const METHODS = [
     ],
   },
   {
-    key: 'nested', name: 'Nested sampling', short: 'Nested sampling', num: '16', group: 'harlequin', source: 'harlequin 16', tier: 'T3',
+    key: 'nested', name: 'Nested sampling (2D teaching demo)', short: 'Nested sampling', num: '16', group: 'harlequin', source: 'harlequin 16 (2D teaching demo)', tier: 'T3',
     params: [
       { label: 'Live points', min: 50, max: 400, step: 25, def: 150 },
       { label: 'Walk steps per replacement', min: 2, max: 30, step: 1, def: 12 },
     ],
     summary: 'A swarm of live points climbs the posterior by repeatedly throwing out its lowest member. The points thrown out, suitably weighted, are the draws.',
-    body: '<p>The live points start spread evenly over the view. Each iteration removes the one with the lowest density (ringed) and replaces it with a new point drawn from inside that point’s contour. Each removal shrinks the enclosed volume by a known factor on average, about 1/<i>N</i>, so the removed point can be given the weight of the thin shell it stood on: its density times the volume lost.</p><p>The hard part is drawing the replacement. Here a copy of another live point takes a fixed number of random-walk steps, each kept only if it stays inside the contour; the dashed ellipse is the step shape, taken from the spread of the other live points. A short walk leaves the new point close to the one it copied, and the volume uses its average shrinkage, so the result is approximate; more live points and longer walks tighten it. Summing the weights and multiplying by the area <i>A</i> of the view gives the integral of the density over the view as a by-product. The view acts as a flat prior, so the answer is the posterior cut off at the edges of the view. This is a small version written for this page.</p>',
+    body: '<p>The live points start spread evenly over the view. Each iteration removes the one with the lowest density (ringed) and replaces it with a new point drawn from inside that point’s contour. Each removal shrinks the enclosed volume by a known factor on average, about 1/<i>N</i>, so the removed point can be given the weight of the thin shell it stood on: its density times the volume lost.</p><p>The hard part is drawing the replacement. Here a copy of another live point takes a fixed number of random-walk steps, each kept only if it stays inside the contour; the dashed ellipse is the step shape, taken from the spread of the other live points. A short walk leaves the new point close to the one it copied, and the volume uses its average shrinkage, so the result is approximate; more live points and longer walks tighten it. Summing the weights and multiplying by the area <i>A</i> of the view gives the integral of the density over the view as a by-product. The view acts as a flat prior, so the answer is the posterior cut off at the edges of the view. This is a hand-rolled <code>[f64; 2]</code> 2D teaching demo written for this page (distinct from <code>numenomics</code>-engine-backed samplers and never used for benchmark claims).</p>',
     formula: 'w<sub>i</sub> = L<sub>i</sub> (X<sub>i−1</sub> − X<sub>i</sub>), &nbsp;X<sub>i</sub> = e<sup>−i/N</sup>, &nbsp;Z ≈ A Σ w<sub>i</sub>',
     legend: [
       { ink: 'frame', label: 'Live points; step shape' },
@@ -302,13 +302,13 @@ export const METHODS = [
     ],
   },
   {
-    key: 'laguerre_sdot', name: 'Laguerre SDOT', short: 'Laguerre SDOT', num: '82', group: 'harlequin', source: 'harlequin 82', tier: 'T2',
+    key: 'laguerre_sdot', name: 'Laguerre SDOT (2D teaching demo)', short: 'Laguerre SDOT', num: '82', group: 'harlequin', source: 'harlequin 82 (2D teaching demo)', tier: 'T2',
     params: [
       { label: 'Laguerre sites K', min: 4, max: 24, step: 1, def: 12 },
       { label: 'Dual iterations', min: 10, max: 120, step: 1, def: 60 },
     ],
     summary: 'A Gaussian mixture whose cells are carved out by an optimal-transport dual, so each cell ends up carrying its own share of the target mass.',
-    body: '<p>A single Gaussian wastes mass on the empty space between modes and on the inside of curved shells. This method partitions the view into Laguerre power cells around a set of sites. Each cell owns the points for which its adjusted squared distance is smallest, where the adjustment is a potential <i>ψ<sub>k</sub></i>. Watch the cell edges slide as the potentials change: they are being tuned so that every cell holds a <i>1/K</i> share of the target mass. That balancing is a concave optimisation, and each step of it is one frame of the animation.</p><p>Sites are found by climbing the density from a grid of starts and then spreading out with a farthest-point filter, so one site lands per mode on a mixture and many sites wrap around a curved shell. Once the cells are balanced, each is fitted with its own full-covariance Gaussian; the ellipses show that fit, tilted to follow the local curvature. A refinement redraw from an inflated mixture moves the sites to the cell centres, rebalances and refits.</p><p>The final draws come from the weighted mixture with its analytically normalised density, and each is weighted by target over proposal. That makes the importance weights exact and the estimate asymptotically unbiased. The readouts show the mass-balance error and the effective sample size; a Pareto <i>k̂</i> near zero means the weights are well behaved. This is a small 2D version written for this page; the harlequin project runs the same idea in 4D to 10D.</p>',
+    body: '<p>A single Gaussian wastes mass on the empty space between modes and on the inside of curved shells. This method partitions the view into Laguerre power cells around a set of sites. Each cell owns the points for which its adjusted squared distance is smallest, where the adjustment is a potential <i>ψ<sub>k</sub></i>. Watch the cell edges slide as the potentials change: they are being tuned so that every cell holds a <i>1/K</i> share of the target mass. That balancing is a concave optimisation, and each step of it is one frame of the animation.</p><p>Sites are found by climbing the density from a grid of starts and then spreading out with a farthest-point filter, so one site lands per mode on a mixture and many sites wrap around a curved shell. Once the cells are balanced, each is fitted with its own full-covariance Gaussian; the ellipses show that fit, tilted to follow the local curvature. A refinement redraw from an inflated mixture moves the sites to the cell centres, rebalances and refits.</p><p>The final draws come from the weighted mixture with its analytically normalised density, and each is weighted by target over proposal. That makes the importance weights exact and the estimate asymptotically unbiased. The readouts show the mass-balance error and the effective sample size; a Pareto <i>k̂</i> near zero means the weights are well behaved. This is a hand-rolled <code>[f64; 2]</code> 2D teaching demo written for this page (distinct from <code>numenomics</code>-engine-backed samplers and never used for benchmark claims); the harlequin project runs the same idea in 4D to 10D.</p>',
     formula: 'L<sub>k</sub>(ψ) = {x : ‖x − y<sub>k</sub>‖² − ψ<sub>k</sub> ≤ ‖x − y<sub>j</sub>‖² − ψ<sub>j</sub>}, &nbsp;q(x) = Σ<sub>k</sub> w<sub>k</sub> N(x; m<sub>k</sub>, Σ<sub>k</sub>), &nbsp;log w = log π − log q',
     legend: [
       { ink: 'frame', label: 'Clipped Laguerre power cells' },
@@ -355,13 +355,13 @@ export const METHODS = [
     ],
   },
   {
-    key: 'sheaf_atlas', name: 'Sheaf-glued local atlas', short: 'Sheaf atlas', num: '79', group: 'harlequin', source: 'harlequin 79', tier: 'T2',
+    key: 'sheaf_atlas', name: 'Sheaf-glued local atlas (2D teaching demo)', short: 'Sheaf atlas', num: '79', group: 'harlequin', source: 'harlequin 79 (2D teaching demo)', tier: 'T2',
     params: [
       { label: 'Charts (max K)', min: 1, max: 12, step: 1, def: 6 },
       { label: 'Refinement rounds', min: 0, max: 4, step: 1, def: 2 },
     ],
     summary: 'Overlapping local tangent charts glued into one normalized mixture. A pilot finds the mass, Cech overlap keeps the charts connected, and weighted EM does the gluing.',
-    body: '<p>One Gaussian cannot cover a thin ring or a curved banana ridge, so this sheet covers the posterior with several. A defensive pilot — Laplace charts at the modes the page finds, plus a uniform over the view — explores the mass, and every pilot point is weighted by target over proposal. Weighted k-means++ plants <i>K</i> anchors in that cloud, each chart grows a local tangent covariance inside its Cech ball, and the pairwise Cech-nerve overlap matrix is checked: a chart whose best overlap falls below 0.15 is inflated so the nerve stays connected.</p><p>Importance-weighted EM then glues the charts into a single normalized mixture, and each refinement round draws a fresh cloud from the glued atlas and runs EM again. Final draws come from the frozen mixture with exact importance weights, so the sheet is asymptotically exact wherever the mixture covers the posterior; the readouts watch the price — the minimum Cech overlap, the effective sample fraction, and the Pareto <i>k̂</i>. This is a small 2D version written for this page; the harlequin project also handles radial shells and additive blocks exactly.</p>',
+    body: '<p>One Gaussian cannot cover a thin ring or a curved banana ridge, so this sheet covers the posterior with several. A defensive pilot — Laplace charts at the modes the page finds, plus a uniform over the view — explores the mass, and every pilot point is weighted by target over proposal. Weighted k-means++ plants <i>K</i> anchors in that cloud, each chart grows a local tangent covariance inside its Cech ball, and the pairwise Cech-nerve overlap matrix is checked: a chart whose best overlap falls below 0.15 is inflated so the nerve stays connected.</p><p>Importance-weighted EM then glues the charts into a single normalized mixture, and each refinement round draws a fresh cloud from the glued atlas and runs EM again. Final draws come from the frozen mixture with exact importance weights, so the sheet is asymptotically exact wherever the mixture covers the posterior; the readouts watch the price — the minimum Cech overlap, the effective sample fraction, and the Pareto <i>k̂</i>. This is a hand-rolled <code>[f64; 2]</code> 2D teaching demo written for this page (distinct from <code>numenomics</code>-engine-backed samplers and never used for benchmark claims); the harlequin project also handles radial shells and additive blocks exactly.</p>',
     formula: 'q(θ) = Σ π<sub>j</sub> N(θ; μ<sub>j</sub>, Σ<sub>j</sub>), &nbsp;O<sub>jk</sub> = e<sup>−½(c<sub>j</sub>−c<sub>k</sub>)ᵀ(Σ<sub>j</sub>+Σ<sub>k</sub>)<sup>−1</sup>(c<sub>j</sub>−c<sub>k</sub>)</sup>, &nbsp;w = π / q',
     legend: [
       { ink: 'frame', label: 'Charts (1σ); centres C1…' },
@@ -372,13 +372,13 @@ export const METHODS = [
     ],
   },
   {
-    key: 'sticky_zigzag', name: 'Windowed sticky Zig-Zag', short: 'Sticky Zig-Zag', num: '118', group: 'harlequin', source: 'harlequin 118', tier: 'T2',
+    key: 'sticky_zigzag', name: 'Windowed sticky Zig-Zag (2D teaching demo)', short: 'Sticky Zig-Zag', num: '118', group: 'harlequin', source: 'harlequin 118 (2D teaching demo)', tier: 'T2',
     params: [
       { label: 'Window Δ', min: 0.02, max: 0.5, step: 0.01, def: 0.1 },
       { label: 'Stickiness κ (auto on spike and slab)', min: 0, max: 1, step: 0.05, def: NaN },
     ],
     summary: 'Two coordinates fly at unit speed and flip one at a time at the events of a thinned clock. A coordinate that crosses zero sticks there and is released after an exponential spell.',
-    body: '<p>Each coordinate carries a velocity of ±1 and flips it at the events of a clock running at rate [v<sub>i</sub> ∂<sub>i</sub>Ψ]<sup>+</sup>, so nothing is ever rejected: candidates are drawn from a faster clock (the small grey dots) and most are thinned away. Time is cut into windows of length Δ. The speed never exceeds 1, so every path of the window stays inside the dashed box drawn where the window started, and the largest |∂<sub>i</sub>Ψ| anywhere on that box dominates the rate for the whole window, which makes thinning against it exact. The project certifies that largest value from the local linearity of its gradients; a black-box density offers no such proof, so this sheet probes a 5 × 5 grid over the same box, multiplies by a guard, and re-checks every candidate against the true rate, counting the times the fit was exceeded, as the BPS sheet does.</p><p>Each coordinate proposes its own next event for the window, and a round hands the turn to the strictly earliest one, ties going to the lower index: a coordinate fires only when its event precedes every neighbour’s, which is what makes the windowed schedule agree with a plain event-at-a-time sampler. Here the two coordinates are always each other’s neighbour, so a round has one member and the rounds run in order; on the project’s image lattice the safe set is a genuine independent set that could run in parallel.</p><p>With κ &gt; 0 a coordinate that crosses 0 stops there — the accept-coloured segment along the axis — and is released after an Exp(κ) spell, which puts an atom κ<sup>−1</sup>δ<sub>0</sub> on that coordinate’s marginal. The readouts report the spells and their mean against 1/κ. κ switches itself on for the spike-and-slab and off elsewhere, because on a smooth posterior the atom is mass the posterior does not have. Honest about that posterior: on the project’s spike-and-slab lattice, chromatic Gibbs, which draws each coordinate from its exact conditional, is more than ten times more accurate at equal wall time (RMSE 0.0015 against 0.0235). The Zig-Zag needs no conditional and its atom is exact for the measure it targets, but here the atoms sit on the axes while the needle sits off them, so read the picture as the mechanism rather than as parity.</p>',
+    body: '<p>Each coordinate carries a velocity of ±1 and flips it at the events of a clock running at rate [v<sub>i</sub> ∂<sub>i</sub>Ψ]<sup>+</sup>, so nothing is ever rejected: candidates are drawn from a faster clock (the small grey dots) and most are thinned away. Time is cut into windows of length Δ. The speed never exceeds 1, so every path of the window stays inside the dashed box drawn where the window started, and the largest |∂<sub>i</sub>Ψ| anywhere on that box dominates the rate for the whole window, which makes thinning against it exact. The project certifies that largest value from the local linearity of its gradients; a black-box density offers no such proof, so this sheet probes a 5 × 5 grid over the same box, multiplies by a guard, and re-checks every candidate against the true rate, counting the times the fit was exceeded, as the BPS sheet does.</p><p>Each coordinate proposes its own next event for the window, and a round hands the turn to the strictly earliest one, ties going to the lower index: a coordinate fires only when its event precedes every neighbour’s, which is what makes the windowed schedule agree with a plain event-at-a-time sampler. Here the two coordinates are always each other’s neighbour, so a round has one member and the rounds run in order; on the project’s image lattice the safe set is a genuine independent set that could run in parallel.</p><p>With κ &gt; 0 a coordinate that crosses 0 stops there — the accept-coloured segment along the axis — and is released after an Exp(κ) spell, which puts an atom κ<sup>−1</sup>δ<sub>0</sub> on that coordinate’s marginal. The readouts report the spells and their mean against 1/κ. κ switches itself on for the spike-and-slab and off elsewhere, because on a smooth posterior the atom is mass the posterior does not have. Honest about that posterior: on the project’s spike-and-slab lattice, chromatic Gibbs, which draws each coordinate from its exact conditional, is more than ten times more accurate at equal wall time (RMSE 0.0015 against 0.0235). The Zig-Zag needs no conditional and its atom is exact for the measure it targets, but here the atoms sit on the axes while the needle sits off them, so read the picture as the mechanism rather than as parity.</p><p><i>2D teaching demo:</i> hand-rolled <code>[f64; 2]</code> visualizer written for Atlas; distinct from <code>numenomics</code>-engine-backed samplers and never used for benchmark claims.</p>',
     formula: 'λ<sub>i</sub>(t) = [v<sub>i</sub> ∂<sub>i</sub>Ψ(x(t))]<sup>+</sup>, &nbsp;stick at x<sub>i</sub> = 0, release ~ Exp(κ<sub>i</sub>)',
     legend: [
       { ink: 'primary', label: 'Trajectory' },

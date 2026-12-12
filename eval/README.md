@@ -1,7 +1,9 @@
 # Cascade benchmarks
 
+> **Deprecated / Archived Runner:** Live benchmarking now runs exclusively through [`Numenomics/apin`](https://github.com/Numenomics/apin) (`apin` Spine). `harlequin/eval/` serves only as a static historical archive for frozen releases (`web/data/releases/`) and a web viewer that can inspect both frozen releases and `apin` `run.json` records.
+
 [Open the results](https://numenomics-eval.m0hawk.workers.dev) or read the [release index](web/data/releases.json).
-The static site reads the versioned JSON files in `web/data/releases/`. It requires no build.
+The static site reads the versioned JSON files in `web/data/releases/` and can also load `apin` `run.json` records. It requires no build.
 
 ## Read the results
 

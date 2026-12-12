@@ -21,13 +21,15 @@ Live: <https://numenomics-mcmc-viz.m0hawk.workers.dev>
 | 11 | Speculative parallel-in-time HMC | Paper 11 | `numenomics_gpu::speculative_hmc` (CPU path) |
 | 13 | MBAR path bridge | Paper 13 | `numenomics_algo::genbayes` |
 | 14 | Hurwitz-debiased PSIS | Paper 14 | `numenomics_algo::importance`, `numenomics_diag::psis` |
-| harlequin 01 | Bouncy particle sampler | [`projects/01`](../projects/01_auto_bounding_pdmp) | atlas's own 2D teaching version |
-| harlequin 09 | Mode teleportation | [`projects/09`](../projects/09_involutive_teleport) | atlas's own 2D teaching version |
-| harlequin 16 | Nested sampling | [`projects/16`](../projects/16_branchless_nested) | atlas's own 2D teaching version |
-| harlequin 79 | Sheaf-glued local atlas | [`projects/79`](../projects/79_sheaf_atlas) | atlas's own 2D teaching version |
-| harlequin 82 | Laguerre SDOT | [`projects/82`](../projects/82_laguerre_sdot) | atlas's own 2D teaching version |
-| harlequin 118 | Windowed sticky Zig-Zag | [`projects/118`](../projects/118_windowed_sticky_zigzag) | atlas's own 2D teaching version |
-| Baseline | NUTS, static HMC, random-walk Metropolis | — | atlas's own, so each leapfrog step can be shown |
+| harlequin 01 | Bouncy particle sampler | [`projects/01`](../projects/01_auto_bounding_pdmp) | atlas's own `[f64; 2]` (2D teaching demo) |
+| harlequin 09 | Mode teleportation | [`projects/09`](../projects/09_involutive_teleport) | atlas's own `[f64; 2]` (2D teaching demo) |
+| harlequin 16 | Nested sampling | [`projects/16`](../projects/16_branchless_nested) | atlas's own `[f64; 2]` (2D teaching demo) |
+| harlequin 79 | Sheaf-glued local atlas | [`projects/79`](../projects/79_sheaf_atlas) | atlas's own `[f64; 2]` (2D teaching demo) |
+| harlequin 82 | Laguerre SDOT | [`projects/82`](../projects/82_laguerre_sdot) | atlas's own `[f64; 2]` (2D teaching demo) |
+| harlequin 118 | Windowed sticky Zig-Zag | [`projects/118`](../projects/118_windowed_sticky_zigzag) | atlas's own `[f64; 2]` (2D teaching demo) |
+| Baseline | NUTS, static HMC, random-walk Metropolis | — | atlas's own `[f64; 2]` (2D teaching demo), so each leapfrog step can be shown |
+
+> **2D teaching demos vs. `numenomics`-engine samplers:** The `harlequin` and `Baseline` entries (`nuts`, `hmc`, `rwm`, `bps`, `teleport`, `nested`, `sheaf_atlas`, `laguerre_sdot`, `sticky_zigzag`) are hand-rolled 2D `[f64; 2]` teaching visualizers written specifically for Atlas so individual micro-steps can be inspected. They are distinct from the `numenomics`-engine-backed samplers above and are **never** used for benchmark claims (all benchmark evaluation lives in [`Numenomics/apin`](https://github.com/Numenomics/apin)).
 
 Paper 03 (Bayes-AFL) appears as the *Fuzzed posterior*: a random invertible warp of a mixture with an exact density. Papers 06, 09 and 12 compare models or bound expectations without drawing samples, so they have no sheet.
 
