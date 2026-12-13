@@ -1,0 +1,4 @@
+timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
+2026-12-13T00:55:23+00:00	7c9a1ba	baseline	-1.403528	-1.171061	True	5.91	12-chain isotropic leapfrog HMC baseline | hi_ess1k=0.694 hi_swd=1.399 ho_ess1k=0.713 ho_swd=1.256
+2026-12-13T00:58:30+00:00	7c9a1ba	poc_su3_baryon_flux_spin	-1.159018	0.518128	True	5.61	SU(3) RGB baryon triplets: diquark asymptotic-freedom + Cornell flux-tube HMC + spin-flip involutive reflection | hi_ess1k=0.906 hi_swd=1.377 ho_ess1k=2.301 ho_swd=1.188
+2026-12-13T01:01:07+00:00	7c9a1ba	iter2_confined_diquark_channels	-0.866936	0.311342	True	5.75	sorted frozen diquark confinement strata + randomized gluon channel & proper-time | hi_ess1k=1.186 hi_swd=1.369 ho_ess1k=1.942 ho_swd=1.087

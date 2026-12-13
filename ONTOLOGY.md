@@ -2,9 +2,9 @@
 
 > **Showroom role:** This ontology is the conceptual paradigm catalog for [`Numenomics/harlequin`](README.md). Its ideas and output/exactness taxonomy feed [`Numenomics/apin`](https://github.com/Numenomics/apin) v3's `(Output, Access, Workload)` evaluation model, where promising paradigms graduate to real-posterior, Frontier, and GPU benchmarks.
 
-The 125-idea Harlequin catalog is organized around **6 Output Representations** (which determine the verification harness template in `templates/`), **6 Exactness Tiers** (`T0` through `T5`, which determine the validity-gate module in `shared/gates.py`), and the **Polishability Bridge** connecting fast approximate inference to asymptotically exact or unbiased inference.
+The 145-idea Harlequin catalog is organized around **6 Output Representations** (which determine the verification harness template in `templates/`), **6 Exactness Tiers** (`T0` through `T5`, which determine the validity-gate module in `shared/gates.py`), and the **Polishability Bridge** connecting fast approximate inference to asymptotically exact or unbiased inference.
 
-See [`orchestrator_manifest.json`](orchestrator_manifest.json) for the complete 125-project routing table.
+See [`orchestrator_manifest.json`](orchestrator_manifest.json) for the complete 145-project routing table.
 
 ---
 

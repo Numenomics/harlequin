@@ -1,0 +1,3 @@
+timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
+2026-12-13T01:10:35+00:00	7c9a1ba	baseline	-826.026530	-239399.185165	True	0.21	uniform hypercube 1st-order Taylor + Hawking exterior tail enclosure baseline | hi_width=826.02653 ho_width=239399.18517
+2026-12-13T01:11:38+00:00	7c9a1ba	poc_hawking_horizon_erf_octree	-0.043029	-0.115658	True	0.57	optimal anharmonic Hawking Event Horizon R* + priority-queue 2nd-order diagonal-erf Taylor shells | hi_width=0.04303 ho_width=0.11566

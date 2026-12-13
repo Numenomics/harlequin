@@ -1,0 +1,4 @@
+timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
+2026-12-13T01:04:32+00:00	7c9a1ba	baseline	-0.147576	-0.289606	True	0.27	MAP ascent + 480-sample isotropic Gaussian MC IS baseline | hi_err=0.1476 hi_lz=0.0322 ho_err=0.2896 ho_lz=0.0849
+2026-12-13T01:05:22+00:00	7c9a1ba	poc_cut_and_project_phason_stein	-0.139954	-0.227658	True	0.34	full-Hessian chart + 2D-superspace Cut-and-Project phason quasicrystal + 1st/2nd-order Stein control variates | hi_err=0.1400 hi_lz=0.0511 ho_err=0.2277 ho_lz=0.1177
+2026-12-13T01:06:15+00:00	7c9a1ba	iter2_twostage_quasicrystal_hermite_stein	-0.091362	-0.106916	True	0.37	2-stage moment-recentered Cut-and-Project phason quasicrystal + Hermite Z CV + pooled AMIS Stein CV | hi_err=0.0914 hi_lz=0.0569 ho_err=0.1069 ho_lz=0.0446
