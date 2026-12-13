@@ -139,7 +139,7 @@ def parse_results_tsv(tsv_path: Path) -> tuple[ResultRow | None, ResultRow | Non
 def load_manifest_routing(manifest_path: Path) -> tuple[int, dict[int, tuple[str, str]]]:
     """Return (total_projects, {pid: (harness_short, tier)})."""
     data = json.loads(manifest_path.read_text(encoding="utf-8"))
-    total = int(data.get("total_projects", 108))
+    total = int(data["total_projects"])
     routing: dict[int, tuple[str, str]] = {}
     for harness_file, tiers in data.get("harnesses", {}).items():
         short_harness = re.sub(r"^harness_", "", harness_file)
@@ -221,9 +221,9 @@ def build_readme(total_manifest: int, projects: list[ProjectSummary]) -> str:
         "│   └── cache/                 # Pre-computed reference posteriors (gitignored)",
         "├── templates/                 # 6 output-representation harness templates & program.md",
         "├── scripts/                   # build_cache.py, launch_worktree.sh, update_readme.py",
-        "├── projects/                  # 108 autonomous research projects (01..108)",
+        f"├── projects/                  # {scaffolded} autonomous research projects",
         "├── ONTOLOGY.md                # 6-axis ontology & Polishability Bridge specification",
-        "└── orchestrator_manifest.json # Complete 108-project harness & tier routing table",
+        f"└── orchestrator_manifest.json # Complete {total_manifest}-project harness & tier routing table",
         "```",
         "",
         "## Ontology Summary (`ONTOLOGY.md`)",
@@ -255,7 +255,11 @@ def build_readme(total_manifest: int, projects: list[ProjectSummary]) -> str:
         "uv run python scripts/update_readme.py",
         "```",
         "",
-        f"## 108-Project Live Scoreboard ({poc_count} PoC ✅ / {baseline_count} Baseline)",
+        "## Posterior experiments in two dimensions",
+        "",
+        "[Projects 109–114](projects/planar_posterior.md) explore six ways to spend 256 density queries, from Romanesco spirals to quantum interference. The comparison includes both controls and the failures on crossing ridges.",
+        "",
+        f"## {scaffolded}-Project Live Scoreboard ({poc_count} PoC ✅ / {baseline_count} Baseline)",
         "",
         "| # | Project | Harness / Tier | Baseline (hi / ho) | Best (hi / ho) | Wall (s) | Status |",
         "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",

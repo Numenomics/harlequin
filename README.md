@@ -4,8 +4,8 @@ Autonomous Bayesian inference research monorepo using JAX, BlackJAX, and `uv`.
 
 ## Live Status
 
-- **Total scaffolded**: `108 / 108`
-- **PoC-upgraded (`PoC ✅`)**: `108` (projects with a gate-passing run beating baseline)
+- **Total scaffolded**: `114 / 114`
+- **PoC-upgraded (`PoC ✅`)**: `114` (projects with a gate-passing run beating baseline)
 - **Baseline-only (`Baseline`)**: `0`
 
 ## Architecture
@@ -20,9 +20,9 @@ bayes-autoresearch/
 │   └── cache/                 # Pre-computed reference posteriors (gitignored)
 ├── templates/                 # 6 output-representation harness templates & program.md
 ├── scripts/                   # build_cache.py, launch_worktree.sh, update_readme.py
-├── projects/                  # 108 autonomous research projects (01..108)
+├── projects/                  # 114 autonomous research projects
 ├── ONTOLOGY.md                # 6-axis ontology & Polishability Bridge specification
-└── orchestrator_manifest.json # Complete 108-project harness & tier routing table
+└── orchestrator_manifest.json # Complete 114-project harness & tier routing table
 ```
 
 ## Ontology Summary (`ONTOLOGY.md`)
@@ -54,7 +54,11 @@ uv run python scripts/build_cache.py
 uv run python scripts/update_readme.py
 ```
 
-## 108-Project Live Scoreboard (108 PoC ✅ / 0 Baseline)
+## Posterior experiments in two dimensions
+
+[Projects 109–114](projects/planar_posterior.md) explore six ways to spend 256 density queries, from Romanesco spirals to quantum interference. The comparison includes both controls and the failures on crossing ridges.
+
+## 114-Project Live Scoreboard (114 PoC ✅ / 0 Baseline)
 
 | # | Project | Harness / Tier | Baseline (hi / ho) | Best (hi / ho) | Wall (s) | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -166,6 +170,12 @@ uv run python scripts/update_readme.py
 | #106 | [106_progressive_stream](projects/106_progressive_stream/) | `weighted_particles` / `T2` | -1.254 / -2.062 | -0.569 / -1.963 | 18.61 | PoC ✅ |
 | #107 | [107_async_straggler_pool](projects/107_async_straggler_pool/) | `weighted_particles` / `T2` | -4.007 / -0.998 | -3.320 / -1.368 | 6.17 | PoC ✅ |
 | #108 | [108_bayes_afl](projects/108_bayes_afl/) | `certified_audit` / `T1` | 1.098 / 1.110 | 2.488 / 1.507 | 48.56 | PoC ✅ |
+| #109 | [109_romanesco](projects/109_romanesco/) | `weighted_particles` / `T2` | 0.483 / 0.140 | 0.912 / 0.700 | 0.17 | PoC ✅ |
+| #110 | [110_dark_lens](projects/110_dark_lens/) | `weighted_particles` / `T2` | 0.483 / 0.140 | 0.903 / 0.769 | 0.18 | PoC ✅ |
+| #111 | [111_quantum_slits](projects/111_quantum_slits/) | `weighted_particles` / `T2` | 0.483 / 0.140 | 0.874 / 0.747 | 0.16 | PoC ✅ |
+| #112 | [112_vinyl_grooves](projects/112_vinyl_grooves/) | `weighted_particles` / `T2` | 0.483 / 0.140 | 0.819 / 0.007 | 0.19 | PoC ✅ |
+| #113 | [113_ant_bridges](projects/113_ant_bridges/) | `weighted_particles` / `T2` | 0.483 / 0.140 | 0.906 / 0.510 | 0.18 | PoC ✅ |
+| #114 | [114_ice_fracture](projects/114_ice_fracture/) | `weighted_particles` / `T2` | 0.483 / 0.140 | 0.920 / 0.668 | 1.24 | PoC ✅ |
 
 ## License
 

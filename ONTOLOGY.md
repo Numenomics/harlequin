@@ -1,8 +1,8 @@
 # `bayes-autoresearch` 6-Axis Ontology & Routing Architecture
 
-The 101-project `bayes-autoresearch` catalog is organized around **6 Output Representations** (which determine the reusable evaluation harness template in `templates/`), **6 Exactness Tiers** (`T0`–`T5`, which determine the validity-gate module in `shared/gates.py`), and the **Polishability Bridge** connecting fast approximate inference to asymptotically exact or unbiased inference.
+The `bayes-autoresearch` catalog is organized around **6 Output Representations** (which determine the reusable evaluation harness template in `templates/`), **6 Exactness Tiers** (`T0`–`T5`, which determine the validity-gate module in `shared/gates.py`), and the **Polishability Bridge** connecting fast approximate inference to asymptotically exact or unbiased inference.
 
-See [`orchestrator_manifest.json`](orchestrator_manifest.json) for the complete 101-project routing table.
+See [`orchestrator_manifest.json`](orchestrator_manifest.json) for the complete routing table.
 
 ---
 
