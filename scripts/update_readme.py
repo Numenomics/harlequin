@@ -257,7 +257,7 @@ def build_readme(total_manifest: int, projects: list[ProjectSummary]) -> str:
         "",
         "## Posterior experiments in two dimensions",
         "",
-        "[Projects 109–114](projects/planar_posterior.md) explore six ways to spend 256 density queries, from Romanesco spirals to quantum interference. The comparison includes both controls and the failures on crossing ridges.",
+        "[Projects 109–124](projects/planar_posterior.md) explore sixteen ways to spend 256 density queries. The [latest ten](projects/planar_posterior.md#ten-more-experiments) include spinning triplets, slime mold, pulsar clocks and a Fermi sea.",
         "",
         f"## {scaffolded}-Project Live Scoreboard ({poc_count} PoC ✅ / {baseline_count} Baseline)",
         "",

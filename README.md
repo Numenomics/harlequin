@@ -4,8 +4,8 @@ Autonomous Bayesian inference research monorepo using JAX, BlackJAX, and `uv`.
 
 ## Live Status
 
-- **Total scaffolded**: `114 / 114`
-- **PoC-upgraded (`PoC ✅`)**: `114` (projects with a gate-passing run beating baseline)
+- **Total scaffolded**: `124 / 124`
+- **PoC-upgraded (`PoC ✅`)**: `124` (projects with a gate-passing run beating baseline)
 - **Baseline-only (`Baseline`)**: `0`
 
 ## Architecture
@@ -20,9 +20,9 @@ bayes-autoresearch/
 │   └── cache/                 # Pre-computed reference posteriors (gitignored)
 ├── templates/                 # 6 output-representation harness templates & program.md
 ├── scripts/                   # build_cache.py, launch_worktree.sh, update_readme.py
-├── projects/                  # 114 autonomous research projects
+├── projects/                  # 124 autonomous research projects
 ├── ONTOLOGY.md                # 6-axis ontology & Polishability Bridge specification
-└── orchestrator_manifest.json # Complete 114-project harness & tier routing table
+└── orchestrator_manifest.json # Complete 124-project harness & tier routing table
 ```
 
 ## Ontology Summary (`ONTOLOGY.md`)
@@ -56,9 +56,9 @@ uv run python scripts/update_readme.py
 
 ## Posterior experiments in two dimensions
 
-[Projects 109–114](projects/planar_posterior.md) explore six ways to spend 256 density queries, from Romanesco spirals to quantum interference. The comparison includes both controls and the failures on crossing ridges.
+[Projects 109–124](projects/planar_posterior.md) explore sixteen ways to spend 256 density queries. The [latest ten](projects/planar_posterior.md#ten-more-experiments) include spinning triplets, slime mold, pulsar clocks and a Fermi sea.
 
-## 114-Project Live Scoreboard (114 PoC ✅ / 0 Baseline)
+## 124-Project Live Scoreboard (124 PoC ✅ / 0 Baseline)
 
 | # | Project | Harness / Tier | Baseline (hi / ho) | Best (hi / ho) | Wall (s) | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -176,6 +176,16 @@ uv run python scripts/update_readme.py
 | #112 | [112_vinyl_grooves](projects/112_vinyl_grooves/) | `weighted_particles` / `T2` | 0.483 / 0.140 | 0.819 / 0.007 | 0.19 | PoC ✅ |
 | #113 | [113_ant_bridges](projects/113_ant_bridges/) | `weighted_particles` / `T2` | 0.483 / 0.140 | 0.906 / 0.510 | 0.18 | PoC ✅ |
 | #114 | [114_ice_fracture](projects/114_ice_fracture/) | `weighted_particles` / `T2` | 0.483 / 0.140 | 0.920 / 0.668 | 1.24 | PoC ✅ |
+| #115 | [115_spinning_baryons](projects/115_spinning_baryons/) | `weighted_particles` / `T2` | 0.483 / 0.140 | 0.901 / 0.666 | 0.75 | PoC ✅ |
+| #116 | [116_pulsar_clocks](projects/116_pulsar_clocks/) | `weighted_particles` / `T2` | 0.483 / 0.140 | 0.865 / 0.635 | 0.23 | PoC ✅ |
+| #117 | [117_maxwell_demon](projects/117_maxwell_demon/) | `weighted_particles` / `T2` | 0.483 / 0.140 | 0.909 / 0.763 | 0.20 | PoC ✅ |
+| #118 | [118_slime_mold](projects/118_slime_mold/) | `weighted_particles` / `T2` | 0.483 / 0.140 | 0.911 / 0.782 | 0.26 | PoC ✅ |
+| #119 | [119_cuttlefish_skin](projects/119_cuttlefish_skin/) | `weighted_particles` / `T2` | 0.483 / 0.140 | 0.914 / 0.751 | 0.21 | PoC ✅ |
+| #120 | [120_origami_universe](projects/120_origami_universe/) | `weighted_particles` / `T2` | 0.483 / 0.140 | 0.891 / 0.322 | 0.18 | PoC ✅ |
+| #121 | [121_fossil_migration](projects/121_fossil_migration/) | `weighted_particles` / `T2` | 0.483 / 0.140 | 0.849 / 0.685 | 1.15 | PoC ✅ |
+| #122 | [122_fermi_sea](projects/122_fermi_sea/) | `weighted_particles` / `T2` | 0.483 / 0.140 | 0.922 / 0.811 | 0.18 | PoC ✅ |
+| #123 | [123_sandpile](projects/123_sandpile/) | `weighted_particles` / `T2` | 0.483 / 0.140 | 0.909 / 0.727 | 0.28 | PoC ✅ |
+| #124 | [124_echo_chamber](projects/124_echo_chamber/) | `weighted_particles` / `T2` | 0.483 / 0.140 | 0.913 / 0.732 | 0.32 | PoC ✅ |
 
 ## License
 
