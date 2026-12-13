@@ -40,11 +40,11 @@ Five of these projects change **where to look**. Maxwell’s Demon, Slime Mold, 
 | [160 · Sandpile](160_sandpile/) | Choose probes from a record of avalanches | 0.909 | 0.727 | 0.0931 | 0.8265 |
 | [161 · Echo Chamber](161_echo_chamber/) | Find the speakers that reproduce a room’s sound field | 0.913 | 0.732 | 0.0982 | 0.8354 |
 
-**Fermi Sea is the first of these sixteen proposals to beat the bicubic control on both splits.** It scored 0.811 on the two held-out targets versus 0.785 for bicubic. Slime Mold came close at 0.782. On crossing traces, Fossil Migration retained 83.5% effective samples despite a lower aggregate score. The best choice depends on which feature of the approximation matters.
+Fermi Sea beat the bicubic control on both splits among these sixteen experiments, scoring 0.811 on the two held-out targets against 0.785 for bicubic (with the caveat below that those two held-out densities were already known when projects 152–161 were designed). Slime Mold reached 0.782, and on crossing traces Fossil Migration retained 83.5% effective samples despite a lower aggregate score. Which method works best depends on whether grid TV, tail weight balance, or evidence error matters most.
 
-**Spinning Baryons failed its first run.** The three satellites around each center supplied three differences, and fitting a two-component slope discarded some of that information. The revised solver fits the remaining discrepancies and avoids extrapolating its outer patches. The table shows the revision. The [run log](152_spinning_baryons/results.tsv) keeps both attempts. Its second held-out result came after observing the failure.
+Spinning Baryons failed its first run: the three satellites around each center supplied three differences, and fitting a two-component slope discarded part of that signal. The revised solver fits the remaining discrepancies and avoids extrapolating its outer patches. The table reports the revision, while the [run log](152_spinning_baryons/results.tsv) keeps both attempts; its second held-out score was recorded after observing the first failure.
 
-All sixteen experiments use the same four synthetic targets. The two held-out cases were already known when this second batch was designed. These comparisons motivate testing on fresh densities and in higher dimensions.
+All sixteen experiments share the same four synthetic 2D targets. Because the two held-out targets were already visible when the second batch (152–161) was written, treat the held-out gains there as exploratory comparisons rather than blind validation.
 
 ## Related catalog projects
 
@@ -74,7 +74,7 @@ uv run python projects/147_dark_lens/harness.py --cubic --no-log
 uv run python projects/147_dark_lens/harness.py --held-in-only --notes "trial"
 ```
 
-The [benchmark](../templates/planar_posterior.py) appends to the project's `results.tsv` unless given `--no-log`. The cubic control and held-in trials use status `test` so they cannot become the project's best run. The two controls see the same 16 × 16 center samples.
+The [benchmark](../templates/planar_posterior.py) appends to the project's `results.tsv` unless given `--no-log`. Passing cubic-control and held-in trials log status `test` so they cannot overwrite a project's best run (`gate_fail` still overrides `test` if a check fails). The two controls see the same 16 × 16 center samples.
 
 ## Targets and budget
 
@@ -88,7 +88,7 @@ All four targets have support on the unit square. The solver gets only a batch f
 | Held-out | `ambiguous_trace` | A possible sign reversal gives two crossing sinusoidal ridges with 70/30 mixture weights. |
 
 1. **Fit once.** Query at most 256 points. Return log masses on a 128 × 128 grid. Normalize and mix in 5% uniform mass. Compute total variation (TV) between this proposal and the reference cell masses as half the sum of absolute differences.
-2. **Freeze and sample.** For each of three seeds, draw 2,048 cells with replacement and jitter uniformly inside each. The continuous proposal density in cell $i$ is $q(x)=128^2 m_i$ for cell mass $m_i$. Evaluate the continuous target at each draw. The full run uses 6,400 target calls per target, including the pilot.
+2. **Freeze and sample.** For each of three seeds, draw 2,048 cells with replacement and jitter uniformly inside each. The continuous proposal density in cell $i$ is $q(x)=128^2 m_i$ for cell mass $m_i$. Evaluate the continuous target at each draw. A full run uses up to 6,400 target calls per target (up to 256 pilot queries plus 3 × 2,048 importance draws).
 3. **Correct.** Use $w=p(x)/q(x)$, estimate $Z$ by the mean weight and posterior expectations by normalized weighted averages. The uniform component guarantees support. With a fixed proposal and increasing draws, the weighted estimator is consistent (T2). Neither a finite set of self-normalized weights nor its log evidence estimate is generally unbiased.
 4. **Check independently.** Evaluate a 512 × 512 midpoint rule outside the solver budget. Aggregate 4 × 4 blocks for cell TV and draw 2,048 reference points for distribution checks. These references have discretization and sampling error. [Tests](../tests/test_planar_posterior.py) compare the quadrature with a coarser rule.
 

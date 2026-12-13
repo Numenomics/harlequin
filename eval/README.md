@@ -1,66 +1,41 @@
-# Cascade benchmarks
+# Benchmark results viewer (`eval/`)
 
-> **Deprecated / Archived Runner:** Live benchmarking now runs exclusively through [`Numenomics/apin`](https://github.com/Numenomics/apin) (`apin` Spine). `harlequin/eval/` serves only as a static historical archive for frozen releases (`web/data/releases/`) and a web viewer that can inspect both frozen releases and `apin` `run.json` records.
+[eval.numenomics.com](https://eval.numenomics.com) is a static viewer for saved Numenomics benchmark releases ([`web/data/releases.json`](web/data/releases.json)). All new benchmark execution, paired Referee v2 bake-offs, and open-ended community leaderboards run in [`Numenomics/apin`](https://github.com/Numenomics/apin) ([apin.numenomics.com](https://apin.numenomics.com)).
 
-[Open the results](https://eval.numenomics.com) or read the [release index](web/data/releases.json).
-The static site reads the versioned JSON files in `web/data/releases/` and can also load `apin` `run.json` records. It requires no build.
+The viewer requires no build step: `web/` loads versioned JSON releases from `web/data/releases/` and can also inspect compatible `apin` single-record JSON exports locally in the browser.
 
-## Read the results
+## Default release (`v05_sota`)
 
-- **Posterior models** count the status of each run. The median screen uses the reported R̂ and divergence medians, including partial results. The stricter column requires every seed to finish with R̂ ≤ 1.01 and zero divergences. Neither test establishes accuracy.
-- **High dimensions** use reference errors and a separate R̂ threshold. The comparison is against Cascade v0.2.
-- **Applied models** separate chain diagnostics from predictive scores.
-- **2D distributions** compare grid total variation. The two ε settings have different costs. Release `9ed045a` has conflicting completion records. The ε = 0.04 TSV has 170 rows marked successful, while the accompanying report lists 130 failures. Preserve both records until a rerun explains the difference.
+The default dataset (`web/data/releases/v05_sota.json`, dated 2026-12-12, compared against baseline `9ed045a`) exports the frozen `apin` Referee v2 three-lane Colab bake-off (`cpu-1`, `cpu-N`, and `gpu-T4`) described in [Paper 16](https://papers.numenomics.com/html/16-sota-posterior-engine.html):
 
-The [posterior runner](https://github.com/Numenomics/numenomics/blob/9ed045a/benchmarks/paper_evals/src/runners.rs) calls the same NUTS implementation with position or Fisher adaptation. The historical JSON key `Nutpie` denotes the latter. The simulator group calls TailFlow. The names of model collections do not identify external software runs. Schema 3 also stores legacy pooled summaries for older clients. The page computes completion directly from the seed records.
+- **Split-reference Bias-ESS and reliability:** Referee v2 scores draws against two independent reference halves (`A` and `B`) on secret functionals rather than `apin`'s live unbounded single-run `open_score`. Paired comparisons match identical seeds, targets, and hardware lanes (`cpu-1`, eight-core `cpu-N`, and Tesla `gpu-T4`), keeping quarantined or excluded targets separate from lane medians.
+- **Completion vs. accuracy:** Numenomics completed 42 CPU runs and 6 GPU runs in the exported bundle. Completing a run within budget does not establish posterior accuracy or diagnostic health: for example, validation funnel cells where a sampler returns draws that miss the neck appear as `silent_fail` rather than timeouts.
+- **Unmeasured diagnostics stay `null`:** CPU `apin.run.v1` bake-off cells do not record split-$\hat{R}$ or divergence counts, so the viewer renders those fields as unmeasured (`null`) rather than treating missing values as passes or failures.
 
-## Run a benchmark
-
-Use clean, committed sibling checkouts named `numenomics` and `harlequin`. Run these commands from Harlequin with Python 3.11 or newer and Rust. Each command creates a new directory. On Linux, prefix the command with `taskset -c 0-7` to restrict the hardware profile and Rayon pool to those eight available CPUs.
+Verify that `web/data/releases/v05_sota.json` matches the sibling `apin` Colab artifacts byte-for-byte:
 
 ```bash
-python3 eval/scripts/run_benchmarks.py atlas-check eval/.bench_runs/grid
-python3 eval/scripts/run_benchmarks.py posterior-dev eval/.bench_runs/dev
+python3 eval/scripts/export_v05_apin_release.py --check
 ```
 
-[The protocol](protocol.json) fixes the schedule before execution. The grid check runs Cascade on 17 targets, ten seeds and two requested accuracies. Development runs cover 16 posterior entries and exclude the locked set. Each worker has 30 seconds. The manifest records commits, source and binary hashes, device, build settings and budgets. The target sources embed or generate the data. A crash or timeout leaves one record with unavailable measurements. An interrupted parent leaves an unsealed manifest that the importer rejects.
+## Historical Cascade releases (`4527f33` – `9ed045a`)
 
-The [native grid runner](atlas-bench/src/main.rs) fixes the target seed at 1 and scores up to the first 1,500 draws. It normalizes in-view mass on the same 20 by 20 grid as Atlas, with six subdivisions per axis in each cell. TV measures error inside that viewport. Cascade completion means the engine established its requested claims. The comparison methods run to 1,500 draws. Only methods with all seeds complete and scored enter new grid rankings. The method key `cascade` in the historical protocol selects the Atlas v0.2 implementation. Both it and the new sampler use the sibling engine revision. The interactive page keeps its own pin.
+Four earlier releases (`4527f33`, `bcddd967`, `3c665b32`, and `9ed045a`) capture the pre-`apin` Cascade v0.3 development progression across four internal suites:
 
-## Publishable runs
+- **Posterior models:** counts run completion alongside a median diagnostic screen ($\hat{R}$ and divergences) and an all-seed screen ($\hat{R} \le 1.01$ and zero divergences on every seed). Neither screen alone proves posterior accuracy, and historical method labels (such as `Nutpie` for Fisher-adapted internal NUTS or `TailFlow` in the simulator group) refer to internal `paper_evals` runners rather than external packages.
+- **High dimensions and applied models:** report reference errors against Cascade v0.2 and separate chain diagnostics from predictive scores.
+- **2D grid distributions:** measure viewport total variation on the same 20 × 20 grid (with 6 × 6 sub-cell quadrature) as Atlas. Note that release `9ed045a` preserves conflicting completion records at $\varepsilon = 0.04$ (170 successful rows in the TSV versus 130 failures in the accompanying summary text); both are kept untouched as archived records.
 
-Use the full schedule only after freezing a candidate. It includes the locked posterior cases. The high-dimensional and applied suites use their original runners. Install JAX, NumPy, SciPy, BlackJAX, Optax and PyTorch for reference scoring. These suites still run in batches. A batch crash prevents publishing the release.
-
-```bash
-python3 eval/scripts/run_benchmarks.py release "$RUN_DIR"
-python3 eval/scripts/build_release_json.py --bench-dir "$RUN_DIR" --rev "$ENGINE_COMMIT" --date "$RUN_DATE"
-```
-
-For a prepared Colab SSH worker, run `bash eval/scripts/run_colab_eval_release.sh "$ENGINE_COMMIT" "$HARLEQUIN_COMMIT" "$RUN_DIR"`. Push both revisions first. Set `COLAB_HOST` to the SSH alias. The script supports optional `COLAB_START_CMD` and `COLAB_STOP_CMD` hooks. The worker needs Git access to both repositories and the dependencies above. Retain the full remote run directory if you need the large raw high-dimensional chains.
-
-The importer checks hashes, run identities and coverage before writing the release and making it the default. Review the release and index diff before deployment. Use `--archive-root` with the parent of `sota_bench_{3c,9,13,16}` only to reconstruct the four historical datasets. Those captures predate manifests. A fresh run cannot recover their missing provenance.
-
-## Check the viewer and runner
+## Viewer tests and local preview
 
 ```bash
 node --test eval/tests/*.test.js
 python3 -m unittest discover -s eval/tests
-cargo test --locked --release --manifest-path eval/atlas-bench/Cargo.toml
+python3 -m http.server 8788 --directory eval/web
 ```
 
-For local viewing, serve `eval/web/` as static files. The [Worker configuration](wrangler.toml) publishes only that directory.
+The [Cloudflare Worker configuration](wrangler.toml) serves `eval/web/` directly at `eval.numenomics.com`.
 
-## Development experiments
+## Historical reproduction scripts
 
-Run the following from the Harlequin root. Use the same CPU allocation for every arm. The first two commands enable the engine’s benchmark feature only in the example binary. Normal inference keeps the production stopping rule.
-
-```bash
-python3 eval/scripts/stopping_trial.py eval/.bench_runs/stopping
-cargo test --locked --release --manifest-path ../numenomics/benchmarks/paper_evals/Cargo.toml --features stopping-trial --example funnel
-python3 eval/scripts/funnel_trial.py eval/.bench_runs/funnel
-uv run --frozen --no-install-project --python 3.13 python eval/scripts/funnel_reference.py eval/.bench_runs/reference
-```
-
-The stopping trial alternates execution order. Each arm gets the same three seeds, evaluation budget and 30-second process deadline. The capped arm adds a limit of 1.01 to both stationary R̂ summaries and retains the production ESS and trap checks. A divergence still fails the screen. Each chain file contains a pair of arrays with the stationary chains in original coordinates followed by the final sample. The final sample may come from a different estimator. The last phase includes readout and benchmark scoring. Process times include chain export.
-
-The funnel trial compares a hand-coded density, a compiled joint model and a compiled marginal model with Gaussian reconstruction. It repeats all three with final importance refinement disabled. The reference script uses the locked NumPyro implementation and independent draws from the exact distribution. It scores all samples in the same ten coordinates. Its wall times include process startup and JIT compilation. The external diagnostic screen is left empty because the script measures divergence counts and reference errors without computing R̂.
+`eval/protocol.json`, `eval/atlas-bench/`, and the runner scripts under `eval/scripts/` (`run_benchmarks.py`, `build_release_json.py`, `run_colab_eval_release.sh`, `stopping_trial.py`, `funnel_trial.py`, and `funnel_reference.py`) are retained only for auditing or replaying the pre-`apin` December 2026 experiments (`9ed045a` and `planning/research/cascade-dec12/`). They target the `numenomics` `9ed045a` / v0.2–v0.3 era rather than v0.5 `SotaPlan`; run new evaluations through `Numenomics/apin`.

@@ -1,18 +1,20 @@
 cff-version: 1.2.0
-title: bayes-autoresearch
+title: Harlequin
 message: "If you use this software, please cite it using the metadata from this file."
 type: software
 authors:
   - given-names: Maximilian
     family-names: Scholz
 repository-code: "https://github.com/Numenomics/harlequin"
-abstract: "Autonomous Bayesian inference research monorepo using JAX, BlackJAX, and uv."
+url: "https://atlas.numenomics.com"
+abstract: "Catalog of 161 Bayesian inference prototypes in JAX, the browser-based Inference Atlas compiled from the Numenomics Rust engine, and a static evaluation archive."
 keywords:
   - bayesian-inference
   - mcmc
+  - importance-sampling
   - variational-inference
+  - webassembly
   - jax
-  - blackjax
 license: Apache-2.0
 version: "0.1.0"
 date-released: "2026-12-05"

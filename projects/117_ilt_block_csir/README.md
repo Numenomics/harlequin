@@ -1,6 +1,8 @@
 # 117 · Implicit Laplace Transport with Block Conditional SIR (ILT)
 
-A domain-derived **wall chart** pushes bounded latents to $\mathbb{R}$; a fixed-$K$ **SoftAbs Implicit Laplace Transport** then gives an exact bijection for any Newton count and any Hessian sign pattern; **parallel block conditional SIR** refreshes conditionally independent latent blocks one pool at a time, so the $O(N)$ pseudo-marginal product penalty of one-shot importance sampling never appears.
+An MCMC sampler for bounded hierarchical latents that maps box and ray domains to $\mathbb{R}$, preconditions blocks with a saddle-free SoftAbs Newton transport, and refreshes conditionally independent blocks via parallel conditional SIR.
+
+A domain-derived wall chart pushes bounded latents to $\mathbb{R}$; a fixed-$K$ SoftAbs Implicit Laplace Transport gives an exact bijection for any Newton step count and Hessian sign pattern; parallel block conditional SIR updates each latent block independently so one-shot global importance weight collapse across $N$ blocks does not occur.
 
 | | |
 | :--- | :--- |
