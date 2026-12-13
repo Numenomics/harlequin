@@ -94,3 +94,26 @@ def test_reference_converges(target):
     coarse, z_coarse, _ = bench.reference(target, 256)
     assert abs(z - z_coarse) < 1e-4
     assert np.abs(mass - coarse).sum() / 2 < 0.002
+
+
+@pytest.mark.parametrize("project", ["115_spinning_baryons", "124_echo_chamber"])
+def test_reconstruction_reproduces_probe_values_up_to_a_constant(project):
+    fit = import_module(f"projects.{project}.{project[4:]}").fit
+    sites = []
+
+    def record(points):
+        sites.extend(points)
+        return bench.phase_alias(points)
+
+    fit(record, bench.grid(8))
+    points = np.asarray(sites)
+    delta = fit(bench.phase_alias, points) - bench.phase_alias(points)
+    np.testing.assert_allclose(delta, delta.mean(), atol=1e-8)
+
+
+def test_fossil_migration_is_symmetric_under_axis_exchange():
+    fit = import_module("projects.121_fossil_migration.fossil_migration").fit
+    x = bench.grid(12)
+    logs = fit(bench.phase_alias, x)
+    swapped = fit(lambda p: bench.phase_alias(p[:, ::-1]), x[:, ::-1])
+    np.testing.assert_allclose(logs, swapped, atol=1e-9)
