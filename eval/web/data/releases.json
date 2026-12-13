@@ -1,12 +1,90 @@
 {
   "schema": 3,
-  "default_rev": "9ed045a",
-  "baseline_rev": "3c665b32",
+  "default_rev": "v05_sota",
+  "baseline_rev": "9ed045a",
   "releases": [
     {
+      "rev": "v05_sota",
+      "label": "Numenomics v0.5 — apin SOTA bake-off (Referee v2)",
+      "date": "2026-12-12",
+      "archived": false,
+      "hardware_badge": "apin bake-off · cpu-1/cpu-8/GPU-T4",
+      "summary": [
+        {
+          "key": "complete",
+          "tab": "paper",
+          "label": "Completion",
+          "shape": "runs that finished with status ok",
+          "headline": "48/48",
+          "wins": 48,
+          "total": 48,
+          "sub": "CPU 42/42 · GPU-T4 6/6",
+          "criterion": "numenomics cells with status ok ÷ cells collected · 2 seeds per model"
+        },
+        {
+          "key": "conv",
+          "tab": "paper",
+          "label": "Convergence",
+          "shape": "R̂ ≤ 1.01 · 0 div",
+          "headline": "—",
+          "wins": 0,
+          "total": 0,
+          "sub": "R̂ and divergences not recorded",
+          "criterion": "median rank-normalised R̂ ≤ 1.01 ∧ divs = 0 · unmeasured in apin.run.v1"
+        },
+        {
+          "key": "rel_nutpie",
+          "tab": "paper",
+          "label": "Bias-ESS ÷ nutpie",
+          "shape": "Numenomics ÷ nutpie",
+          "headline": "3.32×",
+          "value": 3.31543,
+          "wins": 16,
+          "total": 18,
+          "sub": "≥1× on 16/18 · worst functional group",
+          "criterion": "median Referee v2 Bias-ESS ratio · cpu-1/dev, cpu-1/val, cpu-1/holdout, cpu-8/dev, cpu-8/val"
+        },
+        {
+          "key": "rel_blackjax_nuts_t4",
+          "tab": "paper",
+          "label": "Bias-ESS ÷ blackjax_nuts_t4",
+          "shape": "Numenomics ÷ blackjax_nuts_t4",
+          "headline": "1.10×",
+          "value": 1.09896,
+          "wins": 2,
+          "total": 3,
+          "sub": "≥1× on 2/3 · worst functional group",
+          "criterion": "median Referee v2 Bias-ESS ratio · gpu-T4/dev, gpu-T4/val, gpu-T4/holdout"
+        },
+        {
+          "key": "highd",
+          "tab": "highd",
+          "label": "High-D",
+          "shape": "0 targets",
+          "headline": "—",
+          "wins": 0,
+          "total": 0,
+          "sub": "not run in this bake-off",
+          "criterion": "CONVERGED (ε ≤ tol, R̂ gate) · Bulk/Tail ESS/s"
+        },
+        {
+          "key": "atlas",
+          "tab": "atlas",
+          "label": "2D ground truth",
+          "shape": "0 targets",
+          "headline": "—",
+          "wins": 0,
+          "total": 0,
+          "sub": "no 2D grid targets in this bake-off",
+          "criterion": "median TV ≤ best non-oracle sampler"
+        }
+      ]
+    },
+    {
       "rev": "9ed045a",
-      "label": "Cascade Symmetry-Quotient",
+      "label": "Cascade Symmetry-Quotient — archived pre-v0.5 (v0.3 dev)",
       "date": "2026-12-11",
+      "archived": true,
       "hardware_badge": "Colab 8× x86_64 · 50 GiB",
       "lean_theorems": 295,
       "summary": [
@@ -71,8 +149,9 @@
     },
     {
       "rev": "3c665b32",
-      "label": "Cascade Shear + ZV + MCI",
+      "label": "Cascade Shear + ZV + MCI — archived pre-v0.5 (v0.3 dev)",
       "date": "2026-12-11",
+      "archived": true,
       "hardware_badge": "Colab 8× x86_64 · 50 GiB",
       "lean_theorems": 295,
       "summary": [
@@ -137,8 +216,9 @@
     },
     {
       "rev": "bcddd967",
-      "label": "Cascade RQMC + DoF",
+      "label": "Cascade RQMC + DoF — archived pre-v0.5 (v0.3 dev)",
       "date": "2026-12-11",
+      "archived": true,
       "hardware_badge": "Colab 8× x86_64 · 50 GiB",
       "lean_theorems": 281,
       "summary": [
@@ -203,8 +283,9 @@
     },
     {
       "rev": "4527f33",
-      "label": "Cascade Baseline",
+      "label": "Cascade Baseline — archived pre-v0.5 (v0.3 dev)",
       "date": "2026-12-10",
+      "archived": true,
       "hardware_badge": "Colab 8× x86_64 · 50 GiB",
       "lean_theorems": 281,
       "summary": [

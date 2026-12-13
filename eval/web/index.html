@@ -44,6 +44,14 @@
     </div>
   </header>
 
+  <nav class="xref-bar" aria-label="Related Numenomics benchmark sites">
+    <div class="wrap xref-row">
+      <span class="xref-note">Related sites</span>
+      <a href="https://apin.numenomics.com"><b>apin Flywheel</b><span>unified apin v3 benchmark &amp; paired Referee v2 leaderboard</span></a>
+      <a href="https://papers.numenomics.com"><b>Paper 16</b><span>two-phase posterior engine with split-reference evaluation</span></a>
+      <a href="https://atlas.numenomics.com"><b>Teaching atlas</b><span>2D interactive teaching atlas</span></a>
+    </div>
+  </nav>
 
   <nav class="tabs-bar" aria-label="Benchmark groups">
     <div class="wrap tabs" role="tablist" id="tabs">
@@ -65,10 +73,10 @@
         <div id="run-summary"></div>
       </header>
       <div id="paper-body">
-        <h3>Chain diagnostics</h3>
-        <p class="guide">The screen requires R̂ ≤ 1.01 and zero divergences. The median column uses available values, including partial runs. The stricter column requires every seed to finish and pass. The two NUTS variants use the same local sampler with different metric adaptation.</p>
+        <h3 id="paper-fig-title">Chain diagnostics</h3>
+        <p class="guide" id="paper-guide">The screen requires R̂ ≤ 1.01 and zero divergences. The median column uses available values, including partial runs. The stricter column requires every seed to finish and pass. The two NUTS variants use the same local sampler with different metric adaptation.</p>
         <div class="win-grid" id="paper-sum"></div>
-        <details class="guide">
+        <details class="guide" id="paper-read">
           <summary>How to read the measurements</summary>
           <p>R̂ measures agreement between chains. Cascade reports the larger of nested and split R̂ for stationary runs. NUTS reports rank-normalized split R̂. A low value alone cannot rule out missed modes.</p>
           <p>Effective sample size (ESS) measures how much information the draws carry. Cascade can report importance-weight ESS after refinement. NUTS reports minimum bulk ESS. The ratios below include partial runs and compare different estimators. They cannot establish a speed advantage.</p>
@@ -108,7 +116,7 @@
       <header class="panel-head">
         <h2>Accuracy and sampling speed</h2>
         <p class="dims" id="highd-dims"></p>
-        <p class="guide">The accuracy test requires the reference error and R̂ to meet this suite’s tolerances on a majority of seeds. The separate diagnostic screen checks median R̂ and divergences. Speed is measured against Cascade v0.2.</p>
+        <p class="guide" id="highd-guide">The accuracy test requires the reference error and R̂ to meet this suite’s tolerances on a majority of seeds. The separate diagnostic screen checks median R̂ and divergences. Speed is measured against Cascade v0.2.</p>
         <div class="win-grid" id="highd-sum"></div>
       </header>
       <div class="fig">
@@ -142,7 +150,7 @@
       <header class="panel-head">
         <h2>Applied models</h2>
         <p class="dims" id="friends-dims"></p>
-        <p class="guide">The first table covers the classical models. Neural network results below measure prediction and calibration on held-out data.</p>
+        <p class="guide" id="friends-guide">The first table covers the classical models. Neural network results below measure prediction and calibration on held-out data.</p>
         <div class="win-grid" id="friends-sum"></div>
       </header>
       <div class="fig">
@@ -188,7 +196,7 @@
       <header class="panel-head">
         <h2>2D distributions</h2>
         <p class="dims" id="atlas-dims"></p>
-        <p class="guide">Lower total variation (TV) means a closer match to the reference grid. Counts include ties and use all reported TV values. The general comparison excludes the two methods with oracle access. The two ε settings can use different amounts of computation.</p>
+        <p class="guide" id="atlas-guide">Lower total variation (TV) means a closer match to the reference grid. Counts include ties and use all reported TV values. The general comparison excludes the two methods with oracle access. The two ε settings can use different amounts of computation.</p>
         <p class="guide" id="atlas-note"></p>
         <div class="win-grid" id="atlas-wins"></div>
       </header>

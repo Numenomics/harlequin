@@ -1,6 +1,9 @@
 /* Release schema 3 + apin run.json adapter.
  * Count observed runs separately from model-level medians, and adapt
- * Numenomics/apin run.json records into the schema-3 viewer shape. */
+ * Numenomics/apin run.json records into the schema-3 viewer shape.
+ * Lean bake-off releases (source_format "apin_sota_bakeoff") are completed to
+ * the same shape here, so an unmeasured diagnostic is null, never a pass or a
+ * fail. */
 const EvalResults = (() => {
   const finiteNum = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
@@ -10,6 +13,8 @@ const EvalResults = (() => {
     const mid = clean.length >> 1;
     return clean.length % 2 ? clean[mid] : (clean[mid - 1] + clean[mid]) / 2;
   };
+
+  const BAKEOFF_FORMAT = "apin_sota_bakeoff";
 
   function isApinRecord(obj) {
     return Boolean(
@@ -41,57 +46,58 @@ const EvalResults = (() => {
     }
   }
 
-  function buildSeedCell(rec, metrics) {
-    const s = metrics.seeds && typeof metrics.seeds === "object" && Array.isArray(metrics.seeds.status)
-      ? metrics.seeds
-      : null;
+  // Per-seed arrays of one cell: every diagnostic, null where a seed has none.
+  function seedsFromArrays(s) {
+    const n = s.status.length;
+    const numArr = (key) => Array.from({ length: n }, (_, i) => finiteNum(s[key]?.[i]));
+    return {
+      seed: Array.from({ length: n }, (_, i) => (Number.isInteger(s.seed?.[i]) ? s.seed[i] : i)),
+      status: s.status.map((st) => (typeof st === "string" ? st : "ok")),
+      time_s: numArr("time_s"),
+      evals: numArr("evals"),
+      divs: numArr("divs"),
+      max_rhat: numArr("max_rhat"),
+      min_ess: numArr("min_ess"),
+      ess_per_s: numArr("ess_per_s"),
+      mean_err: numArr("mean_err"),
+      sd_err: numArr("sd_err"),
+      sliced_w1: numArr("sliced_w1"),
+      ess_per_kgrad: numArr("ess_per_kgrad"),
+    };
+  }
 
-    let seeds;
-    if (s) {
-      const n = s.status.length;
-      const numArr = (key) => Array.from({ length: n }, (_, i) => finiteNum(s[key]?.[i]));
-      seeds = {
-        seed: Array.from({ length: n }, (_, i) => (Number.isInteger(s.seed?.[i]) ? s.seed[i] : i)),
-        status: s.status.map((st) => (typeof st === "string" ? st : "ok")),
-        time_s: numArr("time_s"),
-        evals: numArr("evals"),
-        divs: numArr("divs"),
-        max_rhat: numArr("max_rhat"),
-        min_ess: numArr("min_ess"),
-        ess_per_s: numArr("ess_per_s"),
-        mean_err: numArr("mean_err"),
-        sd_err: numArr("sd_err"),
-        sliced_w1: numArr("sliced_w1"),
-        ess_per_kgrad: numArr("ess_per_kgrad"),
-      };
-    } else {
-      const timeS = finiteNum(rec.wall_s_median ?? rec.claimed_wall_s ?? metrics.time_s ?? metrics.wall_s);
-      const evals = finiteNum(rec.evals_median ?? metrics.evals ?? metrics.evals_median);
-      const minEss = finiteNum(metrics.min_ess ?? metrics.bulk_min_ess);
-      const essPerS = finiteNum(metrics.ess_per_s) ?? (minEss !== null && timeS !== null && timeS > 0 ? minEss / timeS : null);
-      const essPerKgrad = finiteNum(metrics.ess_per_kgrad) ?? (minEss !== null && evals !== null && evals > 0 ? minEss / (evals / 1000) : null);
-      const rawStatus = metrics.status ?? rec.status;
-      const status = typeof rawStatus === "string"
-        ? rawStatus
-        : (rec.primary_score !== undefined && rec.primary_score !== null) || (rec.s_standard !== undefined && rec.s_standard !== null)
-          ? "ok"
-          : "unverified";
-      seeds = {
-        seed: [0],
-        status: [status],
-        time_s: [timeS],
-        evals: [evals],
-        divs: [finiteNum(metrics.divs ?? metrics.n_divergences)],
-        max_rhat: [finiteNum(metrics.max_rhat)],
-        min_ess: [minEss],
-        ess_per_s: [essPerS],
-        mean_err: [finiteNum(metrics.mean_err ?? metrics.mean_err_max)],
-        sd_err: [finiteNum(metrics.sd_err ?? metrics.sd_err_max)],
-        sliced_w1: [finiteNum(metrics.sliced_w1)],
-        ess_per_kgrad: [essPerKgrad],
-      };
-    }
+  // One recorded run: the same arrays, of length one.
+  function seedsFromRecord(rec, metrics) {
+    const timeS = finiteNum(rec.wall_s_median ?? rec.claimed_wall_s ?? metrics.time_s ?? metrics.wall_s);
+    const evals = finiteNum(rec.evals_median ?? metrics.evals ?? metrics.evals_median);
+    const minEss = finiteNum(metrics.min_ess ?? metrics.bulk_min_ess);
+    const essPerS = finiteNum(metrics.ess_per_s) ?? (minEss !== null && timeS !== null && timeS > 0 ? minEss / timeS : null);
+    const essPerKgrad = finiteNum(metrics.ess_per_kgrad) ?? (minEss !== null && evals !== null && evals > 0 ? minEss / (evals / 1000) : null);
+    const rawStatus = metrics.status ?? rec.status;
+    const status = typeof rawStatus === "string"
+      ? rawStatus
+      : (rec.primary_score !== undefined && rec.primary_score !== null) || (rec.s_standard !== undefined && rec.s_standard !== null)
+        ? "ok"
+        : "unverified";
+    return {
+      seed: [0],
+      status: [status],
+      time_s: [timeS],
+      evals: [evals],
+      divs: [finiteNum(metrics.divs ?? metrics.n_divergences)],
+      max_rhat: [finiteNum(metrics.max_rhat)],
+      min_ess: [minEss],
+      ess_per_s: [essPerS],
+      mean_err: [finiteNum(metrics.mean_err ?? metrics.mean_err_max)],
+      sd_err: [finiteNum(metrics.sd_err ?? metrics.sd_err_max)],
+      sliced_w1: [finiteNum(metrics.sliced_w1)],
+      ess_per_kgrad: [essPerKgrad],
+    };
+  }
 
+  // Count observed runs separately from the medians of their diagnostics. A
+  // gate needs both R-hat and divergences; without either it is null.
+  function summarizeSeeds(seeds) {
     const n = seeds.status.length;
     const okCount = seeds.status.filter((x) => x === "ok").length;
     const timeoutCount = seeds.status.filter((x) => x === "timeout").length;
@@ -107,11 +113,7 @@ const EvalResults = (() => {
 
     const maxRhat = median(seeds.max_rhat);
     const divs = median(seeds.divs);
-    const rhatOk = seeds.max_rhat.filter((v) => v !== null && v <= 1.01).length;
-    const divFree = seeds.divs.filter((v) => v === 0).length;
     const ran = seeds.status.filter((x) => x !== "timeout").length;
-    const gate = maxRhat !== null && divs !== null ? maxRhat <= 1.01 && divs === 0 : null;
-
     return {
       n,
       ok_count: okCount,
@@ -130,10 +132,19 @@ const EvalResults = (() => {
       sd_err: median(seeds.sd_err),
       sliced_w1: median(seeds.sliced_w1),
       ess_per_kgrad: median(seeds.ess_per_kgrad),
-      rhat_ok: rhatOk,
-      div_free: divFree,
+      rhat_ok: seeds.max_rhat.filter((v) => v !== null && v <= 1.01).length,
+      div_free: seeds.divs.filter((v) => v === 0).length,
       ran,
-      gate,
+      gate: maxRhat !== null && divs !== null ? maxRhat <= 1.01 && divs === 0 : null,
+    };
+  }
+
+  function buildSeedCell(rec, metrics) {
+    const s = metrics.seeds && typeof metrics.seeds === "object" && Array.isArray(metrics.seeds.status)
+      ? metrics.seeds
+      : null;
+    return {
+      ...summarizeSeeds(s ? seedsFromArrays(s) : seedsFromRecord(rec, metrics)),
       apin: {
         id: rec.id ?? null,
         arena: rec.arena ?? null,
@@ -252,9 +263,41 @@ const EvalResults = (() => {
     };
   }
 
+  // A bake-off cell stores its per-seed records and observed values. Complete
+  // it: counts and medians from the seeds, R-hat and divergences null where the
+  // lanes did not record them, and the headline Bias-ESS first in its context.
+  function completeBakeoffCell(cell) {
+    const { seeds, apin, ...rest } = cell;
+    const out = { ...rest, ...summarizeSeeds(seedsFromArrays(seeds)) };
+    if (out.seeds.evals.every((v) => v === null)) delete out.seeds.evals;
+    // A reported case-level value is kept even when its seeds are not on record.
+    for (const key of ["time_s", "evals", "max_rhat", "min_ess"]) {
+      if (key in cell) out[key] = finiteNum(cell[key]);
+    }
+    out.apin = { bias_ess: out.min_ess, ...apin };
+    return out;
+  }
+
+  function completeBakeoffRelease(data) {
+    return {
+      ...data,
+      paper_evals: data.paper_evals && {
+        ...data.paper_evals,
+        targets: data.paper_evals.targets.map((t) => ({
+          ...t,
+          methods: Object.fromEntries(Object.entries(t.methods).map(([m, c]) => [m, completeBakeoffCell(c)])),
+        })),
+      },
+      friends: data.friends && {
+        ...data.friends,
+        classical: (data.friends.classical || []).map(completeBakeoffCell),
+      },
+    };
+  }
+
   function normalizeRelease(data, opts = {}) {
     if (data && typeof data === "object" && !Array.isArray(data) && data.schema === 3) {
-      return data;
+      return data.source_format === BAKEOFF_FORMAT ? completeBakeoffRelease(data) : data;
     }
     if (isApinRunPayload(data)) {
       return adaptApinRunRecords(data, opts);
@@ -274,11 +317,12 @@ const EvalResults = (() => {
       return { totals, n: totals.reduce((a, b) => a + b, 0) };
     },
 
+    // R-hat or divergences that were never recorded (null per seed) cannot pass.
     allPass({ seeds }, expected) {
       return expected > 0 && seeds.status.length === expected &&
         new Set(seeds.seed).size === expected &&
         seeds.status.every((status, i) => status === "ok" &&
-          Number.isFinite(seeds.max_rhat[i]) && seeds.max_rhat[i] <= 1.01 && seeds.divs[i] === 0);
+          Number.isFinite(seeds.max_rhat?.[i]) && seeds.max_rhat[i] <= 1.01 && seeds.divs?.[i] === 0);
     },
 
     atlasCompletion(atlas, method) {

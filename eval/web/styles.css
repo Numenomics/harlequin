@@ -234,6 +234,30 @@ a { color: var(--ink); text-underline-offset: 4px; }
   .badges { margin-left: 0; }
 }
 
+/* ------------------------------------------------------------ cross-references */
+
+.xref-bar { background: var(--well); border-bottom: 1px solid var(--line); }
+.xref-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 20px; padding-top: 7px; padding-bottom: 7px; font-size: 12.5px; }
+.xref-note { color: var(--ink-3); font-size: 11px; font-weight: 650; font-stretch: 110%; letter-spacing: 0.05em; text-transform: uppercase; }
+.xref-row a { display: inline-flex; align-items: center; gap: 7px; color: var(--ink-2); text-decoration: none; min-width: 0; }
+.xref-row a b {
+  flex: none;
+  padding: 1px 9px;
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 650;
+  white-space: nowrap;
+}
+/* the live leaderboard leads the row */
+.xref-row a:first-of-type b { border-color: var(--m-blue); color: var(--m-blue); }
+.xref-row a:hover b, .xref-row a:focus-visible b { border-color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+@media (max-width: 560px) {
+  .xref-row { gap: 6px 12px; }
+  .xref-row a { flex: 1 1 100%; }
+}
+
 /* ------------------------------------------------------------ tabs */
 
 .tabs-bar {
@@ -512,6 +536,9 @@ table.data { border-collapse: collapse; width: 100%; font-size: 14px; }
 .st-timeout { color: var(--crit); } .st-timeout b { background: var(--crit); }
 .st-fail { color: var(--crit); } .st-fail b { background: var(--crit); }
 .st-unverified { color: var(--neutral); } .st-unverified b { background: var(--neutral); }
+.st-crash { color: var(--crit); } .st-crash b { background: var(--crit); }
+.st-invalid { color: var(--crit); } .st-invalid b { background: var(--crit); }
+.st-abstain { color: var(--neutral); } .st-abstain b { background: var(--neutral); }
 
 /* ------------------------------------------------------------ tooltip */
 

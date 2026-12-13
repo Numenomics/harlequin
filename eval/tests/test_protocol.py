@@ -1,15 +1,23 @@
 import json
+import re
+import statistics
 import subprocess
 import sys
 import unittest
+from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import run_benchmarks as runs
+import export_v05_apin_release as bakeoff
 from build_release_json import atlas_summary, posterior_summary
 from stopping_trial import cases
+
+EVAL_ROOT = Path(__file__).resolve().parents[1]
+DATA_DIR = EVAL_ROOT / "web" / "data"
+ARCHIVED = ["9ed045a", "3c665b32", "bcddd967", "4527f33"]
 
 
 class ProtocolTests(unittest.TestCase):
@@ -144,3 +152,269 @@ class ProtocolTests(unittest.TestCase):
                 path.write_text("")
                 with self.assertRaises(ValueError):
                     runs.read_run(folder, "posterior-dev", "aaaaaaa")
+
+
+def _outcome(seed, case, method):
+    """Deterministic runs; the models named after a failure mode exercise it."""
+    failing = case in {"crash", "invalid", "abstain"}
+    rung = None if failing else "Precision" if method == bakeoff.NUMENOMICS_WORKER else "Intermediate"
+    return (
+        case if failing else "ok",
+        rung,
+        {"Precision": 1000, "Intermediate": 62}.get(rung, 0),
+        round(0.5 + 0.25 * seed + 0.01 * len(method), 4),
+        0 if method == "walnutpie" else 1000 + 10 * seed,  # 0 = not recorded
+    )
+
+
+def _run_doc(profile, split, case_ids, methods, **override):
+    """An ``apin.run.v1`` document whose ``per_case`` follows the source's ``collect()``."""
+    cells, groups = [], {}
+    for block in range(bakeoff.SEEDS * len(case_ids)):
+        case = case_ids[block % len(case_ids)]
+        for index, method in enumerate(methods):
+            row = _outcome(block // len(case_ids), case, method)
+            groups.setdefault((case, method), []).append(row)
+            cells.append([f"b{block:04d}-m{index}", *row, 0])
+    per_case = {}
+    for (case, method), rows in sorted(groups.items()):
+        usable = [r for r in rows if r[0] != "unavailable"]
+        agg = {"n": len(rows), "status": dict(Counter(r[0] for r in rows))}
+        if usable:
+            agg.update(
+                reliability="ok",
+                rungs=dict(Counter(r[1] or "none" for r in usable)),
+                median_n_rel=statistics.median(r[2] for r in usable),
+                median_wall_s=statistics.median(r[3] for r in usable),
+                median_evals=statistics.median(r[4] for r in usable),
+                rmst_s=statistics.median(r[3] for r in usable),
+                bias_ess={"bias_ess": 500.0, "bias_ess_median": 700.0, "worst_group": "halfspace", "reliability": "ok"},
+                median_compile_s=12.5,
+            )
+        else:
+            agg["reliability"] = None
+        per_case.setdefault(case, {})[method] = agg
+    doc = {
+        "schema": bakeoff.RUN_SCHEMA, "plan_id": "test-plan", "split": split, "hardware_profile": profile,
+        "budget": {"max_evaluations": 200000, "max_seconds": 60.0, "n_chains": 4, "threads": 1 if profile == "cpu-1" else 8},
+        "n_draws": 1000, "methods": list(methods), "case_ids": list(case_ids),
+        "n_cells_planned": len(cells), "n_cells_collected": len(cells), "missing_cells": [], "n_missing": 0,
+        "quarantined_shards": [], "quarantine_policy": "excluded", "drift_limit": 0.05,
+        "shards": [{"shard": 0, "calibration": {"before_s": 0.09, "after_s": 0.09, "drift": 0.01, "limit": 0.05}}],
+        "per_case": per_case, "rankings": {}, "cells": cells, "cells_columns": list(bakeoff.CELLS_COLUMNS),
+    }
+    doc.update(override)
+    return doc
+
+
+def _gpu_doc(case, minute):
+    runs = []
+    for method, bias_ess, rhat in ((bakeoff.GPU_COMPARATOR, 100.0, 1.02), (bakeoff.GPU_HERO, 150.0, 1.03)):
+        runs.append({
+            "id": f"snap:posterior:gpu-T4:gpu:{method}", "arena": "posterior", "output_contract": "distribution",
+            "access_contract": "whitebox", "workload": "single", "hardware_profile": "gpu-T4", "suite": "gpu",
+            "method": method, "primary_score": 0.5, "s_exploratory": 0.5, "s_standard": 0.5, "s_precision": None,
+            "wall_s_median": 10.0, "state": "verified", "method_summary": f"{method} on the T4 lane.",
+            "metrics": {"gpu": {"nvidia_smi": "Tesla T4, 15360 MiB, 580.82.07"}, "cases": [{
+                "case": case, "bias_ess": bias_ess, "ok": "2/2", "wall_s": 10.0, "max_split_rhat": rhat,
+                "min_ess_bulk": 40.0, "min_ess_tail": 50.0,
+            }]},
+        })
+    return {
+        "schema_version": bakeoff.GPU_SCHEMA, "generated_at": f"2026-12-12T00:{minute:02d}:00Z",
+        "gpu": {"nvidia_smi": "Tesla T4, 15360 MiB, 580.82.07"}, "runs": runs, "stage_filter": {"cases": [case]},
+    }
+
+
+def _write(path, doc):
+    path.write_text(json.dumps(doc), encoding="utf-8")
+
+
+def _status_totals(targets, method):
+    """[ok, incomplete, timeout, other] over the per-seed statuses, as the viewer counts them."""
+    totals = [0, 0, 0, 0]
+    for target in targets:
+        for status in target["methods"].get(method, {}).get("seeds", {}).get("status", []):
+            totals[["ok", "incomplete", "timeout"].index(status) if status in {"ok", "incomplete", "timeout"} else 3] += 1
+    return totals
+
+
+class V05ExportTests(unittest.TestCase):
+    """The v0.5 bake-off release: verified inputs, unmeasured diagnostics, fixed bytes."""
+
+    METHODS = [bakeoff.NUMENOMICS_WORKER, "nutpie", "walnutpie"]
+    EXCLUDED = ["sota_bakeoff_cpun_holdout.json", "sota_bakeoff_gput4_holdout_v1_pre_highd_fix.json"]
+
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        cases = ["toy_2d", "crash", "invalid", "abstain"]
+        for suite, name in bakeoff.CPU_FILES:
+            profile, split = suite.split("/")
+            _write(self.dir / name, _run_doc(profile, split, cases, self.METHODS))
+        for index, (suite, name) in enumerate(bakeoff.GPU_FILES):
+            _write(self.dir / name, _gpu_doc(f"toy_gpu_{index}d", index + 1))
+        friends = _run_doc("cpu-8", "applied", bakeoff.CLASSICAL_FRIENDS + bakeoff.BNN_FRIENDS, self.METHODS)
+        for case in bakeoff.BNN_FRIENDS:
+            for method in self.METHODS[1:]:
+                friends["per_case"][case][method]["predictive_summary"] = {
+                    "accuracy": 0.9, "mean_nll": 0.3, "elpd": -9.0, "ece": 0.05, "brier": 0.2,
+                }
+        _write(self.dir / bakeoff.FRIENDS[1], friends)
+        quarantined = _run_doc("cpu-8", "holdout", ["toy_2d"], self.METHODS, per_case={}, quarantined_shards=[0])
+        quarantined["shards"][0]["calibration"]["drift"] = 0.06
+        for cell in quarantined["cells"]:
+            cell[-1] = 1
+        _write(self.dir / self.EXCLUDED[0], quarantined)
+        _write(self.dir / self.EXCLUDED[1], _gpu_doc("toy_gpu_2d", 0))  # older than the rerun that replaced it
+
+    def test_export_is_deterministic_compact_and_free_of_nan(self):
+        first = bakeoff.serialize(bakeoff.build_release(self.dir))
+        self.assertEqual(first, bakeoff.serialize(bakeoff.build_release(self.dir)))
+        self.assertLess(len(first), bakeoff.MAX_BYTES)
+        text = first.decode("utf-8")
+        self.assertIsNone(re.search(r"\bNaN\b|Infinity", text))
+        self.assertEqual(text, json.dumps(json.loads(text), separators=(",", ":"), ensure_ascii=False) + "\n")
+        release = json.loads(text)
+        self.assertEqual((release["rev"], release["date"], release["schema"]), ("v05_sota", "2026-12-12", 3))
+        self.assertEqual(release["hardware_badge"], "apin bake-off · cpu-1/cpu-8/GPU-T4")
+        # completion counts every collected cell: three of the four toy models fail on both seeds
+        self.assertEqual(release["summary"][0]["headline"], "16/46")
+        self.assertEqual(release["summary"][0]["sub"], "CPU 10/40 · GPU-T4 6/6")
+        self.assertEqual(release["summary"][1]["headline"], "—")  # R̂ and divergences are unmeasured
+        self.assertEqual(release["atlas"]["n_targets"], 0)
+        self.assertEqual(release["highd"], {"n_targets": 0, "n_seeds": 0, "vnext_converged": 0, "gate": {"vnext": 0, "v02": 0}, "targets": []})
+
+    def test_committed_release_fits_the_budget(self):
+        committed = bakeoff.DEFAULT_OUT.read_bytes()
+        self.assertLess(len(committed), bakeoff.MAX_BYTES)
+        self.assertIsNone(re.search(r"\bNaN\b|Infinity", committed.decode("utf-8")))
+
+    def test_excluded_documents_are_listed_with_evidence_and_never_exported(self):
+        provenance = bakeoff.build_release(self.dir)["provenance"]
+        self.assertEqual(
+            [s["file"] for s in provenance["sources"]],
+            [name for _, name in bakeoff.CPU_FILES + bakeoff.GPU_FILES + (bakeoff.FRIENDS,)],
+        )
+        excluded = {entry["file"]: entry for entry in provenance["excluded"]}
+        self.assertEqual(sorted(excluded), sorted(self.EXCLUDED))
+        self.assertEqual(excluded[self.EXCLUDED[0]]["evidence"]["quarantined_shards"], [0])
+        self.assertEqual(excluded[self.EXCLUDED[0]]["evidence"]["drift_limit"], 0.05)
+        self.assertGreater(excluded[self.EXCLUDED[0]]["evidence"]["max_drift"], 0.05)
+        self.assertEqual(excluded[self.EXCLUDED[1]]["evidence"]["superseded_by"], "sota_bakeoff_gput4_holdout.json")
+
+    def test_an_exclusion_that_no_longer_holds_stops_the_export(self):
+        _write(self.dir / self.EXCLUDED[0], _run_doc("cpu-8", "holdout", ["toy_2d"], self.METHODS))
+        with self.assertRaisesRegex(ValueError, "no longer matches"):
+            bakeoff.build_release(self.dir)
+
+    def test_a_drift_quarantined_document_cannot_be_an_input(self):
+        path = self.dir / "sota_bakeoff_cpun_val.json"
+        doc = _run_doc("cpu-8", "val", ["toy_2d"], self.METHODS, quarantined_shards=[0])
+        _write(path, doc)
+        with self.assertRaisesRegex(ValueError, "quarantined"):
+            bakeoff.load_run(path, "cpu-8/val")
+
+    def test_cells_must_agree_with_per_case(self):
+        path = self.dir / "sota_bakeoff_cpu1_dev.json"
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        bumps = {
+            4: 0.01,  # median wall time moves by 0.005, more than the 5e-4 tolerance
+            5: 5,  # median evaluations move by 2.5, more than the 1.0 tolerance
+        }
+        for column, bump in bumps.items():
+            broken = json.loads(json.dumps(doc))
+            broken["cells"][0][column] += bump
+            _write(path, broken)
+            with self.assertRaisesRegex(ValueError, f"median {'wall_s' if column == 4 else 'evals'}"):
+                bakeoff.build_release(self.dir)
+        for mutate, message in [
+            (lambda d: d["cells"][0].__setitem__(1, "timeout"), "statuses"),
+            (lambda d: d["cells"][0].__setitem__(3, 15), "rung counts|median n_rel"),
+            (lambda d: d["cells"].pop(), "expected"),
+            (lambda d: d["cells"][0].__setitem__(6, 1), "quarantined"),
+            (lambda d: d["cells"][0].__setitem__(0, "b0000-m8"), "outside the plan"),
+            (lambda d: d.pop("per_case"), "no entry"),
+        ]:
+            broken = json.loads(json.dumps(doc))
+            mutate(broken)
+            _write(path, broken)
+            with self.assertRaisesRegex(ValueError, message):
+                bakeoff.build_release(self.dir)
+
+    def test_unmeasured_diagnostics_stay_null(self):
+        targets = bakeoff.build_release(self.dir)["paper_evals"]["targets"]
+        self.assertEqual(len(targets), 5 * 4 + 3)
+        self.assertTrue(all(bakeoff.NUMENOMICS_WORKER not in t["methods"] for t in targets))
+        cpu = [(method, c) for t in targets if t["suite"].startswith("cpu") for method, c in t["methods"].items()]
+        for method, cell in cpu:
+            self.assertEqual(cell["seeds"]["divs"], [None, None])
+            self.assertEqual(cell["seeds"]["max_rhat"], [None, None])
+            self.assertIsNone(cell["gate"])
+            self.assertFalse({"divs", "max_rhat", "mean_err", "rhat_ok", "div_free"} & set(cell))
+            # evals == 0 is the "not recorded" sentinel and leaves no per-seed evaluations
+            self.assertEqual("evals" in cell["seeds"], method != "walnutpie")
+        self.assertEqual(cpu[0][1]["seeds"]["evals"], [1000.0, 1010.0])
+        self.assertEqual(cpu[0][1]["apin"]["rungs"], "Precision×2")
+        gpu = [c for t in targets if t["suite"].startswith("gpu") for c in t["methods"].values()]
+        for cell in gpu:
+            self.assertEqual(cell["seeds"], {"status": ["ok", "ok"], "time_s": [None, None], "divs": [None, None], "max_rhat": [None, None]})
+            self.assertEqual(cell["time_s"], 10.0)
+            self.assertIn(cell["max_rhat"], (1.02, 1.03))
+            self.assertIsNone(cell["gate"])
+            self.assertEqual(cell["apin"]["arena"], "posterior")
+        cpu_status = {(t["suite"], t["target"]): t["methods"]["nutpie"]["seeds"]["status"] for t in targets if t["suite"].startswith("cpu")}
+        self.assertEqual(cpu_status[("cpu-1/dev", "toy_2d")], ["ok", "ok"])
+        self.assertEqual(cpu_status[("cpu-1/dev", "crash")], ["crash", "crash"])
+        self.assertEqual(cpu_status[("cpu-1/dev", "abstain")], ["abstain", "abstain"])
+
+    def test_friends_split_into_classical_rows_and_predictions(self):
+        friends = bakeoff.build_release(self.dir)["friends"]
+        self.assertEqual(friends["classical_models"], list(bakeoff.CLASSICAL_FRIENDS))
+        self.assertEqual(friends["nn_datasets"], list(bakeoff.BNN_FRIENDS))
+        self.assertEqual(len(friends["classical"]), len(bakeoff.CLASSICAL_FRIENDS) * len(self.METHODS))
+        self.assertEqual(len(friends["nn_bnn"]), len(bakeoff.BNN_FRIENDS) * (len(self.METHODS) - 1))
+        for row in friends["nn_bnn"]:
+            self.assertIsNone(row["dim"])
+            self.assertEqual((row["acc_pct"], row["nll"], row["elpd"], row["ece"], row["brier"]), (90.0, 0.3, -9.0, 0.05, 0.2))
+            self.assertIs(row["timeout"], False)
+            self.assertNotIn("rel", row)
+        self.assertEqual([r["method"] for r in friends["classical"] if "rel" in r], ["numenomics"] * len(bakeoff.CLASSICAL_FRIENDS))
+
+    @unittest.skipUnless(bakeoff.DEFAULT_APIN_DIR.is_dir(), "apin bake-off inputs are not checked out")
+    def test_committed_release_is_the_export_of_the_apin_inputs(self):
+        self.assertEqual(bakeoff.DEFAULT_OUT.read_bytes(), bakeoff.serialize(bakeoff.build_release(bakeoff.DEFAULT_APIN_DIR)))
+
+    @unittest.skipUnless(bakeoff.DEFAULT_OUT.is_file(), "v05_sota.json is not built")
+    def test_measured_bakeoff_counts(self):
+        release = json.loads(bakeoff.DEFAULT_OUT.read_text(encoding="utf-8"))
+        targets = release["paper_evals"]["targets"]
+        self.assertEqual(len(targets), 24)
+        self.assertEqual(_status_totals(targets, "numenomics"), [42, 0, 0, 0])
+        self.assertEqual(_status_totals(targets, "numenomics_gpu_t4"), [6, 0, 0, 0])
+        self.assertEqual(_status_totals(targets, "nutpie"), [36, 0, 0, 6])
+        self.assertEqual(_status_totals(targets, "numpyro"), [40, 0, 0, 2])
+        friends = release["friends"]
+        self.assertEqual((len(friends["classical"]), len(friends["nn_bnn"])), (36, 20))
+        excluded = {entry["file"]: entry for entry in release["provenance"]["excluded"]}
+        holdout = excluded["sota_bakeoff_cpun_holdout.json"]["evidence"]
+        self.assertEqual((holdout["quarantined_shards"], holdout["scored_cases"]), ([0], 0))
+        self.assertGreater(holdout["max_drift"], holdout["drift_limit"])
+        self.assertNotIn("cpu-8/holdout", {t["suite"] for t in targets})
+
+
+class ReleaseIndexTests(unittest.TestCase):
+    def test_bakeoff_is_the_default_and_the_v03_releases_are_archived_intact(self):
+        manifest = json.loads((DATA_DIR / "releases.json").read_text(encoding="utf-8"))
+        self.assertEqual((manifest["default_rev"], manifest["baseline_rev"]), ("v05_sota", "9ed045a"))
+        current, *archived = manifest["releases"]
+        release = json.loads((DATA_DIR / "releases" / "v05_sota.json").read_text(encoding="utf-8"))
+        self.assertEqual(current["summary"], release["summary"])
+        self.assertEqual((current["label"], current["date"]), (release["label"], "2026-12-12"))
+        self.assertEqual([entry["rev"] for entry in archived], ARCHIVED)
+        for entry in archived:
+            self.assertIs(entry["archived"], True)
+            self.assertTrue(entry["label"].endswith(" — archived pre-v0.5 (v0.3 dev)"), entry["label"])
+            frozen = json.loads((DATA_DIR / "releases" / f"{entry['rev']}.json").read_text(encoding="utf-8"))
+            self.assertEqual(entry["summary"], frozen["summary"])

@@ -13,23 +13,24 @@ export const GROUPS = [
 
 export const METHODS = [
   {
-    key: 'sota', name: 'Numenomics v0.5 · SotaPlan', short: 'SotaPlan v0.5', num: '16', group: 'flagship', source: 'Paper 16', tier: 'T2', engine: 'numenomics_vnext::sota::run_sota',
+    key: 'sota', name: 'Numenomics v0.5 · SotaPlan', short: 'SotaPlan v0.5', num: '16', group: 'flagship', source: 'Paper 16', tier: 'T2', engine: 'numenomics_vnext::sota::run_sota_with_plan',
     params: [
-      { label: 'Draws per chain', min: 50, max: 500, step: 10, def: 250 },
+      { label: 'Draws per chain', min: 100, max: 1000, step: 50, def: 500 },
       {
         label: 'Route', type: 'choice', def: 0,
         options: [[0, 'Auto (engine routes)'], [1, 'WALNUTS-NUTS'], [2, 'Split-Harmonic ROW-MHMC'], [3, 'Multi-Chart Bridge']],
       },
     ],
     summary: 'The newest engine generation: it discovers the geometry in a budgeted warmup — Pathfinder basins, then a CGTT conditional-subspace pullback — freezes one routed kernel, and samples. The page replays its draws.',
-    body: '<p><b>1. Pathfinder Basins.</b> Multi-path Pathfinder, on about a tenth of the evaluation budget, finds the basins and their weights. <b>2. CGTT Subspace.</b> A staged discovery probes whether the Hessian varies along a low-dimensional driver subspace; if it does, a multi-driver CGTT map pulls the target back to near-isotropic latent coordinates (a constant Hessian declines at Stage 0 and skips the chase). <b>3. Frozen Kernel.</b> The warmup routes to one production kernel: WALNUTS-enabled NUTS in the whitened coordinates, split-harmonic ROW-MHMC with a fitted DPLR harmonic model for constant-Hessian targets, or the multi-chart residual bridge with radial tails and a DEO ladder for separated basins or heavy tails (an HZ-PSIS <i>k̂</i> probe prices the tails). <b>4. Readout.</b> Fixed-length chains run under a hard evaluation cap; the engine abstains honestly rather than publish fewer than two draws per chain.</p><p>The readouts report the routed kernel, the effective basin count, the CGTT rank, the PSIS <i>k̂</i>, the harmonic rank, the step size and thinning, and the warmup share of the evaluations. Use the route menu to force a kernel the router would not have picked and compare its geometry with the automatic choice. This sheet is a 2D teaching illustration of the mechanism, not a benchmark: quantitative, high-dimensional evaluation lives in <a href="https://apin.numenomics.com">apin</a> (<a href="https://github.com/Numenomics/apin">github.com/Numenomics/apin</a>).</p>',
+    body: '<p><b>1. Pathfinder Basins.</b> Multi-path Pathfinder spends about a tenth of the evaluation budget finding basins and estimating their weights. <b>2. CGTT Subspace.</b> The engine checks whether the Hessian varies along a low-dimensional driver subspace. If it does, a multi-driver CGTT map pulls the target back to near-isotropic latent coordinates. A constant Hessian ends this search at Stage 0.</p><p><b>3. Frozen Kernel.</b> The engine chooses WALNUTS-enabled NUTS in whitened coordinates, split-harmonic ROW-MHMC with a fitted DPLR harmonic model for constant-Hessian targets, or a multi-chart residual bridge with radial tails and a DEO ladder for separated basins or heavy tails. An HZ-PSIS <i>k̂</i> probe assesses the tails. The warped grid shows how the fitted CGTT map transforms a regular grid. For the bridge, the solid curves show up to 12 of the highest-weight mode charts. The dashed curve shows the defensive chart.</p><p><b>4. Readout.</b> The page alternates draws from two chains. Each color tracks one chain. The engine abstains if the evaluation budget runs out before it can produce two draws per chain. Use the route menu to compare a forced kernel with the automatic choice. This sheet is a 2D teaching illustration of the mechanism, not a benchmark: quantitative, high-dimensional evaluation lives in <a href="https://apin.numenomics.com">apin</a> (<a href="https://github.com/Numenomics/apin">github.com/Numenomics/apin</a>).</p>',
     formula: 'θ = CGTT(center + L y), &nbsp;kernel ∈ {WALNUTS-NUTS, ROW-MHMC, Multi-Chart Bridge}, &nbsp;warmup ≤ 25% of budget',
     legend: [
-      { ink: 'accept', label: 'Running posterior mean and ellipse (1σ, 2σ)' },
-      { ink: 'frame', label: 'Routed kernel; basin / CGTT summary' },
-      { ink: 'secondary', label: 'Basin and CGTT readout' },
+      { ink: 'frame', label: 'Mode charts (1σ), dashed defensive chart or warped CGTT grid' },
+      { ink: 'primary', label: 'Chain 1 trajectory and head' },
+      { ink: 'secondary', label: 'Chain 2 trajectory and head' },
+      { ink: 'accept', label: 'Chart centers or exact ROW Gaussian ellipses (1σ, 2σ)' },
       { ink: 'focus', label: 'Latest readout draw' },
-      { ink: 'reject', label: 'Abstention (budget exhausted before 2 draws/chain)' },
+      { ink: 'reject', label: 'Abstention (see Note)' },
     ],
   },
   {

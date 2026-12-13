@@ -33,6 +33,19 @@
     LBFGS_MAP:    { label: "L-BFGS MAP", short: "MAP", color: "--ink-2", shape: "cross" },
     Laplace_Diag: { label: "Laplace (diag)", short: "Laplace", color: "--ink-2", shape: "tridown", hollow: true },
     Deep_Ens_5:   { label: "Deep ensemble ×5", short: "Deep ens", color: "--ink-2", shape: "square", hollow: true },
+    // apin v0.5 bake-off. `nutpie` is the external library; the legacy key
+    // `Nutpie` above is the local Fisher-NUTS and keeps its own glyph.
+    numenomics:       { label: "Numenomics v0.5 (CPU)", short: "Numenomics", color: "--m-blue", shape: "circle" },
+    numenomics_gpu_t4:{ label: "Numenomics v0.5 (GPU T4)", short: "Numenomics T4", color: "--m-blue", shape: "circle", hollow: true },
+    nutpie:           { label: "nutpie (external NUTS library)", short: "nutpie", color: "--m-orange", shape: "diamond" },
+    walnutpie:        { label: "walnutpie (WALNUTS)", short: "walnutpie", color: "--m-orange", shape: "diamond", hollow: true },
+    cmdstan_diag_e:   { label: "CmdStan NUTS (diagonal metric)", short: "CmdStan diag", color: "--m-green", shape: "square" },
+    cmdstan_dense_e:  { label: "CmdStan NUTS (dense metric)", short: "CmdStan dense", color: "--m-green", shape: "square", hollow: true },
+    pathfinder:       { label: "CmdStan multi-path Pathfinder", short: "Pathfinder", color: "--m-magenta", shape: "tridown" },
+    numpyro:          { label: "NumPyro NUTS", short: "NumPyro", color: "--m-yellow", shape: "plus" },
+    blackjax_nuts:    { label: "BlackJAX NUTS", short: "BlackJAX", color: "--m-aqua", shape: "triangle" },
+    blackjax_smc:     { label: "BlackJAX tempered SMC", short: "BlackJAX SMC", color: "--m-violet", shape: "cross" },
+    blackjax_nuts_t4: { label: "BlackJAX NUTS (GPU T4, fp32)", short: "BlackJAX T4", color: "--m-aqua", shape: "triangle", hollow: true },
   };
 
   function method(id) {
@@ -198,17 +211,34 @@
   function bindTips(host) {
     if (host._tipBound) return;
     host._tipBound = true;
+    // A host keeps this listener across renders, so an event from a nested
+    // chart host (row-chart sub-hosts) must not be answered from this host's
+    // stale _tips: only handle marks with no nearer _tips owner below it.
+    const owned = (t) => {
+      let n = t.parentNode;
+      while (n && n !== host) {
+        if (n._tips) return false;
+        n = n.parentNode;
+      }
+      return n === host;
+    };
     host.addEventListener("pointermove", (e) => {
       const t = e.target.closest("[data-tip]");
-      if (!t || !host._tips) return tip.hide();
-      tip.show(host._tips[+t.dataset.tip], e.clientX, e.clientY);
+      if (!t) return tip.hide();
+      if (!owned(t)) return; // nearer host already handled it; leave its tip alone
+      if (!host._tips) return tip.hide();
+      const tipHtml = host._tips[+t.dataset.tip];
+      if (tipHtml == null) return tip.hide();
+      tip.show(tipHtml, e.clientX, e.clientY);
     });
     host.addEventListener("pointerleave", tip.hide);
     host.addEventListener("focusin", (e) => {
       const t = e.target.closest("[data-tip]");
-      if (!t || !host._tips) return;
+      if (!t || !host._tips || !owned(t)) return;
+      const tipHtml = host._tips[+t.dataset.tip];
+      if (tipHtml == null) return;
       const r = t.getBoundingClientRect();
-      tip.show(host._tips[+t.dataset.tip], r.right, r.top);
+      tip.show(tipHtml, r.right, r.top);
     });
     host.addEventListener("focusout", tip.hide);
   }
