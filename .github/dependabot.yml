@@ -20,3 +20,19 @@ updates:
         update-types:
           - "minor"
           - "patch"
+
+  # eval/atlas-bench is excluded because its Cargo.toml relies on sibling-repo
+  # path dependencies (../../../numenomics/...) outside this repository.
+  - package-ecosystem: "cargo"
+    directory: "/atlas/rust"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    ignore:
+      # Must stay aligned with wasm-bindgen-cli 0.2.130 in deploy-cloudflare.yml
+      - dependency-name: "wasm-bindgen"
+    groups:
+      atlas-rust-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
