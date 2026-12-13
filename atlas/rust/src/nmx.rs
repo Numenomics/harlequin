@@ -7,9 +7,9 @@
 
 use crate::core::Oracle;
 pub use numenomics_core::oracle::{
-    CapabilitySet, DensityEvaluator, DensityOracle, DensitySemantics, DerivativeSource,
-    EvalOutcome, ExecutionAffinity, GradEvaluator, HessianEvaluator, HvpEvaluator, Jet4,
-    LocalOracle, OracleDescriptor, OracleError, OracleKind, TaylorJet4Evaluator,
+    CapabilitySet, DensityEvaluator, DensityOracle, DensitySemantics, DerivativeSource, EvalOutcome, ExecutionAffinity,
+    GradEvaluator, HessianEvaluator, HvpEvaluator, Jet4, LocalOracle, OracleDescriptor, OracleError, OracleKind,
+    TaylorJet4Evaluator,
 };
 
 /// A numenomics `DensityOracle` view of an atlas `Oracle`.
@@ -69,7 +69,9 @@ pub struct NmxEval<'a> {
 
 fn point(theta: &[f64]) -> Result<[f64; 2], OracleError> {
     if theta.len() != 2 {
-        return Err(OracleError::DomainError { message: format!("expected 2 parameters, got {}", theta.len()) });
+        return Err(OracleError::DomainError {
+            message: format!("expected 2 parameters, got {}", theta.len()),
+        });
     }
     Ok([theta[0], theta[1]])
 }
@@ -104,7 +106,9 @@ impl GradEvaluator for NmxEval<'_> {
         }
         let (lp, g) = self.o.lp_grad(x);
         if grad_out.len() != 2 {
-            return Err(OracleError::DomainError { message: "gradient buffer must have length 2".into() });
+            return Err(OracleError::DomainError {
+                message: "gradient buffer must have length 2".into(),
+            });
         }
         grad_out[0] = g[0];
         grad_out[1] = g[1];
@@ -116,7 +120,12 @@ impl GradEvaluator for NmxEval<'_> {
 }
 
 impl HvpEvaluator for NmxEval<'_> {
-    fn log_density_hvp(&mut self, theta: &[f64], v: &[f64], hvp_out: &mut [f64]) -> Result<EvalOutcome<f64>, OracleError> {
+    fn log_density_hvp(
+        &mut self,
+        theta: &[f64],
+        v: &[f64],
+        hvp_out: &mut [f64],
+    ) -> Result<EvalOutcome<f64>, OracleError> {
         let x = point(theta)?;
         let h = self.o.hessian(x);
         hvp_out[0] = h[0][0] * v[0] + h[0][1] * v[1];
@@ -145,7 +154,12 @@ impl HessianEvaluator for NmxEval<'_> {
 impl TaylorJet4Evaluator for NmxEval<'_> {
     /// Factorial Taylor coefficients of `t -> log p(theta + t dir)` at `t = 0`, from a
     /// 7-point central stencil of densities (costs 7 evaluations).
-    fn log_density_jet4_affine(&mut self, theta: &[f64], dir: &[f64], out: &mut Jet4) -> Result<EvalOutcome<()>, OracleError> {
+    fn log_density_jet4_affine(
+        &mut self,
+        theta: &[f64],
+        dir: &[f64],
+        out: &mut Jet4,
+    ) -> Result<EvalOutcome<()>, OracleError> {
         let x = point(theta)?;
         let d = point(dir)?;
         let scale = (d[0] * d[0] + d[1] * d[1]).sqrt().max(1e-12);
@@ -156,7 +170,8 @@ impl TaylorJet4Evaluator for NmxEval<'_> {
             return Ok(EvalOutcome::OutsideSupport);
         }
         let d1 = (-fm3 + 9.0 * fm2 - 45.0 * fm1 + 45.0 * f1 - 9.0 * f2 + f3) / (60.0 * h);
-        let d2 = (2.0 * fm3 - 27.0 * fm2 + 270.0 * fm1 - 490.0 * f0 + 270.0 * f1 - 27.0 * f2 + 2.0 * f3) / (180.0 * h * h);
+        let d2 =
+            (2.0 * fm3 - 27.0 * fm2 + 270.0 * fm1 - 490.0 * f0 + 270.0 * f1 - 27.0 * f2 + 2.0 * f3) / (180.0 * h * h);
         let d3 = (fm3 - 8.0 * fm2 + 13.0 * fm1 - 13.0 * f1 + 8.0 * f2 - f3) / (8.0 * h * h * h);
         let d4 = (-fm3 + 12.0 * fm2 - 39.0 * fm1 + 56.0 * f0 - 39.0 * f1 + 12.0 * f2 - f3) / (6.0 * h.powi(4));
         *out = numenomics_core::oracle::jet4_from_derivatives([f0, d1, d2, d3, d4]);
@@ -182,5 +197,55 @@ mod tests {
         e.log_density_jet4_affine(&[0.3, 0.4], &[1.0, 0.0], &mut jet).unwrap();
         // Banana is quartic in x: check the first coefficient against the gradient.
         assert!((jet[1] - g[0]).abs() < 1e-5, "{jet:?} vs {g:?}");
+    }
+}
+
+/// A single chain in the evaluator's coordinates. Adapt once, then retain
+/// the position, inverse mass and step size across independent RNG streams.
+#[derive(Default)]
+pub struct NutsChain {
+    pub state: Option<numenomics_algo::nuts::NutsChainOutput>,
+    pub divergences: u64,
+}
+
+impl NutsChain {
+    pub fn advance(
+        &mut self,
+        o: &Oracle,
+        eval: &mut impl GradEvaluator,
+        cfg: &numenomics_algo::nuts::NutsConfig,
+        seed: u64,
+        warmup: usize,
+    ) -> Result<[f64; 2], OracleError> {
+        use numenomics_algo::nuts::{run_nuts_chain, run_nuts_chain_with_pretrained_metric, LowRankDiagMetric};
+        use numenomics_core::plan::{ExecutionDevice, InferencePlan};
+        let out = if let Some(prev) = &self.state {
+            run_nuts_chain_with_pretrained_metric(
+                eval,
+                &prev.draws,
+                LowRankDiagMetric::diagonal(&prev.inv_mass_diag),
+                prev.final_step_size,
+                0,
+                1,
+                cfg,
+                seed,
+                0,
+                |_, _| {},
+            )?
+        } else {
+            let target = NmxTarget::new(o);
+            let plan = InferencePlan::nuts(1, warmup, 1, seed);
+            let run = plan
+                .prepare(&target, &ExecutionDevice::cpu())
+                .map_err(|e| OracleError::DomainError { message: e.to_string() })?;
+            let token = run
+                .try_nuts_token()
+                .map_err(|e| OracleError::DomainError { message: e.to_string() })?;
+            run_nuts_chain(token, eval, 2, 0, warmup, 1, seed, cfg)?
+        };
+        let z = [out.draws[0], out.draws[1]];
+        self.divergences += out.n_divergent;
+        self.state = Some(out);
+        Ok(z)
     }
 }

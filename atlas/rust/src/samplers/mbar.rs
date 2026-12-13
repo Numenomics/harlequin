@@ -7,23 +7,22 @@
 //!    across the anchors, scans the learning-rate path R(η) with a sandwich covariance, and
 //!    either returns a calibrated η̂* with weighted particles or refuses with a reason.
 //! 3. The page reweights the pooled draws to η = 1 (the posterior on the canvas) with MBAR
-//!    and Pareto-smooths the weights with `numenomics_diag::psis`, then reveals the draws one
-//!    per micro-step, cycling through the anchor chains.
+//!    and Pareto-smooths the weights with `numenomics_diag::psis`, publishing the whole set once the weights are known.
 //!
 //! Engine output: the anchor chains, the MBAR audit, η̂* and its particles, PSIS smoothing.
 //! Atlas-side: the MBAR weights at η = 1 (the engine solves the same free energies but keeps
 //! them private; a public `mbar_log_weights(reference, η)` would remove this), and the drawing.
 
-use crate::core::{kish_ess, Draws, DrawKind, Metric, Oracle, Phase, Sampler, Tone};
-use crate::nmx::{DensityEvaluator, EvalOutcome, GradEvaluator, NmxTarget, OracleError};
+use crate::core::{kish_ess, DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
+use crate::nmx::{DensityEvaluator, EvalOutcome, GradEvaluator, NutsChain, OracleError};
 use crate::rng::Rng;
 use crate::scene::{Ink, Scene};
 use crate::targets::TargetId;
 use numenomics_algo::genbayes::{
     run_genbayes, GenBayesConfig, GenBayesReferenceData, GenBayesStatus, PointwiseEval, PointwiseLogLikOracle,
 };
-use numenomics_algo::nuts::{run_nuts_chain, NutsConfig};
-use numenomics_core::plan::{ExecutionDevice, InferencePlan};
+use numenomics_algo::nuts::NutsConfig;
+
 use numenomics_core::result::ResultPayload;
 use numenomics_diag::psis::{compute_hz_psis, TiedWeightsPolicy};
 
@@ -79,7 +78,10 @@ impl Split {
             TargetId::EightSchools => Split::SchoolOne,
             _ => {
                 let b = o.target.bounds();
-                Split::Broad { c: [0.5 * (b[0] + b[1]), 0.5 * (b[2] + b[3])], s: [0.5 * (b[1] - b[0]), 0.5 * (b[3] - b[2])] }
+                Split::Broad {
+                    c: [0.5 * (b[0] + b[1]), 0.5 * (b[2] + b[3])],
+                    s: [0.5 * (b[1] - b[0]), 0.5 * (b[3] - b[2])],
+                }
             }
         }
     }
@@ -126,7 +128,11 @@ impl Split {
             }
             Split::SchoolOne => {
                 let r = 28.0 - 10.0 * x[0];
-                Some((vec![-0.5 * (r / 15.0).powi(2)], vec![10.0 * r / 225.0, 0.0], [[100.0 / 225.0, 0.0], [0.0, 0.0]]))
+                Some((
+                    vec![-0.5 * (r / 15.0).powi(2)],
+                    vec![10.0 * r / 225.0, 0.0],
+                    [[100.0 / 225.0, 0.0], [0.0, 0.0]],
+                ))
             }
             Split::Broad { .. } => None,
         }
@@ -243,7 +249,10 @@ impl PointwiseLogLikOracle for Pointwise<'_> {
                     scores: sc,
                     obs_neg_hessians: None,
                     total_neg_hessian: flat(h),
-                    prior_precision: flat([[-hp[0][0] - h[0][0], -hp[0][1] - h[0][1]], [-hp[1][0] - h[1][0], -hp[1][1] - h[1][1]]]),
+                    prior_precision: flat([
+                        [-hp[0][0] - h[0][0], -hp[0][1] - h[0][1]],
+                        [-hp[1][0] - h[1][0], -hp[1][1] - h[1][1]],
+                    ]),
                 })
             }
             // Analytic prior, likelihood = the rest (one pseudo-observation).
@@ -259,7 +268,9 @@ impl PointwiseLogLikOracle for Pointwise<'_> {
                     prior_precision: vec![pp[0], 0.0, 0.0, pp[1]],
                 })
             }
-            (None, None) => Err(OracleError::DomainError { message: "split has no analytic part".into() }),
+            (None, None) => Err(OracleError::DomainError {
+                message: "split has no analytic part".into(),
+            }),
         }
     }
 }
@@ -284,7 +295,9 @@ pub fn mbar_log_weights(etas: &[f64], counts: &[usize], ll: &[f64], eta: f64) ->
         for (d, &l) in denom.iter_mut().zip(ll) {
             *d = lse(&mut (0..m).map(|k| log_n[k] + etas[k] * l + f[k]));
         }
-        let mut next: Vec<f64> = (0..m).map(|k| -lse(&mut ll.iter().zip(&denom).map(|(&l, &d)| etas[k] * l - d))).collect();
+        let mut next: Vec<f64> = (0..m)
+            .map(|k| -lse(&mut ll.iter().zip(&denom).map(|(&l, &d)| etas[k] * l - d)))
+            .collect();
         let g = next[0];
         next.iter_mut().for_each(|v| *v -= g);
         let change = next.iter().zip(&f).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
@@ -305,7 +318,7 @@ pub fn mbar_log_weights(etas: &[f64], counts: &[usize], ll: &[f64], eta: f64) ->
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Stage {
     Ready,
-    Reveal,
+    Pooled,
     Failed,
 }
 
@@ -317,6 +330,7 @@ pub struct Mbar {
     rounds: u32,
     /// This round's chains, `[anchor][draw] -> [x, y]`, and their η = 1 weights (mean 1).
     chains: Vec<Vec<[f64; 2]>>,
+    states: Vec<NutsChain>,
     weights: Vec<Vec<f64>>,
     next: usize,
     mbar_ok: bool,
@@ -331,8 +345,16 @@ pub struct Mbar {
 
 impl Mbar {
     pub fn new(o: &Oracle, params: [f64; 2]) -> Self {
-        let m = if params[0].is_finite() { params[0].clamp(2.0, 5.0) as usize } else { 3 };
-        let lo = if params[1].is_finite() { params[1].clamp(0.1, 0.9) } else { 0.3 };
+        let m = if params[0].is_finite() {
+            params[0].clamp(2.0, 5.0) as usize
+        } else {
+            3
+        };
+        let lo = if params[1].is_finite() {
+            params[1].clamp(0.1, 0.9)
+        } else {
+            0.3
+        };
         // Geometric ladder from η₁ to 1.
         let etas = (0..m).map(|k| lo.powf(1.0 - k as f64 / (m - 1) as f64)).collect();
         Self {
@@ -341,7 +363,8 @@ impl Mbar {
             nuts: NutsConfig::default(),
             stage: Stage::Ready,
             rounds: 0,
-            chains: Vec::new(),
+            chains: vec![vec![]; m],
+            states: (0..m).map(|_| NutsChain::default()).collect(),
             weights: Vec::new(),
             next: 0,
             mbar_ok: false,
@@ -355,23 +378,13 @@ impl Mbar {
         }
     }
 
-    fn round(&mut self, o: &Oracle, rng: &mut Rng) -> Result<(), OracleError> {
-        let target = NmxTarget::new(o);
-        let seed = rng.next_u64();
-        let run = InferencePlan::nuts(self.etas.len(), WARMUP, PER_ANCHOR, seed)
-            .prepare(&target, &ExecutionDevice::cpu())
-            .map_err(|e| OracleError::DomainError { message: e.to_string() })?;
-        let token = run.try_nuts_token().map_err(|e| OracleError::DomainError { message: e.to_string() })?;
+    fn pool(&mut self, o: &Oracle) -> Result<(), OracleError> {
         let m = self.etas.len();
-        let mut chains = Vec::with_capacity(m);
+        let chains = &self.chains;
         let mut pooled = Vec::with_capacity(2 * m * PER_ANCHOR);
         let mut ll = Vec::with_capacity(m * PER_ANCHOR);
-        for (k, &eta) in self.etas.iter().enumerate() {
-            let mut eval = Tempered { o, split: &self.split, eta };
-            let chain_id = self.rounds * m as u32 + k as u32;
-            let out = run_nuts_chain(token, &mut eval, 2, chain_id, WARMUP, PER_ANCHOR, seed, &self.nuts)?;
-            let pts: Vec<[f64; 2]> = out.draws.chunks_exact(2).map(|c| [c[0], c[1]]).collect();
-            for &x in &pts {
+        for pts in chains {
+            for &x in pts {
                 pooled.extend_from_slice(&x);
                 // ℓ at each draw: analytic when the likelihood is, else one metered evaluation.
                 ll.push(match self.split.lik_only(x) {
@@ -382,17 +395,27 @@ impl Mbar {
                     }
                 });
             }
-            chains.push(pts);
         }
         let counts = vec![PER_ANCHOR; m];
-        let reference =
-            GenBayesReferenceData { dim: 2, anchor_weights: self.etas.clone(), anchor_counts: counts.clone(), draws: pooled, total_log_liks: ll.clone() };
-        let gb = run_genbayes(&reference, &Pointwise { o, split: &self.split }, &GenBayesConfig::default())?;
+        let reference = GenBayesReferenceData {
+            dim: 2,
+            anchor_weights: self.etas.clone(),
+            anchor_counts: counts.clone(),
+            draws: pooled,
+            total_log_liks: ll.clone(),
+        };
+        let gb = run_genbayes(
+            &reference,
+            &Pointwise { o, split: &self.split },
+            &GenBayesConfig::default(),
+        )?;
         self.status = Some(gb.status);
         self.mbar_ok = gb.status != GenBayesStatus::MbarFailed;
         self.w_hat = gb.w_hat;
         self.calibrated.clear();
-        if let Some(ResultPayload::WeightedParticles { data, .. }) = gb.calibrated_particles.as_ref().map(|r| r.payload()) {
+        if let Some(ResultPayload::WeightedParticles { data, .. }) =
+            gb.calibrated_particles.as_ref().map(|r| r.payload())
+        {
             let mx = data.log_weights.iter().copied().fold(f64::NEG_INFINITY, f64::max);
             for (p, &lw) in data.particles.chunks_exact(2).zip(data.log_weights.iter()) {
                 self.calibrated.extend_from_slice(&[p[0], p[1], (lw - mx).exp()]);
@@ -400,7 +423,11 @@ impl Mbar {
         }
         // Weights at η = 1: MBAR across all anchors when the engine's MBAR audit passed,
         // otherwise only the η = 1 chain.
-        let lw = if self.mbar_ok { mbar_log_weights(&self.etas, &counts, &ll, 1.0) } else { None };
+        let lw = if self.mbar_ok {
+            mbar_log_weights(&self.etas, &counts, &ll, 1.0)
+        } else {
+            None
+        };
         let flat: Vec<f64> = match lw {
             Some(lw) => {
                 let hz = compute_hz_psis(&lw, TiedWeightsPolicy::Sentinel(-0.5));
@@ -410,32 +437,41 @@ impl Mbar {
             None => {
                 self.mbar_ok = false;
                 self.k_hat = None;
-                (0..m * PER_ANCHOR).map(|i| if i / PER_ANCHOR == m - 1 { 0.0 } else { f64::NEG_INFINITY }).collect()
+                (0..m * PER_ANCHOR)
+                    .map(|i| {
+                        if i / PER_ANCHOR == m - 1 {
+                            0.0
+                        } else {
+                            f64::NEG_INFINITY
+                        }
+                    })
+                    .collect()
             }
         };
         let mx = flat.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         let mut w: Vec<f64> = flat.iter().map(|&l| (l - mx).exp()).collect();
         let mean = w.iter().sum::<f64>() / w.len() as f64;
         if !(mean > 0.0 && mean.is_finite()) {
-            return Err(OracleError::DomainError { message: "all MBAR weights vanished".into() });
+            return Err(OracleError::DomainError {
+                message: "all MBAR weights vanished".into(),
+            });
         }
         w.iter_mut().for_each(|v| *v /= mean);
-        let xyw: Vec<f64> = chains.iter().flatten().zip(&w).flat_map(|(x, &v)| [x[0], x[1], v]).collect();
+        let xyw: Vec<f64> = chains
+            .iter()
+            .flatten()
+            .zip(&w)
+            .flat_map(|(x, &v)| [x[0], x[1], v])
+            .collect();
         self.ess_frac = kish_ess(&xyw) / w.len() as f64;
         self.weights = w.chunks(PER_ANCHOR).map(|c| c.to_vec()).collect();
-        self.chains = chains;
-        self.next = 0;
+
         self.rounds += 1;
         Ok(())
     }
 
     fn total(&self) -> usize {
         self.etas.len() * PER_ANCHOR
-    }
-
-    /// Reveal order cycles through the anchors: draw r is chain r % M, index r / M.
-    fn at(&self, r: usize) -> (usize, usize) {
-        (r % self.etas.len(), r / self.etas.len())
     }
 
     fn status_text(&self) -> String {
@@ -461,63 +497,52 @@ fn status_name(s: GenBayesStatus) -> &'static str {
 
 impl Sampler for Mbar {
     fn step(&mut self, o: &Oracle, rng: &mut Rng) -> bool {
-        match self.stage {
-            Stage::Ready => {
-                match self.round(o, rng) {
-                    Ok(()) => self.stage = Stage::Reveal,
-                    Err(e) => {
-                        self.error = Some(e.to_string());
-                        self.stage = Stage::Failed;
-                    }
-                }
-                false
+        if self.stage == Stage::Pooled {
+            for c in &mut self.chains {
+                c.clear();
             }
-            Stage::Reveal => {
-                let (k, i) = self.at(self.next);
-                self.draws.push(self.chains[k][i], self.weights[k][i]);
-                self.next += 1;
-                if self.next >= self.total() {
-                    self.stage = Stage::Ready;
-                }
-                true
-            }
-            Stage::Failed => false,
+            self.next = 0;
+            self.stage = Stage::Ready;
         }
-    }
-
-    fn phase(&self) -> Phase {
-        let ladder = self.etas.iter().map(|e| format!("{e:.2}")).collect::<Vec<_>>().join(", ");
-        match self.stage {
-            Stage::Failed => Phase::new(
-                format!("Engine refused: {}", self.error.as_deref().unwrap_or("unknown error")),
-                Tone::Warning,
-            ),
-            Stage::Ready if self.rounds == 0 => {
-                Phase::new(format!("Ready: one NUTS chain at each anchor η = {ladder}"), Tone::Idle)
+        let k = self.next % self.etas.len();
+        let mut eval = Tempered {
+            o,
+            split: &self.split,
+            eta: self.etas[k],
+        };
+        match self.states[k].advance(o, &mut eval, &self.nuts, rng.next_u64(), WARMUP) {
+            Ok(x) => self.chains[k].push(x),
+            Err(e) => {
+                self.error = Some(e.to_string());
+                self.stage = Stage::Failed;
+                return false;
             }
-            _ if self.next <= 1 => Phase::new(
-                format!(
-                    "Round {}: engine ran {} anchor chains; {}; {}",
-                    self.rounds,
-                    self.etas.len(),
-                    if self.mbar_ok { "MBAR pools them to η = 1" } else { "MBAR refused, so only the η = 1 chain counts" },
-                    self.status_text()
-                ),
+        }
+        self.next += 1;
+        if self.next < self.total() {
+            return false;
+        }
+        if let Err(e) = self.pool(o) {
+            self.error = Some(e.to_string());
+            self.stage = Stage::Failed;
+            return false;
+        }
+        for (c, weights) in self.chains.iter().zip(&self.weights) {
+            for (&x, &w) in c.iter().zip(weights) {
+                self.draws.push(x, w);
+            }
+        }
+        self.stage = Stage::Pooled;
+        true
+    }
+    fn phase(&self) -> Phase {
+        match self.stage {
+            Stage::Failed => Phase::new(self.error.clone().unwrap_or_default(), Tone::Bad),
+            Stage::Ready => Phase::new(
+                format!("Anchor states {} / {}", self.next, self.total()),
                 Tone::Secondary,
             ),
-            _ => {
-                let (k, i) = self.at(self.next - 1);
-                Phase::new(
-                    format!(
-                        "Draw {}/{} of the η = {:.2} chain, weight {:.2} at η = 1",
-                        i + 1,
-                        PER_ANCHOR,
-                        self.etas[k],
-                        self.weights[k][i]
-                    ),
-                    if k + 1 == self.etas.len() { Tone::Active } else { Tone::Secondary },
-                )
-            }
+            Stage::Pooled => Phase::new(self.status_text(), Tone::Good),
         }
     }
 
@@ -530,7 +555,14 @@ impl Sampler for Mbar {
     }
 
     fn metrics(&self, out: &mut Vec<Metric>) {
-        out.push(Metric::new("Anchors η", self.etas.iter().map(|e| format!("{e:.2}")).collect::<Vec<_>>().join(" · ")));
+        out.push(Metric::new(
+            "Anchors η",
+            self.etas
+                .iter()
+                .map(|e| format!("{e:.2}"))
+                .collect::<Vec<_>>()
+                .join(" · "),
+        ));
         out.push(Metric::new(
             "Prior / likelihood split",
             match &self.split {
@@ -540,8 +572,14 @@ impl Sampler for Mbar {
             },
         ));
         if self.rounds > 0 {
-            out.push(Metric::new("Pooled ESS at η = 1", format!("{:.0}%", 100.0 * self.ess_frac)));
-            out.push(Metric::new("PSIS k̂ at η = 1", self.k_hat.map_or("n/a".into(), |k| format!("{k:.2}"))));
+            out.push(Metric::new(
+                "Pooled ESS at η = 1",
+                format!("{:.0}%", 100.0 * self.ess_frac),
+            ));
+            out.push(Metric::new(
+                "PSIS k̂ at η = 1",
+                self.k_hat.map_or("n/a".into(), |k| format!("{k:.2}")),
+            ));
             out.push(Metric::new("Calibrated rate", self.status_text()));
         }
     }
@@ -555,7 +593,7 @@ impl Sampler for Mbar {
         }
         let m = self.etas.len();
         for (k, chain) in self.chains.iter().enumerate() {
-            // Draws revealed so far from chain k: those r < next with r % m == k.
+            // Positions computed so far from chain k: those r < next with r % m == k.
             let upto = if self.next > k { (self.next - 1 - k) / m + 1 } else { 0 };
             if upto == 0 {
                 continue;
@@ -613,8 +651,10 @@ mod tests {
         let o = Oracle::new(Target::new(TargetId::Logistic, 1));
         let mut s = Mbar::new(&o, [f64::NAN, f64::NAN]);
         let mut rng = Rng::new(7);
-        s.step(&o, &mut rng);
-        assert_eq!(s.stage, Stage::Reveal, "{:?}", s.error);
+        for _ in 0..s.total() {
+            s.step(&o, &mut rng);
+        }
+        assert_eq!(s.stage, Stage::Pooled, "{:?}", s.error);
         assert!(s.mbar_ok, "{:?}", s.status);
         assert!(s.ess_frac > 0.3, "pooled ESS fraction {}", s.ess_frac);
         // The η = 1 chain should dominate the weights.

@@ -1,6 +1,6 @@
 //! Random-walk Metropolis with a Gaussian proposal. One micro-step proposes; the next decides.
 
-use crate::core::{Draws, DrawKind, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
 use crate::scene::{Ink, Scene};
 
@@ -19,10 +19,13 @@ pub struct Rwm {
 impl Rwm {
     pub fn new(o: &Oracle, params: [f64; 2]) -> Self {
         let q = o.target.init_point();
-        let mut draws = Draws::new(DrawKind::Markov);
-        draws.push(q, 1.0);
+        let draws = Draws::new(DrawKind::Markov);
         Self {
-            scale: if params[0].is_finite() { params[0].clamp(0.02, 5.0) } else { 0.6 },
+            scale: if params[0].is_finite() {
+                params[0].clamp(0.02, 5.0)
+            } else {
+                0.6
+            },
             q,
             lp: o.lp(q),
             draws,
@@ -79,13 +82,24 @@ impl Sampler for Rwm {
     }
 
     fn metrics(&self, out: &mut Vec<Metric>) {
-        let rate = if self.proposed > 0 { self.accepted as f64 / self.proposed as f64 } else { 0.0 };
+        let rate = if self.proposed > 0 {
+            self.accepted as f64 / self.proposed as f64
+        } else {
+            0.0
+        };
         out.push(Metric::new("Acceptance", format!("{:.0}%", 100.0 * rate)));
     }
 
     fn scene(&self, s: &mut Scene) {
         s.path(Ink::Primary, &self.recent, 1.0, 0.45);
-        s.ellipse(Ink::Frame, self.q, [self.scale, 0.0, self.scale], 2.0, 0.6, crate::scene::flag::DASHED);
+        s.ellipse(
+            Ink::Frame,
+            self.q,
+            [self.scale, 0.0, self.scale],
+            2.0,
+            0.6,
+            crate::scene::flag::DASHED,
+        );
         if let Some(y) = self.proposal {
             s.dashed(Ink::Focus, &[self.q[0], self.q[1], y[0], y[1]], 1.4, 0.9);
             s.ring(Ink::Focus, y, 5.0, 1.0);

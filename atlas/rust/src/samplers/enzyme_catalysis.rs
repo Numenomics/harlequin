@@ -38,12 +38,25 @@ struct GaussianLobe {
 
 enum MoveVisual {
     None,
-    IsoJump { from: [f64; 2], to: [f64; 2], pair: (usize, usize), accepted: bool },
-    AllostericSwap { apo_prev: [f64; 2], holo_prev: [f64; 2], accepted: bool },
-    Hmc { path: Vec<f64>, accepted: bool },
+    IsoJump {
+        from: [f64; 2],
+        to: [f64; 2],
+        pair: (usize, usize),
+        accepted: bool,
+    },
+    AllostericSwap {
+        apo_prev: [f64; 2],
+        holo_prev: [f64; 2],
+        accepted: bool,
+    },
+    Hmc {
+        path: Vec<f64>,
+        accepted: bool,
+    },
 }
 
 pub struct EnzymeCatalysis {
+    search: Option<modes::Search>,
     lam_holo: f64,
     iso_share: f64,
     wells: Vec<Well>,
@@ -99,11 +112,44 @@ fn lobe_lp_grad(x: [f64; 2], lobe: &GaussianLobe) -> (f64, [f64; 2]) {
 impl EnzymeCatalysis {
     /// `params[0]`: Holo transition-state catalysis weight λ ∈ [0.15, 0.85] (default 0.68);
     /// `params[1]`: share of steps attempting induced-fit isomerization ∈ [0.0, 0.85] (default 0.35).
-    pub fn new(o: &Oracle, params: [f64; 2], rng: &mut Rng) -> Self {
-        let lam_holo = if params[0].is_finite() { params[0].clamp(0.15, 0.85) } else { 0.68 };
-        let iso_share = if params[1].is_finite() { params[1].clamp(0.0, 0.85) } else { 0.35 };
+    pub fn new(o: &Oracle, params: [f64; 2], _rng: &mut Rng) -> Self {
+        let lam_holo = if params[0].is_finite() {
+            params[0].clamp(0.15, 0.85)
+        } else {
+            0.68
+        };
+        let iso_share = if params[1].is_finite() {
+            params[1].clamp(0.0, 0.85)
+        } else {
+            0.35
+        };
 
-        let found = modes::find(o, &modes::grid_starts(o.target.bounds(), 5), 1.8);
+        let q = o.target.init_point();
+        Self {
+            search: Some(modes::Search::new(modes::grid_starts(o.target.bounds(), 5), 1.8)),
+            lam_holo,
+            iso_share,
+            wells: vec![],
+            enz_lobes: vec![],
+            bridges: vec![],
+            metric_bank: vec![],
+            q_apo: q,
+            lp_apo: 0.0,
+            g_apo: [0.0; 2],
+            q_holo: q,
+            lp_holo_raw: 0.0,
+            g_holo_raw: [0.0; 2],
+            draws: Draws::new(DrawKind::Markov),
+            recent: q.to_vec(),
+            last: MoveVisual::None,
+            iso_stats: (0, 0),
+            swap_stats: (0, 0),
+            hmc_stats: (0, 0),
+            switches: 0,
+        }
+    }
+
+    fn fit(&mut self, o: &Oracle, rng: &mut Rng, found: Vec<([f64; 2], f64)>) {
         let best = found.first().map_or(0.0, |m| m.1);
 
         let mut wells = Vec::new();
@@ -170,19 +216,37 @@ impl EnzymeCatalysis {
             emp[1][1] /= denom;
 
             let cov = [
-                [0.60 * emp[0][0] + 0.40 * hess_cov[0][0] + 0.015, 0.60 * emp[0][1] + 0.40 * hess_cov[0][1]],
-                [0.60 * emp[1][0] + 0.40 * hess_cov[1][0], 0.60 * emp[1][1] + 0.40 * hess_cov[1][1] + 0.015],
+                [
+                    0.60 * emp[0][0] + 0.40 * hess_cov[0][0] + 0.015,
+                    0.60 * emp[0][1] + 0.40 * hess_cov[0][1],
+                ],
+                [
+                    0.60 * emp[1][0] + 0.40 * hess_cov[1][0],
+                    0.60 * emp[1][1] + 0.40 * hess_cov[1][1] + 0.015,
+                ],
             ];
             let l = mat::chol(cov).unwrap_or(l_init);
             let log_det = mat::log_det_l(l);
-            wells.push(Well { mu, cov, l, log_det, weight: lp_peak + log_det });
+            wells.push(Well {
+                mu,
+                cov,
+                l,
+                log_det,
+                weight: lp_peak + log_det,
+            });
         }
 
         if wells.is_empty() {
             let mu = o.target.init_point();
             let cov = [[0.64, 0.0], [0.0, 0.64]];
             let l = [0.8, 0.0, 0.8];
-            wells.push(Well { mu, cov, l, log_det: mat::log_det_l(l), weight: 0.0 });
+            wells.push(Well {
+                mu,
+                cov,
+                l,
+                log_det: mat::log_det_l(l),
+                weight: 0.0,
+            });
         }
 
         // Normalize Laplace-volume free-energy weights across frozen wells.
@@ -218,13 +282,20 @@ impl EnzymeCatalysis {
             let bw = (1.0 - well_mass) / n_pairs as f64;
             for i in 0..n_w {
                 for j in (i + 1)..n_w {
-                    let mid = [0.5 * (wells[i].mu[0] + wells[j].mu[0]), 0.5 * (wells[i].mu[1] + wells[j].mu[1])];
+                    let mid = [
+                        0.5 * (wells[i].mu[0] + wells[j].mu[0]),
+                        0.5 * (wells[i].mu[1] + wells[j].mu[1]),
+                    ];
                     let d = [wells[j].mu[0] - wells[i].mu[0], wells[j].mu[1] - wells[i].mu[1]];
                     let cov_b = [
-                        [0.5 * (wells[i].cov[0][0] + wells[j].cov[0][0]) + 0.28 * d[0] * d[0] + 0.04,
-                         0.5 * (wells[i].cov[0][1] + wells[j].cov[0][1]) + 0.28 * d[0] * d[1]],
-                        [0.5 * (wells[i].cov[1][0] + wells[j].cov[1][0]) + 0.28 * d[1] * d[0],
-                         0.5 * (wells[i].cov[1][1] + wells[j].cov[1][1]) + 0.28 * d[1] * d[1] + 0.04],
+                        [
+                            0.5 * (wells[i].cov[0][0] + wells[j].cov[0][0]) + 0.28 * d[0] * d[0] + 0.04,
+                            0.5 * (wells[i].cov[0][1] + wells[j].cov[0][1]) + 0.28 * d[0] * d[1],
+                        ],
+                        [
+                            0.5 * (wells[i].cov[1][0] + wells[j].cov[1][0]) + 0.28 * d[1] * d[0],
+                            0.5 * (wells[i].cov[1][1] + wells[j].cov[1][1]) + 0.28 * d[1] * d[1] + 0.04,
+                        ],
                     ];
                     if let Some(lb) = mat::chol(cov_b) {
                         enz_lobes.push(GaussianLobe {
@@ -251,35 +322,22 @@ impl EnzymeCatalysis {
         let q_holo = wells[0].mu;
         let (lp_holo_raw, g_holo_raw) = o.lp_grad(q_holo);
 
-        let mut draws = Draws::new(DrawKind::Markov);
-        draws.push(q_apo, 1.0);
-
-        Self {
-            lam_holo,
-            iso_share,
-            wells,
-            enz_lobes,
-            bridges,
-            metric_bank,
-            q_apo,
-            lp_apo,
-            g_apo,
-            q_holo,
-            lp_holo_raw,
-            g_holo_raw,
-            draws,
-            recent: q_apo.to_vec(),
-            last: MoveVisual::None,
-            iso_stats: (0, 0),
-            swap_stats: (0, 0),
-            hmc_stats: (0, 0),
-            switches: 0,
-        }
+        self.wells = wells;
+        self.enz_lobes = enz_lobes;
+        self.bridges = bridges;
+        self.metric_bank = metric_bank;
+        self.lp_apo = lp_apo;
+        self.g_apo = g_apo;
+        self.q_holo = q_holo;
+        self.lp_holo_raw = lp_holo_raw;
+        self.g_holo_raw = g_holo_raw;
     }
 
     fn nearest_well(&self, x: [f64; 2]) -> usize {
         let dist2 = |c: &[f64; 2]| (c[0] - x[0]).powi(2) + (c[1] - x[1]).powi(2);
-        (0..self.wells.len()).min_by(|&a, &b| dist2(&self.wells[a].mu).total_cmp(&dist2(&self.wells[b].mu))).unwrap_or(0)
+        (0..self.wells.len())
+            .min_by(|&a, &b| dist2(&self.wells[a].mu).total_cmp(&dist2(&self.wells[b].mu)))
+            .unwrap_or(0)
     }
 
     fn enz_lp_grad(&self, x: [f64; 2]) -> (f64, [f64; 2]) {
@@ -306,7 +364,10 @@ impl EnzymeCatalysis {
         let (lq, gq) = self.enz_lp_grad(x);
         let a = 1.0 - self.lam_holo;
         let b = self.lam_holo;
-        (a * lp_raw + b * lq, [a * g_raw[0] + b * gq[0], a * g_raw[1] + b * gq[1]])
+        (
+            a * lp_raw + b * lq,
+            [a * g_raw[0] + b * gq[0], a * g_raw[1] + b * gq[1]],
+        )
     }
 
     fn assignment_probs(&self, x: [f64; 2]) -> Vec<f64> {
@@ -364,7 +425,10 @@ impl EnzymeCatalysis {
         let two_alpha = std::f64::consts::TAU * rng.uniform();
         let (s2, c2) = two_alpha.sin_cos();
 
-        let dx = [self.q_apo[0] - self.wells[src].mu[0], self.q_apo[1] - self.wells[src].mu[1]];
+        let dx = [
+            self.q_apo[0] - self.wells[src].mu[0],
+            self.q_apo[1] - self.wells[src].mu[1],
+        ];
         let z = mat::lsolve(self.wells[src].l, dx);
         let z_ref = [c2 * z[0] + s2 * z[1], s2 * z[0] - c2 * z[1]];
         let dy = mat::lmul(self.wells[dst].l, z_ref);
@@ -377,7 +441,8 @@ impl EnzymeCatalysis {
         let log_jac = self.wells[dst].log_det - self.wells[src].log_det;
         let log_alpha = (lp_prop - self.lp_apo) + (p_rev.ln() - p_fwd.ln()) + log_jac;
 
-        let ok = lp_prop.is_finite() && g_prop[0].is_finite() && g_prop[1].is_finite() && rng.uniform().ln() < log_alpha;
+        let ok =
+            lp_prop.is_finite() && g_prop[0].is_finite() && g_prop[1].is_finite() && rng.uniform().ln() < log_alpha;
         self.iso_stats.0 += 1;
         let prev = self.q_apo;
         if ok {
@@ -389,7 +454,12 @@ impl EnzymeCatalysis {
             self.lp_apo = lp_prop;
             self.g_apo = g_prop;
         }
-        self.last = MoveVisual::IsoJump { from: prev, to: prop, pair: (src, dst), accepted: ok };
+        self.last = MoveVisual::IsoJump {
+            from: prev,
+            to: prop,
+            pair: (src, dst),
+            accepted: ok,
+        };
     }
 
     fn hmc_and_allosteric_cycle(&mut self, o: &Oracle, rng: &mut Rng) {
@@ -490,7 +560,11 @@ impl EnzymeCatalysis {
                 let holo_prev = self.q_holo;
                 if self.nearest_well(holo_prev) != self.nearest_well(apo_prev) {
                     self.switches += 1;
-                    self.last = MoveVisual::AllostericSwap { apo_prev, holo_prev, accepted: true };
+                    self.last = MoveVisual::AllostericSwap {
+                        apo_prev,
+                        holo_prev,
+                        accepted: true,
+                    };
                 }
                 std::mem::swap(&mut self.q_apo, &mut self.q_holo);
                 std::mem::swap(&mut self.lp_apo, &mut self.lp_holo_raw);
@@ -502,6 +576,14 @@ impl EnzymeCatalysis {
 
 impl Sampler for EnzymeCatalysis {
     fn step(&mut self, o: &Oracle, rng: &mut Rng) -> bool {
+        if let Some(search) = &mut self.search {
+            let Some(found) = search.step(o) else {
+                return false;
+            };
+            self.search = None;
+            self.fit(o, rng, found);
+            return false;
+        }
         if self.wells.len() >= 2 && rng.uniform() < self.iso_share {
             self.induced_fit_jump(o, rng);
         } else {
@@ -516,24 +598,34 @@ impl Sampler for EnzymeCatalysis {
     }
 
     fn phase(&self) -> Phase {
+        if self.search.is_some() {
+            return Phase::new("Locating pockets", Tone::Secondary);
+        }
         match &self.last {
             MoveVisual::None => Phase::new(
                 format!("{} active-site conformations frozen", self.wells.len()),
                 Tone::Secondary,
             ),
-            MoveVisual::IsoJump { pair: (i, j), accepted: true, .. } => Phase::new(
+            MoveVisual::IsoJump {
+                pair: (i, j),
+                accepted: true,
+                ..
+            } => Phase::new(
                 format!("Induced-fit jump: reshaped pocket {} → pocket {}", i + 1, j + 1),
                 Tone::Good,
             ),
-            MoveVisual::IsoJump { pair: (i, j), accepted: false, .. } => Phase::new(
-                format!("Induced-fit jump {} → {} rejected", i + 1, j + 1),
-                Tone::Bad,
-            ),
+            MoveVisual::IsoJump {
+                pair: (i, j),
+                accepted: false,
+                ..
+            } => Phase::new(format!("Induced-fit jump {} → {} rejected", i + 1, j + 1), Tone::Bad),
             MoveVisual::AllostericSwap { .. } => Phase::new(
                 "Allosteric Holo ↔ Apo release across transition-state bridge",
                 Tone::Good,
             ),
-            MoveVisual::Hmc { accepted: true, .. } => Phase::new("Conformation-preconditioned Apo HMC step", Tone::Active),
+            MoveVisual::Hmc { accepted: true, .. } => {
+                Phase::new("Conformation-preconditioned Apo HMC step", Tone::Active)
+            }
             MoveVisual::Hmc { accepted: false, .. } => Phase::new("Apo HMC trajectory rejected", Tone::Bad),
         }
     }
@@ -558,6 +650,9 @@ impl Sampler for EnzymeCatalysis {
     }
 
     fn scene(&self, s: &mut Scene) {
+        if let Some(search) = &self.search {
+            return search.scene(s);
+        }
         // Transition-state saddle bridges
         for &(a, b) in &self.bridges {
             s.dashed(Ink::Ghost, &[a[0], a[1], b[0], b[1]], 1.1, 0.45);
@@ -574,7 +669,12 @@ impl Sampler for EnzymeCatalysis {
         }
 
         match &self.last {
-            MoveVisual::IsoJump { from, to, pair: (i, j), accepted } => {
+            MoveVisual::IsoJump {
+                from,
+                to,
+                pair: (i, j),
+                accepted,
+            } => {
                 let (a, b) = (self.wells[*i].mu, self.wells[*j].mu);
                 s.dashed(Ink::Focus, &[a[0], a[1], b[0], b[1]], 1.1, 0.65);
                 s.arrow(if *accepted { Ink::Accept } else { Ink::Reject }, *from, *to, 1.8, 0.95);
@@ -582,7 +682,11 @@ impl Sampler for EnzymeCatalysis {
                     s.ring(Ink::Reject, *to, 5.0, 0.9);
                 }
             }
-            MoveVisual::AllostericSwap { apo_prev, holo_prev, accepted } => {
+            MoveVisual::AllostericSwap {
+                apo_prev,
+                holo_prev,
+                accepted,
+            } => {
                 s.arrow(
                     if *accepted { Ink::Focus } else { Ink::Reject },
                     *holo_prev,
@@ -614,10 +718,21 @@ mod tests {
         let o = Oracle::new(Target::new(TargetId::InducedFit, 1));
         let mut rng = Rng::new(144);
         let mut s = EnzymeCatalysis::new(&o, [f64::NAN, f64::NAN], &mut rng);
-        assert!(s.wells.len() >= 3, "expected >= 3 pockets on InducedFit, got {}", s.wells.len());
+        while s.search.is_some() {
+            s.step(&o, &mut rng);
+        }
+        assert!(
+            s.wells.len() >= 3,
+            "expected >= 3 pockets on InducedFit, got {}",
+            s.wells.len()
+        );
         for _ in 0..200 {
             assert!(s.step(&o, &mut rng));
         }
-        assert!(s.switches >= 20, "expected rapid pocket switching on InducedFit, got {}", s.switches);
+        assert!(
+            s.switches >= 20,
+            "expected rapid pocket switching on InducedFit, got {}",
+            s.switches
+        );
     }
 }

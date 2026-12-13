@@ -5,10 +5,8 @@
 //! the cell with the largest gap between its mass bounds, at the midpoint of its widest
 //! slope-weighted side), puts an exponential envelope exp(aᵀx + c) over each cell (tilted by a
 //! finite-difference slope a, or flat), has the independent `CrownOsVerifier` check every
-//! envelope and sum the masses into a certified interval for Z, and then, only if certified,
-//! draws exact samples by rejection from the envelopes. The engine is batch-only, so the atlas
-//! reruns it with a doubling cell budget to show the refinement, then once more to draw a
-//! batch of samples, which it replays one by one.
+//! envelope and sum the masses into a certified interval for Z. The atlas then
+//! samples the verified exponential envelopes one rejection proposal at a time.
 //!
 //! Atlas work: the verifier-trusted target. `AtlasBox` gives sound outward-rounded interval
 //! enclosures of each atlas log-density on any box. Each density is written once, generic over
@@ -21,15 +19,17 @@
 
 use crate::core::{DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
-use crate::samplers::psis_is::engine_seed;
+
 use crate::scene::{flag, Ink, Scene};
 use crate::targets::{
     Target, TargetId, BOD_DAYS, BOD_DEMAND, BOD_SIGMA, COMB_SIGMA, COMB_T, COMB_Y, FAITHFUL_MIN, MIXTURE_SIGMA,
     ROSENSWEIG_CROWN, SPIKE_SLAB,
 };
 use numenomics_algo::crown_os::{run_crown_os, CrownOsConfig, CrownOsRunOutput};
-use numenomics_core::cert::{CrownOsCell, CrownOsTargetSpec, GuaranteeLevel, Interval, IntervalBoundTarget, ProofInputs};
-use std::collections::VecDeque;
+use numenomics_core::cert::{
+    CrownOsCell, CrownOsTargetSpec, GuaranteeLevel, Interval, IntervalBoundTarget, ProofInputs,
+};
+
 use std::f64::consts::PI;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -40,7 +40,10 @@ use std::sync::Arc;
 
 type Iv = Interval;
 
-const ALL: Iv = Iv { lo: f64::NEG_INFINITY, hi: f64::INFINITY };
+const ALL: Iv = Iv {
+    lo: f64::NEG_INFINITY,
+    hi: f64::INFINITY,
+};
 
 fn pt(x: f64) -> Iv {
     Interval::point(x)
@@ -48,11 +51,19 @@ fn pt(x: f64) -> Iv {
 
 /// Relative outward margin for compositions of libm functions without a ULP guarantee.
 fn dn(x: f64) -> f64 {
-    if x.is_finite() { x - 1e-13 * (1.0 + x.abs()) } else { x }
+    if x.is_finite() {
+        x - 1e-13 * (1.0 + x.abs())
+    } else {
+        x
+    }
 }
 
 fn up(x: f64) -> f64 {
-    if x.is_finite() { x + 1e-13 * (1.0 + x.abs()) } else { x }
+    if x.is_finite() {
+        x + 1e-13 * (1.0 + x.abs())
+    } else {
+        x
+    }
 }
 
 /// A constant known only to within one rounding (e.g. `1 / 1.6` or `ln 0.6`).
@@ -67,7 +78,11 @@ fn mul(a: Iv, b: Iv) -> Iv {
         return pt(0.0);
     }
     let r = a.mul(b);
-    if r.lo.is_nan() || r.hi.is_nan() { ALL } else { r }
+    if r.lo.is_nan() || r.hi.is_nan() {
+        ALL
+    } else {
+        r
+    }
 }
 
 fn neg_iv(a: Iv) -> Iv {
@@ -75,32 +90,57 @@ fn neg_iv(a: Iv) -> Iv {
 }
 
 fn hull_iv(a: Iv, b: Iv) -> Iv {
-    Iv { lo: a.lo.min(b.lo), hi: a.hi.max(b.hi) }
+    Iv {
+        lo: a.lo.min(b.lo),
+        hi: a.hi.max(b.hi),
+    }
 }
 
 fn meet(a: Iv, b: Iv) -> Iv {
-    Iv { lo: a.lo.max(b.lo), hi: a.hi.min(b.hi) }
+    Iv {
+        lo: a.lo.max(b.lo),
+        hi: a.hi.min(b.hi),
+    }
 }
 
 fn inc(a: Iv, f: impl Fn(f64) -> f64) -> Iv {
-    Iv { lo: dn(f(a.lo)), hi: up(f(a.hi)) }
+    Iv {
+        lo: dn(f(a.lo)),
+        hi: up(f(a.hi)),
+    }
 }
 
 fn exp_iv(a: Iv) -> Iv {
-    Iv { lo: Interval::exp_lower(a.lo), hi: Interval::exp_upper(a.hi) }
+    Iv {
+        lo: Interval::exp_lower(a.lo),
+        hi: Interval::exp_upper(a.hi),
+    }
 }
 
 fn ln_iv(a: Iv) -> Iv {
-    Iv { lo: Interval::ln_lower(a.lo), hi: Interval::ln_upper(a.hi) }
+    Iv {
+        lo: Interval::ln_lower(a.lo),
+        hi: Interval::ln_upper(a.hi),
+    }
 }
 
 fn sqrt_iv(a: Iv) -> Iv {
-    Iv { lo: a.lo.max(0.0).sqrt().next_down().max(0.0), hi: a.hi.max(0.0).sqrt().next_up() }
+    Iv {
+        lo: a.lo.max(0.0).sqrt().next_down().max(0.0),
+        hi: a.hi.max(0.0).sqrt().next_up(),
+    }
 }
 
 /// 1 / a for a > 0 (unbounded otherwise).
 fn recip_iv(a: Iv) -> Iv {
-    if a.lo > 0.0 { Iv { lo: (1.0 / a.hi).next_down(), hi: (1.0 / a.lo).next_up() } } else { ALL }
+    if a.lo > 0.0 {
+        Iv {
+            lo: (1.0 / a.hi).next_down(),
+            hi: (1.0 / a.lo).next_up(),
+        }
+    } else {
+        ALL
+    }
 }
 
 fn sin_iv(a: Iv) -> Iv {
@@ -119,7 +159,10 @@ fn sin_iv(a: Iv) -> Iv {
     if contains(-0.5 * PI) {
         lo = -1.0;
     }
-    Iv { lo: lo.max(-1.0), hi: hi.min(1.0) }
+    Iv {
+        lo: lo.max(-1.0),
+        hi: hi.min(1.0),
+    }
 }
 
 fn cos_iv(a: Iv) -> Iv {
@@ -132,7 +175,10 @@ fn cosh_iv(a: Iv) -> Iv {
     } else if a.hi <= 0.0 {
         inc(neg_iv(a), f64::cosh)
     } else {
-        Iv { lo: 1.0, hi: up(a.lo.cosh().max(a.hi.cosh())) }
+        Iv {
+            lo: 1.0,
+            hi: up(a.lo.cosh().max(a.hi.cosh())),
+        }
     }
 }
 
@@ -142,14 +188,21 @@ fn log_add_exp_f(a: f64, b: f64) -> f64 {
 }
 
 fn log_sigmoid_f(t: f64) -> f64 {
-    if t >= 0.0 { -(-t).exp().ln_1p() } else { t - t.exp().ln_1p() }
+    if t >= 0.0 {
+        -(-t).exp().ln_1p()
+    } else {
+        t - t.exp().ln_1p()
+    }
 }
 
 /// σ(t) = 1/(1 + e^{-t}) on an interval (increasing).
 fn sigmoid_iv(t: Iv) -> Iv {
     let s = |v: f64| 1.0 / (1.0 + (-v).exp());
     let r = inc(t, s);
-    Iv { lo: r.lo.max(0.0), hi: r.hi.min(1.0) }
+    Iv {
+        lo: r.lo.max(0.0),
+        hi: r.hi.min(1.0),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -243,7 +296,10 @@ impl Num for Iv {
         inc(self, log_sigmoid_f)
     }
     fn lae(self, b: Self) -> Self {
-        Iv { lo: dn(log_add_exp_f(self.lo, b.lo)), hi: up(log_add_exp_f(self.hi, b.hi)) }
+        Iv {
+            lo: dn(log_add_exp_f(self.lo, b.lo)),
+            hi: up(log_add_exp_f(self.hi, b.hi)),
+        }
     }
     fn abs(self) -> Self {
         if self.lo >= 0.0 {
@@ -251,11 +307,17 @@ impl Num for Iv {
         } else if self.hi <= 0.0 {
             neg_iv(self)
         } else {
-            Iv { lo: 0.0, hi: (-self.lo).max(self.hi) }
+            Iv {
+                lo: 0.0,
+                hi: (-self.lo).max(self.hi),
+            }
         }
     }
     fn min(self, b: Self) -> Self {
-        Iv { lo: self.lo.min(b.lo), hi: self.hi.min(b.hi) }
+        Iv {
+            lo: self.lo.min(b.lo),
+            hi: self.hi.min(b.hi),
+        }
     }
     fn hull(self, b: Self) -> Self {
         hull_iv(self, b)
@@ -277,13 +339,19 @@ impl D {
     }
     /// Value `v` with gradient `d · self.g` (chain rule with derivative enclosure `d`).
     fn chain(self, v: Iv, d: Iv) -> Self {
-        D { v, g: [mul(d, self.g[0]), mul(d, self.g[1])] }
+        D {
+            v,
+            g: [mul(d, self.g[0]), mul(d, self.g[1])],
+        }
     }
 }
 
 impl Num for D {
     fn c(v: f64) -> Self {
-        D { v: pt(v), g: [pt(0.0); 2] }
+        D {
+            v: pt(v),
+            g: [pt(0.0); 2],
+        }
     }
     fn civ(v: Iv) -> Self {
         D { v, g: [pt(0.0); 2] }
@@ -292,20 +360,32 @@ impl Num for D {
         self.v
     }
     fn add(self, b: Self) -> Self {
-        D { v: self.v.add(b.v), g: [self.g[0].add(b.g[0]), self.g[1].add(b.g[1])] }
+        D {
+            v: self.v.add(b.v),
+            g: [self.g[0].add(b.g[0]), self.g[1].add(b.g[1])],
+        }
     }
     fn sub(self, b: Self) -> Self {
-        D { v: self.v.sub(b.v), g: [self.g[0].sub(b.g[0]), self.g[1].sub(b.g[1])] }
+        D {
+            v: self.v.sub(b.v),
+            g: [self.g[0].sub(b.g[0]), self.g[1].sub(b.g[1])],
+        }
     }
     fn mul(self, b: Self) -> Self {
         let g = |j: usize| mul(self.g[j], b.v).add(mul(self.v, b.g[j]));
-        D { v: mul(self.v, b.v), g: [g(0), g(1)] }
+        D {
+            v: mul(self.v, b.v),
+            g: [g(0), g(1)],
+        }
     }
     fn sq(self) -> Self {
         self.chain(self.v.sq(), self.v.add(self.v))
     }
     fn neg(self) -> Self {
-        D { v: neg_iv(self.v), g: [neg_iv(self.g[0]), neg_iv(self.g[1])] }
+        D {
+            v: neg_iv(self.v),
+            g: [neg_iv(self.g[0]), neg_iv(self.g[1])],
+        }
     }
     fn exp(self) -> Self {
         let e = exp_iv(self.v);
@@ -343,7 +423,10 @@ impl Num for D {
         let wa = sigmoid_iv(self.v.sub(b.v));
         let wb = sigmoid_iv(b.v.sub(self.v));
         let g = |j: usize| mul(wa, self.g[j]).add(mul(wb, b.g[j]));
-        D { v: Num::lae(self.v, b.v), g: [g(0), g(1)] }
+        D {
+            v: Num::lae(self.v, b.v),
+            g: [g(0), g(1)],
+        }
     }
     fn abs(self) -> Self {
         if self.v.lo >= 0.0 {
@@ -352,7 +435,10 @@ impl Num for D {
             self.neg()
         } else {
             let n = self.neg();
-            D { v: Num::abs(self.v), g: [hull_iv(self.g[0], n.g[0]), hull_iv(self.g[1], n.g[1])] }
+            D {
+                v: Num::abs(self.v),
+                g: [hull_iv(self.g[0], n.g[0]), hull_iv(self.g[1], n.g[1])],
+            }
         }
     }
     fn min(self, b: Self) -> Self {
@@ -361,17 +447,26 @@ impl Num for D {
         } else if b.v.hi <= self.v.lo {
             b
         } else {
-            D { v: Num::min(self.v, b.v), g: [hull_iv(self.g[0], b.g[0]), hull_iv(self.g[1], b.g[1])] }
+            D {
+                v: Num::min(self.v, b.v),
+                g: [hull_iv(self.g[0], b.g[0]), hull_iv(self.g[1], b.g[1])],
+            }
         }
     }
     fn hull(self, b: Self) -> Self {
-        D { v: hull_iv(self.v, b.v), g: [hull_iv(self.g[0], b.g[0]), hull_iv(self.g[1], b.g[1])] }
+        D {
+            v: hull_iv(self.v, b.v),
+            g: [hull_iv(self.g[0], b.g[0]), hull_iv(self.g[1], b.g[1])],
+        }
     }
 }
 
 fn rotate<N: Num>(v: [N; 2], ang: f64) -> [N; 2] {
     let (s, c) = ang.sin_cos();
-    [v[0].mul(N::c(c)).sub(v[1].mul(N::c(s))), v[0].mul(N::c(s)).add(v[1].mul(N::c(c)))]
+    [
+        v[0].mul(N::c(c)).sub(v[1].mul(N::c(s))),
+        v[0].mul(N::c(s)).add(v[1].mul(N::c(c))),
+    ]
 }
 
 /// Distance from `p` (relative to the arc centre) to a half circle of radius `r`.
@@ -383,7 +478,11 @@ fn arc_distance<N: Num>(p: [N; 2], r: f64, upper: bool) -> N {
         d1.min(d2)
     };
     let y = p[1].val();
-    let (all_on, all_off) = if upper { (y.lo >= 0.0, y.hi < 0.0) } else { (y.hi <= 0.0, y.lo > 0.0) };
+    let (all_on, all_off) = if upper {
+        (y.lo >= 0.0, y.hi < 0.0)
+    } else {
+        (y.hi <= 0.0, y.lo > 0.0)
+    };
     if all_on {
         on()
     } else if all_off {
@@ -471,17 +570,11 @@ pub struct AtlasBox {
 impl AtlasBox {
     pub fn new(target: Target) -> Self {
         let b = target.bounds();
-        let mut shift = f64::NEG_INFINITY;
-        for i in 0..=32 {
-            for j in 0..=32 {
-                let x = [b[0] + (b[1] - b[0]) * i as f64 / 32.0, b[2] + (b[3] - b[2]) * j as f64 / 32.0];
-                shift = shift.max(target.log_prob(x));
-            }
-        }
+        let shift = 0.0;
         Self {
             lo: [b[0], b[2]],
             hi: [b[1], b[3]],
-            shift: if shift.is_finite() { shift } else { 0.0 },
+            shift,
             logistic: logistic_data(),
             flow: flow_params(target.seed),
             target,
@@ -505,10 +598,16 @@ impl AtlasBox {
             }
             TargetId::Funnel => y.half_sq(1.35).sub(y.k(0.5)).sub(x.sq().mul(y.neg().exp()).k(0.5)),
             TargetId::FourModes => {
-                const MODES: [(f64, f64, f64, f64); 4] =
-                    [(-2.5, -2.2, 0.42, 0.30), (2.5, -2.0, 0.42, 0.25), (2.4, 2.3, 0.42, 0.25), (-2.2, 2.5, 0.45, 0.20)];
+                const MODES: [(f64, f64, f64, f64); 4] = [
+                    (-2.5, -2.2, 0.42, 0.30),
+                    (2.5, -2.0, 0.42, 0.25),
+                    (2.4, 2.3, 0.42, 0.25),
+                    (-2.2, 2.5, 0.45, 0.20),
+                ];
                 mixture(MODES.iter().map(|&(mx, my, s, w)| {
-                    N::civ(near((w / (s * s)).ln())).add(x.sub(N::c(mx)).half_sq(s)).add(y.sub(N::c(my)).half_sq(s))
+                    N::civ(near((w / (s * s)).ln()))
+                        .add(x.sub(N::c(mx)).half_sq(s))
+                        .add(y.sub(N::c(my)).half_sq(s))
                 }))
             }
             TargetId::StudentT => {
@@ -521,7 +620,9 @@ impl AtlasBox {
             TargetId::TwoMoons => {
                 let d1 = arc_distance([x.add(N::c(1.0)), y.add(N::c(0.5))], 2.0, true);
                 let d2 = arc_distance([x.sub(N::c(1.0)), y.sub(N::c(0.5))], 2.0, false);
-                d1.half_sq(0.2).lae(d2.half_sq(0.2)).sub(x.sq().add(y.sq()).k(0.5 / 36.0))
+                d1.half_sq(0.2)
+                    .lae(d2.half_sq(0.2))
+                    .sub(x.sq().add(y.sq()).k(0.5 / 36.0))
             }
             TargetId::EightSchools => self.eight_schools(x.k(10.0), y),
             TargetId::StiffGaussian => {
@@ -560,21 +661,33 @@ impl AtlasBox {
             TargetId::Mixture => {
                 let mut lp = x.sub(N::c(3.5)).half_sq(1.5).add(y.sub(N::c(3.5)).half_sq(1.5));
                 for &d in &FAITHFUL_MIN {
-                    lp = lp.add(N::c(d).sub(x).half_sq(MIXTURE_SIGMA).lae(N::c(d).sub(y).half_sq(MIXTURE_SIGMA)));
+                    lp = lp.add(
+                        N::c(d)
+                            .sub(x)
+                            .half_sq(MIXTURE_SIGMA)
+                            .lae(N::c(d).sub(y).half_sq(MIXTURE_SIGMA)),
+                    );
                 }
                 lp
             }
             TargetId::SpikeSlab => mixture(SPIKE_SLAB.iter().map(|&(w, mx, my, s)| {
-                N::civ(near((w / (s * s)).ln())).add(x.sub(N::c(mx)).half_sq(s)).add(y.sub(N::c(my)).half_sq(s))
+                N::civ(near((w / (s * s)).ln()))
+                    .add(x.sub(N::c(mx)).half_sq(s))
+                    .add(y.sub(N::c(my)).half_sq(s))
             })),
             TargetId::MoireLattice => {
                 let hp = N::civ(near(0.5 * PI));
                 let a1 = x.k(2.90).add(y.k(1.05)).add(N::civ(near(0.30))).add(hp);
                 let a2 = x.k(-1.10).add(y.k(2.85)).sub(N::civ(near(0.50))).add(hp);
-                x.half_sq(1.40).add(y.half_sq(1.40)).add(a1.sin().k(1.45)).add(a2.sin().k(1.35))
+                x.half_sq(1.40)
+                    .add(y.half_sq(1.40))
+                    .add(a1.sin().k(1.45))
+                    .add(a2.sin().k(1.35))
             }
             TargetId::RosensweigCrown => mixture(ROSENSWEIG_CROWN.iter().map(|&(w, mx, my, s)| {
-                N::civ(near((w / (s * s)).ln())).add(x.sub(N::c(mx)).half_sq(s)).add(y.sub(N::c(my)).half_sq(s))
+                N::civ(near((w / (s * s)).ln()))
+                    .add(x.sub(N::c(mx)).half_sq(s))
+                    .add(y.sub(N::c(my)).half_sq(s))
             })),
             TargetId::InducedFit => {
                 let (s, c) = (0.26f64).sin_cos();
@@ -609,8 +722,11 @@ impl AtlasBox {
             }
             TargetId::CrossingTraces | TargetId::PhaseAliases => {
                 let (u, v) = (x.log_sigmoid().exp(), y.log_sigmoid().exp());
-                let jac = x.log_sigmoid().add(x.neg().log_sigmoid())
-                    .add(y.log_sigmoid()).add(y.neg().log_sigmoid());
+                let jac = x
+                    .log_sigmoid()
+                    .add(x.neg().log_sigmoid())
+                    .add(y.log_sigmoid())
+                    .add(y.neg().log_sigmoid());
                 if self.target.id == TargetId::CrossingTraces {
                     let wave = u.add(N::c(0.08)).k(2.0 * PI).sin().k(0.28);
                     let offset = v.sub(N::c(0.5));
@@ -628,7 +744,9 @@ impl AtlasBox {
                 for (&t, &d) in COMB_T.iter().zip(&COMB_Y) {
                     ss = ss.add(N::c(d).sub(y.mul(x.k(std::f64::consts::TAU * t).sin())).sq());
                 }
-                ss.k(-0.5 / (COMB_SIGMA * COMB_SIGMA)).add(x.sub(N::c(0.75)).half_sq(0.35)).add(y.half_sq(1.0))
+                ss.k(-0.5 / (COMB_SIGMA * COMB_SIGMA))
+                    .add(x.sub(N::c(0.75)).half_sq(0.35))
+                    .add(y.half_sq(1.0))
             }
             // The Gaussian-process marginal needs a Cholesky factor of a 34 × 34 kernel matrix;
             // there is no interval enclosure for it here, so `self_check` fails and the sheet stops.
@@ -636,9 +754,7 @@ impl AtlasBox {
             // The periodic GP needs a Cholesky factor, the meta-d′ and ordinal models need
             // normal CDFs inside quadrature, and the network is a deep composition: no
             // interval enclosure is provided, so the sheet declines them.
-            TargetId::GpPeriodic | TargetId::MetaD | TargetId::Ordinal | TargetId::NeuralNet => {
-                N::c(f64::NAN)
-            }
+            TargetId::GpPeriodic | TargetId::MetaD | TargetId::Ordinal | TargetId::NeuralNet => N::c(f64::NAN),
             TargetId::Fuzzed => self.fuzzed(x, y),
         }
     }
@@ -677,7 +793,11 @@ impl AtlasBox {
         let mut v = rotate([x.k(1.0 / f.scale), y.k(1.0 / f.scale)], -f.rot2);
         for j in 0..2 {
             let a = v[j].asinh().k(f.delta[j]).add(N::c(f.eps[j]));
-            let ld = a.cosh().ln().add(N::civ(near(f.delta[j].ln()))).sub(N::c(1.0).add(v[j].sq()).ln().k(0.5));
+            let ld = a
+                .cosh()
+                .ln()
+                .add(N::civ(near(f.delta[j].ln())))
+                .sub(N::c(1.0).add(v[j].sq()).ln().k(0.5));
             log_det = log_det.add(ld);
             v[j] = a.sinh();
         }
@@ -693,7 +813,10 @@ impl AtlasBox {
 
     /// Margin for the rounding in the target's own f64 evaluation.
     fn pad(e: Iv) -> Iv {
-        Iv { lo: e.lo - 1e-9 * (1.0 + e.lo.abs()), hi: e.hi + 1e-9 * (1.0 + e.hi.abs()) }
+        Iv {
+            lo: e.lo - 1e-9 * (1.0 + e.lo.abs()),
+            hi: e.hi + 1e-9 * (1.0 + e.hi.abs()),
+        }
     }
 
     /// Sound enclosure of the shifted log-density on the box, and of g(x) = log π(x) − aᵀx − c.
@@ -704,13 +827,20 @@ impl AtlasBox {
         let affine = |b: [Iv; 2]| pt(intercept).add(mul(pt(slope[0]), b[0])).add(mul(pt(slope[1]), b[1]));
         let natural = self.logp(bx[0], bx[1]).sub(pt(self.shift)).sub(affine(bx));
         let d = self.logp(D::var(bx[0], 0), D::var(bx[1], 1));
-        let at_m = self.logp(pt(m[0]), pt(m[1])).sub(pt(self.shift)).sub(affine([pt(m[0]), pt(m[1])]));
+        let at_m = self
+            .logp(pt(m[0]), pt(m[1]))
+            .sub(pt(self.shift))
+            .sub(affine([pt(m[0]), pt(m[1])]));
         let mut mv = at_m;
         for j in 0..2 {
             let gj = d.g[j].sub(pt(slope[j]));
             mv = mv.add(mul(gj, bx[j].sub(pt(m[j]))));
         }
-        let e = if mv.lo.is_nan() || mv.hi.is_nan() { natural } else { meet(natural, mv) };
+        let e = if mv.lo.is_nan() || mv.hi.is_nan() {
+            natural
+        } else {
+            meet(natural, mv)
+        };
         Self::pad(e)
     }
 
@@ -793,7 +923,10 @@ impl IntervalBoundTarget for AtlasBox {
         if !d.is_finite() {
             return None;
         }
-        let scale = intercept.abs() + (0..2).map(|j| (slope[j] * lo[j]).abs().max((slope[j] * hi[j]).abs())).sum::<f64>();
+        let scale = intercept.abs()
+            + (0..2)
+                .map(|j| (slope[j] * lo[j]).abs().max((slope[j] * hi[j]).abs()))
+                .sum::<f64>();
         Some(if d > 0.0 { d.max(1e-12 * (1.0 + scale)) } else { d })
     }
 }
@@ -802,10 +935,9 @@ impl IntervalBoundTarget for AtlasBox {
 // The sampler
 // ---------------------------------------------------------------------------
 
-const BATCH: usize = 2048;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
+    Survey,
     Refine,
     Sample,
     Failed,
@@ -823,9 +955,8 @@ pub struct CrownOs {
     new_cells: Vec<bool>,
     z: Option<(f64, f64)>,
     certificate: String,
-    queue: VecDeque<[f64; 2]>,
-    /// Proposal evaluations still to charge, spread over the replayed draws.
-    proposal_charge: (u64, usize, usize),
+    cdf: Vec<f64>,
+    row: usize,
     acceptance: Option<f64>,
     proposals: usize,
     last: Option<[f64; 2]>,
@@ -835,9 +966,17 @@ pub struct CrownOs {
 
 impl CrownOs {
     pub fn new(o: &Oracle, params: [f64; 2]) -> Self {
-        let max_cells = if params[0].is_finite() { params[0].round().clamp(16.0, 4096.0) as usize } else { 1024 };
+        let max_cells = if params[0].is_finite() {
+            params[0].round().clamp(16.0, 4096.0) as usize
+        } else {
+            1024
+        };
         let target = Arc::new(AtlasBox::new(o.target.clone()));
-        let ok = target.self_check();
+        let supported = !matches!(
+            o.target.id,
+            TargetId::Motorcycle | TargetId::GpPeriodic | TargetId::MetaD | TargetId::Ordinal | TargetId::NeuralNet
+        );
+
         let mut budgets = Vec::new();
         let mut b = 1;
         while b < max_cells {
@@ -851,34 +990,103 @@ impl CrownOs {
             target,
             budgets,
             next_budget: 0,
-            stage: if ok { Stage::Refine } else { Stage::Failed },
+            stage: if supported { Stage::Survey } else { Stage::Failed },
             cells: Vec::new(),
             new_cells: Vec::new(),
             z: None,
             certificate: String::new(),
-            queue: VecDeque::new(),
-            proposal_charge: (0, 0, 0),
+            cdf: vec![],
+            row: 0,
             acceptance: None,
             proposals: 0,
             last: None,
             draws: Draws::new(DrawKind::Exact),
-            error: (!ok).then(|| {
-                if o.target.id == TargetId::Motorcycle {
-                    "no certified bounds for this posterior (its density needs a matrix factorisation)".to_string()
-                } else {
-                    "interval model does not match this target".to_string()
-                }
-            }),
+            error: (!supported).then(|| "No interval bounds for this density.".into()),
         }
     }
 
-    /// The engine evaluates through `AtlasBox`, which cannot hold the (single-threaded) atlas
-    /// oracle; charge its point evaluations to the oracle afterwards so the readout stays fair.
-    fn charge(o: &Oracle, n: u64) {
-        let x = o.target.init_point();
-        for _ in 0..n {
-            let _ = o.lp(x);
+    fn survey(&mut self, o: &Oracle) {
+        let target = Arc::get_mut(&mut self.target).unwrap();
+        if self.row == 0 {
+            target.shift = f64::NEG_INFINITY;
         }
+        let [l, r, b, t] = o.target.bounds();
+        for j in 0..=32 {
+            target.shift = target
+                .shift
+                .max(o.lp([l + (r - l) * self.row as f64 / 32.0, b + (t - b) * j as f64 / 32.0]));
+        }
+        self.row += 1;
+        if self.row == 33 {
+            if !target.shift.is_finite() {
+                target.shift = 0.0;
+            }
+            o.tick(49);
+            if target.self_check() {
+                self.stage = Stage::Refine;
+            } else {
+                self.error = Some("Interval model differs from this density.".into());
+                self.stage = Stage::Failed;
+            }
+        }
+    }
+
+    // Integrate exp(a x + c) over each cell in log space. The verifier's
+    // outward-rounded mass bounds are unsuitable as sampling probabilities.
+    fn freeze(&mut self) {
+        let mut sum = 0.0;
+        for cell in &self.cells {
+            let mut log_mass = cell.linear_intercept;
+            for j in 0..2 {
+                let (l, r, a) = (cell.lower[j], cell.upper[j], cell.linear_slope[j]);
+                log_mass += if a == 0.0 {
+                    (r - l).ln()
+                } else {
+                    (a * l).max(a * r) + (-(-a.abs() * (r - l)).exp_m1()).ln() - a.abs().ln()
+                };
+            }
+            sum += log_mass.exp();
+            self.cdf.push(sum);
+        }
+        if self.certificate != "certified" || !sum.is_finite() || sum <= 0.0 {
+            self.error = Some("No finite certified envelope.".into());
+            self.stage = Stage::Failed;
+        } else {
+            for p in &mut self.cdf {
+                *p /= sum;
+            }
+            self.stage = Stage::Sample;
+        }
+    }
+
+    fn propose(&mut self, o: &Oracle, rng: &mut Rng) -> bool {
+        let u = rng.uniform();
+        let cell = &self.cells[self.cdf.partition_point(|&p| p < u).min(self.cells.len() - 1)];
+        let mut bound = cell.linear_intercept;
+        let mut x = [0.0; 2];
+        for j in 0..2 {
+            let (l, r, a) = (cell.lower[j], cell.upper[j], cell.linear_slope[j]);
+            let u = rng.uniform();
+            x[j] = if a == 0.0 {
+                l + (r - l) * u
+            } else {
+                let offset = (u * (-a.abs() * (r - l)).exp_m1()).ln_1p() / a;
+                (if a > 0.0 { r + offset } else { l + offset }).clamp(l, r)
+            };
+            bound += a * x[j];
+        }
+        let ok = rng.uniform().ln() <= o.lp(x) - self.target.shift - bound;
+        if ok {
+            self.draws.push(x, 1.0);
+            self.last = Some(x);
+        }
+        self.proposals += 1;
+        if !ok && self.proposals >= (self.draws.len() + 1) * 16_000 {
+            self.error = Some("Envelope too loose to draw within the proposal budget.".into());
+            self.stage = Stage::Failed;
+        }
+        self.acceptance = Some(self.draws.len() as f64 / self.proposals as f64);
+        ok
     }
 
     fn run(&mut self, o: &Oracle, max_cells: usize, n_samples: usize, seed: u64) -> Option<CrownOsRunOutput> {
@@ -900,8 +1108,15 @@ impl CrownOs {
             // The engine's midpoint slope can make exp(c + max aᵀx) overflow on a large cell.
             self.tilted = false;
             self.tilt_failed = true;
-            res = run_crown_os(&spec, &CrownOsConfig { use_tilted_envelopes: false, ..config });
+            res = run_crown_os(
+                &spec,
+                &CrownOsConfig {
+                    use_tilted_envelopes: false,
+                    ..config
+                },
+            );
         }
+        o.tick(self.target.point_evals() - before);
         let out = match res {
             Ok(out) => out,
             Err(e) => {
@@ -910,12 +1125,11 @@ impl CrownOs {
                 return None;
             }
         };
-        let used = self.target.point_evals() - before;
-        let proposals = out.n_proposals as u64;
-        Self::charge(o, used.saturating_sub(proposals));
-        self.proposal_charge = (proposals, out.n_accepted, 0);
-
-        let old: Vec<[f64; 4]> = self.cells.iter().map(|c| [c.lower[0], c.lower[1], c.upper[0], c.upper[1]]).collect();
+        let old: Vec<[f64; 4]> = self
+            .cells
+            .iter()
+            .map(|c| [c.lower[0], c.lower[1], c.upper[0], c.upper[1]])
+            .collect();
         if let ProofInputs::CrownOs(p) = &out.proof_artifact.proof_inputs {
             self.cells = p.cells.clone();
         }
@@ -927,10 +1141,16 @@ impl CrownOs {
         let shift = self.target.shift;
         let (lo, hi, cert) = match out.evidence_result.guarantee() {
             GuaranteeLevel::Certified(c) => (c.verified_lower(), c.verified_upper(), "certified".to_string()),
-            GuaranteeLevel::Uncertified { reason } => {
-                (out.proof_artifact.claimed_lower, out.proof_artifact.claimed_upper, format!("not certified: {reason:?}"))
-            }
-            other => (out.proof_artifact.claimed_lower, out.proof_artifact.claimed_upper, format!("{other:?}")),
+            GuaranteeLevel::Uncertified { reason } => (
+                out.proof_artifact.claimed_lower,
+                out.proof_artifact.claimed_upper,
+                format!("not certified: {reason:?}"),
+            ),
+            other => (
+                out.proof_artifact.claimed_lower,
+                out.proof_artifact.claimed_upper,
+                format!("{other:?}"),
+            ),
         };
         self.z = Some((lo.ln() + shift, hi.ln() + shift));
         self.certificate = cert;
@@ -942,42 +1162,19 @@ impl Sampler for CrownOs {
     fn step(&mut self, o: &Oracle, rng: &mut Rng) -> bool {
         match self.stage {
             Stage::Failed => false,
-            Stage::Refine => {
-                let b = self.budgets[self.next_budget];
-                self.run(o, b, 0, 0);
-                self.next_budget += 1;
-                if self.next_budget == self.budgets.len() && self.stage == Stage::Refine {
-                    self.stage = Stage::Sample;
-                }
+            Stage::Survey => {
+                self.survey(o);
                 false
             }
-            Stage::Sample => {
-                if self.queue.is_empty() {
-                    let seed = engine_seed(rng);
-                    let Some(out) = self.run(o, self.max_cells, BATCH, seed) else { return false };
-                    self.acceptance = Some(out.acceptance_rate);
-                    self.proposals += out.n_proposals;
-                    for x in out.accepted_samples.chunks_exact(2) {
-                        self.queue.push_back([x[0], x[1]]);
-                    }
-                    if self.queue.is_empty() {
-                        self.error = Some(format!("no exact draws ({})", self.certificate));
-                        self.stage = Stage::Failed;
-                        return false;
-                    }
+            Stage::Refine => {
+                let b = self.budgets.get(self.next_budget).copied().unwrap_or(self.max_cells);
+                if self.run(o, b, 0, 0).is_some() && b == self.max_cells {
+                    self.freeze();
                 }
-                let x = self.queue.pop_front().expect("batch is non-empty");
-                // Spread this batch's proposal evaluations over its draws.
-                let (total, n, k) = self.proposal_charge;
-                if n > 0 {
-                    let due = total * (k as u64 + 1) / n as u64 - total * k as u64 / n as u64;
-                    Self::charge(o, due);
-                    self.proposal_charge.2 = k + 1;
-                }
-                self.draws.push(x, 1.0);
-                self.last = Some(x);
-                true
+                self.next_budget += 1;
+                false
             }
+            Stage::Sample => self.propose(o, rng),
         }
     }
 
@@ -987,10 +1184,20 @@ impl Sampler for CrownOs {
 
     fn phase(&self) -> Phase {
         match self.stage {
-            Stage::Failed => Phase::new(format!("Stopped: {}", self.error.as_deref().unwrap_or("engine error")), Tone::Bad),
-            Stage::Refine => Phase::new(format!("Splitting boxes: {} cells", self.cells.len().max(1)), Tone::Secondary),
+            Stage::Failed => Phase::new(
+                format!("Stopped: {}", self.error.as_deref().unwrap_or("engine error")),
+                Tone::Bad,
+            ),
+            Stage::Survey => Phase::new("Checking the density scale", Tone::Secondary),
+            Stage::Refine => Phase::new(
+                format!("Splitting boxes: {} cells", self.cells.len().max(1)),
+                Tone::Secondary,
+            ),
             Stage::Sample => match self.acceptance {
-                Some(a) => Phase::new(format!("Exact draws, {:.0}% of proposals accepted", 100.0 * a), Tone::Good),
+                Some(a) => Phase::new(
+                    format!("Exact draws, {:.0}% of proposals accepted", 100.0 * a),
+                    Tone::Good,
+                ),
                 None => Phase::new(format!("Certifying {} cells", self.max_cells), Tone::Active),
             },
         }
@@ -1010,7 +1217,10 @@ impl Sampler for CrownOs {
             out.push(Metric::new("Verifier", self.certificate.clone()));
         }
         if let Some(a) = self.acceptance {
-            out.push(Metric::new("Acceptance", format!("{:.1}% of {}", 100.0 * a, self.proposals)));
+            out.push(Metric::new(
+                "Acceptance",
+                format!("{:.1}% of {}", 100.0 * a, self.proposals),
+            ));
         }
         let env = match (self.tilted, self.tilt_failed) {
             (true, _) => "tilted",
@@ -1018,7 +1228,10 @@ impl Sampler for CrownOs {
             (false, false) => "flat",
         };
         out.push(Metric::new("Envelopes", env.to_string()));
-        out.push(Metric::new("Interval bounds", format!("{}", self.target.interval_evals())));
+        out.push(Metric::new(
+            "Interval bounds",
+            format!("{}", self.target.interval_evals()),
+        ));
         if let Some(e) = &self.error {
             out.push(Metric::new("Engine", e.clone()));
         }
@@ -1029,7 +1242,11 @@ impl Sampler for CrownOs {
         let n = self.cells.len().max(1) as f64;
         for (c, &fresh) in self.cells.iter().zip(&self.new_cells) {
             let r = [c.lower[0], c.lower[1], c.upper[0], c.upper[1]];
-            let share = if total > 0.0 { c.claimed_cell_mass_upper / total } else { 0.0 };
+            let share = if total > 0.0 {
+                c.claimed_cell_mass_upper / total
+            } else {
+                0.0
+            };
             let a = 0.15 + 0.85 * (share * n / 4.0).sqrt().min(1.0);
             s.rect(Ink::Field, r, a, flag::FILLED);
             if fresh && self.stage == Stage::Refine {
@@ -1037,13 +1254,21 @@ impl Sampler for CrownOs {
             }
         }
         if let Some(x) = self.last {
-            if let Some(c) = self.cells.iter().find(|c| (0..2).all(|j| x[j] >= c.lower[j] && x[j] <= c.upper[j])) {
+            if let Some(c) = self
+                .cells
+                .iter()
+                .find(|c| (0..2).all(|j| x[j] >= c.lower[j] && x[j] <= c.upper[j]))
+            {
                 s.rect(Ink::Focus, [c.lower[0], c.lower[1], c.upper[0], c.upper[1]], 0.9, 0);
             }
             s.ring(Ink::Accept, x, 6.0, 0.95);
         }
         if let Some((lo, hi)) = self.z {
-            s.label(Ink::Frame, [self.target.lo[0], self.target.hi[1]], format!("log Z ∈ [{:.3}, {:.3}]", lo, hi));
+            s.label(
+                Ink::Frame,
+                [self.target.lo[0], self.target.hi[1]],
+                format!("log Z ∈ [{:.3}, {:.3}]", lo, hi),
+            );
         }
     }
 }
@@ -1061,11 +1286,7 @@ mod tests {
             let t = AtlasBox::new(Target::new(id, 3));
             if matches!(
                 id,
-                TargetId::Motorcycle
-                    | TargetId::GpPeriodic
-                    | TargetId::MetaD
-                    | TargetId::Ordinal
-                    | TargetId::NeuralNet
+                TargetId::Motorcycle | TargetId::GpPeriodic | TargetId::MetaD | TargetId::Ordinal | TargetId::NeuralNet
             ) {
                 // No interval model: the sheet must refuse it rather than certify nonsense.
                 assert!(!t.self_check());
@@ -1076,13 +1297,26 @@ mod tests {
             assert!(t.self_check(), "{}: rebuilt data drifted", id.key());
             for _ in 0..400 {
                 let w = [rng.uniform().powi(3), rng.uniform().powi(3)];
-                let lo: Vec<f64> = (0..2).map(|j| t.lo[j] + (t.hi[j] - t.lo[j]) * (1.0 - w[j]) * rng.uniform()).collect();
+                let lo: Vec<f64> = (0..2)
+                    .map(|j| t.lo[j] + (t.hi[j] - t.lo[j]) * (1.0 - w[j]) * rng.uniform())
+                    .collect();
                 let hi: Vec<f64> = (0..2).map(|j| lo[j] + (t.hi[j] - t.lo[j]) * w[j]).collect();
-                let e = t.log_target_interval(&lo, &hi).unwrap_or_else(|| panic!("{}: no enclosure", id.key()));
+                let e = t
+                    .log_target_interval(&lo, &hi)
+                    .unwrap_or_else(|| panic!("{}: no enclosure", id.key()));
                 for _ in 0..20 {
-                    let x = [lo[0] + (hi[0] - lo[0]) * rng.uniform(), lo[1] + (hi[1] - lo[1]) * rng.uniform()];
+                    let x = [
+                        lo[0] + (hi[0] - lo[0]) * rng.uniform(),
+                        lo[1] + (hi[1] - lo[1]) * rng.uniform(),
+                    ];
                     let v = t.target.log_prob(x) - t.shift;
-                    assert!(e.lo <= v && v <= e.hi, "{}: {v} outside [{}, {}] on {lo:?}..{hi:?}", id.key(), e.lo, e.hi);
+                    assert!(
+                        e.lo <= v && v <= e.hi,
+                        "{}: {v} outside [{}, {}] on {lo:?}..{hi:?}",
+                        id.key(),
+                        e.lo,
+                        e.hi
+                    );
                 }
             }
         }
@@ -1096,15 +1330,26 @@ mod tests {
             let t = AtlasBox::new(Target::new(id, 3));
             for _ in 0..300 {
                 let w = [rng.uniform().powi(3), rng.uniform().powi(3)];
-                let lo: Vec<f64> = (0..2).map(|j| t.lo[j] + (t.hi[j] - t.lo[j]) * (1.0 - w[j]) * rng.uniform()).collect();
+                let lo: Vec<f64> = (0..2)
+                    .map(|j| t.lo[j] + (t.hi[j] - t.lo[j]) * (1.0 - w[j]) * rng.uniform())
+                    .collect();
                 let hi: Vec<f64> = (0..2).map(|j| lo[j] + (t.hi[j] - t.lo[j]) * w[j]).collect();
                 let a = [20.0 * (rng.uniform() - 0.5), 20.0 * (rng.uniform() - 0.5)];
                 let c = 5.0 * (rng.uniform() - 0.5);
-                let Some(bound) = t.log_target_minus_affine_upper(&lo, &hi, &a, c) else { continue };
+                let Some(bound) = t.log_target_minus_affine_upper(&lo, &hi, &a, c) else {
+                    continue;
+                };
                 for _ in 0..20 {
-                    let x = [lo[0] + (hi[0] - lo[0]) * rng.uniform(), lo[1] + (hi[1] - lo[1]) * rng.uniform()];
+                    let x = [
+                        lo[0] + (hi[0] - lo[0]) * rng.uniform(),
+                        lo[1] + (hi[1] - lo[1]) * rng.uniform(),
+                    ];
                     let v = t.target.log_prob(x) - t.shift - (a[0] * x[0] + a[1] * x[1] + c);
-                    assert!(v <= bound, "{}: residual {v} above bound {bound} on {lo:?}..{hi:?}", id.key());
+                    assert!(
+                        v <= bound,
+                        "{}: residual {v} above bound {bound} on {lo:?}..{hi:?}",
+                        id.key()
+                    );
                 }
             }
         }
@@ -1142,11 +1387,20 @@ mod tests {
         let mut z = 0.0;
         for i in 0..n {
             for j in 0..n {
-                z += o.target.log_prob([b[0] + (i as f64 + 0.5) * dx, b[2] + (j as f64 + 0.5) * dy]).exp() * dx * dy;
+                z += o
+                    .target
+                    .log_prob([b[0] + (i as f64 + 0.5) * dx, b[2] + (j as f64 + 0.5) * dy])
+                    .exp()
+                    * dx
+                    * dy;
             }
         }
         let (lo, hi) = s.z.unwrap();
-        assert!(lo <= z.ln() + 1e-3 && z.ln() <= hi + 1e-3, "log Z {} not in [{lo}, {hi}]", z.ln());
+        assert!(
+            lo <= z.ln() + 1e-3 && z.ln() <= hi + 1e-3,
+            "log Z {} not in [{lo}, {hi}]",
+            z.ln()
+        );
         // Mode weights 0.30, 0.25, 0.25, 0.20 by quadrant.
         let mut q = [0.0f64; 4];
         for c in s.draws().xyw.chunks_exact(3) {

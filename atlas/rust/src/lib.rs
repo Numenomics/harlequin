@@ -27,7 +27,8 @@ pub struct Engine {
     method: String,
     draws_done: u64,
     micro_steps: u64,
-    truth: Vec<f64>,
+    seed: u32,
+    params: [f64; 2],
     labels: Vec<String>,
 }
 
@@ -41,7 +42,6 @@ impl Engine {
         let mut rng = Rng::new(seed as u64 * 0x9E37_79B9 + 1);
         let sampler = samplers::build(method, &oracle, [p1, p2], &mut rng)
             .unwrap_or_else(|| samplers::build("hmc", &oracle, [p1, p2], &mut rng).unwrap());
-        let truth = cached_truth(&oracle.target);
         Engine {
             oracle,
             rng,
@@ -49,7 +49,8 @@ impl Engine {
             method: method.to_string(),
             draws_done: 0,
             micro_steps: 0,
-            truth,
+            seed,
+            params: [p1, p2],
             labels: Vec::new(),
         }
     }
@@ -91,6 +92,41 @@ impl Engine {
             completed += 1;
         }
         completed
+    }
+
+    pub fn halted(&self) -> bool {
+        self.sampler.halted()
+    }
+
+    /// Seek from the same seed. A checkpoint is a real, resumable sampler state.
+    /// Stage indices are zero-based. A skipped stage has no checkpoint.
+    pub fn advance_to_stage(&mut self, index: usize) -> bool {
+        let n = self.sampler.stages().len();
+        if index >= n.max(1) {
+            return false;
+        }
+        let [a, b] = self.params;
+        let t = &self.oracle.target;
+        let mut next = Self::new(t.id.key(), t.seed, &self.method, self.seed, a, b);
+        if n == 0 {
+            next.step_micro();
+            *self = next;
+            return true;
+        }
+        for _ in 0..MAX_MICRO_STEPS_PER_DRAW {
+            if next.halted() {
+                break;
+            }
+            if next.sampler.checkpoint(index) {
+                *self = next;
+                return true;
+            }
+            if next.sampler.stages().get(index).is_some_and(|r| r.1 == 3) {
+                break;
+            }
+            next.step_micro();
+        }
+        false
     }
 
     pub fn bounds(&self) -> Vec<f64> {
@@ -212,7 +248,11 @@ impl Engine {
         let mut hist = vec![0.0; TRUTH_CELLS * TRUTH_CELLS];
         let mut tot = 0.0;
         for c in draws.xyw.chunks_exact(3) {
-            let w = if draws.kind == DrawKind::Weighted { c[2].max(0.0) } else { 1.0 };
+            let w = if draws.kind == DrawKind::Weighted {
+                c[2].max(0.0)
+            } else {
+                1.0
+            };
             let ix = ((c[0] - b[0]) / (b[1] - b[0]) * TRUTH_CELLS as f64).floor();
             let iy = ((c[1] - b[2]) / (b[3] - b[2]) * TRUTH_CELLS as f64).floor();
             if ix >= 0.0 && iy >= 0.0 && (ix as usize) < TRUTH_CELLS && (iy as usize) < TRUTH_CELLS {
@@ -224,7 +264,12 @@ impl Engine {
             return 1.0;
         }
         // Two histograms that each sum to 1 are at most 1 apart; the cap only removes rounding.
-        (0.5 * hist.iter().zip(&self.truth).map(|(h, t)| (h / tot - t).abs()).sum::<f64>()).min(1.0)
+        (0.5 * hist
+            .iter()
+            .zip(cached_truth(&self.oracle.target))
+            .map(|(h, t)| (h / tot - t).abs())
+            .sum::<f64>())
+        .min(1.0)
     }
 }
 
@@ -325,8 +370,40 @@ pub fn density_grid(key: &str, seed: u32, nx: usize, ny: usize) -> Vec<f64> {
             out.push(lp);
         }
     }
-    out.into_iter().map(|v| if v.is_finite() { v - m } else { -1e9 }).collect()
+    out.into_iter()
+        .map(|v| if v.is_finite() { v - m } else { -1e9 })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn no_method_precomputes_draws_in_new() {
+    for &key in samplers::METHOD_KEYS {
+        let mut engine = Engine::new("banana", 1, key, 42, f64::NAN, f64::NAN);
+        assert_eq!(engine.sample_count(), 0, "{key}");
+        assert!(engine.evals() <= 1.0, "{key}: {} evaluations", engine.evals());
+        assert!(engine.scene().iter().all(|v| v.is_finite()), "{key}");
+        let _ = (engine.metrics(), engine.phase_label(), engine.stages());
+    }
+}
+
+#[test]
+fn active_stage_checkpoints_are_resumable() {
+    for &method in samplers::METHOD_KEYS {
+        let mut engine = Engine::new("banana", 1, method, 42, f64::NAN, f64::NAN);
+        if engine.sampler.stages().is_empty() {
+            continue;
+        }
+        assert_eq!(engine.step_draws(2), 2, "{method}");
+        for (i, (name, state)) in engine.sampler.stages().into_iter().enumerate() {
+            if state == 3 {
+                continue;
+            }
+            assert!(engine.advance_to_stage(i), "{method} / {name}");
+            assert_eq!(engine.sampler.stages()[i].1, 1, "{method} / {name}");
+            assert_eq!(engine.step_draws(1), 1, "{method} / {name}");
+        }
+    }
+}

@@ -11,7 +11,7 @@
 //! engine's `midpoint_anchor_mean`. A test checks that the replayed endpoint equals the
 //! engine's accepted endpoint.
 
-use crate::core::{mat, Draws, DrawKind, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{mat, DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
 use crate::nmx::NmxTarget;
 use crate::rng::Rng;
 use crate::scene::{flag, Ink, Scene};
@@ -89,9 +89,17 @@ impl Anchor {
         let h = o.hessian(a);
         let hu = [[-h[0][0], -h[0][1]], [-h[1][0], -h[1][1]]];
         let g0 = grad_u(o, a);
-        let g0 = if g0[0].is_finite() && g0[1].is_finite() { g0 } else { [0.0; 2] };
+        let g0 = if g0[0].is_finite() && g0[1].is_finite() {
+            g0
+        } else {
+            [0.0; 2]
+        };
         let gn = (g0[0] * g0[0] + g0[1] * g0[1]).sqrt();
-        let v1 = if gn > 1e-12 { [g0[0] / gn, g0[1] / gn] } else { [1.0, 0.0] };
+        let v1 = if gn > 1e-12 {
+            [g0[0] / gn, g0[1] / gn]
+        } else {
+            [1.0, 0.0]
+        };
         let hv = [hu[0][0] * v1[0] + hu[0][1] * v1[1], hu[1][0] * v1[0] + hu[1][1] * v1[1]];
         let a0 = v1[0] * hv[0] + v1[1] * hv[1];
         let r = [hv[0] - a0 * v1[0], hv[1] - a0 * v1[1]];
@@ -107,7 +115,11 @@ impl Anchor {
         let mut d = [0.0; 2];
         let mut gpar = [0.0; 2];
         for j in 0..2 {
-            let l = if lam[j].is_finite() { lam[j].clamp(0.0, 1e8) } else { 0.0 };
+            let l = if lam[j].is_finite() {
+                lam[j].clamp(0.0, 1e8)
+            } else {
+                0.0
+            };
             omega[j] = l.sqrt();
             active[j] = omega[j] > 1e-3;
             if active[j] {
@@ -118,7 +130,14 @@ impl Anchor {
                 gpar[1] += gh * wj[1];
             }
         }
-        Self { a, w, omega, active, d, gpar }
+        Self {
+            a,
+            w,
+            omega,
+            active,
+            d,
+            gpar,
+        }
     }
 
     fn col(&self, j: usize) -> [f64; 2] {
@@ -174,7 +193,8 @@ impl Anchor {
             let gr = self.grad_r(o, qt);
             p = [p[0] - 0.5 * h * gr[0], p[1] - 0.5 * h * gr[1]];
             let here = [self.a[0] + qt[0], self.a[1] + qt[1]];
-            tr.kicks.extend_from_slice(&[here[0], here[1], -0.5 * h * gr[0], -0.5 * h * gr[1]]);
+            tr.kicks
+                .extend_from_slice(&[here[0], here[1], -0.5 * h * gr[0], -0.5 * h * gr[1]]);
             for k in 1..=ARC_SUBSTEPS {
                 let (qs, _) = self.flow(qt, p, h * k as f64 / ARC_SUBSTEPS as f64);
                 tr.pts.extend_from_slice(&[self.a[0] + qs[0], self.a[1] + qs[1]]);
@@ -187,7 +207,8 @@ impl Anchor {
             }
             let gr = self.grad_r(o, qt);
             p = [p[0] - 0.5 * h * gr[0], p[1] - 0.5 * h * gr[1]];
-            tr.kicks.extend_from_slice(&[here[0], here[1], -0.5 * h * gr[0], -0.5 * h * gr[1]]);
+            tr.kicks
+                .extend_from_slice(&[here[0], here[1], -0.5 * h * gr[0], -0.5 * h * gr[1]]);
         }
         tr.end = Some([self.a[0] + qt[0], self.a[1] + qt[1]]);
         tr
@@ -268,8 +289,16 @@ pub struct KrylovMagnus {
 
 impl KrylovMagnus {
     pub fn new(o: &Oracle, params: [f64; 2]) -> Self {
-        let h = if params[0].is_finite() { params[0].clamp(0.02, 2.0) } else { 0.5 };
-        let n = if params[1].is_finite() { params[1].clamp(1.0, 40.0) as usize } else { 8 };
+        let h = if params[0].is_finite() {
+            params[0].clamp(0.02, 2.0)
+        } else {
+            0.5
+        };
+        let n = if params[1].is_finite() {
+            params[1].clamp(1.0, 40.0) as usize
+        } else {
+            8
+        };
         // All three tiers cover the same integration time; the curvature gates follow the
         // leapfrog stability limit for step h (σ·h² ≲ 2) as in the paper's calibration.
         let tau_1 = 2.0 / (h * h);
@@ -290,8 +319,7 @@ impl KrylovMagnus {
             ..SpatialJitKmConfig::default()
         };
         let q = o.target.init_point();
-        let mut draws = Draws::new(DrawKind::Markov);
-        draws.push(q, 1.0);
+        let draws = Draws::new(DrawKind::Markov);
         Self {
             cfg,
             free: Oracle::new(o.target.clone()),
@@ -361,8 +389,8 @@ impl KrylovMagnus {
     fn replay(&mut self, q: [f64; 2], p: [f64; 2], mut pre: Substream) {
         let free = &self.free;
         let c = &self.cfg;
-        self.sigma0 = eval_curvature_proxy(&mut NmxTarget::new(free).eval(), &q, &S, LowPrecision::Bf16)
-            .unwrap_or(f64::INFINITY);
+        self.sigma0 =
+            eval_curvature_proxy(&mut NmxTarget::new(free).eval(), &q, &S, LowPrecision::Bf16).unwrap_or(f64::INFINITY);
         self.ghosts.clear();
         self.anchor = None;
         let t1 = (self.sigma0 <= c.tau_1).then(|| leapfrog(free, q, p, c.h_fast, c.n_fast, true));
@@ -378,7 +406,10 @@ impl KrylovMagnus {
                 self.ghosts.extend(t2);
                 let c_a = 0.5 * c.n_stiff as f64 * c.h_stiff;
                 let mu = midpoint_anchor_mean(&q, &p, &S, c_a);
-                let a = [mu[0] + c.anchor_sigma * pre.normal_f64(), mu[1] + c.anchor_sigma * pre.normal_f64()];
+                let a = [
+                    mu[0] + c.anchor_sigma * pre.normal_f64(),
+                    mu[1] + c.anchor_sigma * pre.normal_f64(),
+                ];
                 let an = Anchor::build(free, a);
                 let tr = an.replay(free, q, p, c.h_stiff, c.n_stiff);
                 self.anchor = Some(an);
@@ -433,24 +464,45 @@ impl Sampler for KrylovMagnus {
                     SpatialTier::Tier3StiffKrylovMagnus if self.sigma0 > self.cfg.tau_2 => {
                         format!("σ = {:.0} > τ₂", self.sigma0)
                     }
-                    SpatialTier::Tier3StiffKrylovMagnus => format!("σ = {:.1}, leapfrog tiers failed their guards", self.sigma0),
+                    SpatialTier::Tier3StiffKrylovMagnus => {
+                        format!("σ = {:.1}, leapfrog tiers failed their guards", self.sigma0)
+                    }
                 };
-                Phase::new(format!("Engine routed to {} ({gate})", tier_name(self.tier)), Tone::Secondary)
+                Phase::new(
+                    format!("Engine routed to {} ({gate})", tier_name(self.tier)),
+                    Tone::Secondary,
+                )
             }
             Stage::Reveal => Phase::new(
-                format!("{}: step {}/{} (replayed for display)", tier_name(self.tier), self.revealed, self.traj.step_ends.len()),
+                format!(
+                    "{}: step {}/{} (replayed for display)",
+                    tier_name(self.tier),
+                    self.revealed,
+                    self.traj.step_ends.len()
+                ),
                 Tone::Active,
             ),
             Stage::Done if self.last_accepted => Phase::new(
-                format!("Accepted ({}), α = {:.0}%", tier_name(self.tier), 100.0 * self.log_alpha.min(0.0).exp()),
+                format!(
+                    "Accepted ({}), α = {:.0}%",
+                    tier_name(self.tier),
+                    100.0 * self.log_alpha.min(0.0).exp()
+                ),
                 Tone::Good,
             ),
             Stage::Done if self.tier != self.rev_tier => Phase::new(
-                format!("Rejected: the reversed move lands in {}, so the step bounces", tier_name(self.rev_tier)),
+                format!(
+                    "Rejected: the reversed move lands in {}, so the step bounces",
+                    tier_name(self.rev_tier)
+                ),
                 Tone::Bad,
             ),
             Stage::Done => Phase::new(
-                format!("Rejected ({}), α = {:.0}%", tier_name(self.tier), 100.0 * self.log_alpha.min(0.0).exp()),
+                format!(
+                    "Rejected ({}), α = {:.0}%",
+                    tier_name(self.tier),
+                    100.0 * self.log_alpha.min(0.0).exp()
+                ),
                 Tone::Bad,
             ),
         }
@@ -461,7 +513,11 @@ impl Sampler for KrylovMagnus {
     }
 
     fn metrics(&self, out: &mut Vec<Metric>) {
-        let rate = if self.proposed > 0 { self.accepted as f64 / self.proposed as f64 } else { 0.0 };
+        let rate = if self.proposed > 0 {
+            self.accepted as f64 / self.proposed as f64
+        } else {
+            0.0
+        };
         out.push(Metric::new("Acceptance", format!("{:.0}%", 100.0 * rate)));
         let tot = self.proposed.max(1) as f64;
         out.push(Metric::new(
@@ -473,8 +529,14 @@ impl Sampler for KrylovMagnus {
                 100.0 * self.tier_counts[2] as f64 / tot
             ),
         ));
-        out.push(Metric::new("Curvature gates τ₁ / τ₂", format!("{:.0} / {:.0}", self.cfg.tau_1, self.cfg.tau_2)));
-        out.push(Metric::new("Step h × n", format!("{:.2} × {}", self.cfg.h_stiff, self.cfg.n_stiff)));
+        out.push(Metric::new(
+            "Curvature gates τ₁ / τ₂",
+            format!("{:.0} / {:.0}", self.cfg.tau_1, self.cfg.tau_2),
+        ));
+        out.push(Metric::new(
+            "Step h × n",
+            format!("{:.2} × {}", self.cfg.h_stiff, self.cfg.n_stiff),
+        ));
         out.push(Metric::new("Reverse-tier bounces", format!("{}", self.reverse_rejects)));
     }
 
@@ -506,18 +568,38 @@ impl Sampler for KrylovMagnus {
                 _ => Ink::Primary,
             };
             s.path(ink, shown, 2.0, 0.95);
-            let kicks_shown = if self.stage == Stage::Done { self.traj.kicks.len() / 4 } else { 2 * self.revealed };
+            let kicks_shown = if self.stage == Stage::Done {
+                self.traj.kicks.len() / 4
+            } else {
+                2 * self.revealed
+            };
             for k in self.traj.kicks.chunks_exact(4).take(kicks_shown) {
                 if (k[2] * k[2] + k[3] * k[3]).sqrt() > 1e-3 {
-                    s.arrow(Ink::Field, [k[0], k[1]], [k[0] + 0.6 * k[2], k[1] + 0.6 * k[3]], 1.2, 0.8);
+                    s.arrow(
+                        Ink::Field,
+                        [k[0], k[1]],
+                        [k[0] + 0.6 * k[2], k[1] + 0.6 * k[3]],
+                        1.2,
+                        0.8,
+                    );
                 }
             }
             if self.stage == Stage::Reveal && self.revealed == 0 {
                 let p = self.p0;
-                s.arrow(Ink::Focus, self.start, [self.start[0] + 0.3 * p[0], self.start[1] + 0.3 * p[1]], 1.6, 0.9);
+                s.arrow(
+                    Ink::Focus,
+                    self.start,
+                    [self.start[0] + 0.3 * p[0], self.start[1] + 0.3 * p[1]],
+                    1.6,
+                    0.9,
+                );
             }
             if self.stage == Stage::Done {
-                let (ink, at) = if self.last_accepted { (Ink::Accept, Some(self.q)) } else { (Ink::Reject, self.proposal()) };
+                let (ink, at) = if self.last_accepted {
+                    (Ink::Accept, Some(self.q))
+                } else {
+                    (Ink::Reject, self.proposal())
+                };
                 if let Some(at) = at {
                     s.ring(ink, at, 7.0, 0.9);
                 }
@@ -571,7 +653,11 @@ mod tests {
         run(&mut km, &o, &mut rng, 200, |_| {});
         let km_rate = km.accepted as f64 / km.proposed as f64;
         assert!(km_rate > 0.5, "KM acceptance {km_rate}");
-        assert!(km.tier_counts[2] > 150, "expected tier 3 routing, got {:?}", km.tier_counts);
+        assert!(
+            km.tier_counts[2] > 150,
+            "expected tier 3 routing, got {:?}",
+            km.tier_counts
+        );
 
         let o2 = Oracle::new(Target::new(TargetId::StiffGaussian, 1));
         let mut rng = Rng::new(11);

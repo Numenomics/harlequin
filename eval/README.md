@@ -1,16 +1,14 @@
-# Benchmark results viewer (`eval/`)
+# Cascade benchmarks
 
-[eval.numenomics.com](https://eval.numenomics.com) is a static viewer for saved Numenomics benchmark releases ([`web/data/releases.json`](web/data/releases.json)). All new benchmark execution, paired Referee v2 bake-offs, and open-ended community leaderboards run in [`Numenomics/apin`](https://github.com/Numenomics/apin) ([apin.numenomics.com](https://apin.numenomics.com)).
+[eval.numenomics.com](https://eval.numenomics.com) serves `web/` without a build step. The browser fetches the [release index](web/data/releases.json) and then the selected release. **Load apin run.json** reads local files in the browser. It accepts CPU and Friends `apin.run.v1` files, T4 bake-offs, and individual or grouped apin submissions. **Download JSON** returns the selected release or the original local file.
 
-The viewer requires no build step: `web/` loads versioned JSON releases from `web/data/releases/` and can also inspect compatible `apin` single-record JSON exports locally in the browser.
+## Cascade v0.5
 
-## Default release (`v05_sota`)
+The [default release](web/data/releases/v05_sota.json) contains the [apin](https://github.com/Numenomics/apin) Colab runs from 2026-12-12. Its engine identifiers remain `numenomics` and `numenomics_gpu_t4`.
 
-The default dataset (`web/data/releases/v05_sota.json`, dated 2026-12-12, compared against baseline `9ed045a`) exports the frozen `apin` Referee v2 three-lane Colab bake-off (`cpu-1`, `cpu-N`, and `gpu-T4`) described in [Paper 16](https://papers.numenomics.com/html/16-sota-posterior-engine.html):
+Referee v2 tests each CPU run against empirical nulls at 15, 62, 250 and 1,000 exact draws. The displayed pass size can exceed the number of draws returned. In that case the referee caps `n_rel` at the actual count. Bias-ESS measures performance across replicates on 64 hidden functionals. Rates use the unrounded medians in `per_case`. The T4 runs use a separate moment test.
 
-- **Split-reference Bias-ESS and reliability:** Referee v2 scores draws against two independent reference halves (`A` and `B`) on secret functionals rather than `apin`'s live unbounded single-run `open_score`. Paired comparisons match identical seeds, targets, and hardware lanes (`cpu-1`, eight-core `cpu-N`, and Tesla `gpu-T4`), keeping quarantined or excluded targets separate from lane medians.
-- **Completion vs. accuracy:** Numenomics completed 42 CPU runs and 6 GPU runs in the exported bundle. Completing a run within budget does not establish posterior accuracy or diagnostic health: for example, validation funnel cells where a sampler returns draws that miss the neck appear as `silent_fail` rather than timeouts.
-- **Unmeasured diagnostics stay `null`:** CPU `apin.run.v1` bake-off cells do not record split-$\hat{R}$ or divergence counts, so the viewer renders those fields as unmeasured (`null`) rather than treating missing values as passes or failures.
+The matrix and strip include every scored target. Failed runs and abstentions contribute zero to Bias-ESS and both rates, and infinity to elapsed time. The cpu-8 holdout exceeded the clock drift limit. Its exclusion and the superseded GPU run appear in `provenance.excluded`.
 
 Verify that `web/data/releases/v05_sota.json` matches the sibling `apin` Colab artifacts byte-for-byte:
 
@@ -26,12 +24,16 @@ Four earlier releases (`4527f33`, `bcddd967`, `3c665b32`, and `9ed045a`) capture
 - **High dimensions and applied models:** report reference errors against Cascade v0.2 and separate chain diagnostics from predictive scores.
 - **2D grid distributions:** measure viewport total variation on the same 20 × 20 grid (with 6 × 6 sub-cell quadrature) as Atlas. Note that release `9ed045a` preserves conflicting completion records at $\varepsilon = 0.04$ (170 successful rows in the TSV versus 130 failures in the accompanying summary text); both are kept untouched as archived records.
 
-## Viewer tests and local preview
+To keep each file under 180 KB, each archive lists its 2D grid cells in `atlas.cell_files` relative to `web/data/releases/`. Download JSON restores `atlas.cells` in the original order. The Node tests verify the SHA-256 digest of each complete archive.
+
+## Viewer tests
+
+Run from the repository root. The browser check needs Chromium and Playwright. It starts a Python server on a temporary loopback port and closes it on exit.
 
 ```bash
-node --test eval/tests/*.test.js
+node --test eval/tests/results.test.js
 python3 -m unittest discover -s eval/tests
-python3 -m http.server 8788 --directory eval/web
+uv run --no-project --with playwright python eval/tests/check_browser.py
 ```
 
 The [Cloudflare Worker configuration](wrangler.toml) serves `eval/web/` directly at `eval.numenomics.com`.

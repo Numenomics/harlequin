@@ -14,7 +14,7 @@
 //! velocity refresh, the end of the window, or a sampling tick. Draws are the position at
 //! regular time intervals.
 
-use crate::core::{Draws, DrawKind, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
 use crate::scene::{Ink, Scene};
 
@@ -74,11 +74,18 @@ impl Bps {
     /// `params[0]`: velocity refresh rate; `params[1]`: time between draws.
     pub fn new(o: &Oracle, params: [f64; 2], rng: &mut Rng) -> Self {
         let x = o.target.init_point();
-        let tick = if params[1].is_finite() { params[1].clamp(0.05, 5.0) } else { 0.5 };
-        let mut draws = Draws::new(DrawKind::Markov);
-        draws.push(x, 1.0);
+        let tick = if params[1].is_finite() {
+            params[1].clamp(0.05, 5.0)
+        } else {
+            0.5
+        };
+        let draws = Draws::new(DrawKind::Markov);
         Self {
-            refresh: if params[0].is_finite() { params[0].clamp(0.0, 5.0) } else { 1.0 },
+            refresh: if params[0].is_finite() {
+                params[0].clamp(0.0, 5.0)
+            } else {
+                1.0
+            },
             tick,
             x,
             v: [rng.normal(), rng.normal()],
@@ -131,7 +138,10 @@ impl Bps {
         } else {
             peak = peak.max(r0 + s0.abs() * h);
         }
-        self.window = Some(Window { bound: peak * (1.0 + GUARD), left: h });
+        self.window = Some(Window {
+            bound: peak * (1.0 + GUARD),
+            left: h,
+        });
     }
 
     fn advance(&mut self, s: f64) {
@@ -152,7 +162,11 @@ impl Sampler for Bps {
         let (bound, left) = self.window.as_ref().map_or((0.0, 0.05), |w| (w.bound, w.left));
         // The clocks are memoryless, so they can be redrawn after every stop.
         let to_event = if bound > 0.0 { rng.exp1() / bound } else { f64::INFINITY };
-        let to_refresh = if self.refresh > 0.0 { rng.exp1() / self.refresh } else { f64::INFINITY };
+        let to_refresh = if self.refresh > 0.0 {
+            rng.exp1() / self.refresh
+        } else {
+            f64::INFINITY
+        };
         let s = to_event.min(to_refresh).min(left).min(self.to_tick);
         self.advance(s);
         if s == self.to_tick + s && self.to_tick <= 0.0 {
@@ -241,7 +255,16 @@ impl Sampler for Bps {
         }
         let speed = dot(self.v, self.v).sqrt().max(1e-12);
         let span = 0.07 * (path.iter().fold(0.0_f64, |m, v| m.max(v.abs())) + 1.0);
-        s.arrow(Ink::Focus, self.x, [self.x[0] + span * self.v[0] / speed, self.x[1] + span * self.v[1] / speed], 1.6, 0.95);
+        s.arrow(
+            Ink::Focus,
+            self.x,
+            [
+                self.x[0] + span * self.v[0] / speed,
+                self.x[1] + span * self.v[1] / speed,
+            ],
+            1.6,
+            0.95,
+        );
         s.marker(Ink::Primary, self.x, 5.0);
     }
 }
@@ -261,12 +284,20 @@ mod tests {
                 let before = dot(b.v, b.v);
                 b.step(&o, &mut rng);
                 if b.last == Stop::Bounce {
-                    assert!((dot(b.v, b.v) - before).abs() < 1e-9 * (1.0 + before), "{id:?}: a bounce changed the speed");
+                    assert!(
+                        (dot(b.v, b.v) - before).abs() < 1e-9 * (1.0 + before),
+                        "{id:?}: a bounce changed the speed"
+                    );
                 }
             }
             assert!(b.n_bounce > 100, "{id:?}: {} bounces", b.n_bounce);
             let rate = b.n_violations as f64 / b.n_candidates as f64;
-            assert!(rate < 0.002, "{id:?}: bound violated at {} of {} candidates", b.n_violations, b.n_candidates);
+            assert!(
+                rate < 0.002,
+                "{id:?}: bound violated at {} of {} candidates",
+                b.n_violations,
+                b.n_candidates
+            );
         }
     }
 }

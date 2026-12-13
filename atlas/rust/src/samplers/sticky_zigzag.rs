@@ -29,7 +29,7 @@
 //! One micro-step is one of: bound the window's box, schedule its candidates, resolve one event
 //! in a causal round, close the window, or record a draw at a sampling tick.
 
-use crate::core::{Draws, DrawKind, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
 use crate::scene::{Ink, Scene};
 use crate::targets::TargetId;
@@ -156,8 +156,7 @@ impl StickyZigZag {
         } else {
             0.0
         };
-        let mut draws = Draws::new(DrawKind::Markov);
-        draws.push(x, 1.0);
+        let draws = Draws::new(DrawKind::Markov);
         Self {
             delta,
             kappa,
@@ -372,7 +371,11 @@ impl StickyZigZag {
                 self.spell_sum += spell;
                 self.spell_done += 1;
                 push_capped(&mut self.corners, x, MAX_CORNERS);
-                push_seg(&mut self.spells, [self.spell_from[i][0], self.spell_from[i][1], x[0], x[1]], MAX_SPELLS);
+                push_seg(
+                    &mut self.spells,
+                    [self.spell_from[i][0], self.spell_from[i][1], x[0], x[1]],
+                    MAX_SPELLS,
+                );
                 self.last = Stop::Unstick;
             }
         }
@@ -445,10 +448,7 @@ impl Sampler for StickyZigZag {
                 format!("x{coord} sticks at 0; spell Exp({:.2})", self.kappa),
                 Tone::Secondary,
             ),
-            Stop::Unstick => Phase::new(
-                format!("x{coord} released after its spell"),
-                Tone::Good,
-            ),
+            Stop::Unstick => Phase::new(format!("x{coord} released after its spell"), Tone::Good),
             Stop::WindowEnd => Phase::new(
                 format!("Window {} closed: re-bounding the next box", self.n_windows),
                 Tone::Active,
@@ -474,11 +474,18 @@ impl Sampler for StickyZigZag {
         out.push(Metric::new("Candidates kept", kept));
         out.push(Metric::new("Window Δ", format!("{:.3}", self.delta)));
         out.push(Metric::new("Bound violations", self.n_violations.to_string()));
-        out.push(Metric::new("Stuck spells", format!("{} (κ = {:.2})", self.n_sticks, self.kappa)));
+        out.push(Metric::new(
+            "Stuck spells",
+            format!("{} (κ = {:.2})", self.n_sticks, self.kappa),
+        ));
         if self.kappa > 0.0 && self.spell_done > 0 {
             out.push(Metric::new(
                 "Mean stuck spell",
-                format!("{:.2} (1/κ = {:.2})", self.spell_sum / self.spell_done as f64, 1.0 / self.kappa),
+                format!(
+                    "{:.2} (1/κ = {:.2})",
+                    self.spell_sum / self.spell_done as f64,
+                    1.0 / self.kappa
+                ),
             ));
         }
         let rounds = if self.n_windows > 0 {
@@ -512,10 +519,7 @@ impl Sampler for StickyZigZag {
                     Stage::Tick => 2,
                 },
             ),
-            (
-                "Record a draw".to_string(),
-                if s == Stage::Tick { 1 } else { 0 },
-            ),
+            ("Record a draw".to_string(), if s == Stage::Tick { 1 } else { 0 }),
         ]
     }
 
@@ -525,7 +529,11 @@ impl Sampler for StickyZigZag {
             // The box the conservative bound was taken on: every path of this window stays in it.
             let [x0, y0, x1, y1] = [w.lo[0], w.lo[1], w.hi[0], w.hi[1]];
             s.dashed(Ink::Frame, &[x0, y0, x1, y0, x1, y1, x0, y1, x0, y0], 1.2, 0.7);
-            s.label(Ink::Frame, [x0, y1], format!("box, λ̄ ≤ {:.1}", w.bound[0].max(w.bound[1])));
+            s.label(
+                Ink::Frame,
+                [x0, y1],
+                format!("box, λ̄ ≤ {:.1}", w.bound[0].max(w.bound[1])),
+            );
             // Where the bound still has to cover before the window closes.
             let end = self.x_at(w.t1);
             s.dashed(Ink::Frame, &[here[0], here[1], end[0], end[1]], 1.2, 0.5);
@@ -574,7 +582,12 @@ mod tests {
 
     #[test]
     fn bounds_hold_at_candidates_and_unit_speed_is_kept() {
-        for id in [TargetId::Banana, TargetId::StiffGaussian, TargetId::Funnel, TargetId::SpikeSlab] {
+        for id in [
+            TargetId::Banana,
+            TargetId::StiffGaussian,
+            TargetId::Funnel,
+            TargetId::SpikeSlab,
+        ] {
             let z = run(id, [f64::NAN, f64::NAN], 8, 60_000);
             assert!(
                 z.v.iter().all(|&s| s == 1.0 || s == -1.0),
@@ -598,7 +611,11 @@ mod tests {
     fn stickiness_defaults_on_for_the_spike_and_slab_and_off_elsewhere() {
         let spike = run(TargetId::SpikeSlab, [f64::NAN, f64::NAN], 3, 120_000);
         assert!(spike.n_sticks > 50, "spike and slab: {} sticks", spike.n_sticks);
-        assert!(spike.spell_done > 50, "spike and slab: {} finished spells", spike.spell_done);
+        assert!(
+            spike.spell_done > 50,
+            "spike and slab: {} finished spells",
+            spike.spell_done
+        );
         // Spells are Exp(κ) with κ = 0.5, so their mean is 1/κ = 2.
         let mean = spike.spell_sum / spike.spell_done as f64;
         assert!((mean - 2.0).abs() < 0.4, "mean spell {mean:.2}, want 1/κ = 2");

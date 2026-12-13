@@ -5,31 +5,14 @@ The dashboard reads schema-3 releases. This script builds one from the
 ``apin.run.v1`` bake-off documents (CPU lanes and the applied Friends split)
 and the ``v3.2-colab-gpu-t4`` GPU lane documents in ``apin/data/colab_runs``.
 
-What keeps it honest
---------------------
-* Inputs are an explicit, ordered list. Nothing is globbed, so a superseded or
-  drift-quarantined document can never be picked up by accident. The documents
-  that are left out are listed in ``provenance.excluded`` with the evidence read
-  from them, and the export refuses to run once that evidence no longer holds.
-* Every ``cells`` row is decoded from its ``cell_id`` and cross-checked against
-  the ``per_case`` aggregate it is supposed to summarise (seed statuses, rung
-  counts, median wall time, evaluations and reliable draws).
-* Unmeasured diagnostics stay unmeasured. ``apin.run.v1`` records no R-hat and
-  no divergence count, so the CPU cells carry none and complete to ``null``
-  (gate ``null``) in the viewer: neither a pass nor a fail.
-* ``evals == 0`` is the schema's "not recorded" sentinel and is stored as null.
+The input list fixes release membership and order. The exporter checks per-case
+aggregates against the seed records and verifies the evidence for exclusions.
+CPU records lack R-hat and divergences. Keep those diagnostics and their gate
+null. A zero evaluation count means the runner did not report one.
 
-Encoding
---------
-A full schema-3 cell repeats about 400 bytes of constants per cell (counts,
-medians and null diagnostics), which would push 414 cells past the 150,000-byte
-budget. A cell here stores what was observed (per-seed status and wall time,
-recorded evaluations, the Referee v2 headline Bias-ESS and its context) plus
-explicit nulls for the diagnostics ``apin.run.v1`` does not measure, so no
-reader can take a missing R-hat or divergence count for a pass or a fail.
-Everything else is implied by those values, and ``results.js``
-``normalizeRelease()`` completes it in the browser (``source_format`` marks the
-release). Every measured number is kept.
+The apin block preserves unrounded case medians. Compute rates from those
+values because the seed table rounds elapsed seconds. results.js completes
+schema-3 counts and diagnostics in the browser.
 
 Usage:
   python3 eval/scripts/export_v05_apin_release.py            # write the release
@@ -94,7 +77,8 @@ CLASSICAL_FRIENDS = (
 )
 BNN_FRIENDS = ("friends_bnn_xor_moons", "friends_breast_cancer_bnn", "friends_digits_bnn")
 
-RUNG_LADDER = ("none", "Exploratory", "Intermediate", "Standard", "Precision")
+IID_SIZES = {"none": 0, "Exploratory": 15, "Intermediate": 62, "Standard": 250, "Precision": 1000}
+RUNG_LADDER = tuple(IID_SIZES)
 WALL_TOL = 5e-4
 EVALS_TOL = 1.0
 N_REL_TOL = 1.0
@@ -266,6 +250,8 @@ def cross_check(doc: dict[str, Any], cells: dict[tuple[str, str], list[dict[str,
             rungs: dict[str, int] = {}
             for r in usable:
                 rung = str(r["rung"] or "none")
+                if rung not in IID_SIZES or r["n_rel"] is None or not 0 <= r["n_rel"] <= IID_SIZES[rung]:
+                    raise ValueError(f"{where}: invalid n_rel for {rung}")
                 rungs[rung] = rungs.get(rung, 0) + 1
             if rungs != agg.get("rungs"):
                 raise ValueError(f"{where}: rung counts {rungs} disagree with per_case {agg.get('rungs')}")
@@ -291,21 +277,24 @@ def cross_check(doc: dict[str, Any], cells: dict[tuple[str, str], list[dict[str,
 def apin_context(agg: dict[str, Any]) -> dict[str, Any]:
     """Referee v2 context of one (case, method): everything ``apin.run.v1`` measured."""
     bias = agg.get("bias_ess") or {}
-    out: dict[str, Any] = {}
-    if "bias_ess_median" in bias:
-        out["bias_ess_median"] = r6(bias["bias_ess_median"])
-    if bias.get("worst_group") is not None:
-        out["worst_group"] = bias["worst_group"]
-    if agg.get("reliability") is not None:
-        out["reliability"] = agg["reliability"]
-    if agg.get("rungs"):
-        out["rungs"] = compact_counts(agg["rungs"])
-    for key in ("median_n_rel", "rmst_s"):
-        if agg.get(key) is not None:
-            out[key] = r6(agg[key])
-    if agg.get("median_compile_s") is not None:  # built before the clock starts; not in wall time
-        out["compile_s"] = r6(agg["median_compile_s"])
+    raw = finite(bias.get("bias_ess"))
+    wall = finite(agg.get("median_wall_s"))
+    evals = finite(agg.get("median_evals")) or None
     kernel = (agg.get("routing") or {}).get("kernel")
+    out = {
+        "bias_ess": raw,
+        "bias_ess_median": bias.get("bias_ess_median"),
+        "wall_s": wall,
+        "evals": evals,
+        "bias_ess_per_s": raw / wall if raw is not None and wall else None,
+        "bias_ess_per_1k_evals": raw * 1000 / evals if raw is not None and evals else None,
+        "rungs": compact_counts(agg.get("rungs", {})),
+        "median_n_rel": agg.get("median_n_rel"),
+        "worst_group": bias.get("worst_group"),
+        "reliability": agg.get("reliability"),
+        "compile_s": agg.get("median_compile_s"),
+        "rmst_s": agg.get("rmst_s"),
+    }
     if kernel:
         out["routing_kernel"] = compact_counts(kernel)
     return out
@@ -334,17 +323,14 @@ def cpu_cell(agg: dict[str, Any], rows: list[dict[str, Any]]) -> tuple[dict[str,
     evals = [r6(r["evals"]) if r["evals"] else None for r in rows]  # 0 = not recorded
     if any(v is not None for v in evals):
         seeds["evals"] = evals
+    # A shorter run can pass iid@n while recording n_rel < n.
+    if any(r["n_rel"] != IID_SIZES.get(r["rung"] or "none") for r in rows):
+        seeds["n_rel"] = [r["n_rel"] for r in rows]
     seeds.update(unmeasured(len(rows)))
     cell: dict[str, Any] = {"seeds": seeds}
-    raw = finite((agg.get("bias_ess") or {}).get("bias_ess"))
-    if raw is not None:
-        cell["min_ess"] = r6(raw)
-    cell["gate"] = None
-    if raw is not None:
-        cell["min_ess"] = r6(raw)
     context = apin_context(agg)
-    if context:
-        cell["apin"] = context
+    raw = context["bias_ess"]
+    cell.update(gate=None, apin=context, min_ess=raw)
     return cell, raw
 
 
@@ -392,14 +378,14 @@ def gpu_cell(rec: dict[str, Any], case: str) -> tuple[dict[str, Any], float | No
         raise ValueError(f"{rec['method']!r}: case wall_s disagrees with wall_s_median {rec.get('wall_s_median')!r}")
     cell: dict[str, Any] = {
         "seeds": {"status": ["ok"] * n_ok + ["incomplete"] * (SEEDS - n_ok), "time_s": [None] * SEEDS},
-        "time_s": r6(wall),
+        "time_s": wall,
     }
     cell["seeds"].update(unmeasured(SEEDS))
-    rhat = r6(row.get("max_split_rhat"))
+    rhat = finite(row.get("max_split_rhat"))
     if rhat is not None:
         cell["max_rhat"] = rhat
     raw = finite(row.get("bias_ess"))
-    cell["min_ess"] = r6(raw)
+    cell["min_ess"] = raw
     cell["gate"] = None  # divergences are not on record, so the gate cannot be evaluated
     cell["apin"] = {
         "arena": rec.get("arena"),
@@ -407,13 +393,16 @@ def gpu_cell(rec: dict[str, Any], case: str) -> tuple[dict[str, Any], float | No
         "access_contract": rec.get("access_contract"),
         "workload": rec.get("workload"),
         "primary_score": r6(rec.get("primary_score")),
-        "s_exploratory": r6(rec.get("s_exploratory")),
-        "s_standard": r6(rec.get("s_standard")),
-        "s_precision": r6(rec.get("s_precision")),
+        "s_exploratory": rec.get("s_exploratory"),
+        "s_standard": rec.get("s_standard"),
+        "s_precision": rec.get("s_precision"),
         "method_summary": rec.get("method_summary"),
-        "min_ess_bulk": r6(row.get("min_ess_bulk")),
-        "min_ess_tail": r6(row.get("min_ess_tail")),
-        "max_split_rhat": rhat,
+        "precision": rec.get("precision"),
+        "bias_ess_per_s": raw / wall if raw is not None and wall else None,
+        **{key: row.get(key) for key in (
+            "bias_ess", "wall_s", "mean_err", "spread_err", "tail_err", "query_err",
+            "asinh_mmd", "min_ess_bulk", "min_ess_tail", "max_split_rhat", "ok",
+        )},
     }
     return cell, raw
 
@@ -454,12 +443,10 @@ def nn_row(case: str, method: str, cell: dict[str, Any], agg: dict[str, Any], su
     evals = finite(agg.get("median_evals"))
     row: dict[str, Any] = {
         "dataset": case, "dim": None, "model": case, "method": method,
-        "time_s": r6(agg.get("median_wall_s")),
+        "time_s": agg.get("median_wall_s"),
         "acc_pct": r6(accuracy * 100) if accuracy is not None else None,
-        "nll": r6(summary.get("mean_nll")),
-        "elpd": r6(summary.get("elpd")),
-        "ece": r6(summary.get("ece")),
-        "brier": r6(summary.get("brier")),
+        "nll": summary.get("mean_nll"),
+        **{key: summary.get(key) for key in ("elpd", "mean_nll", "accuracy", "ece", "brier")},
         "timeout": int((agg.get("status") or {}).get("timeout") or 0) > 0,
         "status": list(cell["seeds"]["status"]),
     }
@@ -478,6 +465,7 @@ def friends_block(doc: dict[str, Any], name: str) -> dict[str, Any]:
     methods = [canonical_method(m) for m in doc["methods"]]
     classical: list[dict[str, Any]] = []
     nn: list[dict[str, Any]] = []
+    posterior: list[dict[str, Any]] = []
     for case in case_ids:  # file order
         built: dict[str, tuple[dict[str, Any], dict[str, Any], float | None]] = {}
         for raw_method, method in zip(doc["methods"], methods):
@@ -486,6 +474,7 @@ def friends_block(doc: dict[str, Any], name: str) -> dict[str, Any]:
             built[method] = (cell, agg, bias)
         if case in BNN_FRIENDS:
             for method, (cell, agg, _) in built.items():
+                posterior.append({"model": case, "method": method, **cell})
                 if agg.get("predictive_summary"):
                     nn.append(nn_row(case, method, cell, agg, agg["predictive_summary"]))
             continue
@@ -504,6 +493,7 @@ def friends_block(doc: dict[str, Any], name: str) -> dict[str, Any]:
         "nn_datasets": [c for c in case_ids if c in BNN_FRIENDS],
         "classical": classical,
         "nn_bnn": nn,
+        "bnn_posterior": posterior,
     }
 
 
@@ -532,7 +522,8 @@ def _quarantine_evidence(path: pathlib.Path, apin_dir: pathlib.Path) -> dict[str
         )
     return {
         "quarantined_shards": quarantined,
-        "max_drift": r6(max((float(s["calibration"]["drift"]) for s in shards), default=None)),
+        "max_drift": max(float(s["calibration"]["drift"]) for s in shards),
+        "case_ids": doc["case_ids"],
         "drift_limit": r6(limit),
         "scored_cases": 0,
         "n_cells": len(doc.get("cells") or []),
@@ -751,7 +742,9 @@ def build_release(apin_dir: pathlib.Path) -> dict[str, Any]:
         "source_format": SOURCE_FORMAT,
         "summary": build_summary(targets),
         "provenance": {
-            "scoring": "apin Referee v2: per-run iid@n rungs and cross-replicate secret-functional Bias-ESS",
+            "scoring": "apin Referee v2: per-run iid@n and cross-replicate Bias-ESS",
+            "iid_sizes": IID_SIZES,
+            "n_rel": "Capped at the run length. seeds.n_rel is included when a cap applies.",
             "sources": sources,
             "excluded": excluded_entries(apin_dir),
             "method_canonical": dict(METHOD_ALIASES),

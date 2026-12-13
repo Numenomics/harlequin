@@ -1,21 +1,4 @@
-//! Paper 04: Lévy-curl transport, run on the numenomics engine.
-//!
-//! Engine work: `fit_levy_curl_plan` runs a short pilot (gradient probes from the origin) and
-//! freezes a transport plan: a Gaussian base, a quadratic annealing schedule, step sizes and a
-//! skew-symmetric curl matrix J. `run_levy_curl_with_plan` then moves antithetic particle
-//! pairs from the base to the target: at each temperature a Metropolis-adjusted proposal
-//! whose drift is (½h²I + hJ)∇log π_β, with h scaled by an (α/2)-stable subordinator draw, and
-//! annealed-importance weights. The engine is batch-only, so the atlas runs it in chunks of
-//! 16 particles (one seed each) and replays the output one particle at a time.
-//!
-//! Atlas work: the curl field picture (J∇log π on a grid, from the engine's frozen J), the
-//! start points of each pair (recomputed from the engine's own random stream, see
-//! `pair_starts`), pooling of weights across chunks, and the replay.
-//!
-//! The paper is a negative result: in its 10D factorial study neither the stable jumps nor
-//! the curl drift beat the plain annealed bridge. The picture makes both mechanisms easy to
-//! see; it does not make them better.
-
+//! Fit the Lévy-curl plan, then transport one antithetic pair per draw.
 use crate::core::{DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
 use crate::nmx::NmxTarget;
 use crate::rng::Rng;
@@ -29,10 +12,10 @@ use numenomics_core::plan::{ExecutionDevice, InferencePlan};
 use numenomics_core::rng::{PhaseDomain, Substream};
 use std::collections::VecDeque;
 
-/// Particles per engine call (8 antithetic pairs).
-const CHUNK: usize = 16;
+/// Particles per engine call (one antithetic pair).
+const CHUNK: usize = 2;
 const FIELD_GRID: usize = 9;
-/// How many replayed pairs keep their start-to-end trail on screen.
+/// How many pairs keep their start-to-end trail on screen.
 const TRAILS: usize = 24;
 
 fn plan_for(n: usize, seed: u64) -> InferencePlan {
@@ -51,11 +34,14 @@ fn pair_starts(plan: &FittedTransportPlan, seed: u64, pair: usize) -> [[f64; 2];
     let mut r = Substream::new(seed, PhaseDomain::Production, 0, pair as u64);
     let z = [r.normal_f64(), r.normal_f64()];
     let (m, s) = (&plan.base_mean, &plan.base_scale);
-    [[m[0] + s[0] * z[0], m[1] + s[1] * z[1]], [m[0] - s[0] * z[0], m[1] - s[1] * z[1]]]
+    [
+        [m[0] + s[0] * z[0], m[1] + s[1] * z[1]],
+        [m[0] - s[0] * z[0], m[1] - s[1] * z[1]],
+    ]
 }
 
 #[derive(Clone, Copy)]
-struct Replay {
+struct Particle {
     start: [f64; 2],
     end: [f64; 2],
     log_w: f64,
@@ -64,8 +50,8 @@ struct Replay {
 pub struct LevyCurl {
     config: LevyCurlConfig,
     plan: Option<FittedTransportPlan>,
-    queue: VecDeque<Replay>,
-    trails: VecDeque<Replay>,
+
+    trails: VecDeque<Particle>,
     log_w: Vec<f64>,
     draws: Draws,
     reference: f64,
@@ -80,8 +66,16 @@ impl LevyCurl {
         let extent = 0.5 * ((b[1] - b[0]) + (b[3] - b[2]));
         Self {
             config: LevyCurlConfig {
-                alpha: if params[0].is_finite() { params[0].clamp(1.1, 2.0) } else { 1.6 },
-                curl_strength: if params[1].is_finite() { params[1].clamp(0.0, 3.0) } else { 0.8 },
+                alpha: if params[0].is_finite() {
+                    params[0].clamp(1.1, 2.0)
+                } else {
+                    1.6
+                },
+                curl_strength: if params[1].is_finite() {
+                    params[1].clamp(0.0, 3.0)
+                } else {
+                    0.8
+                },
                 // The engine's defaults assume a unit-scale target; atlas viewports vary.
                 base_scale: 0.2 * extent,
                 step_size: (0.04 * extent).clamp(0.02, 1.0),
@@ -89,7 +83,7 @@ impl LevyCurl {
                 pilot_budget: 48,
             },
             plan: None,
-            queue: VecDeque::new(),
+
             trails: VecDeque::new(),
             log_w: Vec::new(),
             draws: Draws::new(DrawKind::Weighted),
@@ -137,14 +131,14 @@ impl LevyCurl {
                     continue;
                 }
                 let len = 0.4 * cell * (n / (1.0 + n));
-                self.field.extend_from_slice(&[x[0], x[1], x[0] + len * v[0] / n, x[1] + len * v[1] / n]);
+                self.field
+                    .extend_from_slice(&[x[0], x[1], x[0] + len * v[0] / n, x[1] + len * v[1] / n]);
             }
         }
     }
 
-    fn run_chunk(&mut self, o: &Oracle, rng: &mut Rng) {
-        let Some(plan) = self.plan.clone() else {
-            self.queue.push_back(Replay { start: o.target.init_point(), end: o.target.init_point(), log_w: f64::NEG_INFINITY });
+    fn pair(&mut self, o: &Oracle, rng: &mut Rng) {
+        let Some(plan) = &self.plan else {
             return;
         };
         let seed = engine_seed(rng);
@@ -166,31 +160,34 @@ impl LevyCurl {
                 if let Some((xy, lw)) = weighted_particles(&res) {
                     for (i, (x, &w)) in xy.chunks_exact(2).zip(lw).enumerate() {
                         let start = pair_starts(&plan, seed, i / 2)[i % 2];
-                        self.queue.push_back(Replay { start, end: [x[0], x[1]], log_w: w });
+                        let end = [x[0], x[1]];
+                        self.log_w.push(w);
+                        push_log_weighted(&mut self.draws, &mut self.reference, end, w);
+                        self.trails.push_back(Particle { start, end, log_w: w });
                     }
                 }
             }
             Err(e) => self.engine_error = Some(e),
         }
-        if self.queue.is_empty() {
-            self.queue.push_back(Replay { start: o.target.init_point(), end: o.target.init_point(), log_w: f64::NEG_INFINITY });
-        }
     }
 }
 
 impl Sampler for LevyCurl {
+    fn halted(&self) -> bool {
+        self.engine_error.is_some()
+    }
+
     fn step(&mut self, o: &Oracle, rng: &mut Rng) -> bool {
         if self.plan.is_none() && self.engine_error.is_none() {
             self.fit(o, rng);
             return false;
         }
-        if self.queue.is_empty() {
-            self.run_chunk(o, rng);
+        let n = self.draws.len();
+        self.pair(o, rng);
+        if self.draws.len() == n {
+            self.engine_error.get_or_insert_with(|| "Missing particle pair".into());
+            return false;
         }
-        let r = self.queue.pop_front().expect("chunk is non-empty");
-        self.log_w.push(r.log_w);
-        push_log_weighted(&mut self.draws, &mut self.reference, r.end, r.log_w);
-        self.trails.push_back(r);
         while self.trails.len() > TRAILS {
             self.trails.pop_front();
         }
@@ -205,7 +202,7 @@ impl Sampler for LevyCurl {
                     "{} bridge steps, α = {:.2}{}",
                     p.step_sizes.len(),
                     p.alpha,
-                    if self.queue.len() % 2 == 1 { ", antithetic partner next" } else { "" }
+                    ", antithetic pair"
                 ),
                 Tone::Active,
             ),
@@ -255,7 +252,7 @@ impl Sampler for LevyCurl {
             old.extend_from_slice(&[r.start[0], r.start[1], r.end[0], r.end[1]]);
         }
         s.segments(Ink::Ghost, &old, 1.0, 0.45);
-        // The newest particle and, if replayed, its antithetic partner.
+        // The newest particle and its antithetic partner.
         for r in self.trails.iter().skip(n.saturating_sub(2)) {
             s.ring(Ink::Secondary, r.start, 4.0, 0.9);
             s.arrow(Ink::Focus, r.start, r.end, 1.6, 0.9);
@@ -263,7 +260,12 @@ impl Sampler for LevyCurl {
         }
         if let (Some(p), Some(r)) = (&self.plan, self.trails.back()) {
             let c = [p.base_mean[0], p.base_mean[1]];
-            s.dashed(Ink::Secondary, &[r.start[0], r.start[1], 2.0 * c[0] - r.start[0], 2.0 * c[1] - r.start[1]], 1.0, 0.5);
+            s.dashed(
+                Ink::Secondary,
+                &[r.start[0], r.start[1], 2.0 * c[0] - r.start[0], 2.0 * c[1] - r.start[1]],
+                1.0,
+                0.5,
+            );
         }
     }
 }
@@ -279,7 +281,13 @@ mod tests {
     fn pair_starts_match_the_engine() {
         let o = Oracle::new(Target::new(TargetId::Banana, 1));
         let target = NmxTarget::new(&o);
-        let cfg = LevyCurlConfig { alpha: 2.0, curl_strength: 0.0, step_size: 0.02, n_steps: 2, ..LevyCurlConfig::default() };
+        let cfg = LevyCurlConfig {
+            alpha: 2.0,
+            curl_strength: 0.0,
+            step_size: 0.02,
+            n_steps: 2,
+            ..LevyCurlConfig::default()
+        };
         let seed = 1234;
         let run = plan_for(CHUNK, seed).prepare(&target, &ExecutionDevice::cpu()).unwrap();
         let plan = fit_levy_curl_plan(&run, &cfg).unwrap();
@@ -293,7 +301,7 @@ mod tests {
     }
 
     #[test]
-    fn replays_one_engine_particle_per_step() {
+    fn advances_one_pair_per_step() {
         let o = Oracle::new(Target::new(TargetId::FourModes, 1));
         let mut rng = Rng::new(777);
         let mut s = LevyCurl::new(&o, [1.45, 1.2], &mut rng);
@@ -303,11 +311,9 @@ mod tests {
         assert!(s.step(&o, &mut rng));
         assert!(o.evals() > before, "the engine evaluates through the atlas oracle");
         let after = o.evals();
-        for _ in 1..CHUNK {
-            assert!(s.step(&o, &mut rng));
-        }
-        assert_eq!(o.evals(), after, "replay costs no evaluations");
-        assert_eq!(s.draws().len(), CHUNK);
+        assert!(s.step(&o, &mut rng));
+        assert!(o.evals() > after);
+        assert_eq!(s.draws().len(), 4);
         assert!(s.log_w.iter().any(|w| w.is_finite()));
     }
 }

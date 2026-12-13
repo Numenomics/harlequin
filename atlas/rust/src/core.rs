@@ -19,14 +19,17 @@ pub struct Oracle {
 
 impl Oracle {
     pub fn new(target: Target) -> Self {
-        Self { target, evals: AtomicU64::new(0) }
+        Self {
+            target,
+            evals: AtomicU64::new(0),
+        }
     }
 
     pub fn evals(&self) -> u64 {
         self.evals.load(Ordering::Relaxed)
     }
 
-    fn tick(&self, n: u64) {
+    pub(crate) fn tick(&self, n: u64) {
         self.evals.fetch_add(n, Ordering::Relaxed);
     }
 
@@ -51,7 +54,10 @@ impl Oracle {
     pub fn lp_grad(&self, x: [f64; 2]) -> (f64, [f64; 2]) {
         self.tick(1);
         let v = self.target.log_prob(x);
-        (if v.is_nan() { f64::NEG_INFINITY } else { v }, self.target.grad_log_prob(x))
+        (
+            if v.is_nan() { f64::NEG_INFINITY } else { v },
+            self.target.grad_log_prob(x),
+        )
     }
 
     /// Hessian of the log-density by central differences of the gradient. Costs four evaluations.
@@ -150,7 +156,10 @@ pub struct Phase {
 
 impl Phase {
     pub fn new(label: impl Into<String>, tone: Tone) -> Self {
-        Self { label: label.into(), tone }
+        Self {
+            label: label.into(),
+            tone,
+        }
     }
 }
 
@@ -163,7 +172,10 @@ pub struct Metric {
 
 impl Metric {
     pub fn new(label: &'static str, value: impl Into<String>) -> Self {
-        Self { label, value: value.into() }
+        Self {
+            label,
+            value: value.into(),
+        }
     }
 }
 
@@ -189,6 +201,9 @@ pub trait Sampler {
     }
     /// For a method that works through named stages in order: every stage with its state
     /// (0 = ahead, 1 = now, 2 = done, 3 = skipped). The page draws it as an itinerary.
+    fn checkpoint(&mut self, index: usize) -> bool {
+        self.stages().get(index).is_some_and(|s| s.1 == 1)
+    }
     fn stages(&self) -> Vec<(String, u8)> {
         Vec::new()
     }
@@ -359,27 +374,56 @@ pub mod modes {
         (x, f)
     }
 
-    /// Run `ascend` from every start and merge results closer than `merge` (in units of
-    /// the local Laplace scale). Returns modes sorted by height.
-    pub fn find(o: &Oracle, starts: &[[f64; 2]], merge: f64) -> Vec<([f64; 2], f64)> {
-        let mut out: Vec<([f64; 2], f64)> = Vec::new();
-        for &s in starts {
-            let (m, f) = ascend(o, s, 40);
-            if !f.is_finite() {
-                continue;
-            }
-            let h = o.hessian(m);
-            let c = mat::cov_from_neg_hessian(h, 1e-3);
-            let scale = (c[0][0] + c[1][1]).sqrt().max(1e-6);
-            let dup = out.iter().any(|(q, _)| {
-                ((q[0] - m[0]).powi(2) + (q[1] - m[1]).powi(2)).sqrt() < merge * scale
-            });
-            if !dup {
-                out.push((m, f));
+    /// One independent climb per step. Keep the same merge order as a serial fit.
+    pub struct Search {
+        starts: std::vec::IntoIter<[f64; 2]>,
+        merge: f64,
+        found: Vec<([f64; 2], f64)>,
+        paths: Vec<f64>,
+    }
+
+    impl Search {
+        pub fn new(starts: Vec<[f64; 2]>, merge: f64) -> Self {
+            Self {
+                starts: starts.into_iter(),
+                merge,
+                found: vec![],
+                paths: vec![],
             }
         }
-        out.sort_by(|a, b| b.1.total_cmp(&a.1));
-        out
+
+        pub fn finished(&self) -> bool {
+            self.starts.len() == 0
+        }
+
+        pub fn step(&mut self, o: &Oracle) -> Option<Vec<([f64; 2], f64)>> {
+            if let Some(s) = self.starts.next() {
+                let (m, f) = ascend(o, s, 40);
+                if f.is_finite() {
+                    self.paths.extend([s[0], s[1], m[0], m[1]]);
+                    let c = mat::cov_from_neg_hessian(o.hessian(m), 1e-3);
+                    let scale = (c[0][0] + c[1][1]).sqrt().max(1e-6);
+                    if !self
+                        .found
+                        .iter()
+                        .any(|(q, _)| (q[0] - m[0]).hypot(q[1] - m[1]) < self.merge * scale)
+                    {
+                        self.found.push((m, f));
+                    }
+                }
+                return None;
+            }
+            self.found.sort_by(|a, b| b.1.total_cmp(&a.1));
+            Some(std::mem::take(&mut self.found))
+        }
+
+        pub fn scene(&self, s: &mut crate::scene::Scene) {
+            use crate::scene::Ink;
+            s.segments(Ink::Frame, &self.paths, 1.2, 0.6);
+            for (p, _) in &self.found {
+                s.ring(Ink::Frame, *p, 5.0, 0.9);
+            }
+        }
     }
 
     /// A coarse grid of overdispersed starts across the viewport.

@@ -6,7 +6,7 @@
 //! the acceptance is the plain density ratio) or a short HMC move. One micro-step is one
 //! transition.
 
-use crate::core::{modes, Draws, DrawKind, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{modes, DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
 use crate::scene::{Ink, Scene};
 
@@ -23,6 +23,7 @@ enum Last {
 }
 
 pub struct Teleport {
+    search: Option<modes::Search>,
     share: f64,
     eps: f64,
     centres: Vec<[f64; 2]>,
@@ -40,17 +41,22 @@ pub struct Teleport {
 impl Teleport {
     /// `params[0]`: share of transitions that are teleports; `params[1]`: HMC step size.
     pub fn new(o: &Oracle, params: [f64; 2]) -> Self {
-        let found = modes::find(o, &modes::grid_starts(o.target.bounds(), 5), 2.0);
-        let best = found.first().map_or(0.0, |m| m.1);
-        let centres: Vec<[f64; 2]> = found.iter().filter(|m| best - m.1 < 12.0).take(MAX_MODES).map(|m| m.0).collect();
         let q = o.target.init_point();
-        let mut draws = Draws::new(DrawKind::Markov);
-        draws.push(q, 1.0);
+        let draws = Draws::new(DrawKind::Markov);
         Self {
             // Capped below 1: the mirror alone only ever revisits images of one point.
-            share: if params[0].is_finite() { params[0].clamp(0.0, 0.9) } else { 0.3 },
-            eps: if params[1].is_finite() { params[1].clamp(0.01, 1.0) } else { 0.15 },
-            centres,
+            share: if params[0].is_finite() {
+                params[0].clamp(0.0, 0.9)
+            } else {
+                0.3
+            },
+            eps: if params[1].is_finite() {
+                params[1].clamp(0.01, 1.0)
+            } else {
+                0.15
+            },
+            search: Some(modes::Search::new(modes::grid_starts(o.target.bounds(), 5), 2.0)),
+            centres: vec![],
             q,
             lp: o.lp(q),
             draws,
@@ -65,7 +71,9 @@ impl Teleport {
 
     fn nearest(&self, x: [f64; 2]) -> usize {
         let d = |c: &[f64; 2]| (c[0] - x[0]).powi(2) + (c[1] - x[1]).powi(2);
-        (0..self.centres.len()).min_by(|&a, &b| d(&self.centres[a]).total_cmp(&d(&self.centres[b]))).unwrap_or(0)
+        (0..self.centres.len())
+            .min_by(|&a, &b| d(&self.centres[a]).total_cmp(&d(&self.centres[b])))
+            .unwrap_or(0)
     }
 
     /// Mirror `x` in the perpendicular bisector of centres `i` and `j`. Its own inverse.
@@ -137,6 +145,20 @@ impl Teleport {
 
 impl Sampler for Teleport {
     fn step(&mut self, o: &Oracle, rng: &mut Rng) -> bool {
+        if let Some(search) = &mut self.search {
+            let Some(found) = search.step(o) else {
+                return false;
+            };
+            self.search = None;
+            let best = found.first().map_or(0.0, |m| m.1);
+            self.centres = found
+                .iter()
+                .filter(|m| best - m.1 < 12.0)
+                .take(MAX_MODES)
+                .map(|m| m.0)
+                .collect();
+            return false;
+        }
         if self.centres.len() >= 2 && rng.uniform() < self.share {
             self.teleport(o, rng);
         } else {
@@ -151,11 +173,29 @@ impl Sampler for Teleport {
     }
 
     fn phase(&self) -> Phase {
+        if self.search.is_some() {
+            return Phase::new("Locating modes", Tone::Secondary);
+        }
         match &self.last {
-            Last::None if self.centres.len() < 2 => Phase::new("One mode found: nothing to teleport between", Tone::Warning),
-            Last::None => Phase::new(format!("{} mode centres found and frozen", self.centres.len()), Tone::Secondary),
-            Last::Jump(_, _, (i, j), true) => Phase::new(format!("Teleported: mirrored between modes {} and {}", i + 1, j + 1), Tone::Good),
-            Last::Jump(_, _, (i, j), false) => Phase::new(format!("Teleport rejected: mirror of modes {} and {} lands off the mass", i + 1, j + 1), Tone::Bad),
+            Last::None if self.centres.len() < 2 => {
+                Phase::new("One mode found: nothing to teleport between", Tone::Warning)
+            }
+            Last::None => Phase::new(
+                format!("{} mode centres found and frozen", self.centres.len()),
+                Tone::Secondary,
+            ),
+            Last::Jump(_, _, (i, j), true) => Phase::new(
+                format!("Teleported: mirrored between modes {} and {}", i + 1, j + 1),
+                Tone::Good,
+            ),
+            Last::Jump(_, _, (i, j), false) => Phase::new(
+                format!(
+                    "Teleport rejected: mirror of modes {} and {} lands off the mass",
+                    i + 1,
+                    j + 1
+                ),
+                Tone::Bad,
+            ),
             Last::Hmc(_, true) => Phase::new("Local HMC move accepted", Tone::Active),
             Last::Hmc(_, false) => Phase::new("Local HMC move rejected", Tone::Bad),
         }
@@ -166,7 +206,13 @@ impl Sampler for Teleport {
     }
 
     fn metrics(&self, out: &mut Vec<Metric>) {
-        let pct = |(n, k): (u64, u64)| if n > 0 { format!("{:.0}%", 100.0 * k as f64 / n as f64) } else { "–".to_string() };
+        let pct = |(n, k): (u64, u64)| {
+            if n > 0 {
+                format!("{:.0}%", 100.0 * k as f64 / n as f64)
+            } else {
+                "–".to_string()
+            }
+        };
         out.push(Metric::new("Mode centres found", self.centres.len().to_string()));
         out.push(Metric::new("Teleports accepted", pct(self.jumps)));
         out.push(Metric::new("HMC moves accepted", pct(self.hmc)));
@@ -174,6 +220,9 @@ impl Sampler for Teleport {
     }
 
     fn scene(&self, s: &mut Scene) {
+        if let Some(search) = &self.search {
+            return search.scene(s);
+        }
         for (k, c) in self.centres.iter().enumerate() {
             s.ring(Ink::Frame, *c, 7.0, 0.8);
             s.label(Ink::Frame, *c, (k + 1).to_string());
@@ -188,7 +237,12 @@ impl Sampler for Teleport {
                 let len = (n[0] * n[0] + n[1] * n[1]).sqrt().max(1e-12);
                 let span = (self.bounds[1] - self.bounds[0]).hypot(self.bounds[3] - self.bounds[2]);
                 let d = [-n[1] / len * span, n[0] / len * span];
-                s.dashed(Ink::Frame, &[m[0] - d[0], m[1] - d[1], m[0] + d[0], m[1] + d[1]], 1.2, 0.7);
+                s.dashed(
+                    Ink::Frame,
+                    &[m[0] - d[0], m[1] - d[1], m[0] + d[0], m[1] + d[1]],
+                    1.2,
+                    0.7,
+                );
                 s.dashed(Ink::Focus, &[a[0], a[1], b[0], b[1]], 1.0, 0.6);
                 s.arrow(if *ok { Ink::Accept } else { Ink::Reject }, *from, *to, 1.8, 0.95);
                 if !ok {
@@ -216,7 +270,10 @@ mod tests {
     #[test]
     fn reflection_is_an_involution_that_swaps_the_centres() {
         let o = Oracle::new(Target::new(TargetId::RingOfEight, 1));
-        let t = Teleport::new(&o, [f64::NAN, f64::NAN]);
+        let mut t = Teleport::new(&o, [f64::NAN, f64::NAN]);
+        while t.search.is_some() {
+            t.step(&o, &mut Rng::new(1));
+        }
         assert_eq!(t.centres.len(), 8, "ring of eight: found {}", t.centres.len());
         let x = [0.7, -1.3];
         for i in 0..8 {

@@ -5,11 +5,10 @@
 //! jet of log π along that ray from the chart centre (here from the atlas adapter's 7-point
 //! stencil), collapses the jet into a Student-t(3) radial proposal, draws a radius from it,
 //! and weights the point with a partition of unity across charts. The engine also estimates
-//! each chart's covariance by finite differences at its centre. It is batch-only, so the atlas
-//! runs it in chunks of 32 particles (one seed each) and replays them one at a time.
+//! each chart's covariance by finite differences at its centre. The atlas requests one particle per call.
 //!
 //! Atlas work: finding the chart centres (Newton ascent from a grid of starts), the chart
-//! weights (Laplace mass at each mode), the replay, and the picture. The drawn chart ellipses
+//! weights (Laplace mass at each mode), and the picture. The drawn chart ellipses
 //! are the atlas's own Laplace fit, not the engine's private estimate. The ray of each particle
 //! is exact: a jet-sheaf point always lies on the ray from its chart centre. Which chart a
 //! particle came from is recomputed from the engine's random stream (see `particle_chart`).
@@ -20,7 +19,9 @@
 use crate::core::{mat, modes, DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
 use crate::nmx::NmxTarget;
 use crate::rng::Rng;
-use crate::samplers::psis_is::{engine_seed, k_regime, k_tone, kish_ess_log, log_sum_exp, pareto_k, push_log_weighted, weighted_particles};
+use crate::samplers::psis_is::{
+    engine_seed, k_regime, k_tone, kish_ess_log, log_sum_exp, pareto_k, push_log_weighted, weighted_particles,
+};
 use crate::scene::{flag, Ink, Scene};
 use numenomics_algo::jet_sheaf::{run_jet_sheaf_local, AffineChartSpec, JetSheafConfig};
 use numenomics_core::oracle::CapabilitySet;
@@ -28,7 +29,6 @@ use numenomics_core::plan::{ExecutionDevice, InferencePlan};
 use numenomics_core::rng::{PhaseDomain, Substream};
 use std::collections::VecDeque;
 
-const CHUNK: usize = 32;
 const GRID: usize = 4;
 /// How many recent rays stay on screen.
 const RAYS: usize = 40;
@@ -43,7 +43,7 @@ struct Chart {
 }
 
 #[derive(Clone, Copy)]
-struct Replay {
+struct Ray {
     x: [f64; 2],
     log_w: f64,
     chart: usize,
@@ -84,8 +84,8 @@ pub struct JetIs {
     found: Vec<([f64; 2], f64)>,
     charts: Vec<Chart>,
     merge: f64,
-    queue: VecDeque<Replay>,
-    recent: VecDeque<Replay>,
+
+    recent: VecDeque<Ray>,
     per_chart: Vec<usize>,
     log_w: Vec<f64>,
     draws: Draws,
@@ -97,15 +97,23 @@ impl JetIs {
     pub fn new(o: &Oracle, params: [f64; 2], _rng: &mut Rng) -> Self {
         let b = o.target.bounds();
         Self {
-            max_charts: if params[0].is_finite() { params[0].round().clamp(1.0, 16.0) as usize } else { 8 },
-            radial_cap: if params[1].is_finite() { params[1].clamp(0.5, 8.0) } else { 8.0 },
+            max_charts: if params[0].is_finite() {
+                params[0].round().clamp(1.0, 16.0) as usize
+            } else {
+                8
+            },
+            radial_cap: if params[1].is_finite() {
+                params[1].clamp(0.5, 8.0)
+            } else {
+                8.0
+            },
             stage: Stage::Discover,
             starts: modes::grid_starts(b, GRID),
             paths: Vec::new(),
             found: Vec::new(),
             charts: Vec::new(),
             merge: 0.04 * ((b[1] - b[0]) + (b[3] - b[2])),
-            queue: VecDeque::new(),
+
             recent: VecDeque::new(),
             per_chart: Vec::new(),
             log_w: Vec::new(),
@@ -136,14 +144,18 @@ impl JetIs {
         self.per_chart = vec![0; self.charts.len()];
     }
 
-    fn run_chunk(&mut self, o: &Oracle, rng: &mut Rng) {
+    fn particle(&mut self, o: &Oracle, rng: &mut Rng) -> Option<Ray> {
         let seed = engine_seed(rng);
         let weights: Vec<f64> = self.charts.iter().map(|c| c.weight).collect();
         let config = JetSheafConfig {
             charts: self
                 .charts
                 .iter()
-                .map(|c| AffineChartSpec { center: c.center.to_vec(), diag_scale: None, weight: c.weight })
+                .map(|c| AffineChartSpec {
+                    center: c.center.to_vec(),
+                    diag_scale: None,
+                    weight: c.weight,
+                })
                 .collect(),
             max_radial_scale: self.radial_cap,
             ..JetSheafConfig::default()
@@ -151,7 +163,7 @@ impl JetIs {
         let plan = InferencePlan {
             method_name: "JetSheaf".to_owned(),
             required_capabilities: CapabilitySet::LOG_DENSITY | CapabilitySet::TAYLOR_JET_AFFINE,
-            ..InferencePlan::weighted_importance(CHUNK, seed)
+            ..InferencePlan::weighted_importance(1, seed)
         };
         let target = NmxTarget::new(o);
         let res = plan
@@ -163,26 +175,36 @@ impl JetIs {
                 if let Some((xy, lw)) = weighted_particles(&res) {
                     for (i, (x, &w)) in xy.chunks_exact(2).zip(lw).enumerate() {
                         let chart = particle_chart(&weights, seed, i);
-                        self.queue.push_back(Replay { x: [x[0], x[1]], log_w: w, chart });
+                        return Some(Ray {
+                            x: [x[0], x[1]],
+                            log_w: w,
+                            chart,
+                        });
                     }
                 }
             }
             Err(e) => self.engine_error = Some(e),
         }
-        if self.queue.is_empty() {
-            self.queue.push_back(Replay { x: self.charts[0].center, log_w: f64::NEG_INFINITY, chart: 0 });
-        }
+        self.engine_error.get_or_insert_with(|| "Missing jet particle".into());
+        None
     }
 }
 
 impl Sampler for JetIs {
+    fn halted(&self) -> bool {
+        self.engine_error.is_some()
+    }
+
     fn step(&mut self, o: &Oracle, rng: &mut Rng) -> bool {
         match self.stage {
             Stage::Discover => {
                 let s = self.starts[self.paths.len()];
                 let (m, f) = modes::ascend(o, s, 40);
                 self.paths.push([s[0], s[1], m[0], m[1]]);
-                let dup = self.found.iter_mut().find(|(q, _)| ((q[0] - m[0]).powi(2) + (q[1] - m[1]).powi(2)).sqrt() < self.merge);
+                let dup = self
+                    .found
+                    .iter_mut()
+                    .find(|(q, _)| ((q[0] - m[0]).powi(2) + (q[1] - m[1]).powi(2)).sqrt() < self.merge);
                 match dup {
                     Some(q) if f > q.1 => *q = (m, f),
                     Some(_) => {}
@@ -196,10 +218,9 @@ impl Sampler for JetIs {
                 false
             }
             Stage::Draw => {
-                if self.queue.is_empty() {
-                    self.run_chunk(o, rng);
-                }
-                let r = self.queue.pop_front().expect("chunk is non-empty");
+                let Some(r) = self.particle(o, rng) else {
+                    return false;
+                };
                 self.log_w.push(r.log_w);
                 if let Some(n) = self.per_chart.get_mut(r.chart) {
                     *n += 1;
@@ -217,11 +238,24 @@ impl Sampler for JetIs {
     fn phase(&self) -> Phase {
         match self.stage {
             Stage::Discover => Phase::new(
-                format!("Finding chart centres, start {}/{}, {} found", self.paths.len() + 1, self.starts.len(), self.found.len()),
+                format!(
+                    "Finding chart centres, start {}/{}, {} found",
+                    self.paths.len() + 1,
+                    self.starts.len(),
+                    self.found.len()
+                ),
                 Tone::Secondary,
             ),
             Stage::Draw => match (self.log_w.len() >= 64).then(|| pareto_k(&self.log_w)).flatten() {
-                Some(k) => Phase::new(format!("Jet rays from {} charts, k̂ = {:.2} ({})", self.charts.len(), k, k_regime(k)), k_tone(k)),
+                Some(k) => Phase::new(
+                    format!(
+                        "Jet rays from {} charts, k̂ = {:.2} ({})",
+                        self.charts.len(),
+                        k,
+                        k_regime(k)
+                    ),
+                    k_tone(k),
+                ),
                 None => Phase::new(format!("Jet rays from {} charts", self.charts.len()), Tone::Active),
             },
         }
@@ -232,7 +266,10 @@ impl Sampler for JetIs {
     }
 
     fn metrics(&self, out: &mut Vec<Metric>) {
-        out.push(Metric::new("Charts", format!("{}", self.charts.len().max(self.found.len()))));
+        out.push(Metric::new(
+            "Charts",
+            format!("{}", self.charts.len().max(self.found.len())),
+        ));
         if !self.log_w.is_empty() {
             out.push(Metric::new("Raw ESS", format!("{:.0}", kish_ess_log(&self.log_w))));
             let lz = log_sum_exp(&self.log_w) - (self.log_w.len() as f64).ln();
@@ -266,7 +303,15 @@ impl Sampler for JetIs {
             s.ellipse(Ink::Frame, c.center, c.l, 3.0, 0.3, flag::DASHED);
             s.marker(Ink::Frame, c.center, 4.0);
             let share = if w_sum > 0.0 { c.weight / w_sum } else { 0.0 };
-            s.label(Ink::Frame, c.center, format!("{:.0}% · {} rays", 100.0 * share, self.per_chart.get(k).copied().unwrap_or(0)));
+            s.label(
+                Ink::Frame,
+                c.center,
+                format!(
+                    "{:.0}% · {} rays",
+                    100.0 * share,
+                    self.per_chart.get(k).copied().unwrap_or(0)
+                ),
+            );
         }
         // Rays: chart centre to particle. Older ones faint, the newest bright.
         let n = self.recent.len();
@@ -302,13 +347,21 @@ mod tests {
             charts: centers
                 .iter()
                 .zip(weights)
-                .map(|(c, w)| AffineChartSpec { center: c.to_vec(), diag_scale: Some(vec![0.42, 0.42]), weight: w })
+                .map(|(c, w)| AffineChartSpec {
+                    center: c.to_vec(),
+                    diag_scale: Some(vec![0.42, 0.42]),
+                    weight: w,
+                })
                 .collect(),
             ..JetSheafConfig::default()
         };
         let seed = 99;
         let plan = InferencePlan::weighted_importance(64, seed);
-        let res = run_jet_sheaf_local(plan.prepare(&NmxTarget::new(&o), &ExecutionDevice::cpu()).unwrap(), &config).unwrap();
+        let res = run_jet_sheaf_local(
+            plan.prepare(&NmxTarget::new(&o), &ExecutionDevice::cpu()).unwrap(),
+            &config,
+        )
+        .unwrap();
         let (xy, _) = weighted_particles(&res).unwrap();
         for (i, x) in xy.chunks_exact(2).enumerate() {
             let k = particle_chart(&weights, seed, i);
@@ -320,7 +373,10 @@ mod tests {
             let dot = d[0] * u[0] + d[1] * u[1];
             let un = (u[0] * u[0] + u[1] * u[1]).sqrt();
             let dn = (d[0] * d[0] + d[1] * d[1]).sqrt();
-            assert!(dot > 0.0 && cross.abs() < 1e-9 * un * dn.max(1.0), "particle {i}: chart {k}");
+            assert!(
+                dot > 0.0 && cross.abs() < 1e-9 * un * dn.max(1.0),
+                "particle {i}: chart {k}"
+            );
         }
     }
 

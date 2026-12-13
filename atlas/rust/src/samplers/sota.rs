@@ -1,44 +1,45 @@
-//! Numenomics v0.5 · SotaPlan (Paper 16), driven by the real engine
-//! (`numenomics_vnext::sota::run_sota_with_plan`).
-//!
-//! The atlas does not re-implement any part of the method. One engine call runs the whole
-//! composed pipeline — Pathfinder basins, a CGTT conditional-subspace pullback, a routed
-//! frozen kernel (WALNUTS-NUTS, split-harmonic ROW-MHMC, or the multi-chart bridge) — and
-//! the page then reveals the engine's draws one at a time during the Readout stage.
-//! Everything numeric on the sheet is engine output: the routed kernel, the effective
-//! basin count, the CGTT rank, the PSIS `k̂`, the harmonic rank, the step size and the
-//! warmup/total evaluation counts come straight from `SotaDiagnostics`. The atlas shows
-//! the frozen plan geometry alongside the revealed portion of each chain.
-//!
-//! The engine may abstain honestly (budget exhausted before two draws per chain, or an
-//! uncertified coupled burn-in when one is required). The config below never requires the
-//! coupled certificate, and an abstention is shown as a note with no draws rather than
-//! dressed up as a result. This sheet is a 2D teaching illustration of the mechanism;
-//! quantitative benchmarks live in `apin`, not here.
-
-use crate::core::{mat, DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
+//! Cascade v0.5. Scout paths are independent Pathfinder fits. The library then
+//! fits its own frozen plan, which we keep and advance one chain at a time.
+use crate::core::{modes, DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
 use crate::scene::{flag, Ink, Scene};
-use numenomics_vnext::sota::{
-    run_sota_with_plan, BridgeChart, LatentGeometry, PlanKernel, SotaKernel, SotaPlan, SotaRunConfig,
-    SotaRunOutput,
+use numenomics_algo::nuts::{run_nuts_chain_with_pretrained_metric, LowRankDiagMetric};
+use numenomics_core::rng::PhaseDomain;
+use numenomics_vnext::{
+    sampling::{stream, StreamTag},
+    sota::{
+        fit_sota_plan, BridgeChart, CgttTarget, EvalBudget, LatentGeometry, MultiChartResidualBridge, PlanKernel,
+        RowIntegrator, RowMhmcSampler, RowState, SotaKernel, SotaPlan, SotaRunConfig, Stopwatch,
+    },
+    target::{Target as VNextTarget, TargetEvaluator},
+    tce::pathfinder::{pathfinder, PathfinderConfig},
 };
-use numenomics_vnext::target::Target as VNextTarget;
+use std::sync::Mutex;
 
-/// Evaluation budget handed to SotaPlan. Browser-friendly: enough for the warmup
-/// (basins, CGTT discovery, kernel fit) and two short chains, small enough to stay snappy.
-const MAX_EVALS: usize = 120_000;
 const N_CHAINS: usize = 2;
 const CHAIN_INKS: [Ink; N_CHAINS] = [Ink::Primary, Ink::Secondary];
+const NAMES: [&str; 4] = [
+    "Pilot & basin discovery",
+    "CGTT frame check",
+    "Freeze geometry",
+    "Live chain stepping",
+];
 
-// ============================================================================
-// Target adapter (identical in spirit to `cascade.rs`)
-// ============================================================================
-
-/// The atlas posterior as a SotaPlan [`VNextTarget`]. Every call goes through the atlas
-/// [`Oracle`], so evaluations made inside the engine are counted like any other.
 struct AtlasTarget<'a> {
     o: &'a Oracle,
+    trace: Option<Mutex<Vec<[f64; 2]>>>,
+}
+
+impl<'a> AtlasTarget<'a> {
+    fn tracing(o: &'a Oracle) -> Self {
+        Self {
+            o,
+            trace: Some(Mutex::new(Vec::new())),
+        }
+    }
+    fn path(self) -> Vec<[f64; 2]> {
+        self.trace.unwrap().into_inner().unwrap()
+    }
 }
 
 impl VNextTarget for AtlasTarget<'_> {
@@ -57,6 +58,9 @@ impl VNextTarget for AtlasTarget<'_> {
         if x.len() != 2 || grad.len() != 2 || !(x[0].is_finite() && x[1].is_finite()) {
             return f64::NEG_INFINITY;
         }
+        if let Some(trace) = &self.trace {
+            trace.lock().unwrap().push([x[0], x[1]]);
+        }
         let (lp, g) = self.o.lp_grad([x[0], x[1]]);
         grad[0] = g[0];
         grad[1] = g[1];
@@ -67,15 +71,39 @@ impl VNextTarget for AtlasTarget<'_> {
     }
 }
 
-// ============================================================================
-// Replay stages
-// ============================================================================
+/// The public geometry maps y to θ. For gradients, apply Lᵀ to the
+/// CGTT pullback, including the derivative of its log Jacobian.
+struct Latent<'a> {
+    geo: &'a LatentGeometry,
+    pull: CgttTarget<'a>,
+}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Stage {
-    Plan,
-    Readout,
-    Done,
+impl Latent<'_> {
+    fn xi(&self, y: &[f64]) -> [f64; 2] {
+        let c = self.geo.center();
+        let l = self.geo.chol();
+        [c[0] + l[0] * y[0], c[1] + l[2] * y[0] + l[3] * y[1]]
+    }
+}
+
+impl VNextTarget for Latent<'_> {
+    fn dim(&self) -> usize {
+        2
+    }
+    fn log_density(&self, y: &[f64]) -> f64 {
+        self.pull.log_density(&self.xi(y))
+    }
+    fn log_density_grad(&self, y: &[f64], grad: &mut [f64]) -> f64 {
+        let mut g = [0.0; 2];
+        let lp = self.pull.log_density_grad(&self.xi(y), &mut g);
+        let l = self.geo.chol();
+        grad[0] = l[0] * g[0] + l[2] * g[1];
+        grad[1] = l[3] * g[1];
+        if !lp.is_finite() {
+            grad.fill(0.0);
+        }
+        lp
+    }
 }
 
 fn kernel_name(k: Option<SotaKernel>) -> &'static str {
@@ -87,26 +115,34 @@ fn kernel_name(k: Option<SotaKernel>) -> &'static str {
     }
 }
 
-// ============================================================================
-// The sampler
-// ============================================================================
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Pilot,
+    Frame,
+    Freeze,
+    Chain,
+}
+
+struct Anchor {
+    center: [f64; 2],
+    chol: [f64; 3],
+}
 
 pub struct Sota {
     stage: Stage,
     seed: u64,
     draws_per_chain: usize,
     force_kernel: Option<SotaKernel>,
-    out: Option<SotaRunOutput>,
+    probes: Vec<[f64; 2]>,
+    paths: Vec<Vec<[f64; 2]>>,
+    anchors: Vec<Anchor>,
     plan: Option<SotaPlan>,
-    /// Round-robin (point, weight, source chain) readout.
-    flat: Vec<([f64; 2], f64, usize)>,
-    chain_revealed: [Vec<[f64; 2]>; N_CHAINS],
-    cursor: usize,
+    heads: [[f64; 2]; N_CHAINS],
+    trajectory: Vec<[f64; 2]>,
     draws: Draws,
     bounds: [f64; 4],
-    note: String,
-    phase_label: String,
-    phase_tone: Tone,
+    error: Option<String>,
+    divergences: usize,
 }
 
 impl Sota {
@@ -125,27 +161,46 @@ impl Sota {
             _ => None,
         };
         Self {
-            stage: Stage::Plan,
+            stage: Stage::Pilot,
             seed: rng.next_u64(),
             draws_per_chain,
             force_kernel,
-            out: None,
+            probes: modes::grid_starts(o.target.bounds(), 4),
+            paths: vec![],
+            anchors: vec![],
             plan: None,
-            flat: Vec::new(),
-            chain_revealed: std::array::from_fn(|_| Vec::new()),
-            cursor: 0,
+            heads: [[0.0; 2]; N_CHAINS],
+            trajectory: vec![],
             draws: Draws::new(DrawKind::Markov),
             bounds: o.target.bounds(),
-            note: String::new(),
-            phase_label: "Ready".into(),
-            phase_tone: Tone::Idle,
+            error: None,
+            divergences: 0,
         }
     }
 
-    fn config(&self) -> SotaRunConfig {
-        SotaRunConfig {
+    fn scout(&mut self, o: &Oracle, rng: &mut Rng) {
+        let x = self.probes[self.paths.len()];
+        let t = AtlasTarget::tracing(o);
+        let cfg = PathfinderConfig::new(192, rng.next_u64(), 0.05);
+        if let Ok(p) = pathfinder(&t, Some(&x), &cfg) {
+            let q = p.laplace.unwrap_or(p.q);
+            let center = [q.mean[0], q.mean[1]];
+            let chol = [q.chol[0], q.chol[2], q.chol[3]];
+            if !self
+                .anchors
+                .iter()
+                .any(|a| (a.center[0] - center[0]).hypot(a.center[1] - center[1]) < 0.1 * chol[0].min(chol[2]))
+            {
+                self.anchors.push(Anchor { center, chol });
+            }
+        }
+        self.paths.push(t.path());
+    }
+
+    fn fit(&mut self, o: &Oracle) {
+        let cfg = SotaRunConfig {
             parallel_chains: false,
-            max_evals: MAX_EVALS,
+            max_evals: 120_000,
             max_seconds: None,
             n_chains: N_CHAINS,
             draws_per_chain: self.draws_per_chain,
@@ -154,86 +209,102 @@ impl Sota {
             require_coupled_burnin: false,
             enable_cgtt: true,
             force_kernel: self.force_kernel,
-        }
-    }
-
-    fn frac(&self, fx: f64, fy: f64) -> [f64; 2] {
-        let b = self.bounds;
-        [b[0] + fx * (b[1] - b[0]), b[2] + fy * (b[3] - b[2])]
-    }
-
-    fn do_plan(&mut self, o: &Oracle) -> bool {
-        let t = AtlasTarget { o };
-        let (out, plan) = run_sota_with_plan(&t, &self.config());
-        self.plan = plan;
-        if out.abstained {
-            self.note = format!(
-                "SotaPlan abstained: {}",
-                out.abstain_reason.clone().unwrap_or_else(|| "no reason given".to_string())
-            );
-            self.out = Some(out);
-            self.stage = Stage::Done;
-            self.set_phase(self.note.clone(), Tone::Bad);
-            return false;
-        }
-        self.flat = Self::interleave(&out);
-        let kind = if out.log_weights.is_some() { DrawKind::Weighted } else { DrawKind::Markov };
-        self.draws = Draws::new(kind);
-        self.out = Some(out);
-        self.stage = Stage::Readout;
-        self.set_phase("SotaPlan: warmup fitted the plan; revealing the readout draws", Tone::Active);
-        false
-    }
-
-    fn interleave(out: &SotaRunOutput) -> Vec<([f64; 2], f64, usize)> {
-        let w_max = out.log_weights.as_ref().map(|lw| {
-            lw.iter()
-                .copied()
-                .filter(|v| v.is_finite())
-                .fold(f64::NEG_INFINITY, f64::max)
-        });
-        let mut flat = Vec::with_capacity(out.chains.iter().map(Vec::len).sum());
-        let max_len = out.chains.iter().map(Vec::len).max().unwrap_or(0);
-        for t in 0..max_len {
-            // Weights stay chain-major, including slots for any skipped points.
-            let mut offset = 0;
-            for (ci, chain) in out.chains.iter().enumerate() {
-                let idx = offset + t;
-                offset += chain.len();
-                let Some(p) = chain.get(t) else { continue };
-                let w = match (&out.log_weights, w_max) {
-                    (Some(lw), Some(m)) if idx < lw.len() && lw[idx].is_finite() => (lw[idx] - m).exp(),
-                    (Some(_), _) => 0.0,
-                    _ => 1.0,
-                };
-                if p.len() >= 2 && p[0].is_finite() && p[1].is_finite() {
-                    flat.push(([p[0], p[1]], w, ci));
-                }
-            }
-        }
-        flat
-    }
-
-    fn do_readout(&mut self) -> bool {
-        let Some(&(p, w, ci)) = self.flat.get(self.cursor) else {
-            self.stage = Stage::Done;
-            return false;
         };
-        self.cursor += 1;
-        self.draws.push(p, w);
-        self.chain_revealed[ci].push(p);
-        let name = kernel_name(self.out.as_ref().and_then(|o| o.diagnostics.kernel));
-        let n_chains = self.out.as_ref().map_or(N_CHAINS, |o| o.chains.len().max(1));
-        self.set_phase(
-            format!("Readout ({name}): draw {}/{} across {n_chains} chains", self.cursor, self.flat.len()),
-            Tone::Active,
-        );
-        true
+        let t = AtlasTarget { o, trace: None };
+        let plan = fit_sota_plan(&t, &cfg, &EvalBudget::new(cfg.max_evals as u64), &Stopwatch::start());
+        for (i, head) in self.heads.iter_mut().enumerate() {
+            let x = match &plan.kernel {
+                PlanKernel::Bridge { charts, states, .. } => {
+                    let cold = states[i].last().expect("cold replica");
+                    charts[cold.chart].forward(&cold.z)
+                }
+                _ => plan.geometry.to_theta(&plan.inits[i]),
+            };
+            *head = [x[0], x[1]];
+        }
+        self.plan = Some(plan);
+        self.stage = Stage::Frame;
     }
 
-    fn set_phase(&mut self, label: impl Into<String>, tone: Tone) {
-        self.phase_label = label.into();
-        self.phase_tone = tone;
+    fn transition(&mut self, o: &Oracle, rng: &mut Rng) -> Result<(), String> {
+        let i = self.draws.len() % N_CHAINS;
+        let t = AtlasTarget::tracing(o);
+        let plan = self.plan.as_mut().unwrap();
+        let geo = &plan.geometry;
+        let latent = Latent {
+            geo,
+            pull: CgttTarget::new(&t, geo.map()).map_err(|e| e.to_string())?,
+        };
+        let x = match &mut plan.kernel {
+            PlanKernel::Row { config, model } => {
+                let sampler = RowMhmcSampler::new(&latent, config.clone(), RowIntegrator::SplitHarmonic(model.clone()))
+                    .map_err(|e| e.to_string())?;
+                let mut state = RowState::new(&latent, plan.inits[i].clone()).ok_or("Invalid ROW start")?;
+                let mut sub = stream(
+                    self.seed,
+                    PhaseDomain::Production,
+                    i as u64,
+                    StreamTag::Kernel,
+                    (self.draws.len() / N_CHAINS) as u64,
+                );
+                sampler.transition(&mut state, &mut sub);
+                plan.inits[i] = state.q;
+                geo.to_theta(&plan.inits[i])
+            }
+            PlanKernel::Nuts {
+                inv_mass,
+                step_sizes,
+                config,
+                ..
+            } => {
+                let out = run_nuts_chain_with_pretrained_metric(
+                    &mut TargetEvaluator::new(&latent),
+                    &plan.inits[i],
+                    LowRankDiagMetric::diagonal(inv_mass),
+                    step_sizes[i],
+                    0,
+                    1,
+                    config,
+                    rng.next_u64(),
+                    i as u32,
+                    |prod, div| {
+                        if prod && div {
+                            self.divergences += 1;
+                        }
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+                plan.inits[i] = out.draws;
+                geo.to_theta(&plan.inits[i])
+            }
+            PlanKernel::Bridge {
+                charts,
+                weights,
+                config,
+                states,
+                ..
+            } => {
+                let bridge = MultiChartResidualBridge::new(&t, charts.clone(), weights).map_err(|e| e.to_string())?;
+                // A complete even/odd swap cycle. Retain all replicas for the next move.
+                let run = bridge
+                    .run_deo(&states[i], config, 2, rng.next_u64())
+                    .map_err(|e| e.to_string())?;
+                states[i] = run.states;
+                run.draws.into_iter().last().ok_or("Missing cold replica")?
+            }
+        };
+        if !x.iter().all(|v| v.is_finite()) {
+            return Err("Nonfinite chain state".into());
+        }
+        self.trajectory = if matches!(plan.kernel, PlanKernel::Bridge { .. }) {
+            vec![self.heads[i]]
+        } else {
+            t.path()
+        };
+        self.heads[i] = [x[0], x[1]];
+        self.trajectory.push(self.heads[i]);
+        self.draws.push(self.heads[i], 1.0);
+        Ok(())
     }
 
     /// Break a mapped curve at invalid or distant points so it cannot jump across the plot.
@@ -292,217 +363,150 @@ impl Sota {
             let alpha = (0.35 + 0.55 * w.sqrt()).clamp(0.35, 0.85);
             self.mapped_line(boundary(chart, 48), |xy| s.path(Ink::Frame, xy, 1.35, alpha));
             let c = chart.center();
-            s.ring(Ink::Accept, [c[0], c[1]], 3.5, 0.80);
+            s.ring(Ink::Frame, [c[0], c[1]], 3.5, 0.80);
         }
     }
 
-    fn draw_tails(&self, s: &mut Scene, limit: usize, alpha: f64) {
-        for (ink, chain) in CHAIN_INKS.into_iter().zip(&self.chain_revealed) {
-            let tail = &chain[chain.len().saturating_sub(limit)..];
-            s.path(ink, tail.as_flattened(), 1.25, alpha);
-        }
-    }
-
-    fn draw_heads(&self, s: &mut Scene) {
-        for (ink, chain) in CHAIN_INKS.into_iter().zip(&self.chain_revealed) {
-            if let Some(&head) = chain.last() {
-                s.ring(ink, head, 4.5, 0.85);
+    fn geometry(&self, s: &mut Scene, plan: &SotaPlan) {
+        if let PlanKernel::Bridge { charts, weights, .. } = &plan.kernel {
+            self.draw_charts(s, charts, weights);
+        } else if plan.diagnostics.cgtt_rank > 0 {
+            self.draw_grid(s, &plan.geometry);
+        } else {
+            let c = plan.geometry.center();
+            let l = plan.geometry.chol();
+            for r in [1.0, 2.0] {
+                s.ellipse(
+                    Ink::Frame,
+                    [c[0], c[1]],
+                    [l[0], l[2], l[3]],
+                    r,
+                    0.78,
+                    if r == 1.0 { 0 } else { flag::DASHED },
+                );
             }
         }
-    }
-
-    fn draw_ellipses(s: &mut Scene, c: [f64; 2], l: [f64; 3]) {
-        s.ellipse(Ink::Accept, c, l, 1.0, 0.7, flag::DASHED);
-        s.ellipse(Ink::Accept, c, l, 2.0, 0.35, flag::DASHED);
-        s.ring(Ink::Accept, c, 5.0, 0.85);
-    }
-
-    fn draw_plan(&self, s: &mut Scene, cgtt_rank: usize) {
-        match (&self.plan, cgtt_rank) {
-            (Some(plan), 1..) => {
-                self.draw_grid(s, &plan.geometry);
-                self.draw_tails(s, 96, 0.65);
-            }
-            (Some(plan), 0) => match &plan.kernel {
-                PlanKernel::Bridge { charts, weights, .. } => {
-                    self.draw_charts(s, charts, weights);
-                    self.draw_heads(s);
-                }
-                PlanKernel::Row { .. } => {
-                    let c = plan.geometry.center();
-                    let l = plan.geometry.chol();
-                    // Pack the row-major 2×2 lower triangle for Scene::ellipse.
-                    Self::draw_ellipses(s, [c[0], c[1]], [l[0], l[2], l[3]]);
-                    self.draw_tails(s, 96, 0.45);
-                }
-                PlanKernel::Nuts { .. } => {
-                    self.draw_tails(s, 120, 0.72);
-                    self.draw_heads(s);
-                }
-            },
-            (None, _) => {
-                if let Some((c, l)) = self.running_ellipse() {
-                    Self::draw_ellipses(s, c, l);
-                }
-            }
-        }
-    }
-
-    /// Running mean and Cholesky factor of the revealed draws (weighted when weighted).
-    fn running_ellipse(&self) -> Option<([f64; 2], [f64; 3])> {
-        let weighted = self.draws.kind == DrawKind::Weighted;
-        let (mut sw, mut mean) = (0.0f64, [0.0f64; 2]);
-        for c in self.draws.xyw.chunks_exact(3) {
-            let w = if weighted { c[2].max(0.0) } else { 1.0 };
-            sw += w;
-            mean[0] += w * c[0];
-            mean[1] += w * c[1];
-        }
-        if !(sw > 0.0) || self.draws.len() < 2 {
-            return None;
-        }
-        mean[0] /= sw;
-        mean[1] /= sw;
-        let (mut c00, mut c01, mut c11) = (0.0f64, 0.0f64, 0.0f64);
-        for c in self.draws.xyw.chunks_exact(3) {
-            let w = if weighted { c[2].max(0.0) } else { 1.0 };
-            let d0 = c[0] - mean[0];
-            let d1 = c[1] - mean[1];
-            c00 += w * d0 * d0;
-            c01 += w * d0 * d1;
-            c11 += w * d1 * d1;
-        }
-        c00 /= sw;
-        c01 /= sw;
-        c11 /= sw;
-        let jitter = 1e-12 * (c00 + c11).max(1.0);
-        mat::chol([[c00 + jitter, c01], [c01, c11 + jitter]]).map(|l| (mean, l))
     }
 }
 
 impl Sampler for Sota {
-    fn step(&mut self, o: &Oracle, _rng: &mut Rng) -> bool {
-        match self.stage {
-            Stage::Plan => self.do_plan(o),
-            Stage::Readout => self.do_readout(),
-            Stage::Done => false,
+    fn step(&mut self, o: &Oracle, rng: &mut Rng) -> bool {
+        if self.halted() {
+            return false;
         }
+        match self.stage {
+            Stage::Pilot if self.paths.len() < self.probes.len() => self.scout(o, rng),
+            Stage::Pilot => self.fit(o),
+            Stage::Frame => self.stage = Stage::Freeze,
+            Stage::Freeze => self.stage = Stage::Chain,
+            Stage::Chain => match self.transition(o, rng) {
+                Ok(()) => return true,
+                Err(e) => self.error = Some(e),
+            },
+        }
+        false
     }
 
     fn phase(&self) -> Phase {
-        Phase::new(self.phase_label.clone(), self.phase_tone)
+        if let Some(e) = &self.error {
+            return Phase::new(e.clone(), Tone::Bad);
+        }
+        if self.halted() {
+            return Phase::new("Chains complete", Tone::Good);
+        }
+        Phase::new(NAMES[self.stage as usize], Tone::Active)
     }
-
     fn draws(&self) -> &Draws {
         &self.draws
     }
-
     fn halted(&self) -> bool {
-        self.stage == Stage::Done
+        self.error.is_some() || self.draws.len() >= N_CHAINS * self.draws_per_chain
     }
-
-    fn metrics(&self, out: &mut Vec<Metric>) {
-        let Some(o) = &self.out else {
-            if !self.note.is_empty() {
-                out.push(Metric::new("Note", self.note.clone()));
-            }
-            return;
-        };
-        let d = &o.diagnostics;
-        if o.abstained {
-            out.push(Metric::new("Abstained", "yes (no draws published)"));
-        }
-        out.push(Metric::new("Routed kernel", kernel_name(d.kernel).to_string()));
-        out.push(Metric::new(
-            "Basins (effective)",
-            format!("{} of {} basins", d.n_basins_effective, d.n_basins),
-        ));
-        let cgtt = if d.cgtt_declined_at_stage0 {
-            format!("{} (declined at Stage 0)", d.cgtt_rank)
-        } else if !d.cgtt_attempted {
-            "not attempted".to_string()
-        } else {
-            d.cgtt_rank.to_string()
-        };
-        out.push(Metric::new("CGTT rank", cgtt));
-        out.push(Metric::new(
-            "PSIS k̂",
-            d.psis_k_hat.map_or_else(|| "n/a".to_string(), |k| format!("{k:.2}")),
-        ));
-        out.push(Metric::new("Harmonic rank", d.harmonic_rank.to_string()));
-        out.push(Metric::new("Step size / thin", format!("{:.3} / {}", d.step_size, d.thin)));
-        out.push(Metric::new("Warmup / total evals", format!("{} / {}", d.warmup_evals, d.total_evals)));
-        if d.n_divergent > 0 {
-            let label = if d.kernel == Some(SotaKernel::WalnutsNuts) {
-                "Divergences / rev-stops"
-            } else {
-                "Divergences"
-            };
-            out.push(Metric::new(label, d.n_divergent.to_string()));
-        }
-        if !self.note.is_empty() {
-            out.push(Metric::new("Note", self.note.clone()));
-        } else if let Some(first) = d.notes.first() {
-            out.push(Metric::new("Note", first.clone()));
-        }
-    }
-
     fn stages(&self) -> Vec<(String, u8)> {
-        let names = ["1. Pathfinder Basins", "2. CGTT Subspace", "3. Frozen Kernel", "4. Readout"];
-        let abstained = self.out.as_ref().is_some_and(|o| o.abstained);
-        names
+        NAMES
             .iter()
             .enumerate()
-            .map(|(i, n)| {
-                let s = match self.stage {
-                    Stage::Plan => {
-                        if i == 0 {
-                            1
-                        } else {
-                            0
-                        }
-                    }
-                    Stage::Readout => {
-                        if i == 3 {
-                            1
-                        } else {
-                            2
-                        }
-                    }
-                    Stage::Done => {
-                        if abstained && i == 3 {
-                            3
-                        } else {
-                            2
-                        }
-                    }
-                };
-                (n.to_string(), s)
+            .map(|(i, &name)| {
+                (
+                    name.into(),
+                    if i < self.stage as usize || self.halted() {
+                        2
+                    } else if i == self.stage as usize {
+                        1
+                    } else {
+                        0
+                    },
+                )
             })
             .collect()
     }
-
+    fn checkpoint(&mut self, index: usize) -> bool {
+        index == self.stage as usize
+            && match self.stage {
+                Stage::Pilot => self.paths.len() == self.probes.len(),
+                Stage::Chain => !self.draws.is_empty(),
+                _ => true,
+            }
+    }
+    fn metrics(&self, out: &mut Vec<Metric>) {
+        if let Some(p) = &self.plan {
+            let d = &p.diagnostics;
+            out.push(Metric::new("Routed kernel", kernel_name(d.kernel)));
+            out.push(Metric::new("Basins", d.n_basins_effective.to_string()));
+            out.push(Metric::new("CGTT rank", d.cgtt_rank.to_string()));
+            out.push(Metric::new(
+                "Geometry",
+                match &p.kernel {
+                    PlanKernel::Bridge { .. } => "Mode charts",
+                    _ if d.cgtt_rank > 0 => "Warped grid",
+                    _ => "Whitened axes",
+                },
+            ));
+            if self.divergences > 0 {
+                out.push(Metric::new("Divergences", self.divergences.to_string()));
+            }
+        } else {
+            out.push(Metric::new(
+                "Probes",
+                format!("{} / {}", self.paths.len(), self.probes.len()),
+            ));
+            out.push(Metric::new("Candidate basins", self.anchors.len().to_string()));
+            out.push(Metric::new("Geometry", "Local ellipses"));
+        }
+    }
     fn scene(&self, s: &mut Scene) {
-        if let Some(o) = &self.out {
-            let d = &o.diagnostics;
-            if o.abstained {
-                s.label(Ink::Reject, self.frac(0.03, 0.92), "SotaPlan abstained — see Note");
-            } else {
-                self.draw_plan(s, d.cgtt_rank);
-                s.label(
-                    Ink::Frame,
-                    self.frac(0.03, 0.95),
-                    format!("SotaPlan · {}", kernel_name(d.kernel)),
-                );
-                s.label(
-                    Ink::Secondary,
-                    self.frac(0.03, 0.90),
-                    format!("basins {} ({} effective) · CGTT rank {}", d.n_basins, d.n_basins_effective, d.cgtt_rank),
-                );
+        if self.stage == Stage::Pilot {
+            s.dots(Ink::Frame, self.probes[..self.paths.len()].as_flattened(), 3.0, 0.9);
+            for path in &self.paths {
+                s.path(Ink::Frame, path.as_flattened(), 1.15, 0.48);
             }
         }
-        if let Some(last) = self.draws.xyw.chunks_exact(3).last() {
-            s.ring(Ink::Focus, [last[0], last[1]], 4.0, 0.8);
+        if matches!(self.stage, Stage::Pilot | Stage::Frame) {
+            for a in &self.anchors {
+                let [x, y] = a.center;
+                let [l, m, n] = a.chol;
+                if self.stage == Stage::Frame {
+                    s.segments(Ink::Frame, &[x - l, y - m, x + l, y + m, x, y - n, x, y + n], 1.5, 0.8);
+                }
+                s.ellipse(Ink::Frame, a.center, a.chol, 1.0, 0.62, flag::DASHED);
+                s.ring(Ink::Frame, a.center, 4.0, 0.85);
+            }
+        }
+        if let Some(p) = &self.plan {
+            self.geometry(s, p);
+        }
+        if matches!(self.stage, Stage::Freeze | Stage::Chain) {
+            for (head, ink) in self.heads.iter().zip(CHAIN_INKS) {
+                s.marker(if self.stage == Stage::Freeze { Ink::Frame } else { ink }, *head, 5.0);
+            }
+            if !self.trajectory.is_empty() {
+                s.path(
+                    CHAIN_INKS[(self.draws.len() - 1) % N_CHAINS],
+                    self.trajectory.as_flattened(),
+                    1.85,
+                    0.95,
+                );
+            }
         }
     }
 }
@@ -511,41 +515,7 @@ impl Sampler for Sota {
 mod tests {
     use super::*;
     use crate::targets::{Target, TargetId};
-
-    fn run_to_done(id: TargetId, params: [f64; 2]) -> (Oracle, Sota) {
-        let o = Oracle::new(Target::new(id, 1));
-        let mut rng = Rng::new(11);
-        let mut s = Sota::new(&o, params, &mut rng);
-        let mut guard = 0;
-        while s.stage != Stage::Done && guard < 200_000 {
-            s.step(&o, &mut rng);
-            guard += 1;
-        }
-        (o, s)
-    }
-
-    #[test]
-    fn interleaved_weights_keep_their_chain_major_indices() {
-        let out = SotaRunOutput {
-            chains: vec![
-                vec![vec![1.0, 0.0], vec![f64::NAN, 0.0], vec![3.0, 0.0]],
-                vec![vec![4.0, 0.0], vec![5.0, 0.0]],
-            ],
-            log_weights: Some(vec![0.0, -1.0, -2.0, -3.0, -4.0]),
-            abstained: false,
-            abstain_reason: None,
-            diagnostics: Default::default(),
-        };
-        assert_eq!(
-            Sota::interleave(&out),
-            vec![
-                ([1.0, 0.0], 1.0, 0),
-                ([4.0, 0.0], (-3.0f64).exp(), 1),
-                ([5.0, 0.0], (-4.0f64).exp(), 1),
-                ([3.0, 0.0], (-2.0f64).exp(), 0),
-            ]
-        );
-    }
+    use crate::Engine;
 
     #[test]
     fn mapped_line_splits_at_invalid_and_out_of_view_points() {
@@ -554,41 +524,48 @@ mod tests {
         let xs = [0.0, 1.0, f64::NAN, 2.0, 3.0, 1e20, 1.0, 0.0];
         let mut lines = Vec::new();
         s.mapped_line(xs.into_iter().map(|x| vec![x, 0.0]), |xy| lines.push(xy.to_vec()));
-        assert_eq!(lines, [[0.0, 0.0, 1.0, 0.0], [2.0, 0.0, 3.0, 0.0], [1.0, 0.0, 0.0, 0.0]]);
-    }
-
-    #[test]
-    fn banana_reaches_the_readout() {
-        let (_, s) = run_to_done(TargetId::Banana, [f64::NAN, f64::NAN]);
-        let out = s.out.as_ref().expect("engine output");
-        assert!(!out.abstained, "abstained: {:?}", out.abstain_reason);
-        assert_eq!(s.stage, Stage::Done);
-        assert!(!s.draws.is_empty());
-        assert!(s.draws.xyw.iter().all(|v| v.is_finite()));
-        let d = &out.diagnostics;
-        println!(
-            "banana sota: kernel={} basins={}/{} cgtt={} psis_khat={:?} harmonic={} step={:.3} thin={} evals={}/{} draws={}",
-            kernel_name(d.kernel), d.n_basins, d.n_basins_effective, d.cgtt_rank,
-            d.psis_k_hat, d.harmonic_rank, d.step_size, d.thin, d.warmup_evals, d.total_evals, s.draws.len()
+        assert_eq!(
+            lines,
+            [[0.0, 0.0, 1.0, 0.0], [2.0, 0.0, 3.0, 0.0], [1.0, 0.0, 0.0, 0.0]]
         );
     }
 
     #[test]
-    fn route_override_forces_the_kernel() {
-        let (_, s) = run_to_done(TargetId::Banana, [f64::NAN, 1.0]);
-        let out = s.out.as_ref().expect("engine output");
-        assert!(!out.abstained, "abstained: {:?}", out.abstain_reason);
-        assert_eq!(out.diagnostics.kernel, Some(SotaKernel::WalnutsNuts));
+    fn live_chains_cover_each_posterior() {
+        for id in crate::targets::ALL_TARGETS {
+            let mut e = Engine::new(id.key(), 1, "sota", 42, f64::NAN, f64::NAN);
+            assert_eq!(e.step_draws(1000), 1000, "{} {}", id.key(), e.phase_label());
+            let tv = e.tv_to_truth();
+            println!(
+                "TV {} {:.3} {}",
+                id.key(),
+                tv,
+                e.metrics().replace('\u{1f}', " ").replace('\u{1e}', " · ")
+            );
+            assert!(tv.is_finite() && tv < 0.30, "{}: TV {tv:.3}", id.key());
+        }
     }
 
     #[test]
-    fn itinerary_is_the_four_sota_stages() {
-        let (_, s) = run_to_done(TargetId::Banana, [f64::NAN, f64::NAN]);
-        let it = s.stages();
-        assert_eq!(it.len(), 4);
-        assert_eq!(it[0].0, "1. Pathfinder Basins");
-        assert_eq!(it[1].0, "2. CGTT Subspace");
-        assert_eq!(it[2].0, "3. Frozen Kernel");
-        assert_eq!(it[3].0, "4. Readout");
+    fn inspect_and_resume_each_route() {
+        for route in 0..=3 {
+            let mut e = Engine::new("banana", 1, "sota", 42, 100.0, route as f64);
+            for i in [3, 0, 1, 2, 3] {
+                assert!(e.advance_to_stage(i));
+                assert_eq!(e.sampler.stages()[i].1, 1);
+                assert!(!e.scene().is_empty());
+                assert_eq!(e.sample_count(), u32::from(i == 3));
+            }
+            if route > 0 {
+                assert!(e.metrics().contains(["", "WALNUTS", "ROW-MHMC", "Bridge"][route]));
+            }
+            for _ in 1..200 {
+                let before = e.evals();
+                assert!(e.step_micro());
+                assert!(e.evals() > before);
+            }
+            assert!(e.halted());
+            assert!(e.samples(200).iter().all(|x| x.is_finite()));
+        }
     }
 }

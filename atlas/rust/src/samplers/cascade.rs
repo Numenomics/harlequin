@@ -1,29 +1,15 @@
-//! Numenomics Cascade vNext, driven by the real engine (`numenomics_vnext::tce::run_tce`).
-//!
-//! The atlas does not re-implement any part of the method. One engine call runs the whole
-//! TCE pipeline, and the page replays its output one stage at a time:
-//!
-//! Reference `q0` (multi-path Pathfinder + defensive mixture) -> Pilot IS (GPD `k = 1/2`
-//! boundary and `k_hat` gate) -> Depth law (`T` temperatures at the CESS fraction
-//! `1 / (1 + u*)`) -> Tempered SMC ladder -> Frozen production islands -> StateGraph
-//! (MBAR plus GLS holonomy `chi^2`) -> Width and kernel law (`W`, ChEES-HMC vs pooled
-//! `BdLr`-NUTS) -> Stationary continuation -> Coupled `T0` tail (meeting times and a TV
-//! upper bound) -> Readout (IS / SMC / Stationary, with `stationary_consistent`).
-//!
-//! Everything numeric on the sheet is engine output: the reference cloud, the pilot
-//! weights, the ladder, the island particles, the MBAR masses, the holonomy test, the
-//! kernel decision, the stationary chains and the coupled pairs. The atlas only maps
-//! them into the draw list. `TceOutput` does not carry the reference `q0` itself or the
-//! per-stage particle positions, so the reference ellipse is the sampled pilot cloud's
-//! own moments, and the ladder strip plots the engine's per-rung diagnostics rather
-//! than a particle path.
-
+//! Cascade v0.3. Scout for a reference point, then publish the whole
+//! TCE ensemble as soon as the engine solves it. The intermediate diagnostics
+//! are views of that solve. Continue with fresh HMC transitions from its lanes.
+use crate::core::modes;
 use crate::core::{mat, DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
 use crate::scene::{flag, Ink, Scene};
+use numenomics_core::rng::{PhaseDomain, Substream};
 use numenomics_vnext::laws::{HardwareProfile, RequestedTier, StationaryKernel, UserContract};
 use numenomics_vnext::target::Target as VNextTarget;
 use numenomics_vnext::tce::coupled::{run_coupled, CoupledConfig, CoupledResult};
+use numenomics_vnext::tce::hmc::{hmc_transition, Point, TargetPotential};
 use numenomics_vnext::tce::hmc::{Metric as KernelMetric, QUARTER_PERIOD};
 use numenomics_vnext::tce::proposal::GaussianProposal;
 use numenomics_vnext::tce::{run_tce, Readout, TceConfig, TceOutput};
@@ -37,10 +23,6 @@ const BUDGET: usize = 160_000;
 const EPSILON: f64 = 1.0 / (crate::TRUTH_CELLS as f64);
 /// Error probability of every reported interval and test.
 const ALPHA: f64 = 0.05;
-/// Pilot particles revealed per micro-step.
-const PILOT_CHUNK: usize = 8;
-/// Coupled pairs revealed per micro-step.
-const COUPLED_CHUNK: usize = 4;
 /// Recent points of a stationary chain kept on the sheet.
 const RECENT: usize = 96;
 /// Fractions of the viewport used by the ladder strip (bottom edge).
@@ -88,7 +70,7 @@ impl VNextTarget for AtlasTarget<'_> {
 // Replay stages
 // ============================================================================
 
-/// The vNext pipeline, in order. The replay walks these; `Done` ends the sheet.
+/// The diagnostic views from the TCE solve, in dependency order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Stage {
     Plan,
@@ -131,12 +113,14 @@ pub struct Cascade {
     depth_override: Option<usize>,
     /// Whether the coupled `T0` tail is requested.
     coupled_on: bool,
-    /// The engine's full output, run once on the first micro-step.
+    search: Option<modes::Search>,
+    origin: [f64; 2],
+    previous: Option<[f64; 2]>,
     out: Option<TceOutput>,
     note: String,
     phase_label: String,
     phase_tone: Tone,
-    /// Items revealed so far in the current stage.
+    /// Number of live stationary moves after the ensemble solve.
     cursor: usize,
     draws: Draws,
     bounds: [f64; 4],
@@ -163,6 +147,9 @@ impl Cascade {
             seed: rng.next_u64(),
             depth_override,
             coupled_on,
+            search: Some(modes::Search::new(modes::grid_starts(o.target.bounds(), 3), 0.5)),
+            origin: o.target.init_point(),
+            previous: None,
             out: None,
             note: String::new(),
             phase_label: "Ready".into(),
@@ -225,33 +212,23 @@ impl Cascade {
         self.out().is_some_and(|o| o.stationary.is_some())
     }
 
-    /// Next stage after the stationary continuation.
-    fn after_stationary(&mut self) {
-        if self.has_coupled() {
-            self.go(Stage::Coupled);
-        } else {
-            self.to_readout();
-        }
-    }
-
-    fn to_readout(&mut self) {
-        let kind = match self.out().map(|o| o.readout) {
-            Some(Readout::Stationary) => DrawKind::Markov,
-            _ => DrawKind::Weighted,
-        };
-        self.draws = Draws::new(kind);
-        self.go(Stage::Readout);
-    }
-
-    // ---------------- Stage steps ----------------
-
     fn do_plan(&mut self, o: &Oracle) -> bool {
+        if let Some(search) = &mut self.search {
+            let Some(found) = search.step(o) else {
+                self.set_phase("Locating a reference point", Tone::Secondary);
+                return false;
+            };
+            if let Some((x, _)) = found.first() {
+                self.origin = *x;
+            }
+            self.search = None;
+        }
         let t = AtlasTarget { o };
         let mut out: Option<TceOutput> = None;
         let mut err = String::new();
         for attempt in 0..3 {
             let mut cfg = self.config();
-            cfg.init = Some(o.target.init_point().to_vec());
+            cfg.init = Some(self.origin.to_vec());
             match attempt {
                 0 => {}
                 1 => {
@@ -290,9 +267,20 @@ impl Cascade {
                     .copied()
                     .filter(|v| v.is_finite())
                     .fold(f64::NEG_INFINITY, f64::max);
+                self.draws = Draws::new(if matches!(r.readout, Readout::Stationary) {
+                    DrawKind::Markov
+                } else {
+                    DrawKind::Weighted
+                });
+                for point in &r.draws {
+                    if point.len() == 2 && point.iter().all(|v| v.is_finite()) {
+                        self.draws.push([point[0], point[1]], 1.);
+                    }
+                }
                 self.out = Some(r);
-                self.go(Stage::Reference);
-                self.set_phase("Cascade: the TCE engine ran the pipeline; replaying it", Tone::Active);
+                self.go(Stage::Pilot);
+                self.set_phase("TCE ensemble ready", Tone::Good);
+                return !self.draws.is_empty();
             }
             None => {
                 self.note = format!("Cascade failed ({err})");
@@ -300,226 +288,6 @@ impl Cascade {
                 self.go(Stage::Done);
             }
         }
-        false
-    }
-
-    fn do_reference(&mut self) -> bool {
-        let basins = self.out().and_then(|o| o.n_basins);
-        let label = match basins {
-            Some(k) => format!(
-                "Reference q₀: {k} basin{} from multi-path Pathfinder + defensive mixture",
-                if k == 1 { "" } else { "s" }
-            ),
-            None => "Reference q₀: caller-supplied proposal".to_string(),
-        };
-        self.set_phase(label, Tone::Good);
-        self.go(Stage::Pilot);
-        false
-    }
-
-    fn do_pilot(&mut self) -> bool {
-        let (n, k) = match self.out.as_ref() {
-            Some(o) => (o.pilot_is.draws.len(), o.pilot_k_hat),
-            None => {
-                self.go(Stage::Done);
-                return false;
-            }
-        };
-        if self.cursor >= n {
-            self.go(Stage::Depth);
-            return false;
-        }
-        self.cursor = (self.cursor + PILOT_CHUNK).min(n);
-        let tone = if k.is_some_and(|k| k >= 0.5) { Tone::Warning } else { Tone::Active };
-        self.set_phase(
-            format!(
-                "Pilot IS: {}/{} particles weighted{}",
-                self.cursor,
-                n,
-                k.map_or(String::new(), |k| format!(" (k̂ = {k:.2}, gate 0.5)"))
-            ),
-            tone,
-        );
-        false
-    }
-
-    fn do_depth(&mut self) -> bool {
-        let Some(o) = self.out() else {
-            self.go(Stage::Done);
-            return false;
-        };
-        let law = &o.tempering;
-        let depth = self.depth();
-        let label = if depth == 0 {
-            format!(
-                "Depth law: T* = {:.2}, CESS target {:.2} -> {}",
-                law.t_star,
-                law.cess_fraction,
-                if o.fast_path {
-                    "unimodal T2 fast path: stationary starts from the pilot IS batch"
-                } else {
-                    "Depth-1 IS (T = 0)"
-                }
-            )
-        } else {
-            format!(
-                "Depth law: T* = {:.2}, u* = {:.2}, CESS target {:.2} -> {depth} temperature{}",
-                law.t_star,
-                law.u_star,
-                law.cess_fraction,
-                if depth == 1 { "" } else { "s" }
-            )
-        };
-        self.set_phase(label, Tone::Secondary);
-        if depth == 0 {
-            self.go(Stage::Graph);
-        } else {
-            self.go(Stage::Ladder);
-        }
-        false
-    }
-
-    fn do_ladder(&mut self) -> bool {
-        let n = match self.out.as_ref() {
-            Some(o) => o.ladder.len(),
-            None => {
-                self.go(Stage::Done);
-                return false;
-            }
-        };
-        if self.cursor >= n {
-            self.go(Stage::Islands);
-            return false;
-        }
-        self.cursor += 1;
-        let k = self.cursor - 1;
-        let (beta, extra) = {
-            let o = self.out.as_ref().expect("out");
-            let rec = o.smc_runs.first().and_then(|r| r.stages.get(k));
-            (
-                o.ladder[k].beta,
-                rec.map_or(String::new(), |r| {
-                    format!(
-                        ", CESS {:.2}, accept {:.2}, {} ancestors",
-                        r.cess_fraction, r.accept_rate, r.unique_ancestors
-                    )
-                }),
-            )
-        };
-        self.set_phase(format!("Tempered ladder: rung {}/{n}, β = {beta:.3}{extra}", self.cursor), Tone::Active);
-        false
-    }
-
-    fn do_islands(&mut self) -> bool {
-        let n = match self.out.as_ref() {
-            Some(o) => o.smc_runs.len(),
-            None => {
-                self.go(Stage::Done);
-                return false;
-            }
-        };
-        if self.cursor >= n {
-            self.go(Stage::Graph);
-            return false;
-        }
-        self.cursor += 1;
-        let (len, log_z, reached) = {
-            let run = &self.out.as_ref().expect("out").smc_runs[self.cursor - 1];
-            (run.particles.len(), run.log_z, run.reached_beta_one)
-        };
-        let tone = if reached { Tone::Good } else { Tone::Warning };
-        self.set_phase(
-            format!(
-                "Frozen island {} of {n}: {len} particles, ln Ẑ = {log_z:.2}{}",
-                self.cursor,
-                if reached { "" } else { " (below β = 1: not evidence)" }
-            ),
-            tone,
-        );
-        false
-    }
-
-    fn do_graph(&mut self) -> bool {
-        let Some(o) = self.out() else {
-            self.go(Stage::Done);
-            return false;
-        };
-        let label = match (&o.mbar, &o.gls) {
-            (Some(m), Some(g)) => format!(
-                "StateGraph: MBAR over {} rungs ({} Newton steps), GLS holonomy χ² = {:.2} / {} dof, p = {:.2}",
-                m.n_states(),
-                m.iterations,
-                g.holonomy_chi2,
-                g.dof,
-                g.p_value
-            ),
-            (Some(m), None) => format!("StateGraph: MBAR over {} rungs, no GLS edges", m.n_states()),
-            _ => "StateGraph: no rungs (Depth-1 IS has no ladder)".to_string(),
-        };
-        let tone = match &o.gls {
-            Some(g) if g.p_value < ALPHA => Tone::Warning,
-            _ => Tone::Secondary,
-        };
-        self.set_phase(label, tone);
-        self.go(Stage::Width);
-        false
-    }
-
-    fn do_width(&mut self) -> bool {
-        let Some(o) = self.out() else {
-            self.go(Stage::Done);
-            return false;
-        };
-        let label = match &o.width {
-            Some(w) => format!(
-                "Width & kernel law: {} at W = {} (free width {}); wall-clock {:.2e} s vs NUTS {:.2e} s",
-                kernel_name(w.kernel),
-                w.width,
-                w.free_width,
-                w.wall_chees,
-                w.wall_nuts
-            ),
-            None => "Width & kernel law: no admissible width under the memory price".to_string(),
-        };
-        self.set_phase(label, Tone::Good);
-        if self.has_stationary() {
-            self.go(Stage::Stationary);
-        } else {
-            self.after_stationary();
-        }
-        false
-    }
-
-    fn do_stationary(&mut self) -> bool {
-        let Some(st) = self.out.as_ref().and_then(|o| o.stationary.as_ref()) else {
-            self.after_stationary();
-            return false;
-        };
-        let n = st.chains.len();
-        let (c, converged, trapped) = (st.convergence, st.converged, st.trapped);
-        if self.cursor >= n {
-            self.after_stationary();
-            return false;
-        }
-        self.cursor += 1;
-        let tone = if converged {
-            Tone::Good
-        } else if trapped {
-            Tone::Warning
-        } else {
-            Tone::Active
-        };
-        self.set_phase(
-            format!(
-                "Stationary continuation: chain {}/{n} · ESS {:.0}, nested R̂ {:.3} (target {:.3}){}",
-                self.cursor,
-                c.ess_bulk,
-                c.nested_rhat,
-                c.rhat_target,
-                if trapped { ", trapped in modes" } else { "" }
-            ),
-            tone,
-        );
         false
     }
 
@@ -566,53 +334,39 @@ impl Cascade {
             self.coupled = Some(run_coupled(&t, &q0, &cfg));
             self.cursor = 0;
         }
-        let cp = self.coupled.as_ref().expect("coupled");
-        let n = cp.states.len();
-        let (tv, complete, lag, tau) = (
-            cp.tv_bound(0).min(1.0),
-            cp.complete(),
-            cp.lag,
-            mean_usize(&cp.meeting_times),
-        );
-        if self.cursor >= n {
-            self.to_readout();
-            return false;
-        }
-        self.cursor = (self.cursor + COUPLED_CHUNK).min(n);
-        let tone = if complete { Tone::Good } else { Tone::Warning };
-        self.set_phase(
-            format!(
-                "Coupled T0 tail: {}/{} pairs · lag L = {lag} · mean τ {tau:.1} · TV ≤ {tv:.2}{}",
-                self.cursor,
-                n,
-                if complete { "" } else { " (censored pairs)" }
-            ),
-            tone,
-        );
+        self.go(Stage::Coupled);
+        self.set_phase("Coupled chains checked", Tone::Good);
         false
     }
 
-    fn do_readout(&mut self) -> bool {
-        let (n, name, p) = match self.out.as_ref() {
-            Some(o) => {
-                if self.cursor >= o.draws.len() {
-                    self.go(Stage::Done);
-                    return false;
-                }
-                let p = &o.draws[self.cursor];
-                let xy = if p.len() >= 2 { [p[0], p[1]] } else { [f64::NAN; 2] };
-                (o.draws.len(), readout_name(o.readout), xy)
-            }
-            None => {
-                self.go(Stage::Done);
-                return false;
-            }
+    fn advance_lane(&mut self, o: &Oracle, rng: &mut Rng) -> bool {
+        let out = self.out.as_ref().unwrap();
+        let pot = TargetPotential(&AtlasTarget { o });
+        let mut sub = Substream::new(rng.next_u64(), PhaseDomain::Production, 0, self.cursor as u64);
+        // Keep one chain per ensemble member, stepping them in round-robin order.
+        let index = self.cursor;
+        let x = &self.draws.xyw[3 * index..3 * index + 2];
+        let Some(cur) = Point::new(&pot, x.to_vec()) else {
+            self.note = "Invalid stationary start".into();
+            self.go(Stage::Done);
+            return false;
         };
+        self.previous = Some([x[0], x[1]]);
+        let metric = out
+            .ladder
+            .last()
+            .map(|p| p.metric.clone())
+            .unwrap_or_else(|| KernelMetric::Diag(out.var.iter().map(|v| v.clamp(1e-6, 1e4)).collect()));
+        let eps = out.ladder.last().map_or(0.13, |p| p.eps.clamp(0.01, 0.3));
+        let next = hmc_transition(&pot, &cur, eps, 8, &metric, &mut sub);
+        self.draws.push([next.next.x[0], next.next.x[1]], 1.);
         self.cursor += 1;
-        if p[0].is_finite() && p[1].is_finite() {
-            self.draws.push(p, 1.0);
-        }
-        self.set_phase(format!("Readout ({name}): draw {}/{n}", self.cursor), Tone::Active);
+        self.stage = if self.cursor >= 1000 {
+            Stage::Done
+        } else {
+            Stage::Readout
+        };
+        self.set_phase(format!("Stationary move {}", self.cursor), Tone::Active);
         true
     }
 
@@ -636,7 +390,9 @@ impl Cascade {
         entries
             .iter()
             .map(|&(s, name, present)| {
-                let state = if !present {
+                let state = if self.stage == Stage::Plan {
+                    u8::from(s == Stage::Reference)
+                } else if !present {
                     3
                 } else if self.stage > s {
                     2
@@ -685,11 +441,15 @@ impl Cascade {
         }
         let Some(o) = self.out() else { return };
         let n = o.pilot_is.draws.len();
-        let shown = if self.stage > Stage::Pilot { n } else { self.cursor.min(n) };
+        let shown = n;
         let mut xyw: Vec<f64> = Vec::with_capacity(3 * shown);
         for i in 0..shown {
             let lw = o.pilot_is.log_weights[i];
-            let w = if lw.is_finite() { (lw - self.pilot_w_max).exp() } else { 0.0 };
+            let w = if lw.is_finite() {
+                (lw - self.pilot_w_max).exp()
+            } else {
+                0.0
+            };
             xyw.extend_from_slice(&[o.pilot_is.draws[i][0], o.pilot_is.draws[i][1], w]);
         }
         s.weighted_dots(Ink::Focus, &xyw, 3.2, 0.85);
@@ -709,7 +469,7 @@ impl Cascade {
         if n == 0 {
             return;
         }
-        let shown = if self.stage > Stage::Ladder { n } else { self.cursor.min(n) };
+        let shown = n;
         let a = self.strip(0.0, 0.0);
         let b = self.strip(1.0, 0.0);
         s.path(Ink::Frame, &[a[0], a[1], b[0], b[1]], 1.0, 0.4);
@@ -718,7 +478,11 @@ impl Cascade {
             let beta = o.ladder[k].beta;
             let rec = first.and_then(|r| r.stages.get(k));
             let cess = rec.map_or(0.05, |r| r.cess_fraction.clamp(0.0, 1.0));
-            let ink = if rec.is_some_and(|r| r.collapsed) { Ink::Reject } else { Ink::Primary };
+            let ink = if rec.is_some_and(|r| r.collapsed) {
+                Ink::Reject
+            } else {
+                Ink::Primary
+            };
             let x = self.strip(beta, 0.0);
             let y = self.strip(beta, STRIP_RUNG * cess.max(0.02));
             s.path(ink, &[x[0], x[1], y[0], y[1]], 1.4, 0.8);
@@ -729,7 +493,11 @@ impl Cascade {
         }
         if self.stage == Stage::Ladder && shown > 0 {
             let beta = o.ladder[shown - 1].beta;
-            s.label(Ink::Primary, self.strip(beta, STRIP_RUNG + 0.01), format!("β = {beta:.2}"));
+            s.label(
+                Ink::Primary,
+                self.strip(beta, STRIP_RUNG + 0.01),
+                format!("β = {beta:.2}"),
+            );
         }
     }
 
@@ -739,7 +507,7 @@ impl Cascade {
         }
         let Some(o) = self.out() else { return };
         let n = o.smc_runs.len();
-        let shown = if self.stage > Stage::Islands { n } else { self.cursor.min(n) };
+        let shown = n;
         if shown == 0 {
             return;
         }
@@ -772,17 +540,18 @@ impl Cascade {
                 path
             })
             .collect();
-        let top = cum
-            .iter()
-            .flatten()
-            .fold(1e-9_f64, |m, v| m.max(v.abs()));
+        let top = cum.iter().flatten().fold(1e-9_f64, |m, v| m.max(v.abs()));
         for (i, path) in cum.iter().enumerate() {
             let ink = inks[i % inks.len()];
             let xy: Vec<f64> = path
                 .iter()
                 .enumerate()
                 .flat_map(|(k, v)| {
-                    let beta = if k == 0 { 0.0 } else { o.ladder.get(k - 1).map_or(1.0, |p| p.beta) };
+                    let beta = if k == 0 {
+                        0.0
+                    } else {
+                        o.ladder.get(k - 1).map_or(1.0, |p| p.beta)
+                    };
                     let y = STRIP_RUNG + 0.015 + STRIP_EVIDENCE * (0.5 + 0.5 * v / top);
                     let p = self.strip(beta, y);
                     [p[0], p[1]]
@@ -799,7 +568,11 @@ impl Cascade {
         let Some(o) = self.out() else { return };
         if let Some(m) = &o.mbar {
             let masses: Vec<String> = m.masses.iter().take(4).map(|x| format!("{x:.2}")).collect();
-            s.label(Ink::Primary, self.frac(0.52, 0.95), format!("MBAR mass {}", masses.join(" / ")));
+            s.label(
+                Ink::Primary,
+                self.frac(0.52, 0.95),
+                format!("MBAR mass {}", masses.join(" / ")),
+            );
         }
         if let Some(g) = &o.gls {
             s.label(
@@ -857,7 +630,7 @@ impl Cascade {
         let Some(o) = self.out() else { return };
         let Some(st) = &o.stationary else { return };
         let n = st.chains.len();
-        let shown = if self.stage > Stage::Stationary { n } else { self.cursor.min(n) };
+        let shown = n;
         for (i, chain) in st.chains.iter().take(shown).enumerate() {
             let start = chain.len().saturating_sub(RECENT);
             let xy: Vec<f64> = chain[start..]
@@ -879,7 +652,7 @@ impl Cascade {
         }
         let Some(cp) = &self.coupled else { return };
         let n = cp.states.len();
-        let shown = if self.stage > Stage::Coupled { n } else { self.cursor.min(n) };
+        let shown = n;
         for st in cp.states.iter().take(shown) {
             if st.x.x.len() < 2 || st.y.x.len() < 2 {
                 continue;
@@ -930,21 +703,45 @@ impl Cascade {
 }
 
 impl Sampler for Cascade {
-    fn step(&mut self, o: &Oracle, _rng: &mut Rng) -> bool {
+    fn step(&mut self, o: &Oracle, rng: &mut Rng) -> bool {
         match self.stage {
             Stage::Plan => self.do_plan(o),
-            Stage::Reference => self.do_reference(),
-            Stage::Pilot => self.do_pilot(),
-            Stage::Depth => self.do_depth(),
-            Stage::Ladder => self.do_ladder(),
-            Stage::Islands => self.do_islands(),
-            Stage::Graph => self.do_graph(),
-            Stage::Width => self.do_width(),
-            Stage::Stationary => self.do_stationary(),
-            Stage::Coupled => self.do_coupled(o),
-            Stage::Readout => self.do_readout(),
             Stage::Done => false,
+            _ if self.coupled_on && self.coupled.is_none() => self.do_coupled(o),
+            _ => self.advance_lane(o, rng),
         }
+    }
+
+    fn checkpoint(&mut self, index: usize) -> bool {
+        if index == 0 {
+            return self.search.as_ref().is_some_and(|s| s.finished());
+        }
+        if self.out.is_none() {
+            return false;
+        }
+        if index >= 8 {
+            return if index == 8 {
+                self.coupled.is_some()
+            } else {
+                self.stage == Stage::Readout
+            };
+        }
+        let views = [
+            Stage::Reference,
+            Stage::Pilot,
+            Stage::Depth,
+            Stage::Ladder,
+            Stage::Islands,
+            Stage::Graph,
+            Stage::Width,
+            Stage::Stationary,
+        ];
+        if self.itinerary()[index].1 == 3 {
+            return false;
+        }
+        self.stage = views[index];
+        self.set_phase(format!("TCE · {}", self.itinerary()[index].0), Tone::Good);
+        true
     }
 
     fn phase(&self) -> Phase {
@@ -966,11 +763,18 @@ impl Sampler for Cascade {
             }
             return;
         };
-        out.push(Metric::new("Readout", format!("{} · {} draws", readout_name(o.readout), o.draws.len())));
-        out.push(Metric::new("Depth T", format!("{} (law asks {})", o.ladder.len(), o.tempering.n_temperatures)));
+        out.push(Metric::new(
+            "Readout",
+            format!("{} · {} draws", readout_name(o.readout), o.draws.len()),
+        ));
+        out.push(Metric::new(
+            "Depth T",
+            format!("{} (law asks {})", o.ladder.len(), o.tempering.n_temperatures),
+        ));
         out.push(Metric::new(
             "Pilot k̂",
-            o.pilot_k_hat.map_or_else(|| "n/a".to_string(), |k| format!("{k:.2} (GPD boundary 0.5)")),
+            o.pilot_k_hat
+                .map_or_else(|| "n/a".to_string(), |k| format!("{k:.2} (GPD boundary 0.5)")),
         ));
         out.push(Metric::new("CESS target", format!("{:.2}", o.tempering.cess_fraction)));
         if o.log_z.is_finite() {
@@ -987,7 +791,10 @@ impl Sampler for Cascade {
             ));
         }
         if let Some(w) = &o.width {
-            out.push(Metric::new("Kernel", format!("{} at W = {}", kernel_name(w.kernel), w.width)));
+            out.push(Metric::new(
+                "Kernel",
+                format!("{} at W = {}", kernel_name(w.kernel), w.width),
+            ));
         }
         if let Some(st) = &o.stationary {
             out.push(Metric::new(
@@ -1018,19 +825,33 @@ impl Sampler for Cascade {
         if let Some(cp) = &self.coupled {
             out.push(Metric::new(
                 "Coupled pairs",
-                format!("{} met / {} · mean τ {:.1}", cp.meeting_times.len(), cp.states.len(), mean_usize(&cp.meeting_times)),
+                format!(
+                    "{} met / {} · mean τ {:.1}",
+                    cp.meeting_times.len(),
+                    cp.states.len(),
+                    mean_usize(&cp.meeting_times)
+                ),
             ));
-            out.push(Metric::new("TV upper bound", format!("≤ {:.2} at t = 0", cp.tv_bound(0).min(1.0))));
+            out.push(Metric::new(
+                "TV upper bound",
+                format!("≤ {:.2} at t = 0", cp.tv_bound(0).min(1.0)),
+            ));
         }
         out.push(Metric::new(
             "Evidence complete",
             if o.evidence_complete { "yes" } else { "no" },
         ));
         if !o.completed {
-            out.push(Metric::new("Note", "the run hit the budget before every phase finished"));
+            out.push(Metric::new(
+                "Note",
+                "the run hit the budget before every phase finished",
+            ));
         }
         if o.fast_path {
-            out.push(Metric::new("Fast path", "unimodal T2: stationary started from the pilot"));
+            out.push(Metric::new(
+                "Fast path",
+                "unimodal T2: stationary started from the pilot",
+            ));
         }
         if !self.note.is_empty() {
             out.push(Metric::new("Note", self.note.clone()));
@@ -1042,6 +863,14 @@ impl Sampler for Cascade {
     }
 
     fn scene(&self, s: &mut Scene) {
+        if let Some(search) = &self.search {
+            return search.scene(s);
+        }
+        if let Some(from) = self.previous {
+            if let Some(x) = self.draws.xyw.chunks_exact(3).last() {
+                s.arrow(Ink::Primary, from, [x[0], x[1]], 1.8, 1.);
+            }
+        }
         self.scene_reference(s);
         self.scene_pilot(s);
         self.scene_ladder(s);
@@ -1157,10 +986,17 @@ mod tests {
         let mut lines = Vec::new();
         for &id in &ALL_TARGETS {
             let (o, c) = run_to(id, [f64::NAN, f64::NAN], 200_000);
-            let out = c.out.as_ref().unwrap_or_else(|| panic!("{id:?}: no TCE output ({})", c.note));
+            let out = c
+                .out
+                .as_ref()
+                .unwrap_or_else(|| panic!("{id:?}: no TCE output ({})", c.note));
             assert_eq!(c.stage, Stage::Done, "{id:?}");
-            let finite = out.draws.iter().filter(|p| p.len() >= 2 && p[0].is_finite() && p[1].is_finite()).count();
-            assert_eq!(c.draws.len(), finite, "{id:?}: readout draws");
+            let finite = out
+                .draws
+                .iter()
+                .filter(|p| p.len() >= 2 && p[0].is_finite() && p[1].is_finite())
+                .count();
+            assert_eq!(c.draws.len(), finite + 1000, "{id:?}: readout draws");
             assert!(!c.draws.is_empty(), "{id:?}");
             assert!(c.draws.xyw.iter().all(|v| v.is_finite()), "{id:?}: non-finite draw");
             lines.push(format!(
@@ -1221,14 +1057,17 @@ mod tests {
         let out = c.out.as_ref().unwrap();
         assert!(!out.ladder.is_empty());
         assert_eq!(out.smc_runs.len(), 2, "one run per island");
-        assert!(out.smc_runs.iter().all(|r| r.reached_beta_one), "islands must reach β = 1");
+        assert!(
+            out.smc_runs.iter().all(|r| r.reached_beta_one),
+            "islands must reach β = 1"
+        );
         assert!(out.mbar.is_some(), "MBAR over the rungs");
         assert!(out.tempering.cess_fraction > 0.0 && out.tempering.cess_fraction <= 1.0);
         assert!(matches!(out.readout, Readout::Smc | Readout::Stationary));
     }
 
     #[test]
-    fn pilot_replay_is_the_engines_pilot() {
+    fn pilot_is_the_engines_pilot() {
         let (_, c) = run_to(TargetId::RingOfEight, [f64::NAN, 0.0], 200_000);
         let out = c.out.as_ref().unwrap();
         assert!(!out.pilot_is.draws.is_empty());
@@ -1242,7 +1081,10 @@ mod tests {
     #[test]
     fn coupled_tail_reports_meetings_and_a_tv_bound() {
         let (_, c) = run_to(TargetId::Banana, [f64::NAN, 1.0], 400_000);
-        let cp = c.coupled.as_ref().unwrap_or_else(|| panic!("no coupled tail ({})", c.note));
+        let cp = c
+            .coupled
+            .as_ref()
+            .unwrap_or_else(|| panic!("no coupled tail ({})", c.note));
         assert!(!cp.states.is_empty());
         assert!(!cp.meeting_times.is_empty());
         assert!(cp.lag >= 1);
@@ -1263,7 +1105,7 @@ mod tests {
             .filter(|p| p.len() >= 2 && p[0].is_finite() && p[1].is_finite())
             .map(|p| [p[0], p[1]])
             .collect();
-        assert_eq!(mine, engine);
+        assert_eq!(mine[..engine.len()], engine);
     }
 
     #[test]

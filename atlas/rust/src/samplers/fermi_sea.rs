@@ -206,6 +206,10 @@ impl Sampler for FermiSea {
         }
     }
 
+    fn checkpoint(&mut self, index: usize) -> bool {
+        (index != 0 || !self.probes.is_empty()) && self.stages().get(index).is_some_and(|s| s.1 == 1)
+    }
+
     fn stages(&self) -> Vec<(String, u8)> {
         let now = self.stage();
         ["Survey", "Exclude", "Freeze", "Draw"]

@@ -5,16 +5,11 @@
 //!    passes from it: non-centring for scale-location children, shearing for quadratic ridges.
 //! 2. `fit_flattening_bijection` freezes the bijection θ = T(z): those passes, then affine
 //!    whitening at the mode, kept only if the score-discrepancy gate ρ_aff allows it.
-//! 3. Engine NUTS (`nuts::run_nuts_chain`) runs on `FlattenedEvaluator` in z. NUTS is a batch
-//!    call, so the page runs a batch and then reveals its draws one per micro-step, each as the
-//!    straight z-segment from the previous draw mapped through T into θ.
-//!
-//! Engine output: the bijection (grid), the pass parameters, ρ_aff, the z draws and their θ
-//! images. Atlas-side illustration: the curved segment between successive draws.
-
+//! 3. Step NUTS on the flattened evaluator and map the endpoint back to θ.
 use std::sync::Arc;
 
-use crate::core::{Draws, DrawKind, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
+use crate::nmx::NutsChain;
 use crate::nmx::{NmxTarget, OracleError};
 use crate::rng::Rng;
 use crate::scene::{Ink, Scene};
@@ -23,17 +18,18 @@ use numenomics_algo::compiler_reparam::{
     analyze_dag, fit_flattening_bijection, CompilerDiagnostics, CompilerReparamConfig, DagNode, DistNode,
     FlattenedEvaluator, FlatteningBijection, ModelDag, ReparamPlan,
 };
-use numenomics_algo::nuts::{run_nuts_chain, NutsConfig};
-use numenomics_core::plan::{ExecutionDevice, InferencePlan};
+use numenomics_algo::nuts::NutsConfig;
 
 const FIRST_WARMUP: usize = 200;
-const NEXT_WARMUP: usize = 100;
-const BATCH: usize = 300;
 const TAIL: usize = 8;
 
 /// The white-box model the atlas can declare for a target, and whether it is exact.
 pub fn declared_dag(id: TargetId) -> Option<(ModelDag, bool)> {
-    let node = |name: &str, i: usize, dist: DistNode| DagNode { name: name.into(), param_index: Some(i), dist };
+    let node = |name: &str, i: usize, dist: DistNode| DagNode {
+        name: name.into(),
+        param_index: Some(i),
+        dist,
+    };
     let names = |a: &str, b: &str| vec![a.to_string(), b.to_string()];
     let built = match id {
         // log p = N(y; 0, 1.35) + N(x; 0, e^{y/2}): exactly a scale-location child.
@@ -46,7 +42,13 @@ pub fn declared_dag(id: TargetId) -> Option<(ModelDag, bool)> {
                 node(
                     "x",
                     0,
-                    DistNode::NormalScaleLocation { loc_parent: None, loc_offset: 0.0, scale_parent: 1, alpha: 0.5, beta: 0.0 },
+                    DistNode::NormalScaleLocation {
+                        loc_parent: None,
+                        loc_offset: 0.0,
+                        scale_parent: 1,
+                        alpha: 0.5,
+                        beta: 0.0,
+                    },
                 ),
             ],
         )
@@ -58,7 +60,16 @@ pub fn declared_dag(id: TargetId) -> Option<(ModelDag, bool)> {
             names("x", "y"),
             vec![
                 node("x", 0, DistNode::NormalFixed { loc: 0.0, scale: 1.6 }),
-                node("y", 1, DistNode::NormalQuadraticRidge { parent: 0, quad_coeff: 0.45, offset: -0.45, scale: 0.35 }),
+                node(
+                    "y",
+                    1,
+                    DistNode::NormalQuadraticRidge {
+                        parent: 0,
+                        quad_coeff: 0.45,
+                        offset: -0.45,
+                        scale: 0.35,
+                    },
+                ),
             ],
         )
         .map(|d| (d, true)),
@@ -85,7 +96,11 @@ pub fn declared_dag(id: TargetId) -> Option<(ModelDag, bool)> {
                 DagNode {
                     name: "y1/10".into(),
                     param_index: None,
-                    dist: DistNode::NormalObservation { target_node: 0, obs_value: 2.8, obs_scale: 1.5 },
+                    dist: DistNode::NormalObservation {
+                        target_node: 0,
+                        obs_value: 2.8,
+                        obs_scale: 1.5,
+                    },
                 },
             ],
         )
@@ -111,12 +126,7 @@ pub struct ReparamHmc {
     exact_dag: bool,
     bij: Option<Arc<FlatteningBijection>>,
     diag: Option<CompilerDiagnostics>,
-    /// The current NUTS batch in z, row-major, and how much of it has been revealed.
-    batch: Vec<f64>,
-    next: usize,
-    batches: u32,
-    step_size: f64,
-    divergent: u64,
+    chain: NutsChain,
     /// The last few z draws, for the mapped segments.
     tail_z: Vec<[f64; 2]>,
     draws: Draws,
@@ -125,21 +135,29 @@ pub struct ReparamHmc {
 
 impl ReparamHmc {
     pub fn new(o: &Oracle, params: [f64; 2]) -> Self {
-        let delta = if params[0].is_finite() { params[0].clamp(0.6, 0.95) } else { 0.8 };
-        let depth = if params[1].is_finite() { params[1].clamp(2.0, 10.0) as usize } else { 8 };
+        let delta = if params[0].is_finite() {
+            params[0].clamp(0.6, 0.95)
+        } else {
+            0.8
+        };
+        let depth = if params[1].is_finite() {
+            params[1].clamp(2.0, 10.0) as usize
+        } else {
+            8
+        };
         Self {
             id: o.target.id,
-            nuts: NutsConfig { target_accept: delta, max_tree_depth: depth, ..NutsConfig::default() },
+            nuts: NutsConfig {
+                target_accept: delta,
+                max_tree_depth: depth,
+                ..NutsConfig::default()
+            },
             stage: Stage::Analyse,
             plan: None,
             exact_dag: false,
             bij: None,
             diag: None,
-            batch: Vec::new(),
-            next: 0,
-            batches: 0,
-            step_size: f64::NAN,
-            divergent: 0,
+            chain: NutsChain::default(),
             tail_z: Vec::new(),
             draws: Draws::new(DrawKind::Markov),
             error: None,
@@ -157,30 +175,13 @@ impl ReparamHmc {
     }
 
     fn fit(&mut self, o: &Oracle) -> Result<(), OracleError> {
-        let cfg = CompilerReparamConfig { nuts: self.nuts.clone(), ..CompilerReparamConfig::default() };
+        let cfg = CompilerReparamConfig {
+            nuts: self.nuts.clone(),
+            ..CompilerReparamConfig::default()
+        };
         let (bij, diag) = fit_flattening_bijection(&NmxTarget::new(o), self.plan.as_ref(), &cfg)?;
         self.bij = Some(Arc::new(bij));
         self.diag = Some(diag);
-        Ok(())
-    }
-
-    /// One engine NUTS call in z: warmup, then `BATCH` draws.
-    fn run_batch(&mut self, o: &Oracle, rng: &mut Rng) -> Result<(), OracleError> {
-        let bij = self.bij.clone().ok_or_else(|| OracleError::DomainError { message: "no bijection".into() })?;
-        let target = NmxTarget::new(o);
-        let warmup = if self.batches == 0 { FIRST_WARMUP } else { NEXT_WARMUP };
-        let seed = rng.next_u64();
-        let run = InferencePlan::nuts(1, warmup, BATCH, seed)
-            .prepare(&target, &ExecutionDevice::cpu())
-            .map_err(|e| OracleError::DomainError { message: e.to_string() })?;
-        let token = run.try_nuts_token().map_err(|e| OracleError::DomainError { message: e.to_string() })?;
-        let mut eval = FlattenedEvaluator::new(target.eval(), bij);
-        let out = run_nuts_chain(token, &mut eval, 2, self.batches, warmup, BATCH, seed, &self.nuts)?;
-        self.batches += 1;
-        self.step_size = out.final_step_size;
-        self.divergent += out.n_divergent;
-        self.batch = out.draws;
-        self.next = 0;
         Ok(())
     }
 
@@ -230,10 +231,20 @@ impl ReparamHmc {
         };
         let mut parts = Vec::new();
         for r in bij.non_center_rules() {
-            parts.push(format!("non-centre x{} on x{} (λ = {:.2})", r.child + 1, r.scale_parent + 1, r.lambda));
+            parts.push(format!(
+                "non-centre x{} on x{} (λ = {:.2})",
+                r.child + 1,
+                r.scale_parent + 1,
+                r.lambda
+            ));
         }
         for e in bij.ridge_edges() {
-            parts.push(format!("unbend x{} − {:.2}·x{}²", e.child + 1, e.quad_coeff, e.parent + 1));
+            parts.push(format!(
+                "unbend x{} − {:.2}·x{}²",
+                e.child + 1,
+                e.quad_coeff,
+                e.parent + 1
+            ));
         }
         if let Some(d) = &self.diag {
             parts.push(if d.affine_active {
@@ -265,14 +276,17 @@ impl Sampler for ReparamHmc {
                 false
             }
             Stage::Sample => {
-                if self.next * 2 >= self.batch.len() {
-                    if let Err(e) = self.run_batch(o, rng) {
+                let mut eval = FlattenedEvaluator::new(NmxTarget::new(o).eval(), self.bij.clone().unwrap());
+                let z = match self
+                    .chain
+                    .advance(o, &mut eval, &self.nuts, rng.next_u64(), FIRST_WARMUP)
+                {
+                    Ok(z) => z,
+                    Err(e) => {
                         self.fail(e);
                         return false;
                     }
-                }
-                let z = [self.batch[2 * self.next], self.batch[2 * self.next + 1]];
-                self.next += 1;
+                };
                 let Some(th) = self.map(z) else {
                     self.fail("bijection produced a non-finite point");
                     return false;
@@ -292,18 +306,7 @@ impl Sampler for ReparamHmc {
         match self.stage {
             Stage::Analyse => Phase::new("Passes 1–2: read the model structure", Tone::Secondary),
             Stage::Fit => Phase::new(format!("Passes 1–2: {}", self.pass_summary()), Tone::Secondary),
-            Stage::Sample if self.next <= 1 => Phase::new(
-                format!(
-                    "Frozen T: {}. Engine NUTS batch {} ran in z; revealing its {} draws",
-                    self.pass_summary(),
-                    self.batches,
-                    BATCH
-                ),
-                Tone::Active,
-            ),
-            Stage::Sample => {
-                Phase::new(format!("NUTS draw {}/{} of batch {}, mapped z → θ", self.next, BATCH, self.batches), Tone::Active)
-            }
+            Stage::Sample => Phase::new("NUTS in the frozen coordinates", Tone::Active),
             Stage::Failed => Phase::new(
                 format!("Engine refused: {}", self.error.as_deref().unwrap_or("unknown error")),
                 Tone::Warning,
@@ -322,8 +325,18 @@ impl Sampler for ReparamHmc {
     fn metrics(&self, out: &mut Vec<Metric>) {
         let (nc, ridge) = match &self.bij {
             Some(b) => (
-                b.non_center_rules().first().map(|r| format!("x{} on x{}, λ = {:.2}", r.child + 1, r.scale_parent + 1, r.lambda)),
-                b.ridge_edges().first().map(|e| format!("x{} −= {:.2}·x{}² + {:.2}", e.child + 1, e.quad_coeff, e.parent + 1, e.offset)),
+                b.non_center_rules()
+                    .first()
+                    .map(|r| format!("x{} on x{}, λ = {:.2}", r.child + 1, r.scale_parent + 1, r.lambda)),
+                b.ridge_edges().first().map(|e| {
+                    format!(
+                        "x{} −= {:.2}·x{}² + {:.2}",
+                        e.child + 1,
+                        e.quad_coeff,
+                        e.parent + 1,
+                        e.offset
+                    )
+                }),
             ),
             None => (None, None),
         };
@@ -334,11 +347,17 @@ impl Sampler for ReparamHmc {
                 "Whitening gate ρ_aff",
                 format!("{:.2} ({})", d.rho_aff, if d.affine_active { "on" } else { "off" }),
             ));
-            out.push(Metric::new("Condition κ before → after", format!("{:.1} → {:.1}", d.kappa_before, d.kappa_after)));
+            out.push(Metric::new(
+                "Condition κ before → after",
+                format!("{:.1} → {:.1}", d.kappa_before, d.kappa_after),
+            ));
         }
-        if self.batches > 0 {
-            out.push(Metric::new("NUTS step size in z", format!("{:.3}", self.step_size)));
-            out.push(Metric::new("Divergences", format!("{}", self.divergent)));
+        if let Some(state) = &self.chain.state {
+            out.push(Metric::new(
+                "NUTS step size in z",
+                format!("{:.3}", state.final_step_size),
+            ));
+            out.push(Metric::new("Divergences", format!("{}", self.chain.divergences)));
         }
     }
 
@@ -400,13 +419,21 @@ mod tests {
 
     #[test]
     fn bijection_round_trips() {
-        for id in [TargetId::Funnel, TargetId::Banana, TargetId::EightSchools, TargetId::StiffGaussian] {
+        for id in [
+            TargetId::Funnel,
+            TargetId::Banana,
+            TargetId::EightSchools,
+            TargetId::StiffGaussian,
+        ] {
             let (_, r) = fitted(id);
             let b = r.bij.as_ref().unwrap();
             for z in [[0.3, -1.2], [1.5, 0.7], [-2.0, 2.0]] {
                 let th = b.forward(&z).unwrap();
                 let back = b.inverse(&th).unwrap();
-                assert!((back[0] - z[0]).abs() < 1e-8 && (back[1] - z[1]).abs() < 1e-8, "{id:?}: {z:?} -> {back:?}");
+                assert!(
+                    (back[0] - z[0]).abs() < 1e-8 && (back[1] - z[1]).abs() < 1e-8,
+                    "{id:?}: {z:?} -> {back:?}"
+                );
             }
         }
     }
@@ -422,6 +449,6 @@ mod tests {
         let neck = r.draws.xyw.chunks_exact(3).filter(|c| c[1] < -2.0).count() as f64 / 1200.0;
         // P(y < -2) = Φ(-2/1.35) ≈ 0.069.
         assert!(neck > 0.035 && neck < 0.12, "neck fraction {neck}");
-        assert_eq!(r.divergent, 0);
+        assert_eq!(r.chain.divergences, 0);
     }
 }

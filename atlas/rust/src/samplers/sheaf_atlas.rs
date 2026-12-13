@@ -37,6 +37,8 @@ const LN_2PI: f64 = 1.8378770654093458;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Pilot,
+    Seed,
+    Check,
     RefineCollect,
     Sample,
 }
@@ -82,7 +84,11 @@ fn safe_decomp(cov: [[f64; 2]; 2]) -> ([f64; 3], [[f64; 2]; 2], f64) {
     }
     let s0 = cov[0][0].max(1e-6).sqrt();
     let s1 = cov[1][1].max(1e-6).sqrt();
-    ([s0, 0.0, s1], [[1.0 / (s0 * s0), 0.0], [0.0, 1.0 / (s1 * s1)]], 2.0 * (s0.ln() + s1.ln()))
+    (
+        [s0, 0.0, s1],
+        [[1.0 / (s0 * s0), 0.0], [0.0, 1.0 / (s1 * s1)]],
+        2.0 * (s0.ln() + s1.ln()),
+    )
 }
 
 fn weighted_choice(weights: &[f64], rng: &mut Rng) -> usize {
@@ -106,7 +112,10 @@ fn whitened_d2(x: [f64; 2], c: [f64; 2], ginv: [[f64; 2]; 2]) -> f64 {
 }
 
 fn cech_overlap(mu_a: [f64; 2], cov_a: [[f64; 2]; 2], mu_b: [f64; 2], cov_b: [[f64; 2]; 2]) -> f64 {
-    let sum = [[cov_a[0][0] + cov_b[0][0] + REG, cov_a[0][1] + cov_b[0][1]], [cov_a[1][0] + cov_b[1][0], cov_a[1][1] + cov_b[1][1]]];
+    let sum = [
+        [cov_a[0][0] + cov_b[0][0] + REG, cov_a[0][1] + cov_b[0][1]],
+        [cov_a[1][0] + cov_b[1][0], cov_a[1][1] + cov_b[1][1]],
+    ];
     let Some(inv) = mat::inv(sum) else { return 0.0 };
     let d = [mu_a[0] - mu_b[0], mu_a[1] - mu_b[1]];
     let maha = d[0] * (inv[0][0] * d[0] + inv[0][1] * d[1]) + d[1] * (inv[1][0] * d[0] + inv[1][1] * d[1]);
@@ -117,6 +126,7 @@ fn cech_overlap(mu_a: [f64; 2], cov_a: [[f64; 2]; 2], mu_b: [f64; 2], cov_b: [[f
 }
 
 pub struct SheafAtlas {
+    search: Option<modes::Search>,
     k_target: usize,
     refine_target: usize,
     bounds: [f64; 4],
@@ -148,11 +158,20 @@ pub struct SheafAtlas {
 impl SheafAtlas {
     /// `params[0]`: number of charts K; `params[1]`: refinement rounds.
     pub fn new(o: &Oracle, params: [f64; 2], _rng: &mut Rng) -> Self {
-        let k_target = if params[0].is_finite() { params[0].round().clamp(1.0, 12.0) as usize } else { 6 };
-        let refine_target = if params[1].is_finite() { params[1].round().clamp(0.0, 4.0) as usize } else { 2 };
+        let k_target = if params[0].is_finite() {
+            params[0].round().clamp(1.0, 12.0) as usize
+        } else {
+            6
+        };
+        let refine_target = if params[1].is_finite() {
+            params[1].round().clamp(0.0, 4.0) as usize
+        } else {
+            2
+        };
         let bounds = o.target.bounds();
         let area = ((bounds[1] - bounds[0]) * (bounds[3] - bounds[2])).max(1e-12);
-        let mut s = Self {
+        Self {
+            search: Some(modes::Search::new(modes::grid_starts(o.target.bounds(), 4), 2.0)),
             k_target: k_target.max(1),
             refine_target,
             bounds,
@@ -179,14 +198,10 @@ impl SheafAtlas {
             log_w_all: Vec::new(),
             recent: Vec::new(),
             last: None,
-        };
-        s.build_pilot(o);
-        s
+        }
     }
 
-    fn build_pilot(&mut self, o: &Oracle) {
-        let starts = modes::grid_starts(self.bounds, 4);
-        let found = modes::find(o, &starts, 2.0);
+    fn build_pilot(&mut self, o: &Oracle, found: Vec<([f64; 2], f64)>) {
         let best = found.first().map_or(f64::NEG_INFINITY, |m| m.1);
         let mut kept: Vec<([f64; 2], f64)> = found.into_iter().filter(|m| best - m.1 < 12.0).take(8).collect();
         if kept.is_empty() {
@@ -214,7 +229,12 @@ impl SheafAtlas {
                 }
             }
             let (chol, inv, logdet) = safe_decomp(cov);
-            self.pilot_comps.push(PilotComp { mu: m, chol, inv, logdet });
+            self.pilot_comps.push(PilotComp {
+                mu: m,
+                chol,
+                inv,
+                logdet,
+            });
         }
     }
 
@@ -333,7 +353,11 @@ impl SheafAtlas {
                 }
                 let lse = log_sum_exp_slice(&lj);
                 for j in 0..k {
-                    let r = if lse.is_finite() { (lj[j] - lse).exp() * w[i] } else { 0.0 };
+                    let r = if lse.is_finite() {
+                        (lj[j] - lse).exp() * w[i]
+                    } else {
+                        0.0
+                    };
                     resp[i * k + j] = r;
                     nk[j] += r;
                     mu_num[j][0] += r * xs[i][0];
@@ -366,7 +390,10 @@ impl SheafAtlas {
             }
             for j in 0..k {
                 if nk[j] > 1e-12 {
-                    let mut c = [[cov_num[j][0][0] / nk[j], cov_num[j][0][1] / nk[j]], [cov_num[j][1][0] / nk[j], cov_num[j][1][1] / nk[j]]];
+                    let mut c = [
+                        [cov_num[j][0][0] / nk[j], cov_num[j][0][1] / nk[j]],
+                        [cov_num[j][1][0] / nk[j], cov_num[j][1][1] / nk[j]],
+                    ];
                     c[0][0] += REG;
                     c[1][1] += REG;
                     self.covs[j] = c;
@@ -471,7 +498,10 @@ impl SheafAtlas {
                 loc_sum += loc_w[i];
             }
             if !(loc_sum > 1e-12) {
-                covs[j] = [[gcov[0][0] * scale + REG, gcov[0][1] * scale], [gcov[1][0] * scale, gcov[1][1] * scale + REG]];
+                covs[j] = [
+                    [gcov[0][0] * scale + REG, gcov[0][1] * scale],
+                    [gcov[1][0] * scale, gcov[1][1] * scale + REG],
+                ];
                 pi[j] = 1.0 / k as f64;
             } else {
                 for v in loc_w.iter_mut() {
@@ -491,8 +521,14 @@ impl SheafAtlas {
                     cj[1][1] += loc_w[i] * d[1] * d[1];
                 }
                 covs[j] = [
-                    [0.85 * cj[0][0] + 0.15 * gcov[0][0] * scale + REG, 0.85 * cj[0][1] + 0.15 * gcov[0][1] * scale],
-                    [0.85 * cj[1][0] + 0.15 * gcov[1][0] * scale, 0.85 * cj[1][1] + 0.15 * gcov[1][1] * scale + REG],
+                    [
+                        0.85 * cj[0][0] + 0.15 * gcov[0][0] * scale + REG,
+                        0.85 * cj[0][1] + 0.15 * gcov[0][1] * scale,
+                    ],
+                    [
+                        0.85 * cj[1][0] + 0.15 * gcov[1][0] * scale,
+                        0.85 * cj[1][1] + 0.15 * gcov[1][1] * scale + REG,
+                    ],
                 ];
                 pi[j] = loc_sum;
             }
@@ -526,15 +562,17 @@ impl SheafAtlas {
         let xs = self.pilot_pts.clone();
         let lw = self.pilot_logw.clone();
         self.run_em(&xs, &lw, EM_FIRST);
-        self.update_overlaps();
-        self.fitted = true;
     }
 
     fn draw_pilot_step(&mut self, o: &Oracle, rng: &mut Rng) {
         let x = self.sample_pilot(rng);
         let lp = o.lp(x);
         let lq = self.log_q_pilot(x);
-        let lw = if lp.is_finite() && lq.is_finite() { lp - lq } else { f64::NEG_INFINITY };
+        let lw = if lp.is_finite() && lq.is_finite() {
+            lp - lq
+        } else {
+            f64::NEG_INFINITY
+        };
         self.pilot_pts.push(x);
         self.pilot_logw.push(lw);
     }
@@ -543,7 +581,11 @@ impl SheafAtlas {
         let x = self.sample_mixture(rng);
         let lp = o.lp(x);
         let lq = self.mixture_logpdf(x);
-        let lw = if lp.is_finite() && lq.is_finite() { lp - lq } else { f64::NEG_INFINITY };
+        let lw = if lp.is_finite() && lq.is_finite() {
+            lp - lq
+        } else {
+            f64::NEG_INFINITY
+        };
         self.refine_pts.push(x);
         self.refine_logw.push(lw);
     }
@@ -552,7 +594,11 @@ impl SheafAtlas {
         let x = self.sample_mixture(rng);
         let lp = o.lp(x);
         let lq = self.mixture_logpdf(x);
-        let lw = if lp.is_finite() && lq.is_finite() { lp - lq } else { f64::NEG_INFINITY };
+        let lw = if lp.is_finite() && lq.is_finite() {
+            lp - lq
+        } else {
+            f64::NEG_INFINITY
+        };
         self.log_w_all.push(lw);
         push_log_weighted(&mut self.draws, &mut self.reference, x, lw);
         self.last = Some((x, lw));
@@ -566,16 +612,36 @@ impl SheafAtlas {
 
 impl Sampler for SheafAtlas {
     fn step(&mut self, o: &Oracle, rng: &mut Rng) -> bool {
+        if let Some(search) = &mut self.search {
+            let Some(found) = search.step(o) else {
+                return false;
+            };
+            self.search = None;
+            self.build_pilot(o, found);
+            return false;
+        }
         match self.stage {
             Stage::Pilot => {
                 self.draw_pilot_step(o, rng);
                 if self.pilot_pts.len() >= N_PILOT {
                     self.fit_from_pilot(rng);
-                    self.refine_pts.clear();
-                    self.refine_logw.clear();
-                    self.stage = if self.refine_target == 0 { Stage::Sample } else { Stage::RefineCollect };
+                    self.stage = Stage::Seed;
                 }
                 false
+            }
+            Stage::Seed => {
+                self.update_overlaps();
+                self.fitted = true;
+                self.stage = Stage::Check;
+                false
+            }
+            Stage::Check => {
+                self.stage = if self.refine_target == 0 {
+                    Stage::Sample
+                } else {
+                    Stage::RefineCollect
+                };
+                self.step(o, rng)
             }
             Stage::RefineCollect => {
                 self.draw_refine_step(o, rng);
@@ -601,16 +667,43 @@ impl Sampler for SheafAtlas {
     fn phase(&self) -> Phase {
         match self.stage {
             Stage::Pilot => Phase::new(
-                format!("Pilot scan: defensive mixture explores the mass ({}/{})", self.pilot_pts.len(), N_PILOT),
+                format!(
+                    "Pilot scan: defensive mixture explores the mass ({}/{})",
+                    self.pilot_pts.len(),
+                    N_PILOT
+                ),
                 Tone::Secondary,
             ),
+            Stage::Seed => Phase::new("Fitted the local charts", Tone::Secondary),
+            Stage::Check => Phase::new("Lines connect overlapping charts", Tone::Secondary),
             Stage::RefineCollect => Phase::new(
-                format!("Refinement round {}/{}: fresh cloud from the glued atlas ({}/{})", self.refine_done + 1, self.refine_target, self.refine_pts.len(), N_REFINE),
+                format!(
+                    "Refinement round {}/{}: fresh cloud from the glued atlas ({}/{})",
+                    self.refine_done + 1,
+                    self.refine_target,
+                    self.refine_pts.len(),
+                    N_REFINE
+                ),
                 Tone::Active,
             ),
             Stage::Sample => match pareto_k(&self.log_w_all) {
-                Some(k) => Phase::new(format!("Glued atlas sampling: {} charts, k̂ = {:.2} ({})", self.pis.len(), k, k_regime(k)), k_tone(k)),
-                None => Phase::new(format!("Glued atlas sampling: {} charts, {} draws", self.pis.len(), self.draws.len()), Tone::Good),
+                Some(k) => Phase::new(
+                    format!(
+                        "Glued atlas sampling: {} charts, k̂ = {:.2} ({})",
+                        self.pis.len(),
+                        k,
+                        k_regime(k)
+                    ),
+                    k_tone(k),
+                ),
+                None => Phase::new(
+                    format!(
+                        "Glued atlas sampling: {} charts, {} draws",
+                        self.pis.len(),
+                        self.draws.len()
+                    ),
+                    Tone::Good,
+                ),
             },
         }
     }
@@ -621,16 +714,27 @@ impl Sampler for SheafAtlas {
 
     fn metrics(&self, out: &mut Vec<Metric>) {
         out.push(Metric::new("Active charts K", self.pis.len().to_string()));
-        if self.pis.len() > 1 && self.overlap_min.is_finite() {
-            out.push(Metric::new("Cech overlap min / mean", format!("{:.2} / {:.2}", self.overlap_min, self.overlap_mean)));
+        if !self.fitted {
+            out.push(Metric::new("Cech overlap", "Pending"));
+        } else if self.pis.len() > 1 && self.overlap_min.is_finite() {
+            out.push(Metric::new(
+                "Cech overlap min / mean",
+                format!("{:.2} / {:.2}", self.overlap_min, self.overlap_mean),
+            ));
         } else {
             out.push(Metric::new("Cech overlap min / mean", "– (single chart)".to_string()));
         }
-        out.push(Metric::new("Refinement pass", format!("{}/{}", self.refine_done, self.refine_target)));
+        out.push(Metric::new(
+            "Refinement pass",
+            format!("{}/{}", self.refine_done, self.refine_target),
+        ));
         if !self.log_w_all.is_empty() {
             let ess = kish_ess_log(&self.log_w_all);
             let frac = 100.0 * ess / self.log_w_all.len() as f64;
-            out.push(Metric::new("IS-ESS / draws", format!("{ess:.0} / {} ({frac:.0}%)", self.log_w_all.len())));
+            out.push(Metric::new(
+                "IS-ESS / draws",
+                format!("{ess:.0} / {} ({frac:.0}%)", self.log_w_all.len()),
+            ));
             if let Some(k) = pareto_k(&self.log_w_all) {
                 out.push(Metric::new("Pareto k̂", format!("{k:.2} ({})", k_regime(k))));
             }
@@ -645,10 +749,16 @@ impl Sampler for SheafAtlas {
         }
     }
 
+    fn checkpoint(&mut self, index: usize) -> bool {
+        (index != 0 || !self.pilot_pts.is_empty()) && self.stages().get(index).is_some_and(|s| s.1 == 1)
+    }
+
     fn stages(&self) -> Vec<(String, u8)> {
         let mut out = Vec::new();
         let (pilot, seed, cech) = match (self.stage, self.fitted) {
             (Stage::Pilot, _) => (1, 0, 0),
+            (Stage::Seed, _) => (2, 1, 0),
+            (Stage::Check, _) => (2, 2, 1),
             (_, true) => (2, 2, 2),
             (_, false) => (2, 0, 0),
         };
@@ -669,14 +779,15 @@ impl Sampler for SheafAtlas {
                 out.push((format!("EM refine {}", i + 1), st));
             }
         }
-        let last = u8::from(self.stage == Stage::Sample);
-        let last = if self.stage == Stage::Sample && !self.draws.is_empty() { 1 } else { last };
-        out.push(("Glued sampling".to_string(), last));
+        out.push(("Glued sampling".to_string(), u8::from(self.stage == Stage::Sample)));
         out
     }
 
     fn scene(&self, s: &mut Scene) {
-        if !self.fitted {
+        if let Some(search) = &self.search {
+            return search.scene(s);
+        }
+        if self.stage == Stage::Pilot {
             let mut xy = Vec::new();
             for p in self.pilot_pts.iter().take(400) {
                 xy.extend_from_slice(&[p[0], p[1]]);
@@ -690,7 +801,7 @@ impl Sampler for SheafAtlas {
         }
         // Cech-nerve overlap graph: edges between charts that overlap.
         let k = self.mus.len();
-        if k > 1 {
+        if k > 1 && self.stage != Stage::Seed {
             let mut segs = Vec::new();
             for a in 0..k {
                 for b in (a + 1)..k {
@@ -744,7 +855,10 @@ mod tests {
     fn pilot_proposal_is_a_normalized_mixture() {
         let o = Oracle::new(Target::new(TargetId::Banana, 1));
         let mut rng = Rng::new(11);
-        let s = SheafAtlas::new(&o, [f64::NAN, f64::NAN], &mut rng);
+        let mut s = SheafAtlas::new(&o, [f64::NAN, f64::NAN], &mut rng);
+        while s.search.is_some() {
+            s.step(&o, &mut rng);
+        }
         assert!(!s.pilot_comps.is_empty());
         // Mixture density integrates against itself: draws have finite log q.
         for _ in 0..50 {

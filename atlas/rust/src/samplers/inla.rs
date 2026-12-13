@@ -5,8 +5,7 @@
 //! x, draws φ from a Student-t fitted to the Schur-complement marginal and x from a Student-t
 //! fitted to the conditional at that φ, weights each pair by p / q, runs Pareto-smoothed
 //! importance sampling, and, when the tail index k̂ ≥ 0.7, polishes the cloud with an
-//! independence Metropolis–Hastings pass. The call is batch-only, so the page runs it and then
-//! reveals the particles one per micro-step.
+//! independence Metropolis–Hastings pass. Each step publishes a complete weighted cloud.
 //!
 //! Engine output: particles, weights, k̂, the polish decision and its acceptance rate. The
 //! weights shown are the engine's own PSIS-smoothed weights (`numenomics_diag::psis`).
@@ -14,7 +13,7 @@
 //! conditional; the engine draws φ rather than placing a fixed quadrature grid) and the
 //! exact conditional slice p(x | φ) through the newest particle, from the unmetered density.
 
-use crate::core::{kish_ess, markov_ess, Draws, DrawKind, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{kish_ess, markov_ess, DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
 use crate::nmx::{NmxTarget, OracleError};
 use crate::rng::Rng;
 use crate::scene::{Ink, Scene};
@@ -30,7 +29,7 @@ const RUG: usize = 240;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Stage {
     Ready,
-    Reveal,
+
     Failed,
 }
 
@@ -65,19 +64,34 @@ fn note<'a>(notes: &'a [String], key: &str) -> Option<&'a str> {
 
 impl Inla {
     pub fn new(o: &Oracle, params: [f64; 2]) -> Self {
-        let n = if params[0].is_finite() { params[0].clamp(200.0, 5000.0) as usize } else { 2000 };
-        let hyper_df = if params[1].is_finite() { params[1].clamp(2.0, 30.0) } else { 5.0 };
+        let n = if params[0].is_finite() {
+            params[0].clamp(32.0, 5000.0) as usize
+        } else {
+            64
+        };
+        let hyper_df = if params[1].is_finite() {
+            params[1].clamp(2.0, 30.0)
+        } else {
+            5.0
+        };
         // Funnel and eight schools have a natural hyperparameter on the y axis (a log scale);
         // elsewhere the engine's black-box heuristic chooses. In 2D its coupling score ties,
         // so it picks the first coordinate.
         let natural = matches!(o.target.id, TargetId::Funnel | TargetId::EightSchools);
         let partition = if natural {
-            PartitionMode::UserSupplied { latent_indices: vec![0], hyper_indices: vec![1] }
+            PartitionMode::UserSupplied {
+                latent_indices: vec![0],
+                hyper_indices: vec![1],
+            }
         } else {
             PartitionMode::FiniteDiffHeuristic { max_hyper_dim: 1 }
         };
         Self {
-            cfg: PolishedInlaConfig { partition, hyper_df, ..PolishedInlaConfig::default() },
+            cfg: PolishedInlaConfig {
+                partition,
+                hyper_df,
+                ..PolishedInlaConfig::default()
+            },
             n,
             bounds: o.target.bounds(),
             hyper: if natural { 1 } else { 0 },
@@ -110,7 +124,9 @@ impl Inla {
         self.polished = note(notes, "imh_polish_triggered") == Some("true");
         self.imh_rate = note(notes, "imh_accept_rate").and_then(|v| v.parse().ok());
         let ResultPayload::WeightedParticles { data, diagnostics } = res.payload() else {
-            return Err(OracleError::DomainError { message: "engine returned no particles".into() });
+            return Err(OracleError::DomainError {
+                message: "engine returned no particles".into(),
+            });
         };
         self.k_hat = match diagnostics.tail_index {
             TailIndexOutcome::Finite(k) | TailIndexOutcome::TiedWeightsSentinel(k) => Some(k),
@@ -124,10 +140,15 @@ impl Inla {
             compute_hz_psis(&data.log_weights, TiedWeightsPolicy::Undefined).smoothed_log_weights
         };
         let m = lw.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let mut w: Vec<f64> = lw.iter().map(|&l| if m.is_finite() { (l - m).exp() } else { 1.0 }).collect();
+        let mut w: Vec<f64> = lw
+            .iter()
+            .map(|&l| if m.is_finite() { (l - m).exp() } else { 1.0 })
+            .collect();
         let mean = w.iter().sum::<f64>() / w.len().max(1) as f64;
         if !(mean > 0.0 && mean.is_finite()) {
-            return Err(OracleError::DomainError { message: "all importance weights are zero".into() });
+            return Err(OracleError::DomainError {
+                message: "all importance weights are zero".into(),
+            });
         }
         w.iter_mut().for_each(|v| *v /= mean);
         self.particles = data.particles.to_vec();
@@ -175,44 +196,34 @@ impl Inla {
 
 impl Sampler for Inla {
     fn step(&mut self, o: &Oracle, rng: &mut Rng) -> bool {
-        match self.stage {
-            Stage::Ready => {
-                match self.run_batch(o, rng) {
-                    Ok(()) => self.stage = Stage::Reveal,
-                    Err(e) => {
-                        self.error = Some(e.to_string());
-                        self.stage = Stage::Failed;
-                    }
-                }
-                false
-            }
-            Stage::Reveal => {
-                let i = self.next;
-                let x = [self.particles[2 * i], self.particles[2 * i + 1]];
-                self.draws.push(x, self.weights[i]);
-                self.build_slice(o, x[self.hyper]);
-                self.next += 1;
-                if self.next >= self.weights.len() {
-                    self.stage = Stage::Ready;
-                }
-                true
-            }
-            Stage::Failed => false,
+        if let Err(e) = self.run_batch(o, rng) {
+            self.error = Some(e.to_string());
+            self.stage = Stage::Failed;
+            return false;
         }
+        for (x, w) in self.particles.chunks_exact(2).zip(&self.weights) {
+            self.draws.push([x[0], x[1]], *w);
+        }
+        self.next = self.weights.len();
+        self.build_slice(o, self.particles[2 * (self.next - 1) + self.hyper]);
+        true
     }
 
     fn phase(&self) -> Phase {
         let k = self.k_hat.map_or("undefined".to_string(), |k| format!("{k:.2}"));
         match self.stage {
             Stage::Ready if self.batches == 0 => Phase::new(
-                format!("Ready: one engine call finds the mode, splits hyper / latent and draws {} particles", self.n),
+                format!(
+                    "Ready: one engine call finds the mode, splits hyper / latent and draws {} particles",
+                    self.n
+                ),
                 Tone::Idle,
             ),
             Stage::Failed => Phase::new(
                 format!("Engine refused: {}", self.error.as_deref().unwrap_or("unknown error")),
                 Tone::Warning,
             ),
-            _ if self.next <= 1 => {
+            _ => {
                 let polish = if self.polished {
                     format!("k̂ = {k} ≥ 0.7, so the engine polished the cloud with IMH")
                 } else {
@@ -228,23 +239,17 @@ impl Sampler for Inla {
                     Tone::Secondary,
                 )
             }
-            _ => Phase::new(
-                format!(
-                    "Particle {}/{}: {} drawn from its conditional at {} = {:.2}",
-                    self.next,
-                    self.weights.len(),
-                    Self::axis(1 - self.hyper),
-                    Self::axis(self.hyper),
-                    self.particles.get(2 * (self.next - 1) + self.hyper).copied().unwrap_or(f64::NAN)
-                ),
-                if self.polished { Tone::Active } else { Tone::Good },
-            ),
         }
     }
 
     fn ess(&self) -> f64 {
         let batch = &self.draws.xyw[3 * self.batch_start..];
-        self.ess_done + if self.polished { markov_ess(batch) } else { kish_ess(batch) }
+        self.ess_done
+            + if self.polished {
+                markov_ess(batch)
+            } else {
+                kish_ess(batch)
+            }
     }
 
     fn halted(&self) -> bool {
@@ -262,7 +267,11 @@ impl Sampler for Inla {
                 "hyper {}, latent {} ({})",
                 Self::axis(self.hyper),
                 Self::axis(1 - self.hyper),
-                if self.user_partition { "declared" } else { "engine heuristic" }
+                if self.user_partition {
+                    "declared"
+                } else {
+                    "engine heuristic"
+                }
             ),
         ));
         if self.batches > 0 {
@@ -277,7 +286,10 @@ impl Sampler for Inla {
                 },
             ));
         }
-        out.push(Metric::new("Student-t df (hyper / latent)", format!("{:.0} / {:.0}", self.cfg.hyper_df, self.cfg.latent_df)));
+        out.push(Metric::new(
+            "Student-t df (hyper / latent)",
+            format!("{:.0} / {:.0}", self.cfg.hyper_df, self.cfg.latent_df),
+        ));
     }
 
     fn scene(&self, s: &mut Scene) {
@@ -321,7 +333,7 @@ mod tests {
 
     fn batch(id: TargetId) -> (Oracle, Inla) {
         let o = Oracle::new(Target::new(id, 1));
-        let mut s = Inla::new(&o, [f64::NAN, f64::NAN]);
+        let mut s = Inla::new(&o, [2000., f64::NAN]);
         let mut rng = Rng::new(4);
         s.step(&o, &mut rng);
         (o, s)
@@ -330,7 +342,7 @@ mod tests {
     #[test]
     fn engine_returns_a_full_weighted_cloud() {
         let (o, s) = batch(TargetId::StiffGaussian);
-        assert_eq!(s.stage, Stage::Reveal, "{:?}", s.error);
+        assert_eq!(s.stage, Stage::Ready, "{:?}", s.error);
         assert_eq!(s.weights.len(), 2000);
         // On a Gaussian the Laplace proposal is nearly exact: light tail, no polish.
         assert!(s.k_hat.unwrap() < 0.5, "k̂ = {:?}", s.k_hat);
@@ -341,7 +353,7 @@ mod tests {
     #[test]
     fn funnel_needs_the_polish() {
         let (_, s) = batch(TargetId::Funnel);
-        assert_eq!(s.stage, Stage::Reveal, "{:?}", s.error);
+        assert_eq!(s.stage, Stage::Ready, "{:?}", s.error);
         assert_eq!(s.hyper, 1);
         assert!(s.k_hat.is_some());
     }
@@ -350,7 +362,7 @@ mod tests {
     fn weighted_mean_matches_the_stiff_gaussian() {
         let (o, mut s) = batch(TargetId::StiffGaussian);
         let mut rng = Rng::new(9);
-        for _ in 0..2000 {
+        for _ in 0..1 {
             s.step(&o, &mut rng);
         }
         let (mut sw, mut mx, mut my) = (0.0, 0.0, 0.0);
@@ -359,6 +371,11 @@ mod tests {
             mx += c[2] * c[0];
             my += c[2] * c[1];
         }
-        assert!((mx / sw).abs() < 0.2 && (my / sw).abs() < 0.2, "mean ({}, {})", mx / sw, my / sw);
+        assert!(
+            (mx / sw).abs() < 0.2 && (my / sw).abs() < 0.2,
+            "mean ({}, {})",
+            mx / sw,
+            my / sw
+        );
     }
 }

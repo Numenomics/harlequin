@@ -10,22 +10,16 @@
 //! batched call, and commits exact Metropolis–Hastings transitions up to and including the
 //! first rejection; drafts after it started from the wrong state and are discarded.
 //!
-//! To animate it, this module calls the engine for a chunk of transitions at a time and
-//! records what the engine touched: every surrogate-gradient point (the draft leapfrog
-//! paths) and every batched verification (the proposals). Matching those against the
-//! returned draws recovers each batch's accepted prefix, which is then replayed one
-//! micro-step at a time. Engine evaluations happen when a chunk is computed.
+//! Publish each verified group together and retain its last lookahead for the scene.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
 
-use crate::core::{mat, modes, Draws, DrawKind, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{mat, modes, DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
 use crate::nmx::{NmxEval, NmxTarget};
 use crate::rng::Rng;
 use crate::scene::{flag, Ink, Scene};
 use numenomics_core::oracle::{
-    BatchLogDensityEvaluator, DensityEvaluator, DensityOracle, EvalOutcome, LocalOracle,
-    OracleDescriptor, OracleError,
+    BatchLogDensityEvaluator, DensityEvaluator, DensityOracle, EvalOutcome, LocalOracle, OracleDescriptor, OracleError,
 };
 use numenomics_core::plan::ExecutionDevice;
 use numenomics_core::result::ResultPayload;
@@ -34,7 +28,7 @@ use numenomics_gpu::speculative_hmc::{run_speculative_hmc, SpeculativeHmcConfig}
 /// Surrogate leapfrog step size (the engine's default).
 const STEP_SIZE: f64 = 0.15;
 /// Lookahead windows per engine call.
-const WINDOWS_PER_CALL: usize = 8;
+const WINDOWS_PER_CALL: usize = 1;
 const TAIL: usize = 30;
 
 fn device() -> ExecutionDevice {
@@ -75,7 +69,10 @@ impl DensityOracle for Recorded<'_> {
         Self: 'b;
 
     fn acquire_evaluator(&self) -> Result<Self::Evaluator<'_>, OracleError> {
-        Ok(RecordedEval { inner: NmxTarget::new(self.o).eval(), log: self.log })
+        Ok(RecordedEval {
+            inner: NmxTarget::new(self.o).eval(),
+            log: self.log,
+        })
     }
 }
 
@@ -97,7 +94,9 @@ impl BatchLogDensityEvaluator for RecordedEval<'_> {
         lps_out: &mut [EvalOutcome<f64>],
     ) -> Result<(), OracleError> {
         if states_flat.len() != 2 * n_states || lps_out.len() < n_states {
-            return Err(OracleError::DomainError { message: "batch shape mismatch".into() });
+            return Err(OracleError::DomainError {
+                message: "batch shape mismatch".into(),
+            });
         }
         let mut rows = Vec::with_capacity(n_states);
         for (j, row) in states_flat.chunks_exact(2).enumerate() {
@@ -125,15 +124,12 @@ struct Batch {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Plan,
-    /// Showing drafts `0..n` of the front batch.
-    Draft(usize),
-    Verified,
-    /// `n` transitions of the front batch committed.
-    Commit(usize),
+    Run,
     Failed,
 }
 
 pub struct Speculative {
+    search: Option<modes::Search>,
     k: usize,
     l_draft: usize,
     seed: u64,
@@ -143,7 +139,7 @@ pub struct Speculative {
     chol: [f64; 3],
     prec: [[f64; 2]; 2],
     q: [f64; 2],
-    queue: VecDeque<Batch>,
+
     shown: Option<Batch>,
     tail: Vec<f64>,
     draws: Draws,
@@ -151,7 +147,7 @@ pub struct Speculative {
     /// Replayed transitions (for the readout of what is on screen).
     committed: u64,
     accepted: u64,
-    // Engine telemetry, summed over calls (runs ahead of the replay).
+    // Engine telemetry, summed over calls.
     t_batches: u64,
     t_evals: u64,
     t_committed: u64,
@@ -163,16 +159,28 @@ impl Speculative {
     pub fn new(o: &Oracle, params: [f64; 2], rng: &mut Rng) -> Self {
         let q = o.target.init_point();
         Self {
-            k: if params[0].is_finite() { (params[0] as usize).clamp(1, 32) } else { 8 },
-            l_draft: if params[1].is_finite() { (params[1] as usize).clamp(1, 40) } else { 6 },
+            k: if params[0].is_finite() {
+                (params[0] as usize).clamp(1, 32)
+            } else {
+                8
+            },
+            l_draft: if params[1].is_finite() {
+                (params[1] as usize).clamp(1, 40)
+            } else {
+                6
+            },
             seed: rng.next_u64(),
             calls: 0,
+            search: Some(modes::Search::new(
+                [vec![q], modes::grid_starts(o.target.bounds(), 3)].concat(),
+                1.0,
+            )),
             stage: Stage::Plan,
             mu: q,
             chol: [1.0, 0.0, 1.0],
             prec: [[1.0, 0.0], [0.0, 1.0]],
             q,
-            queue: VecDeque::new(),
+
             shown: None,
             tail: Vec::new(),
             draws: Draws::new(DrawKind::Markov),
@@ -188,10 +196,8 @@ impl Speculative {
     }
 
     /// Phase 1 (atlas side): Laplace surrogate at the highest mode and a dispersed start.
-    fn plan(&mut self, o: &Oracle, rng: &mut Rng) {
-        let mut starts = vec![o.target.init_point()];
-        starts.extend(modes::grid_starts(o.target.bounds(), 3));
-        if let Some(&(m, _)) = modes::find(o, &starts, 1.0).first() {
+    fn plan(&mut self, o: &Oracle, rng: &mut Rng, found: Vec<([f64; 2], f64)>) {
+        if let Some(&(m, _)) = found.first() {
             let cov = mat::cov_from_neg_hessian(o.hessian(m), 1e-3);
             if let (Some(c), Some(p)) = (mat::chol(cov), mat::inv(cov)) {
                 self.mu = m;
@@ -201,7 +207,6 @@ impl Speculative {
         }
         let d = mat::lmul(self.chol, [0.5 * rng.normal(), 0.5 * rng.normal()]);
         self.q = [self.mu[0] + d[0], self.mu[1] + d[1]];
-        self.draws.push(self.q, 1.0);
         self.tail = self.q.to_vec();
     }
 
@@ -234,7 +239,12 @@ impl Speculative {
             return Err("engine returned no chain draws".into());
         };
         let draws: Vec<[f64; 2]> = (0..n_draws)
-            .map(|i| [data.get(i, 0, 0).unwrap_or(f64::NAN), data.get(i, 0, 1).unwrap_or(f64::NAN)])
+            .map(|i| {
+                [
+                    data.get(i, 0, 0).unwrap_or(f64::NAN),
+                    data.get(i, 0, 1).unwrap_or(f64::NAN),
+                ]
+            })
             .collect();
 
         // Group surrogate-gradient points into drafts (L + 1 per draft) and drafts into batches.
@@ -265,7 +275,13 @@ impl Speculative {
         let mut disagreements = 0;
         for (paths, proposals) in raw {
             let kk = proposals.len();
-            let mut b = Batch { paths, proposals, accepted: Vec::new(), states: Vec::new(), disagreement: None };
+            let mut b = Batch {
+                paths,
+                proposals,
+                accepted: Vec::new(),
+                states: Vec::new(),
+                disagreement: None,
+            };
             for j in 0..kk {
                 let Some(&state) = draws.get(s) else {
                     return Err("engine committed fewer draws than its batches imply".into());
@@ -285,7 +301,17 @@ impl Speculative {
                     break;
                 }
             }
-            self.queue.push_back(b);
+            for (&state, &accepted) in b.states.iter().zip(&b.accepted) {
+                self.q = state;
+                self.committed += 1;
+                self.accepted += u64::from(accepted);
+                self.draws.push(state, 1.0);
+                self.tail.extend_from_slice(&state);
+                if self.tail.len() > 2 * TAIL {
+                    self.tail.drain(..2);
+                }
+            }
+            self.shown = Some(b);
         }
         if s != n_draws || disagreements != out.telemetry.total_disagreements {
             return Err(format!(
@@ -301,68 +327,36 @@ impl Speculative {
         self.t_disagreements += t.total_disagreements as u64;
         Ok(())
     }
-
-    fn front(&self) -> Option<&Batch> {
-        self.queue.front()
-    }
 }
 
 impl Sampler for Speculative {
     fn step(&mut self, o: &Oracle, rng: &mut Rng) -> bool {
-        match self.stage {
-            Stage::Failed => true,
-            Stage::Plan => {
-                self.plan(o, rng);
-                self.stage = Stage::Draft(0);
-                false
-            }
-            Stage::Draft(n) => {
-                if self.queue.is_empty() {
-                    if let Err(e) = self.call_engine(o) {
-                        self.error = e;
-                        self.stage = Stage::Failed;
-                        return false;
-                    }
-                }
-                if n == 0 {
-                    self.shown = None;
-                }
-                let kk = self.front().map_or(0, |b| b.paths.len());
-                self.stage = if n < kk { Stage::Draft(n + 1) } else { Stage::Verified };
-                false
-            }
-            Stage::Verified | Stage::Commit(_) => {
-                let n = if let Stage::Commit(n) = self.stage { n } else { 0 };
-                let b = self.queue.front().unwrap();
-                let state = b.states[n];
-                let ok = b.accepted[n];
-                let total = b.states.len();
-                self.q = state;
-                self.committed += 1;
-                if ok {
-                    self.accepted += 1;
-                }
-                self.draws.push(state, 1.0);
-                self.tail.extend_from_slice(&state);
-                if self.tail.len() > 2 * TAIL {
-                    self.tail.drain(..2);
-                }
-                if n + 1 >= total {
-                    self.shown = self.queue.pop_front();
-                    self.stage = Stage::Draft(0);
-                } else {
-                    self.stage = Stage::Commit(n + 1);
-                }
-                true
-            }
+        if let Some(search) = &mut self.search {
+            let Some(found) = search.step(o) else {
+                return false;
+            };
+            self.search = None;
+            self.plan(o, rng, found);
+            self.stage = Stage::Run;
+            return false;
         }
+        if let Err(e) = self.call_engine(o) {
+            self.error = e;
+            self.stage = Stage::Failed;
+            return false;
+        }
+        true
+    }
+
+    fn halted(&self) -> bool {
+        self.stage == Stage::Failed
     }
 
     fn phase(&self) -> Phase {
         match self.stage {
             Stage::Failed => Phase::new(format!("Engine refused: {}", self.error), Tone::Bad),
             Stage::Plan => Phase::new("Fitting the Laplace surrogate", Tone::Idle),
-            Stage::Draft(0) => match &self.shown {
+            Stage::Run => match &self.shown {
                 Some(b) => match b.disagreement {
                     Some(j) => Phase::new(
                         format!("Disagreement at {}, {} drafts discarded", j + 1, b.paths.len() - j - 1),
@@ -372,18 +366,6 @@ impl Sampler for Speculative {
                 },
                 None => Phase::new("Surrogate frozen", Tone::Idle),
             },
-            Stage::Draft(n) => Phase::new(
-                format!("Drafting {}/{} on the surrogate", n, self.front().map_or(0, |b| b.paths.len())),
-                Tone::Secondary,
-            ),
-            Stage::Verified => Phase::new(
-                format!("Verified {} in one batch", self.front().map_or(0, |b| b.paths.len())),
-                Tone::Warning,
-            ),
-            Stage::Commit(n) => Phase::new(
-                format!("Committed {}/{}", n, self.front().map_or(0, |b| b.states.len())),
-                Tone::Good,
-            ),
         }
     }
 
@@ -394,14 +376,26 @@ impl Sampler for Speculative {
     fn metrics(&self, out: &mut Vec<Metric>) {
         if self.t_batches > 0 {
             let n = self.t_committed as f64;
-            out.push(Metric::new("Acceptance", format!("{:.0}%", 100.0 * self.t_accepted as f64 / n)));
-            out.push(Metric::new("Commits per batch", format!("{:.2} of {}", n / self.t_batches as f64, self.k)));
+            out.push(Metric::new(
+                "Acceptance",
+                format!("{:.0}%", 100.0 * self.t_accepted as f64 / n),
+            ));
+            out.push(Metric::new(
+                "Commits per batch",
+                format!("{:.2} of {}", n / self.t_batches as f64, self.k),
+            ));
             out.push(Metric::new("Disagreements", format!("{}", self.t_disagreements)));
-            out.push(Metric::new("Discarded drafts", format!("{}", self.t_evals - self.t_committed)));
+            out.push(Metric::new(
+                "Discarded drafts",
+                format!("{}", self.t_evals - self.t_committed),
+            ));
         }
     }
 
     fn scene(&self, s: &mut Scene) {
+        if let Some(search) = &self.search {
+            return search.scene(s);
+        }
         if self.stage == Stage::Plan {
             return;
         }
@@ -410,39 +404,18 @@ impl Sampler for Speculative {
         s.label(Ink::Frame, self.mu, "Laplace surrogate");
         s.path(Ink::Primary, &self.tail, 1.0, 0.35);
 
-        // A finished batch stays on screen until the next draft appears.
-        let (batch, drafted, checked, committed) = match self.stage {
-            Stage::Draft(0) => (self.shown.as_ref(), usize::MAX, true, usize::MAX),
-            Stage::Draft(n) => (self.front(), n, false, 0),
-            Stage::Verified => (self.front(), usize::MAX, true, 0),
-            Stage::Commit(n) => (self.front(), usize::MAX, true, n),
-            _ => (None, 0, false, 0),
-        };
-        if let Some(b) = batch {
+        if let Some(b) = &self.shown {
             for (j, (path, prop)) in b.paths.iter().zip(&b.proposals).enumerate() {
-                if j >= drafted {
-                    break;
-                }
-                let done = j < committed.min(b.states.len());
-                let discarded = b.disagreement.is_some_and(|d| j > d) && committed == usize::MAX;
+                let discarded = b.disagreement.is_some_and(|d| j > d);
                 if discarded {
                     s.dashed(Ink::Ghost, path, 1.2, 0.45);
                     s.ring(Ink::Ghost, *prop, 4.0, 0.6);
-                } else if done && b.accepted[j] {
+                } else if b.accepted[j] {
                     s.path(Ink::Accept, path, 1.6, 0.6);
                     s.ring(Ink::Accept, *prop, 5.0, 0.9);
-                } else if done {
+                } else {
                     s.dashed(Ink::Reject, path, 1.4, 0.7);
                     s.ring(Ink::Reject, *prop, 6.0, 0.9);
-                } else {
-                    s.path(Ink::Secondary, path, 1.6, 0.85);
-                    s.dots(Ink::Secondary, prop, 2.5, 0.9);
-                    if checked {
-                        s.ring(Ink::Focus, *prop, 7.0, 0.95);
-                    }
-                }
-                if done && b.disagreement == Some(j) {
-                    s.ring(Ink::Focus, *prop, 10.0, 1.0);
                 }
             }
         }
@@ -470,12 +443,12 @@ mod tests {
     }
 
     #[test]
-    fn replay_matches_engine_on_a_gaussian() {
+    fn commits_match_engine_on_a_gaussian() {
         // On a Gaussian the surrogate is the target, so the engine accepts nearly every draft.
-        // `call_engine` cross-checks every replayed batch against the engine's own telemetry.
+        // `call_engine` cross-checks every verified batch against the engine's own telemetry.
         let s = run(TargetId::StiffGaussian, 8.0, 2000);
         assert!(s.t_accepted as f64 / s.t_committed as f64 > 0.9);
-        assert_eq!(s.draws().len(), 2001);
+        assert_eq!(s.draws().len(), 2000 * 8);
     }
 
     #[test]

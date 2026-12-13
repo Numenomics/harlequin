@@ -8,7 +8,9 @@ const EvalResults = (() => {
   const finiteNum = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
   const median = (vals) => {
-    const clean = vals.filter((v) => v !== null && v !== undefined && Number.isFinite(v)).sort((a, b) => a - b);
+    const clean = vals
+      .filter((v) => v !== null && v !== undefined && Number.isFinite(v))
+      .sort((a, b) => a - b);
     if (!clean.length) return null;
     const mid = clean.length >> 1;
     return clean.length % 2 ? clean[mid] : (clean[mid - 1] + clean[mid]) / 2;
@@ -24,7 +26,7 @@ const EvalResults = (() => {
       obj.schema !== 3 &&
       typeof obj.method === "string" &&
       obj.method.trim() &&
-      (typeof obj.arena === "string" || typeof obj.output_contract === "string")
+      (typeof obj.arena === "string" || typeof obj.output_contract === "string"),
     );
   }
 
@@ -35,10 +37,13 @@ const EvalResults = (() => {
       const list = data.records ?? data.submissions ?? data.runs;
       if (Array.isArray(list) && list.length > 0 && list.every(isApinRecord)) return list;
     }
-    throw new Error("Expected an apin run.json record, array of records, or { records | submissions | runs } envelope");
+    throw new Error(
+      "Expected an apin run.json record, array of records, or { records | submissions | runs } envelope",
+    );
   }
 
   function isApinRunPayload(data) {
+    if (data?.schema === "apin.run.v1") return !!data.per_case;
     try {
       return extractApinRecords(data).length > 0;
     } catch {
@@ -71,14 +76,20 @@ const EvalResults = (() => {
     const timeS = finiteNum(rec.wall_s_median ?? rec.claimed_wall_s ?? metrics.time_s ?? metrics.wall_s);
     const evals = finiteNum(rec.evals_median ?? metrics.evals ?? metrics.evals_median);
     const minEss = finiteNum(metrics.min_ess ?? metrics.bulk_min_ess);
-    const essPerS = finiteNum(metrics.ess_per_s) ?? (minEss !== null && timeS !== null && timeS > 0 ? minEss / timeS : null);
-    const essPerKgrad = finiteNum(metrics.ess_per_kgrad) ?? (minEss !== null && evals !== null && evals > 0 ? minEss / (evals / 1000) : null);
+    const essPerS =
+      finiteNum(metrics.ess_per_s) ??
+      (minEss !== null && timeS !== null && timeS > 0 ? minEss / timeS : null);
+    const essPerKgrad =
+      finiteNum(metrics.ess_per_kgrad) ??
+      (minEss !== null && evals !== null && evals > 0 ? minEss / (evals / 1000) : null);
     const rawStatus = metrics.status ?? rec.status;
-    const status = typeof rawStatus === "string"
-      ? rawStatus
-      : (rec.primary_score !== undefined && rec.primary_score !== null) || (rec.s_standard !== undefined && rec.s_standard !== null)
-        ? "ok"
-        : "unverified";
+    const status =
+      typeof rawStatus === "string"
+        ? rawStatus
+        : (rec.primary_score !== undefined && rec.primary_score !== null) ||
+            (rec.s_standard !== undefined && rec.s_standard !== null)
+          ? "ok"
+          : "unverified";
     return {
       seed: [0],
       status: [status],
@@ -103,13 +114,14 @@ const EvalResults = (() => {
     const timeoutCount = seeds.status.filter((x) => x === "timeout").length;
     const incompleteCount = seeds.status.filter((x) => x === "incomplete").length;
     const unverifiedCount = seeds.status.filter((x) => x === "unverified").length;
-    const status = timeoutCount === n
-      ? "timeout"
-      : okCount === n
-        ? "ok"
-        : unverifiedCount === n || (okCount + unverifiedCount === n && unverifiedCount > 0)
-          ? "unverified"
-          : "incomplete";
+    const status =
+      timeoutCount === n
+        ? "timeout"
+        : okCount === n
+          ? "ok"
+          : unverifiedCount === n || (okCount + unverifiedCount === n && unverifiedCount > 0)
+            ? "unverified"
+            : "incomplete";
 
     const maxRhat = median(seeds.max_rhat);
     const divs = median(seeds.divs);
@@ -140,9 +152,10 @@ const EvalResults = (() => {
   }
 
   function buildSeedCell(rec, metrics) {
-    const s = metrics.seeds && typeof metrics.seeds === "object" && Array.isArray(metrics.seeds.status)
-      ? metrics.seeds
-      : null;
+    const s =
+      metrics.seeds && typeof metrics.seeds === "object" && Array.isArray(metrics.seeds.status)
+        ? metrics.seeds
+        : null;
     return {
       ...summarizeSeeds(s ? seedsFromArrays(s) : seedsFromRecord(rec, metrics)),
       apin: {
@@ -171,14 +184,17 @@ const EvalResults = (() => {
     let maxSeeds = 1;
 
     for (const rec of records) {
-      const metrics = rec.metrics && typeof rec.metrics === "object"
-        ? rec.metrics
-        : rec.claimed_metrics && typeof rec.claimed_metrics === "object"
-          ? rec.claimed_metrics
-          : {};
+      const metrics =
+        rec.metrics && typeof rec.metrics === "object"
+          ? rec.metrics
+          : rec.claimed_metrics && typeof rec.claimed_metrics === "object"
+            ? rec.claimed_metrics
+            : {};
       const suite = rec.suite || rec.arena || "apin";
       const arena = rec.arena || "posterior";
-      const targetName = metrics.target || rec.target ||
+      const targetName =
+        metrics.target ||
+        rec.target ||
         `${arena}:${suite} (${rec.output_contract || "distribution"}, ${rec.access_contract || "blackbox"}, ${rec.workload || "single"})`;
       const dim = finiteNum(metrics.dim ?? rec.dim) ?? 0;
       const lockedOod = Boolean(rec.locked_ood ?? metrics.locked_ood ?? suite === "ood_heldout");
@@ -190,7 +206,7 @@ const EvalResults = (() => {
           target: targetName,
           dim,
           locked_ood: lockedOod,
-          methods: {},
+          methods: Object.create(null),
           rel: {},
         });
         if (!suites.includes(suite)) suites.push(suite);
@@ -274,6 +290,9 @@ const EvalResults = (() => {
     for (const key of ["time_s", "evals", "max_rhat", "min_ess"]) {
       if (key in cell) out[key] = finiteNum(cell[key]);
     }
+    if (seeds.n_rel) out.seeds.n_rel = seeds.n_rel;
+    if (apin?.wall_s != null) out.time_s = apin.wall_s;
+    if (apin && "evals" in apin) out.evals = apin.evals;
     out.apin = { bias_ess: out.min_ess, ...apin };
     return out;
   }
@@ -291,6 +310,7 @@ const EvalResults = (() => {
       friends: data.friends && {
         ...data.friends,
         classical: (data.friends.classical || []).map(completeBakeoffCell),
+        bnn_posterior: (data.friends.bnn_posterior || []).map(completeBakeoffCell),
       },
     };
   }
@@ -299,10 +319,237 @@ const EvalResults = (() => {
     if (data && typeof data === "object" && !Array.isArray(data) && data.schema === 3) {
       return data.source_format === BAKEOFF_FORMAT ? completeBakeoffRelease(data) : data;
     }
+    if (data?.schema === "apin.run.v1") return adaptBakeoff(data);
     if (isApinRunPayload(data)) {
       return adaptApinRunRecords(data, opts);
     }
     throw new Error("Unsupported benchmark JSON: expected schema 3 release or apin run.json record(s)");
+  }
+
+  // Preserve the wire IDs. Only the displayed name changes.
+  const engineNames = new Map(
+    Object.entries({
+      numenomics: "Cascade",
+      numenomics_gpu_t4: "Cascade",
+      nutpie: "nutpie",
+      walnutpie: "walnutpie",
+      cmdstan_diag_e: "CmdStan diag",
+      cmdstan_dense_e: "CmdStan dense",
+      pathfinder: "Pathfinder",
+      numpyro: "NumPyro",
+      blackjax_nuts: "BlackJAX NUTS",
+      blackjax_smc: "BlackJAX SMC",
+      blackjax_nuts_t4: "BlackJAX NUTS",
+    }),
+  );
+  const canonical = (id) => (id.startsWith("numenomics:") ? "numenomics" : id);
+  const engineName = (id) => engineNames.get(canonical(id)) ?? id;
+
+  // Per-run equivalence sizes for N = 1,000. median_n_rel alone loses mixed outcomes.
+  const sizes = new Map(
+    Object.entries({ Precision: 1000, Standard: 250, Intermediate: 62, Exploratory: 15, none: 0, Fail: 0 }),
+  );
+  const iidSize = (rung) => sizes.get(rung) ?? 0;
+  function equivalents(cell) {
+    const counts =
+      typeof cell?.rungs === "string"
+        ? cell.rungs.split("+").map((part) => part.split("×"))
+        : Object.entries(cell?.rungs ?? {});
+    return counts
+      .filter(([, count]) => Number(count) > 0)
+      .map(([name, count]) => [iidSize(name), Number(count)])
+      .sort((a, b) => b[0] - a[0]);
+  }
+  function iidLabel(cell) {
+    return (
+      equivalents(cell)
+        .map(([n, count]) => (n ? "iid@" + n : "Fail") + (count > 1 ? " ×" + count : ""))
+        .join(" · ") || "–"
+    );
+  }
+  const weakest = (cell) => equivalents(cell).at(-1)?.[0] ?? 0;
+  const certified = (cell) => cell?.reliability === "ok" && cell.bias_ess > 2 && weakest(cell) >= 15;
+  const lower = [
+    "wall_s",
+    "mean_nll",
+    "brier",
+    "ece",
+    "mean_err",
+    "spread_err",
+    "tail_err",
+    "asinh_mmd",
+    "max_split_rhat",
+  ];
+  const measure = (cell, key) =>
+    key === "iid" ? weakest(cell) : finiteNum(cell?.predictive?.[key] ?? cell?.[key]);
+  function winners(row, key) {
+    const candidates = Object.entries(row.methods).filter(
+      ([, m]) => certified(m) && (key !== "wall_s" || weakest(m) >= 62) && measure(m, key) != null,
+    );
+    const optimum = (lower.includes(key) ? Math.min : Math.max)(
+      ...candidates.map(([, m]) => measure(m, key)),
+    );
+    return new Set(candidates.filter(([, m]) => measure(m, key) === optimum).map(([id]) => id));
+  }
+
+  // Interpolate on the original scale before plotting. An infinite endpoint
+  // with positive weight makes the result infinite, even for an even sample.
+  function distribution(cells, key) {
+    const penalty = key === "elpd" ? -Infinity : lower.includes(key) ? Infinity : 0;
+    const values = cells
+      .map((m) => (certified(m) ? (measure(m, key) ?? penalty) : penalty))
+      .sort((a, b) => a - b);
+    function quantile(p) {
+      if (!values.length) return null;
+      const i = p * (values.length - 1),
+        a = values[Math.floor(i)],
+        b = values[Math.ceil(i)];
+      if (a === b || !Number.isFinite(a)) return a;
+      return a + (b - a) * (i % 1);
+    }
+    return {
+      q1: quantile(0.25),
+      median: quantile(0.5),
+      q3: quantile(0.75),
+      pass250: cells.filter((m) => certified(m) && weakest(m) >= 250).length,
+      pass15: cells.filter(certified).length,
+      fail: cells.filter((m) => !certified(m) && m?.reliability !== "abstain").length,
+      abstain: cells.filter((m) => m?.reliability === "abstain").length,
+    };
+  }
+  function standing(rows, engines, key) {
+    return engines
+      .map((id) => {
+        const cells = rows.map((r) => r.methods[id]);
+        return { id, cells, ...distribution(cells, key), bias: distribution(cells, "bias_ess").median };
+      })
+      .sort((a, b) => b.pass250 - a.pass250 || b.pass15 - a.pass15 || b.bias - a.bias);
+  }
+
+  // apin.run.v1 reports unrounded case medians. The shorter cells table
+  // rounds individual times, so deriving rates from those rows loses precision.
+  function adaptBakeoff(doc) {
+    if (doc.quarantined_shards?.length) throw new Error("This run contains quarantined shards.");
+    const targets = (doc.case_ids ?? Object.keys(doc.per_case)).map((target) => {
+      const group = doc.per_case[target];
+      const methods = Object.fromEntries(
+        (doc.methods ?? Object.keys(group)).map((id) => {
+          const a = group[id];
+          const bias = a.bias_ess?.bias_ess ?? finiteNum(a.bias_ess);
+          const wall = a.median_wall_s,
+            evals = a.median_evals || null;
+          const apin = {
+            bias_ess: bias,
+            wall_s: wall,
+            evals,
+            bias_ess_per_s: wall && bias != null ? bias / wall : null,
+            bias_ess_per_1k_evals: evals && bias != null ? (bias * 1000) / evals : null,
+            rungs: a.rungs,
+            median_n_rel: a.median_n_rel,
+            worst_group: a.bias_ess?.worst_group,
+            reliability: a.reliability,
+            compile_s: a.median_compile_s,
+            rmst_s: a.rmst_s,
+            routing_kernel: Object.entries(a.routing?.kernel ?? {})
+              .map(([k, n]) => k + "×" + n)
+              .join("+"),
+            predictive: a.predictive_summary,
+          };
+          return [canonical(id), { apin, min_ess: bias, time_s: wall, evals }];
+        }),
+      );
+      return { target, suite: doc.hardware_profile + "/" + doc.split, methods };
+    });
+    if (!targets.length || !Object.keys(targets[0].methods).length)
+      throw new Error("No scored cases in this run.");
+    return {
+      schema: 3,
+      source_format: "apin_case_summary",
+      paper_evals: { targets, n_targets: targets.length },
+    };
+  }
+
+  // Dimensions without a suffix come from apin_eval/{friends,gpu}_targets.py.
+  const dimensions = new Map(
+    Object.entries({
+      friends_few_group_j4: 6,
+      friends_ordinal_j5_k4: 17,
+      friends_hmetad_sdt: 22,
+      friends_gp_lengthscale_funnel: 27,
+      friends_bnn_xor_moons: 28,
+      friends_breast_cancer_bnn: 259,
+      friends_digits_bnn: 612,
+      gpu_hier_500g_20k: 507,
+    }),
+  );
+  function benchmarkRows(data) {
+    const rows = [];
+    function add(target, suite, methods, dim) {
+      const [lane, split] = suite.split("/");
+      const applied = split === "applied";
+      const bnn = applied && (target.includes("bnn") || Object.values(methods).some((m) => m.predictive));
+      rows.push({
+        target,
+        lane,
+        split: applied ? (bnn ? "bnn" : "classical") : split,
+        suite: lane === "gpu-T4" ? 2 : applied ? 1 : 0,
+        methods,
+        dim: dim ?? dimensions.get(target) ?? (Number(/_(\d+)d$/.exec(target)?.[1]) || null),
+      });
+    }
+    if (data.schema_version === "v3.2-colab-gpu-t4") {
+      const cases = new Map();
+      for (const run of data.runs)
+        for (const c of run.metrics.cases) {
+          if (!cases.has(c.case)) cases.set(c.case, Object.create(null));
+          cases.get(c.case)[run.method] = {
+            ...c,
+            precision: run.precision,
+            s_exploratory: run.s_exploratory,
+            s_standard: run.s_standard,
+            bias_ess_per_s: c.wall_s && c.bias_ess != null ? c.bias_ess / c.wall_s : null,
+          };
+        }
+      for (const [name, methods] of cases) add(name, "gpu-T4/" + (data.split ?? "gpu"), methods);
+      return rows;
+    }
+    const release = data.schema === 3 ? data : normalizeRelease(data);
+    if (!["apin_case_summary", BAKEOFF_FORMAT].includes(release.source_format)) return [];
+    for (const t of release.paper_evals.targets) {
+      add(
+        t.target,
+        t.suite,
+        Object.fromEntries(Object.entries(t.methods).map(([id, cell]) => [id, cell.apin])),
+        t.dim,
+      );
+    }
+    const friends = release.friends;
+    if (friends?.bnn_posterior) {
+      const cells = [...friends.classical, ...friends.bnn_posterior];
+      for (const model of [...friends.classical_models, ...friends.nn_datasets]) {
+        const methods = Object.fromEntries(
+          cells
+            .filter((c) => c.model === model)
+            .map((c) => [
+              c.method,
+              {
+                ...c.apin,
+                predictive: friends.nn_bnn.find((p) => p.model === model && p.method === c.method),
+              },
+            ]),
+        );
+        add(model, "cpu-8/applied", methods);
+      }
+    }
+    return rows;
+  }
+
+  // Keep the original decimal spellings and key order for archive downloads.
+  function restoreArchive(text, parts) {
+    const files = JSON.parse(text).atlas.cell_files;
+    if (parts.length !== files.length) throw new Error("Missing archive records.");
+    const cells = parts.map((part) => part.trim().slice(1, -1)).join(",");
+    return text.replace('"cell_files":' + JSON.stringify(files), () => '"cells":{' + cells + "}");
   }
 
   return {
@@ -319,10 +566,18 @@ const EvalResults = (() => {
 
     // R-hat or divergences that were never recorded (null per seed) cannot pass.
     allPass({ seeds }, expected) {
-      return expected > 0 && seeds.status.length === expected &&
+      return (
+        expected > 0 &&
+        seeds.status.length === expected &&
         new Set(seeds.seed).size === expected &&
-        seeds.status.every((status, i) => status === "ok" &&
-          Number.isFinite(seeds.max_rhat?.[i]) && seeds.max_rhat[i] <= 1.01 && seeds.divs?.[i] === 0);
+        seeds.status.every(
+          (status, i) =>
+            status === "ok" &&
+            Number.isFinite(seeds.max_rhat?.[i]) &&
+            seeds.max_rhat[i] <= 1.01 &&
+            seeds.divs?.[i] === 0,
+        )
+      );
     },
 
     atlasCompletion(atlas, method) {
@@ -330,6 +585,17 @@ const EvalResults = (() => {
       return ["ok_count", "n"].map((k) => cells.reduce((sum, c) => sum + c[k], 0));
     },
 
+    engineName,
+    iidSize,
+    iidLabel,
+    certified,
+    winners,
+    distribution,
+    standing,
+    lower,
+    measure,
+    benchmarkRows,
+    restoreArchive,
     isApinRunPayload,
     adaptApinRunRecords,
     normalizeRelease,

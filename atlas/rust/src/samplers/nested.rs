@@ -17,7 +17,7 @@
 //! replacement is still correlated with the point it copied, and the volume uses its expected
 //! shrinkage, not a random one.
 
-use crate::core::{mat, Draws, DrawKind, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{mat, DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
 use crate::scene::{flag, Ink, Scene};
 
@@ -48,10 +48,18 @@ pub struct Nested {
 
 impl Nested {
     /// `params[0]`: live points; `params[1]`: walk steps per replacement.
-    pub fn new(o: &Oracle, params: [f64; 2], rng: &mut Rng) -> Self {
-        let mut s = Self {
-            n_live: if params[0].is_finite() { params[0].round().clamp(20.0, 600.0) as usize } else { 150 },
-            walk_steps: if params[1].is_finite() { params[1].round().clamp(1.0, 40.0) as usize } else { 12 },
+    pub fn new(o: &Oracle, params: [f64; 2], _rng: &mut Rng) -> Self {
+        Self {
+            n_live: if params[0].is_finite() {
+                params[0].round().clamp(20.0, 600.0) as usize
+            } else {
+                150
+            },
+            walk_steps: if params[1].is_finite() {
+                params[1].round().clamp(1.0, 40.0) as usize
+            } else {
+                12
+            },
             bounds: o.target.bounds(),
             live: Vec::new(),
             reference: f64::NAN,
@@ -67,11 +75,9 @@ impl Nested {
             moved: 0,
             proposed: 0,
             draws: Draws::new(DrawKind::Weighted),
-            label: String::new(),
+            label: "Drawing live points".into(),
             tone: Tone::Idle,
-        };
-        s.fresh_run(o, rng);
-        s
+        }
     }
 
     fn area(&self) -> f64 {
@@ -84,12 +90,15 @@ impl Nested {
 
     fn fresh_run(&mut self, o: &Oracle, rng: &mut Rng) {
         let b = self.bounds;
-        self.live = (0..self.n_live)
-            .map(|_| {
-                let p = [b[0] + (b[1] - b[0]) * rng.uniform(), b[2] + (b[3] - b[2]) * rng.uniform()];
-                [p[0], p[1], o.lp(p)]
-            })
-            .collect();
+        let p = [
+            b[0] + (b[1] - b[0]) * rng.uniform(),
+            b[2] + (b[3] - b[2]) * rng.uniform(),
+        ];
+        self.live.push([p[0], p[1], o.lp(p)]);
+        self.label = format!("Live points {}/{}", self.live.len(), self.n_live);
+        if self.live.len() < self.n_live {
+            return;
+        }
         if !self.reference.is_finite() {
             let m = self.live.iter().map(|l| l[2]).fold(f64::NEG_INFINITY, f64::max);
             self.reference = if m.is_finite() { m } else { 0.0 };
@@ -114,7 +123,9 @@ impl Nested {
 
     fn begin_walk(&mut self, rng: &mut Rng) {
         let n = self.live.len();
-        self.worst = (0..n).min_by(|&a, &b| self.live[a][2].total_cmp(&self.live[b][2])).unwrap_or(0);
+        self.worst = (0..n)
+            .min_by(|&a, &b| self.live[a][2].total_cmp(&self.live[b][2]))
+            .unwrap_or(0);
         let mut k = (rng.uniform() * (n - 1) as f64) as usize % (n - 1);
         if k >= self.worst {
             k += 1;
@@ -122,7 +133,13 @@ impl Nested {
         // Proposal shape: the covariance of the other survivors, frozen for this replacement.
         // The walker's own starting point is left out, so the shape does not depend on where
         // the walk starts and each step leaves the uniform law inside the contour unchanged.
-        let others = || self.live.iter().enumerate().filter(|&(i, _)| i != k && i != self.worst).map(|(_, l)| l);
+        let others = || {
+            self.live
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| i != k && i != self.worst)
+                .map(|(_, l)| l)
+        };
         let m = others().count().max(1) as f64;
         let (mut mx, mut my) = (0.0, 0.0);
         for l in others() {
@@ -159,7 +176,12 @@ impl Nested {
         self.z_run += w;
         self.draws.push([dead[0], dead[1]], w);
         self.live[self.worst] = self.walker;
-        self.label = format!("Run {}: iteration {}, prior volume left e^{:.1}", self.run, self.iter, -(self.iter as f64) / n);
+        self.label = format!(
+            "Run {}: iteration {}, prior volume left e^{:.1}",
+            self.run,
+            self.iter,
+            -(self.iter as f64) / n
+        );
         self.tone = Tone::Good;
     }
 
@@ -182,21 +204,33 @@ impl Nested {
 
     /// Mean evidence over finished runs (or the run in progress), as log Z of the density in view.
     fn log_z(&self) -> Option<f64> {
-        let z = if self.z_runs.is_empty() { self.z_run } else { self.z_runs.iter().sum::<f64>() / self.z_runs.len() as f64 };
+        let z = if self.z_runs.is_empty() {
+            self.z_run
+        } else {
+            self.z_runs.iter().sum::<f64>() / self.z_runs.len() as f64
+        };
         (z > 0.0).then(|| z.ln() + self.reference + self.area().ln())
     }
 }
 
 impl Sampler for Nested {
     fn step(&mut self, o: &Oracle, rng: &mut Rng) -> bool {
+        if self.live.len() < self.n_live {
+            self.fresh_run(o, rng);
+            return false;
+        }
         if self.left == 0 {
             if self.finished() {
                 self.flush();
-                self.fresh_run(o, rng);
+                self.live.clear();
+                self.path.clear();
                 return true;
             }
             self.begin_walk(rng);
-            self.label = format!("Lowest live point leaves; a copy of another walks inside its contour ({} steps)", self.walk_steps);
+            self.label = format!(
+                "Lowest live point leaves; a copy of another walks inside its contour ({} steps)",
+                self.walk_steps
+            );
             self.tone = Tone::Active;
             return false;
         }
@@ -232,13 +266,19 @@ impl Sampler for Nested {
     fn metrics(&self, out: &mut Vec<Metric>) {
         out.push(Metric::new("Live points", self.n_live.to_string()));
         out.push(Metric::new("Iteration", format!("{} (run {})", self.iter, self.run)));
-        out.push(Metric::new("log prior volume left", format!("{:.2}", -(self.iter as f64) / self.n_live as f64)));
+        out.push(Metric::new(
+            "log prior volume left",
+            format!("{:.2}", -(self.iter as f64) / self.n_live as f64),
+        ));
         if let Some(z) = self.log_z() {
             let which = if self.z_runs.is_empty() { " (so far)" } else { "" };
             out.push(Metric::new("log Ẑ in view", format!("{z:.2}{which}")));
         }
         if self.proposed > 0 {
-            out.push(Metric::new("Walk steps accepted", format!("{:.0}%", 100.0 * self.moved as f64 / self.proposed as f64)));
+            out.push(Metric::new(
+                "Walk steps accepted",
+                format!("{:.0}%", 100.0 * self.moved as f64 / self.proposed as f64),
+            ));
         }
     }
 
@@ -249,7 +289,14 @@ impl Sampler for Nested {
             let w = self.live[self.worst];
             if self.left > 0 {
                 s.ring(Ink::Reject, [w[0], w[1]], 6.0, 0.95);
-                s.ellipse(Ink::Frame, [self.walker[0], self.walker[1]], self.chol, 1.0, 0.5, flag::DASHED);
+                s.ellipse(
+                    Ink::Frame,
+                    [self.walker[0], self.walker[1]],
+                    self.chol,
+                    1.0,
+                    0.5,
+                    flag::DASHED,
+                );
             }
             s.path(Ink::Focus, &self.path, 1.5, 0.9);
             s.marker(Ink::Focus, [self.walker[0], self.walker[1]], 4.5);
@@ -269,7 +316,10 @@ mod tests {
         let mut acc = f64::NEG_INFINITY;
         for i in 0..n {
             for j in 0..n {
-                let p = [b[0] + (b[1] - b[0]) * (i as f64 + 0.5) / n as f64, b[2] + (b[3] - b[2]) * (j as f64 + 0.5) / n as f64];
+                let p = [
+                    b[0] + (b[1] - b[0]) * (i as f64 + 0.5) / n as f64,
+                    b[2] + (b[3] - b[2]) * (j as f64 + 0.5) / n as f64,
+                ];
                 acc = crate::targets::log_add_exp(acc, t.log_prob(p));
             }
         }
@@ -296,7 +346,7 @@ mod tests {
         let mut rng = Rng::new(2);
         let mut s = Nested::new(&o, [f64::NAN, f64::NAN], &mut rng);
         for _ in 0..20_000 {
-            let floor = s.live[s.worst][2];
+            let floor = s.live.get(s.worst).map_or(f64::NEG_INFINITY, |p| p[2]);
             let walking = s.left > 0;
             s.step(&o, &mut rng);
             if walking && s.left > 0 {

@@ -1,1260 +1,1393 @@
-import init, { Engine, target_keys, target_info, method_keys, density_grid } from './pkg/atlas_core.js';
-import { GROUPS, describe } from './methods.js';
-
-// ---------------------------------------------------------------- constants
-
-const SPEEDS = [
-  { label: '0.1×', hz: 2.4 },
-  { label: '0.25×', hz: 6 },
-  { label: '0.5×', hz: 12 },
-  { label: '1×', hz: 24 },
-  { label: '2×', hz: 48 },
-  { label: '5×', hz: 120 },
-  { label: '10×', hz: 240 },
-  { label: '10 draws/frame', draws: 10 },
-  { label: '100 draws/frame', draws: 100 },
-];
-const HPD_LEVELS = [0.5, 0.8, 0.95, 0.99];
-const TIER_WORDS = { T0: 'unbiased at any run length', T1: 'certified bounds', T2: 'exact in the long run', T3: 'approximate, tunable' };
-const FONT = '"Alegreya", Georgia, serif';
-const GRID = 150;
-const THUMB_GRID = 64;
-const STRIP = 30;
-const MARGINAL_BINS = 44;
-const MAX_SHOWN = 2500;
-const READOUT_HZ = 5;
-const FRAME_BUDGET_MS = 14;
-
-const INK_NAMES = ['primary', 'secondary', 'ghost', 'accept', 'reject', 'focus', 'frame', 'field'];
-const OP = { PATH: 1, DOTS: 2, WDOTS: 3, ELLIPSE: 4, RECT: 5, ARROW: 6, SEGS: 7, RING: 8, MARKER: 9, LABEL: 10 };
-const FLAG = { DASHED: 1, CLOSED: 2, FILLED: 4 };
-
-// ---------------------------------------------------------------- state
-
-const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-const state = {
-  target: 'banana',
-  targetSeed: 1,
-  method: 'cascade',
-  params: {},
-  compare: true,
-  running: !reduceMotion,
-  speed: 3,
-  seed: 1,
-};
-
-let targets = [];
-let methods = [];
-let palette = {};
-let densityCache = { key: '', lp: null, levels: null, info: null };
-const thumbCache = new Map();
-
-const panels = {
-  ref: makePanel('ref', 'cobalt'),
-  main: makePanel('main', 'cerise'),
-};
-
-function makePanel(id, inkVar) {
-  const sheet = document.getElementById(`sheet-${id}`);
-  return {
-    id,
-    inkVar,
-    sheet,
-    canvas: sheet.querySelector('canvas'),
-    phase: sheet.querySelector('.phase'),
-    tally: sheet.querySelector('.tally'),
-    engine: null,
-    bg: document.createElement('canvas'),
-    bgKey: '',
-    history: [],
-    lastStep: -1,
-    readout: null,
-  };
-}
-
+import init, { Engine, target_keys, target_info, density_grid } from "./pkg/atlas_core.js";
+import { METHODS as methods } from "./methods.js";
 const $ = (id) => document.getElementById(id);
-
-// ---------------------------------------------------------------- colour
-
-function readPalette() {
-  const cs = getComputedStyle(document.documentElement);
-  const v = (n) => cs.getPropertyValue(`--${n}`).trim();
-  palette = {
-    paper: v('paper'), sheet: v('sheet'), ink: v('ink'), ink2: v('ink-2'), muted: v('muted'),
-    rule: v('rule'), contour: v('contour'), cobalt: v('cobalt'), cerise: v('cerise'),
-    violet: v('violet'), amber: v('amber'), green: v('green'), red: v('red'),
-    tints: [v('tint-1'), v('tint-2'), v('tint-3'), v('tint-4')],
-  };
+const systemTheme = matchMedia("(prefers-color-scheme: dark)");
+let ink, pen, wine, gold, pine, paper, violet, dim, contourInk, fills;
+function theme(dark) {
+  const root = document.documentElement;
+  root.dataset.theme = dark ? "dark" : "light";
+  const symbol = dark
+    ? "M6 10a4 4 0 1 1 8 0a4 4 0 1 1-8 0M10 1v2m0 14v2M1 10h2m14 0h2M4 4l1 1m10 10l1 1M4 16l1-1M15 5l1-1"
+    : "M17 13A8 8 0 0 1 7 3a8 8 0 1 0 10 10Z";
+  $("theme").innerHTML = `<svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor"
+    stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="${symbol}"/></svg>${dark ? "Daylight" : "Torchlight"}`;
+  const style = getComputedStyle(root);
+  const color = (k) => style.getPropertyValue("--" + k).trim();
+  [ink, pen, wine, gold, pine, paper, violet, dim, contourInk] = [
+    "ink",
+    "pen",
+    "red",
+    "ochre",
+    "pine",
+    "plate",
+    "violet",
+    "dim",
+    "contour",
+  ].map(color);
+  fills = { 0.99: color("outer"), 0.95: color("third"), 0.8: color("second"), 0.5: color("inner") };
 }
-
-function inkColor(panel, ink) {
-  switch (INK_NAMES[ink]) {
-    case 'primary': return palette[panel.inkVar];
-    case 'secondary': return palette.violet;
-    case 'ghost': return palette.muted;
-    case 'accept': return palette.green;
-    case 'reject': return palette.red;
-    case 'focus': return palette.amber;
-    case 'frame': return palette.ink2;
-    case 'field': return palette.contour;
-    default: return palette.ink;
-  }
+let preference;
+try {
+  preference = localStorage.getItem("atlas-theme");
+} catch {}
+theme(preference ? preference === "dark" : systemTheme.matches);
+$("status").textContent = "Loading…";
+try {
+  await init();
+} catch (error) {
+  $("status").textContent = "Load failed";
+  $("event").textContent = "The sampler could not load. Reload the page to try again.";
+  throw error;
 }
-
-function legendColor(ink) {
-  return inkColor(panels.main, INK_NAMES.indexOf(ink));
+const hash = new URLSearchParams(location.hash.slice(1));
+let targetSeed = Number(hash.get("targetSeed")) >>> 0 || 1,
+  seed = Number(hash.get("seed")) >>> 0 || 1710;
+function describe(key) {
+  const [name, blurb, xl, yl, eq, ...bounds] = target_info(key, targetSeed).split("\x1f");
+  return { key, name, blurb, xl, yl, eq, bounds: bounds.map(Number) };
 }
-
-function hexToRgb(hex) {
-  const h = hex.replace('#', '');
-  const n = parseInt(h.length === 3 ? h.split('').map((c) => c + c).join('') : h, 16);
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-}
-
-// ---------------------------------------------------------------- targets and density
-
-function parseInfo(key, seed) {
-  const [name, blurb, xl, yl, eq, x0, x1, y0, y1] = target_info(key, seed).split('\u001f');
-  return { key, name, blurb, xLabel: xl, yLabel: yl, equal: eq === '1', bounds: [x0, x1, y0, y1].map(Number) };
-}
-
-/** HPD thresholds in log-density for a grid of log-densities (max 0). */
-function hpdLevels(lp) {
-  const p = Array.from(lp, (v) => Math.exp(v)).sort((a, b) => b - a);
-  const total = p.reduce((s, v) => s + v, 0);
-  const out = [];
-  let acc = 0;
-  let i = 0;
-  for (const level of HPD_LEVELS) {
-    while (i < p.length && acc < level * total) acc += p[i++];
-    out.push(Math.log(Math.max(p[Math.max(0, i - 1)], 1e-300)));
-  }
-  return out;
-}
-
-/** Credible mass above each cell's density: 0 at the mode, 1 in the far tails. */
-function massAbove(lp) {
-  const idx = Array.from(lp.keys()).sort((a, b) => lp[b] - lp[a]);
-  const total = idx.reduce((s, k) => s + Math.exp(lp[k]), 0);
-  const out = new Float64Array(lp.length);
-  let acc = 0;
-  for (const k of idx) {
-    acc += Math.exp(lp[k]);
-    out[k] = acc / total;
-  }
-  return out;
-}
-
-/** Exact marginal densities on the grid, each scaled so its cells sum to 1. */
-function marginals(lp, n) {
-  const mx = new Float64Array(n);
-  const my = new Float64Array(n);
-  let total = 0;
-  for (let j = 0; j < n; j++) {
-    for (let i = 0; i < n; i++) {
-      const p = Math.exp(lp[j * n + i]);
-      mx[i] += p;
-      my[j] += p;
-      total += p;
-    }
-  }
-  for (let i = 0; i < n; i++) {
-    mx[i] /= total;
-    my[i] /= total;
-  }
-  return { mx, my };
-}
-
-function makeDensity(target, seed, n) {
-  const lp = density_grid(target, seed, n, n);
-  return { key: `${target}:${seed}`, n, lp, levels: hpdLevels(lp), mass: massAbove(lp), info: parseInfo(target, seed), ...marginals(lp, n) };
-}
-
-function ensureDensity() {
-  const key = `${state.target}:${state.targetSeed}`;
-  if (densityCache.key !== key) densityCache = makeDensity(state.target, state.targetSeed, GRID);
-  return densityCache;
-}
-
-/** Marching squares on a cell-centred grid; returns segments in world coordinates. */
-function contourSegments(lp, nx, ny, level, bounds) {
-  const segs = [];
-  const [x0, x1, y0, y1] = bounds;
-  const wx = (i) => x0 + ((i + 0.5) / nx) * (x1 - x0);
-  const wy = (j) => y0 + ((j + 0.5) / ny) * (y1 - y0);
-  const v = (i, j) => lp[j * nx + i];
-  const lerp = (a, b) => (level - a) / (b - a);
-  for (let j = 0; j < ny - 1; j++) {
-    for (let i = 0; i < nx - 1; i++) {
-      const a = v(i, j), b = v(i + 1, j), c = v(i + 1, j + 1), d = v(i, j + 1);
-      const code = (a > level ? 1 : 0) | (b > level ? 2 : 0) | (c > level ? 4 : 0) | (d > level ? 8 : 0);
-      if (code === 0 || code === 15) continue;
-      const bottom = () => [wx(i + lerp(a, b)), wy(j)];
-      const right = () => [wx(i + 1), wy(j + lerp(b, c))];
-      const top = () => [wx(i + lerp(d, c)), wy(j + 1)];
-      const left = () => [wx(i), wy(j + lerp(a, d))];
-      const push = (p, q) => segs.push(p[0], p[1], q[0], q[1]);
-      switch (code) {
-        case 1: case 14: push(left(), bottom()); break;
-        case 2: case 13: push(bottom(), right()); break;
-        case 3: case 12: push(left(), right()); break;
-        case 4: case 11: push(right(), top()); break;
-        case 6: case 9: push(bottom(), top()); break;
-        case 7: case 8: push(left(), top()); break;
-        case 5: push(left(), top()); push(bottom(), right()); break;
-        case 10: push(left(), bottom()); push(right(), top()); break;
-        default: break;
-      }
-    }
-  }
-  return segs;
-}
-
-// ---------------------------------------------------------------- geometry
-
-/** Plot rectangle in CSS pixels and world→pixel transform for a canvas. */
-function frame(w, h, info, margins = { l: 40, r: STRIP + 14, t: STRIP + 12, b: 30 }) {
-  const [x0, x1, y0, y1] = info.bounds;
-  let pw = w - margins.l - margins.r;
-  let ph = h - margins.t - margins.b;
-  let ox = margins.l;
-  let oy = margins.t;
-  if (info.equal) {
-    const s = Math.min(pw / (x1 - x0), ph / (y1 - y0));
-    const nw = s * (x1 - x0);
-    const nh = s * (y1 - y0);
-    ox += (pw - nw) / 2;
-    oy += (ph - nh) / 2;
-    pw = nw;
-    ph = nh;
-  }
-  const sx = pw / (x1 - x0);
-  const sy = ph / (y1 - y0);
-  return {
-    ox, oy, pw, ph, sx, sy,
-    X: (x) => ox + (x - x0) * sx,
-    Y: (y) => oy + ph - (y - y0) * sy,
-  };
-}
-
-function niceStep(span, target) {
-  const raw = span / target;
-  const p = Math.pow(10, Math.floor(Math.log10(raw)));
-  const m = raw / p;
-  return (m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10) * p;
-}
-
-function fmtTick(v, step) {
-  const d = Math.max(0, -Math.floor(Math.log10(step) + 1e-9));
-  return v.toFixed(d).replace('-', '−');
-}
-
-// ---------------------------------------------------------------- background (the map)
-
-function drawMap(ctx, w, h, dens, compact = false) {
-  const { lp, levels, mass, info, n: G } = dens;
-  const f = compact ? frame(w, h, info, { l: 2, r: 2, t: 2, b: 2 }) : frame(w, h, info);
-  ctx.fillStyle = palette.sheet;
-  ctx.fillRect(0, 0, w, h);
-
-  // Relief: one flat wash per highest-density region, deepest in the 50% core.
-  const img = new ImageData(G, G);
-  const tints = palette.tints.map(hexToRgb);
-  for (let j = 0; j < G; j++) {
-    for (let i = 0; i < G; i++) {
-      const k = j * G + i;
-      const band = HPD_LEVELS.findIndex((l) => mass[k] <= l);
-      if (band < 0) continue;
-      const o = ((G - 1 - j) * G + i) * 4;
-      img.data.set([...tints[band], 255], o);
-    }
-  }
-  const tmp = document.createElement('canvas');
-  tmp.width = G;
-  tmp.height = G;
-  tmp.getContext('2d').putImageData(img, 0, 0);
-  ctx.save();
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(tmp, f.ox, f.oy, f.pw, f.ph);
-  ctx.restore();
-
-  // Contours at the highest-density-region levels, heaviest at 50%.
-  const widths = compact ? [0.9, 0.7, 0.6, 0.5] : [1.4, 1, 0.8, 0.7];
-  const labelSpots = [];
-  levels.forEach((lev, li) => {
-    const segs = contourSegments(lp, G, G, lev, info.bounds);
-    ctx.strokeStyle = palette.contour;
-    ctx.globalAlpha = compact ? 0.85 : 0.9 - li * 0.1;
-    ctx.lineWidth = widths[li];
-    ctx.setLineDash(li === 3 ? [3, 3] : []);
-    ctx.beginPath();
-    let best = null;
-    for (let s = 0; s < segs.length; s += 4) {
-      const ax = f.X(segs[s]), ay = f.Y(segs[s + 1]), bx = f.X(segs[s + 2]), by = f.Y(segs[s + 3]);
-      ctx.moveTo(ax, ay);
-      ctx.lineTo(bx, by);
-      const score = ax - 0.35 * ay;
-      if (!best || score > best.score) best = { score, x: (ax + bx) / 2, y: (ay + by) / 2 };
-    }
-    ctx.stroke();
-    if (best) labelSpots.push({ ...best, text: `${Math.round(HPD_LEVELS[li] * 100)}` });
-  });
-  ctx.setLineDash([]);
-  ctx.globalAlpha = 1;
-
-  if (compact) return f;
-
-  // Contour labels, cartographic style: set on the line with a paper halo.
-  ctx.font = `italic 500 13px ${FONT}`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  const placed = [];
-  for (const s of labelSpots) {
-    if (placed.some((p) => Math.hypot(p.x - s.x, p.y - s.y) < 22)) continue;
-    placed.push(s);
-    ctx.lineWidth = 4;
-    ctx.strokeStyle = palette.tints[3];
-    ctx.strokeText(s.text, s.x, s.y);
-    ctx.fillStyle = palette.ink2;
-    ctx.fillText(s.text, s.x, s.y);
-  }
-
-  // Graticule: ticks on the plot edge, labels outside.
-  const [x0, x1, y0, y1] = info.bounds;
-  ctx.strokeStyle = palette.muted;
-  ctx.lineWidth = 1;
-  ctx.strokeRect(f.ox + 0.5, f.oy + 0.5, f.pw - 1, f.ph - 1);
-  ctx.fillStyle = palette.muted;
-  ctx.strokeStyle = palette.ink2;
-  ctx.font = `13.5px ${FONT}`;
-  const xs = niceStep(x1 - x0, Math.max(3, f.pw / 90));
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'top';
-  ctx.beginPath();
-  for (let v = Math.ceil(x0 / xs) * xs; v <= x1 + 1e-9; v += xs) {
-    const px = Math.round(f.X(v)) + 0.5;
-    ctx.moveTo(px, f.oy + f.ph);
-    ctx.lineTo(px, f.oy + f.ph - 5);
-    ctx.fillText(fmtTick(v, xs), px, f.oy + f.ph + 4);
-  }
-  const ys = niceStep(y1 - y0, Math.max(3, f.ph / 70));
-  ctx.textAlign = 'right';
-  ctx.textBaseline = 'middle';
-  for (let v = Math.ceil(y0 / ys) * ys; v <= y1 + 1e-9; v += ys) {
-    const py = Math.round(f.Y(v)) + 0.5;
-    ctx.moveTo(f.ox, py);
-    ctx.lineTo(f.ox + 5, py);
-    ctx.fillText(fmtTick(v, ys), f.ox - 5, py);
-  }
-  ctx.stroke();
-
-  ctx.fillStyle = palette.ink;
-  ctx.font = `italic 16px ${FONT}`;
-  ctx.textAlign = 'right';
-  ctx.textBaseline = 'bottom';
-  ctx.fillText(info.xLabel, f.ox + f.pw - 6, f.oy + f.ph - 6);
-  ctx.save();
-  ctx.translate(f.ox + 8, f.oy + f.ph - 8);
-  ctx.rotate(-Math.PI / 2);
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'top';
-  ctx.fillText(info.yLabel, 0, 0);
-  ctx.restore();
-  drawExactMarginals(ctx, f, dens);
-  return f;
-}
-
-/** Height in pixels of one marginal cell, on the scale both the exact curve and the draws use. */
-function stripScale(m, bins) {
-  let peak = 0;
-  for (const v of m) peak = Math.max(peak, v);
-  // `m` has `m.length` cells summing to 1; a histogram with `bins` cells is that much taller.
-  return peak > 0 ? (STRIP - 4) / (peak * (m.length / bins) * 1.3) : 0;
-}
-
-/** The exact marginals as shaded profiles above and to the right of the map. */
-function drawExactMarginals(ctx, f, dens) {
-  const { mx, my, n } = dens;
-  const kx = stripScale(mx, MARGINAL_BINS) * (n / MARGINAL_BINS);
-  const ky = stripScale(my, MARGINAL_BINS) * (n / MARGINAL_BINS);
-  const base = f.oy - 4;
-  const left = f.ox + f.pw + 4;
-  ctx.fillStyle = palette.tints[1];
-  const profile = (move, line) => {
-    ctx.beginPath();
-    move();
-    line();
-    ctx.closePath();
-    ctx.fill();
-  };
-  profile(
-    () => ctx.moveTo(f.ox, base),
-    () => {
-      for (let i = 0; i < n; i++) ctx.lineTo(f.ox + ((i + 0.5) / n) * f.pw, base - Math.min(STRIP, mx[i] * kx));
-      ctx.lineTo(f.ox + f.pw, base);
-    },
+const targets = target_keys().split(",").map(describe);
+const index = (items, key, fallback) => {
+  const id = items.findIndex((v) => v.key === key);
+  return id < 0 ? fallback : id;
+};
+let tid = index(targets, hash.get("posterior") || hash.get("target"), 1),
+  mid = index(methods, hash.get("method"), 0);
+let engine,
+  target,
+  method,
+  field,
+  view,
+  playing = false,
+  params = [],
+  menu = null,
+  filter = -1;
+const sqrt = Math.sqrt;
+const icons = {
+  down: "M4 8l6 6 6-6",
+  play: "M5 3l11 7-11 7z",
+  pause: "M6 4v12M14 4v12",
+  step: "M3 4v12M8 5l8 5-8 5z",
+  next: "M3 4l9 6-9 6zM16 4v12",
+  reset: "M4 4v5h5M4 9a7 7 0 1 1 1 6",
+  close: "M4 4l12 12M4 16 16 4",
+  lens: "M14 14l4 4M15 9a6 6 0 1 1-12 0 6 6 0 1 1 12 0",
+  tick: "M4 10l4 4 8-9",
+  mesh: "M1 1q8 9 0 18M10 1v18M19 1q-8 9 0 18M1 5h18M4 10h12M1 15h18",
+  chart: "M18 10a8 5 0 1 1-16 0 8 5 0 0 1 16 0",
+};
+function icon(k, size = 18) {
+  return (
+    '<svg aria-hidden="true" width="' +
+    size +
+    '" height="' +
+    size +
+    '" viewBox="0 0 20 20" fill="' +
+    (k === "play" ? "currentColor" : "none") +
+    '" stroke="currentColor" stroke-width="' +
+    (k === "pause" ? 3 : k === "mesh" ? 1.2 : 1.55) +
+    '" stroke-linecap="round" stroke-linejoin="round"><path d="' +
+    icons[k] +
+    '"/></svg>'
   );
-  profile(
-    () => ctx.moveTo(left, f.oy + f.ph),
-    () => {
-      for (let j = 0; j < n; j++) ctx.lineTo(left + Math.min(STRIP, my[j] * ky), f.oy + f.ph - ((j + 0.5) / n) * f.ph);
-      ctx.lineTo(left, f.oy);
-    },
-  );
-  ctx.globalAlpha = 1;
 }
+for (let id of ["step", "next", "reset", "close", "lens"]) $(id).insertAdjacentHTML("afterbegin", icon(id));
+for (let id of ["posterior", "algorithm"])
+  $(id).querySelector("small").insertAdjacentHTML("beforeend", icon("down"));
+for (const el of document.querySelectorAll("[data-step]")) el.innerHTML = icon("down");
+const tax = [
+  ["Curvature & funnels", [0, 1, 11, 26]],
+  ["Multimodal & disconnected", [3, 4, 5, 20, 21, 13, 14, 15, 16]],
+  ["Tails, ridges & multiscale", [7, 6, 8, 9, 12, 17]],
+  ["Empirical & applied", [2, 10, 18, 22, 19, 23, 24, 25]],
+];
+const families = [
+  ["Numenomics lineage", [0, 1, 2, 3, 4]],
+  ["Paper mechanisms", [8, 12, 9, 10, 13, 14, 20, 21, 15, 11]],
+  ["Classical MCMC baselines", [5, 6, 7]],
+  ["Harlequin exploratory ideas", [16, 17, 18, 23, 19, 24, 25, 22]],
+];
+const meta = [
+  "x₂ ≈ 0.45(x₁² − 1)",
+  "σ(x | y) = exp(y/2)",
+  "θ₁ / 10, log τ",
+  "Two arcs · σ = 0.2",
+  "K = 4 · unequal weights",
+  "K = 8 · r = 3",
+  "σ = 0.07, 1.6",
+  "ν = 1.8 · ρ = 0.72",
+  "r ≈ 2.5",
+  "κ = 576",
+  "β₁, β₂ · n = 16",
+  "x₂ ≈ 1.4 sin(1.5x₁)",
+  "logit u, logit v · 7 : 3",
+  "cos 2π(3u + v)",
+  "Two cosine gratings",
+  "K = 7 · central mass 0.30",
+  "K = 3 · aspect 7 : 1",
+  "Three folds",
+  "log ρ, log λ",
+  "BOD · log θ₁, log θ₂",
+  "Mixture · μ₁, μ₂",
+  "f, A · n = 5",
+  "log p, log ℓ",
+  "log M, log gap",
+  "Crossed effects · β, log σ",
+  "Two-moons BNN · w₁, w₂",
+  "Invertible flow · K = 2",
+];
+// A defining relation for each model, in the engine's target order.
+const equations = [
+  "x₁ ∼ N(0, 1.6²),  x₂ | x₁ ∼ N(0.45(x₁² − 1), 0.35²)",
+  "y ∼ N(0, 1.35²),  x | y ∼ N(0, exp y)",
+  "θᵢ | μ, τ ∼ N(μ, τ²),  yᵢ | θᵢ ∼ N(θᵢ, σᵢ²)",
+  "π(x) ∝ exp(−‖x‖²/72) ∑ᵢ exp(−dᵢ(x)²/0.08)",
+  "π(x) = ∑ᵢ wᵢ N(x | μᵢ, σᵢ² I),  ∑ᵢ wᵢ = 1",
+  "μₖ = 3(cos(kπ/4), sin(kπ/4)),  k = 0, …, 7",
+  "π(x) = ½ N(x | 0, 1.6² I) + ½ N(x | (1, −0.8), 0.07² I)",
+  "π(x) ∝ (1 + xᵀΣ⁻¹x / 1.8)^(−1.9),  ρ = 0.72",
+  "log π(x) = −½((‖x‖ − 2.5) / 0.30)² + C",
+  "σ₁ = 2.4,  σ₂ = 0.1,  κ = (σ₁/σ₂)² = 576",
+  "logit P(yᵢ = 1) = β₁aᵢ + β₂bᵢ",
+  "x₂ | x₁ ∼ N(1.4 sin(1.5x₁), 0.32²)",
+  "v ≈ 0.5 ± 0.28 sin(2π(u + 0.08))",
+  "log π(u,v) = 3 cos(2π(3u + v)) − ½((v − u² − 0.1)/0.09)² + C",
+  "log π = −‖x‖²/(2 × 1.4²) + 1.45 cos a₁ + 1.35 cos a₂ + C",
+  "π(x) = ∑ᵢ wᵢ N(x | μᵢ, σᵢ²),  w₀ = 0.30",
+  "π = 0.36 π₁ + 0.34 π₂ + 0.30 π₃",
+  "y ≈ 1.30 | |x| − 1.25 | − 0.85",
+  "Kᵢⱼ = exp(−(tᵢ − tⱼ)²/(2ρ²)) + λ δᵢⱼ",
+  "E[y(t)] = θ₁(1 − exp(−θ₂ t))",
+  "p(y) = ½ N(y | μ₁, σ²) + ½ N(y | μ₂, σ²)",
+  "E[y(t)] = A sin(2πft)",
+  "K(t,s) = exp(−2 sin²(π(t − s)/p) / ℓ²)",
+  "log M ∼ N(0, 0.25²),  log gap ∼ N(log 0.5, 0.25²)",
+  "P(y ≤ k) = Φ(κₖ − βx − uₛ − vᵢ)",
+  "h = tanh(w₁x₁ + w₂x₂ + b)",
+  "π(x) = p(z) / |det J(z)|,  x = f(z)",
+];
+const pi = Math.PI,
+  tau = 2 * pi,
+  sin = Math.sin,
+  cos = Math.cos,
+  exp = Math.exp,
+  round = Math.round;
+const clamp = (x, l, h) => Math.max(l, Math.min(x, h)),
+  seq = (n, f) => Array.from({ length: n }, (_, i) => f(i));
+const layers = { hpd: true, dots: true, path: true, frame: true, strips: true };
+const cache = new Map(),
+  previews = new Map();
+const num = (x) => x.toLocaleString("en-US");
+const text = (id, value) => {
+  $(id).textContent = value;
+};
 
-/** The draws' own marginals as stepped lines over the exact profiles. */
-function drawSampleMarginals(ctx, f, panel) {
-  // A histogram of a handful of draws is noise, not a marginal: wait for enough to read.
-  if (panel.engine.sample_count() < 25) return;
-  const dens = ensureDensity();
-  // All draws, not only the points shown on the map: weighted methods spread their mass
-  // over the whole run.
-  const h = panel.engine.marginals(MARGINAL_BINS);
-  const hx = h.subarray(0, MARGINAL_BINS);
-  const hy = h.subarray(MARGINAL_BINS);
+const kernel = (m) => (m.engine ? "Cascade · WASM" : "2D kernel");
+const mName = (m) => m.short;
+$("frameKey").innerHTML = icon("mesh") + "Geometry";
+function grid(id, small = false) {
+  const target = targets[id],
+    key = target.key + ":" + small;
+  if (cache.has(key)) return cache.get(key);
+  const n = small ? (id === 18 ? 23 : 48) : [18, 24].includes(id) ? 92 : id === 22 || id === 25 ? 135 : 236,
+    k = n + 1;
+  const bounds = target.bounds,
+    raw = density_grid(target.key, targetSeed, k, k),
+    d = new Float64Array(raw.length);
+  // WASM enumerates grid cells from the bottom. Canvas starts at the top.
+  for (let i = 0; i < k; i++) d.set(raw.subarray(i * k, (i + 1) * k), (n - i) * k);
+  let max = -Infinity;
+  for (let v of d) if (v > max) max = v;
+  const mx = new Float64Array(k),
+    my = new Float64Array(k);
   let total = 0;
-  for (const w of hx) total += w;
-  if (!(total > 0)) return;
-  const kx = stripScale(dens.mx, MARGINAL_BINS) / total;
-  const ky = stripScale(dens.my, MARGINAL_BINS) / total;
-  const base = f.oy - 4;
-  const left = f.ox + f.pw + 4;
-  ctx.strokeStyle = palette[panel.inkVar];
-  ctx.lineWidth = 1.5;
-  ctx.lineJoin = 'miter';
-  ctx.beginPath();
-  ctx.moveTo(f.ox, base);
-  for (let i = 0; i < MARGINAL_BINS; i++) {
-    const y = base - Math.min(STRIP + 2, hx[i] * kx);
-    ctx.lineTo(f.ox + (i / MARGINAL_BINS) * f.pw, y);
-    ctx.lineTo(f.ox + ((i + 1) / MARGINAL_BINS) * f.pw, y);
+  for (let a = 0; a < d.length; a++) {
+    let v = (d[a] = exp(d[a] - max) || 0);
+    mx[a % k] += v;
+    my[Math.floor(a / k)] += v;
+    total += v;
   }
-  ctx.lineTo(f.ox + f.pw, base);
-  ctx.moveTo(left, f.oy + f.ph);
-  for (let j = 0; j < MARGINAL_BINS; j++) {
-    const x = left + Math.min(STRIP + 2, hy[j] * ky);
-    ctx.lineTo(x, f.oy + f.ph - (j / MARGINAL_BINS) * f.ph);
-    ctx.lineTo(x, f.oy + f.ph - ((j + 1) / MARGINAL_BINS) * f.ph);
+  const sorted = d.slice().sort(),
+    levels = [];
+  let s = 0,
+    j = sorted.length - 1;
+  for (let mass of [0.18, 0.34, 0.5, 0.61, 0.71, 0.8, 0.86, 0.91, 0.95, 0.975, 0.99]) {
+    while (s < mass * total && j >= 0) s += sorted[j--];
+    levels.unshift([mass, sorted[j + 1]]);
   }
-  ctx.lineTo(left, f.oy);
-  ctx.stroke();
+  const g = { n, k, d, mx, my, levels, total, bounds };
+  cache.set(key, g);
+  return g;
 }
-
-// ---------------------------------------------------------------- sheet rendering
-
-function sizeCanvas(canvas) {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const w = canvas.clientWidth;
-  const h = canvas.clientHeight;
-  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-    canvas.width = Math.round(w * dpr);
-    canvas.height = Math.round(h * dpr);
+// Stitch interpolated contour crossings by grid-edge number. A zero border closes clipped regions.
+function contour(g, level) {
+  const { d, n, k } = g,
+    P = new Path2D(),
+    stride = k + 2,
+    edges = new Map(),
+    pos = new Map();
+  const at = (i, j) => (i < 0 || j < 0 || i > n || j > n ? 0 : d[i + j * k]);
+  function link(a, b) {
+    if (!edges.has(a)) edges.set(a, []);
+    edges.get(a).push(b);
   }
-  return { w, h, dpr };
-}
-
-function renderPanel(panel) {
-  if (!panel.engine || panel.sheet.offsetParent === null) return;
-  const { w, h, dpr } = sizeCanvas(panel.canvas);
-  if (w === 0 || h === 0) return;
-  const dens = ensureDensity();
-  const bgKey = `${dens.key}:${w}x${h}@${dpr}:${palette.sheet}`;
-  if (panel.bgKey !== bgKey) {
-    panel.bg.width = panel.canvas.width;
-    panel.bg.height = panel.canvas.height;
-    const bctx = panel.bg.getContext('2d');
-    bctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    panel.frame = drawMap(bctx, w, h, dens);
-    panel.bgKey = bgKey;
-  }
-  const ctx = panel.canvas.getContext('2d');
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.drawImage(panel.bg, 0, 0);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const f = panel.frame;
-
-  const xyw = panel.engine.samples(MAX_SHOWN);
-  const kind = panel.engine.draw_kind();
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(f.ox, f.oy, f.pw, f.ph);
-  ctx.clip();
-  drawSamples(ctx, f, panel, xyw, kind);
-  drawScene(ctx, f, panel);
-  ctx.restore();
-  drawSampleMarginals(ctx, f, panel);
-}
-
-function drawSamples(ctx, f, panel, xyw, kind) {
-  const color = palette[panel.inkVar];
-  ctx.fillStyle = color;
-  let wmax = 0;
-  if (kind === 1) for (let i = 2; i < xyw.length; i += 3) wmax = Math.max(wmax, xyw[i]);
-  const n = xyw.length / 3;
-  for (let k = 0; k < n; k++) {
-    const x = f.X(xyw[3 * k]);
-    const y = f.Y(xyw[3 * k + 1]);
-    let r = 1.7;
-    let a = 0.45;
-    if (kind === 1) {
-      const t = wmax > 0 ? xyw[3 * k + 2] / wmax : 0;
-      if (t <= 0) continue;
-      a = 0.12 + 0.7 * Math.sqrt(t);
-      r = 1.1 + 2.2 * Math.sqrt(t);
-    } else if (kind === 0) {
-      a = 0.3 + 0.4 * (k / n);
+  for (let j = -1; j <= n; j++)
+    for (let i = -1; i <= n; i++) {
+      const a = at(i, j),
+        b = at(i + 1, j),
+        c = at(i + 1, j + 1),
+        e = at(i, j + 1);
+      if (Math.max(a, b, c, e) < level || Math.min(a, b, c, e) >= level) continue;
+      const h = ((j + 1) * stride + i + 1) * 2,
+        ids = [];
+      function cross(id, x, y) {
+        ids.push(id);
+        pos.set(id, [clamp((x + 0.5) / k, 0, 1), clamp((y + 0.5) / k, 0, 1)]);
+      }
+      if (a >= level !== b >= level) cross(h, i + (level - a) / (b - a), j);
+      if (b >= level !== c >= level) cross(h + 3, i + 1, j + (level - b) / (c - b));
+      if (e >= level !== c >= level) cross(h + 2 * stride, i + (level - e) / (c - e), j + 1);
+      if (a >= level !== e >= level) cross(h + 1, i, j + (level - a) / (e - a));
+      if (ids.length === 4 && (a + b + c + e) / 4 >= level !== a >= level) ids.push(ids.shift());
+      for (let m = 0; m < ids.length; m += 2) {
+        link(ids[m], ids[m + 1]);
+        link(ids[m + 1], ids[m]);
+      }
     }
-    ctx.globalAlpha = a;
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.globalAlpha = 1;
-}
-
-/** Bold solid lines are the current move: a paper halo lifts them off the draws beneath. */
-function haloed(size, alpha, flags) {
-  return size >= 1.4 && alpha >= 0.6 && !(flags & FLAG.DASHED);
-}
-
-/** Stroke the current path in paper colour, wider than the line that follows it. */
-function halo(ctx, size) {
-  const { strokeStyle, globalAlpha } = ctx;
-  ctx.strokeStyle = palette.sheet;
-  ctx.globalAlpha = Math.min(1, globalAlpha + 0.2);
-  ctx.lineWidth = size + 3;
-  ctx.stroke();
-  ctx.strokeStyle = strokeStyle;
-  ctx.globalAlpha = globalAlpha;
-  ctx.lineWidth = size;
-}
-
-function drawScene(ctx, f, panel) {
-  const ops = panel.engine.scene();
-  const labels = panel.engine.scene_labels().split('\u001f');
-  let i = 0;
-  while (i + 6 <= ops.length) {
-    const op = ops[i], ink = ops[i + 1], alpha = ops[i + 2], size = ops[i + 3], flags = ops[i + 4], n = ops[i + 5];
-    const p = i + 6;
-    i = p + n;
-    const color = inkColor(panel, ink);
-    ctx.globalAlpha = alpha;
-    ctx.strokeStyle = color;
-    ctx.fillStyle = color;
-    ctx.setLineDash(flags & FLAG.DASHED ? [4, 4] : []);
-    switch (op) {
-      case OP.PATH: {
-        ctx.lineWidth = size;
-        ctx.lineJoin = 'round';
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(f.X(ops[p]), f.Y(ops[p + 1]));
-        for (let k = 2; k < n; k += 2) ctx.lineTo(f.X(ops[p + k]), f.Y(ops[p + k + 1]));
-        if (flags & FLAG.CLOSED) ctx.closePath();
-        if (flags & FLAG.FILLED) {
-          ctx.globalAlpha = alpha * 0.25;
-          ctx.fill();
-          ctx.globalAlpha = alpha;
-        }
-        if (haloed(size, alpha, flags)) halo(ctx, size);
-        ctx.stroke();
-        break;
-      }
-      case OP.DOTS: {
-        ctx.beginPath();
-        for (let k = 0; k < n; k += 2) {
-          const x = f.X(ops[p + k]), y = f.Y(ops[p + k + 1]);
-          ctx.moveTo(x + size, y);
-          ctx.arc(x, y, size, 0, Math.PI * 2);
-        }
-        ctx.fill();
-        break;
-      }
-      case OP.WDOTS: {
-        let wmax = 0;
-        for (let k = 2; k < n; k += 3) wmax = Math.max(wmax, ops[p + k]);
-        for (let k = 0; k < n; k += 3) {
-          const t = wmax > 0 ? Math.max(0, ops[p + k + 2]) / wmax : 0;
-          ctx.globalAlpha = alpha * (0.15 + 0.85 * Math.sqrt(t));
-          ctx.beginPath();
-          ctx.arc(f.X(ops[p + k]), f.Y(ops[p + k + 1]), size * (0.5 + Math.sqrt(t)), 0, Math.PI * 2);
-          ctx.fill();
-        }
-        break;
-      }
-      case OP.ELLIPSE: {
-        const [cx, cy, l00, l10, l11] = [ops[p], ops[p + 1], ops[p + 2], ops[p + 3], ops[p + 4]];
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        for (let k = 0; k <= 64; k++) {
-          const t = (k / 64) * Math.PI * 2;
-          const u = Math.cos(t), v = Math.sin(t);
-          const x = f.X(cx + l00 * u), y = f.Y(cy + l10 * u + l11 * v);
-          if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-        }
-        if (flags & FLAG.FILLED) {
-          ctx.globalAlpha = alpha * 0.18;
-          ctx.fill();
-          ctx.globalAlpha = alpha;
-        }
-        ctx.stroke();
-        break;
-      }
-      case OP.RECT: {
-        const x = f.X(ops[p]), y = f.Y(ops[p + 3]);
-        const w = f.X(ops[p + 2]) - x, h = f.Y(ops[p + 1]) - y;
-        if (flags & FLAG.FILLED) {
-          ctx.globalAlpha = alpha * 0.3;
-          ctx.fillRect(x, y, w, h);
-          ctx.globalAlpha = alpha;
-        }
-        ctx.lineWidth = 0.8;
-        ctx.strokeRect(x, y, w, h);
-        break;
-      }
-      case OP.ARROW: {
-        const x0 = f.X(ops[p]), y0 = f.Y(ops[p + 1]), x1 = f.X(ops[p + 2]), y1 = f.Y(ops[p + 3]);
-        const len = Math.hypot(x1 - x0, y1 - y0);
-        if (len < 0.5) break;
-        ctx.lineWidth = size;
-        ctx.beginPath();
-        ctx.moveTo(x0, y0);
-        ctx.lineTo(x1, y1);
-        if (haloed(size, alpha, flags)) halo(ctx, size);
-        ctx.stroke();
-        const ang = Math.atan2(y1 - y0, x1 - x0);
-        const hl = Math.min(8, 0.45 * len + 3);
-        ctx.setLineDash([]);
-        ctx.beginPath();
-        ctx.moveTo(x1, y1);
-        ctx.lineTo(x1 - hl * Math.cos(ang - 0.42), y1 - hl * Math.sin(ang - 0.42));
-        ctx.lineTo(x1 - hl * Math.cos(ang + 0.42), y1 - hl * Math.sin(ang + 0.42));
-        ctx.closePath();
-        ctx.fill();
-        break;
-      }
-      case OP.SEGS: {
-        ctx.lineWidth = size;
-        ctx.beginPath();
-        for (let k = 0; k < n; k += 4) {
-          ctx.moveTo(f.X(ops[p + k]), f.Y(ops[p + k + 1]));
-          ctx.lineTo(f.X(ops[p + k + 2]), f.Y(ops[p + k + 3]));
-        }
-        ctx.stroke();
-        break;
-      }
-      case OP.RING: {
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.arc(f.X(ops[p]), f.Y(ops[p + 1]), size, 0, Math.PI * 2);
-        ctx.stroke();
-        break;
-      }
-      case OP.MARKER: {
-        const x = f.X(ops[p]), y = f.Y(ops[p + 1]);
-        ctx.setLineDash([]);
-        ctx.fillStyle = palette.sheet;
-        ctx.beginPath();
-        ctx.arc(x, y, size + 2.5, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = color;
-        ctx.beginPath();
-        ctx.arc(x, y, size, 0, Math.PI * 2);
-        ctx.fill();
-        break;
-      }
-      case OP.LABEL: {
-        const text = labels[ops[p + 2]] ?? '';
-        const x = f.X(ops[p]) + 7, y = f.Y(ops[p + 1]) - 7;
-        ctx.font = `italic 500 14px ${FONT}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'bottom';
-        ctx.setLineDash([]);
-        ctx.lineWidth = 3.5;
-        ctx.strokeStyle = palette.sheet;
-        ctx.strokeText(text, x, y);
-        ctx.fillText(text, x, y);
-        break;
-      }
-      default:
-        break;
+  for (const first of edges.keys()) {
+    let id = first;
+    P.moveTo(...pos.get(id));
+    while (edges.has(id)) {
+      const links = edges.get(id);
+      edges.delete(id);
+      id = edges.has(links[0]) ? links[0] : links[1];
+      if (!pos.has(id)) break;
+      P.lineTo(...pos.get(id));
     }
+    P.closePath();
   }
-  ctx.globalAlpha = 1;
-  ctx.setLineDash([]);
+  return P;
 }
-
-// ---------------------------------------------------------------- engines
-
-function paramValues(key) {
-  const m = describe(key);
-  const vals = state.params[key] ?? m.params.map((p) => p.def);
-  return [vals[0] ?? NaN, vals[1] ?? NaN];
-}
-
-function refActive() {
-  return state.compare && state.method !== 'nuts';
-}
-
-function buildEngines() {
-  for (const p of Object.values(panels)) {
-    if (p.engine) p.engine.free();
-    p.engine = null;
-    p.history = [];
-    p.lastStep = -1;
-    p.readout = null;
-  }
-  const [a, b] = paramValues(state.method);
-  panels.main.engine = new Engine(state.target, state.targetSeed, state.method, state.seed, a, b);
-  if (refActive()) {
-    panels.ref.engine = new Engine(state.target, state.targetSeed, 'nuts', state.seed + 7919, NaN, NaN);
-  }
-  $('sheets').classList.toggle('compare', refActive());
-  lastStage = stageSignature(readStages());
-  sampleReadouts(true);
-  renderAll();
-}
-
-function activePanels() {
-  return Object.values(panels).filter((p) => p.engine);
-}
-
-// ---------------------------------------------------------------- readouts
-
-const nf = new Intl.NumberFormat('en-GB');
-const fmtInt = (v) => nf.format(Math.round(v));
-
-function sampleReadouts(force = false) {
-  for (const p of activePanels()) {
-    const e = p.engine;
-    // Key on micro-steps, not evaluations: replayed engine batches and PSIS reweighting change
-    // the draws without spending evaluations.
-    const step = e.micro_steps();
-    if (!force && step === p.lastStep) continue;
-    p.lastStep = step;
-    const evals = e.evals();
-    const ess = e.ess();
-    const tv = e.tv_to_truth();
-    const metrics = e.metrics().split('\u001e').filter(Boolean).map((r) => r.split('\u001f'));
-    p.readout = { draws: e.sample_count(), ess, evals, tv, metrics, kind: e.draw_kind() };
-    if (evals > 0 && e.sample_count() > 0) {
-      const last = p.history[p.history.length - 1];
-      if (last && last[0] === evals) last[1] = tv;
-      else p.history.push([evals, tv]);
-      if (p.history.length > 600) p.history = p.history.filter((_, k) => k % 2 === 0);
+function terrain(ctx, g, x, y, width, height, small = false) {
+  g.lines ??= g.levels.filter(([mass]) => !small || fills[mass]).map(([m, v]) => [m, contour(g, v)]);
+  const transform = new DOMMatrix([width, 0, 0, height, x, y]);
+  for (let [m, line] of g.lines) {
+    const p = new Path2D();
+    p.addPath(line, transform);
+    if (fills[m]) {
+      ctx.fillStyle = fills[m];
+      ctx.fill(p, "evenodd");
     }
-  }
-  updateReadouts();
-  updateItinerary();
-  drawConvergence();
-}
-
-/** Stages of the selected method as `[label, state]`; empty for methods without stages. */
-function readStages() {
-  const raw = panels.main.engine?.stages() ?? '';
-  return raw ? raw.split('\u001e').map((r) => r.split('\u001f')) : [];
-}
-
-/** The label of the stage in progress, or of the last one finished: changes when a stage ends. */
-function stageSignature(stages) {
-  const now = stages.find((s) => s[1] === '1');
-  return now ? now[0] : `after:${stages.filter((s) => s[1] === '2').length}`;
-}
-
-const STAGE_WORDS = { 0: 'ahead', 1: 'now', 2: 'done', 3: 'skipped' };
-
-function updateItinerary() {
-  const stages = readStages();
-  const ol = $('itinerary');
-  ol.hidden = stages.length === 0;
-  $('stage-pause-wrap').hidden = stages.length === 0;
-  const sig = stages.map((s) => s.join(':')).join('|');
-  if (ol.dataset.sig === sig) return;
-  ol.dataset.sig = sig;
-  ol.innerHTML = stages
-    .map(([label, st]) => `<li data-state="${st}"${st === '1' ? ' aria-current="step"' : ''}><span class="stop"></span><span class="label">${escapeHtml(label)}<span class="sr-only">, ${STAGE_WORDS[st] ?? ''}</span></span></li>`)
-    .join('');
-}
-
-function updateReadouts() {
-  const rows = [
-    ['Draws', (r) => fmtInt(r.draws)],
-    ['Effective sample size', (r) => (r.draws ? r.ess.toFixed(r.ess < 100 ? 1 : 0) : '–')],
-    ['Evaluations', (r) => fmtInt(r.evals)],
-    ['ESS per 1,000 evaluations', (r) => (r.evals ? ((1000 * r.ess) / r.evals).toFixed(2) : '–')],
-    ['Distance to posterior in view', (r) => (r.draws ? r.tv.toFixed(3) : '–')],
-  ];
-  const ref = panels.ref.readout;
-  const main = panels.main.readout;
-  const extra = [];
-  for (const r of [main, ref]) {
-    for (const [label] of r?.metrics ?? []) if (!extra.includes(label)) extra.push(label);
-  }
-  const body = $('readout-body');
-  const html = [];
-  const cell = (r, fn) => (r ? fn(r) : '');
-  for (const [label, fn] of rows) {
-    html.push(`<tr><th scope="row">${label}</th><td class="col-ref">${cell(refActive() ? ref : null, fn)}</td><td class="col-main">${cell(main, fn)}</td></tr>`);
-  }
-  for (const label of extra) {
-    const get = (r) => r?.metrics.find((m) => m[0] === label)?.[1] ?? '';
-    html.push(`<tr><th scope="row">${escapeHtml(label)}</th><td class="col-ref">${refActive() ? escapeHtml(get(ref)) : ''}</td><td class="col-main">${escapeHtml(get(main))}</td></tr>`);
-  }
-  body.innerHTML = html.join('');
-
-  for (const p of activePanels()) {
-    p.phase.textContent = p.engine.phase_label();
-    p.phase.dataset.tone = String(p.engine.phase_tone());
-    const r = p.readout;
-    if (r) p.tally.textContent = `${plural(r.draws, 'draw')}, ${plural(r.evals, 'evaluation')}`;
+    ctx.strokeStyle = fills[m] ? (small ? contourInk : m === 0.5 ? pine : contourInk) : contourInk + "65";
+    ctx.lineWidth = small ? 1.85 : fills[m] ? 1.12 : 0.64;
+    ctx.stroke(p);
   }
 }
-
-function plural(n, word) {
-  return `${fmtInt(n)} ${word}${Math.round(n) === 1 ? '' : 's'}`;
+function thumb(canvas, id) {
+  const k = id;
+  if (!previews.has(k)) {
+    const c = document.createElement("canvas");
+    c.width = 170;
+    c.height = 120;
+    terrain(c.getContext("2d"), grid(id, true), 4, 4, 162, 112, true);
+    previews.set(k, c);
+  }
+  const c = canvas.getContext("2d");
+  c.clearRect(0, 0, 170, 120);
+  c.drawImage(previews.get(k), 0, 0);
 }
 
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-}
-
-function drawConvergence() {
-  const canvas = $('convergence');
-  const { w, h, dpr } = sizeCanvas(canvas);
-  if (!w) return;
-  const ctx = canvas.getContext('2d');
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, w, h);
-  const m = { l: 36, r: 14, t: 10, b: 22 };
-  const series = activePanels().filter((p) => p.history.length > 0);
-  let maxE = 100;
-  for (const p of series) maxE = Math.max(maxE, p.history[p.history.length - 1][0]);
-  const lx0 = 1;
-  const lx1 = Math.max(2, Math.ceil(Math.log10(maxE)));
-  const X = (e) => m.l + ((Math.log10(Math.max(e, 10)) - lx0) / (lx1 - lx0)) * (w - m.l - m.r);
-  const Y = (tv) => m.t + (1 - tv) * (h - m.t - m.b);
-
-  ctx.font = `13.5px ${FONT}`;
-  ctx.fillStyle = palette.muted;
-  ctx.strokeStyle = palette.rule;
-  ctx.lineWidth = 1;
-  ctx.textAlign = 'right';
-  ctx.textBaseline = 'middle';
-  for (const tv of [0, 0.25, 0.5, 0.75, 1]) {
-    const y = Math.round(Y(tv)) + 0.5;
-    ctx.beginPath();
-    ctx.moveTo(m.l, y);
-    ctx.lineTo(w - m.r, y);
-    ctx.stroke();
-    ctx.fillText(tv.toFixed(2), m.l - 6, y);
-  }
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'top';
-  for (let d = lx0; d <= lx1; d++) {
-    const x = X(Math.pow(10, d));
-    ctx.fillText(d <= 3 ? fmtInt(Math.pow(10, d)) : `10${superscript(d)}`, x, h - m.b + 5);
-  }
-  const ends = [];
-  for (const p of series) {
-    ctx.strokeStyle = palette[p.inkVar];
-    ctx.lineWidth = 1.8;
-    ctx.beginPath();
-    p.history.forEach(([e, tv], k) => (k ? ctx.lineTo(X(e), Y(tv)) : ctx.moveTo(X(e), Y(tv))));
-    ctx.stroke();
-    const [e, tv] = p.history[p.history.length - 1];
-    ctx.fillStyle = palette[p.inkVar];
-    ctx.beginPath();
-    ctx.arc(X(e), Y(tv), 3, 0, Math.PI * 2);
-    ctx.fill();
-    ends.push({ x: X(e), y: Y(tv), text: p.id === 'ref' ? 'NUTS' : describe(state.method).short, color: palette[p.inkVar] });
-  }
-  // Name each curve at its end; nudge the two labels apart when the curves finish together.
-  if (ends.length === 2 && Math.abs(ends[0].y - ends[1].y) < 13) {
-    const [hi, lo] = ends[0].y <= ends[1].y ? ends : [ends[1], ends[0]];
-    const mid = (hi.y + lo.y) / 2;
-    hi.y = mid - 6.5;
-    lo.y = mid + 6.5;
-  }
-  ctx.font = `500 15px ${FONT}`;
-  ctx.textBaseline = 'middle';
-  for (const l of ends) {
-    const right = l.x + 8 + ctx.measureText(l.text).width < w - 2;
-    ctx.textAlign = right ? 'left' : 'right';
-    const tx = right ? l.x + 7 : l.x - 7;
-    const ty = Math.min(h - m.b - 7, Math.max(m.t + 7, l.y - (right ? 0 : 9)));
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = palette.paper;
-    ctx.strokeText(l.text, tx, ty);
-    ctx.fillStyle = l.color;
-    ctx.fillText(l.text, tx, ty);
-  }
-}
-
-function superscript(n) {
-  return String(n).split('').map((c) => '⁰¹²³⁴⁵⁶⁷⁸⁹'[+c]).join('');
-}
-
-// ---------------------------------------------------------------- page chrome
-
-function buildPosteriorList() {
-  const list = $('posterior-list');
-  list.innerHTML = '';
-  for (const key of targets) {
-    const info = parseInfo(key, key === 'fuzzed' ? state.targetSeed : 1);
-    const li = document.createElement('li');
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'tile';
-    btn.dataset.key = key;
-    btn.setAttribute('aria-pressed', String(key === state.target));
-    const c = document.createElement('canvas');
-    c.setAttribute('aria-hidden', 'true');
-    const label = document.createElement('span');
-    label.textContent = info.name;
-    btn.append(c, label);
-    btn.addEventListener('click', () => selectTarget(key));
-    li.append(btn);
-    list.append(li);
-  }
-  drawThumbnails();
-}
-
-function drawThumbnails() {
-  for (const btn of document.querySelectorAll('.tile')) {
-    const key = btn.dataset.key;
-    const seed = key === 'fuzzed' ? state.targetSeed : 1;
-    const id = `${key}:${seed}`;
-    if (!thumbCache.has(id)) thumbCache.set(id, makeDensity(key, seed, THUMB_GRID));
-    const dens = thumbCache.get(id);
-    const c = btn.querySelector('canvas');
-    const { w, h, dpr } = sizeCanvas(c);
-    const ctx = c.getContext('2d');
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    drawMap(ctx, w, h, dens, true);
-  }
-}
-
-function buildMethodIndex() {
-  const root = $('method-index');
-  root.innerHTML = '';
-  for (const g of GROUPS) {
-    const entries = methods.map(describe).filter((m) => m.group === g.key);
-    if (!entries.length) continue;
-    entries.sort((a, b) => (a.num ?? '99').localeCompare(b.num ?? '99'));
-    const sec = document.createElement('section');
-    sec.className = 'group';
-    sec.innerHTML = `<h2>${g.title}</h2>`;
-    const ol = document.createElement('ol');
-    for (const m of entries) {
-      const li = document.createElement('li');
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'mbtn';
-      btn.dataset.key = m.key;
-      btn.setAttribute('aria-pressed', String(m.key === state.method));
-      btn.title = [m.name, m.source, TIER_WORDS[m.tier]].filter(Boolean).join(', ');
-      btn.innerHTML = `<span class="num">${m.num ?? ''}</span><span class="name">${escapeHtml(m.short ?? m.name)}</span>`;
-      btn.addEventListener('click', () => selectMethod(m.key));
-      li.append(btn);
-      ol.append(li);
-    }
-    sec.append(ol);
-    root.append(sec);
-  }
-}
-
-function showMethodNotes() {
-  const m = describe(state.method);
-  $('main-name').textContent = m.name;
-  $('main-source').textContent = [m.source, TIER_WORDS[m.tier]].filter(Boolean).join(', ');
-  $('method-h').textContent = m.name;
-  $('col-main').textContent = m.short ?? m.name;
-  $('method-summary').textContent = m.summary;
-  $('method-body').innerHTML = m.body;
-  $('method-formula').innerHTML = m.formula;
-  $('method-formula').hidden = !m.formula;
-  const eng = $('method-engine');
-  eng.hidden = !m.engine;
-  eng.innerHTML = m.engine ? `Computed by <code>${escapeHtml(m.engine)}</code> from the numenomics engine, compiled into this page.` : '';
-
-  const params = $('params');
-  params.innerHTML = '';
-  $('settings').hidden = m.params.length === 0;
-  $('settings-for').textContent = `${m.short ?? m.name}:`;
-  const vals = state.params[m.key] ?? m.params.map((p) => p.def);
-  const commit = (k, value) => {
-    const cur = state.params[m.key] ?? m.params.map((q) => q.def);
-    cur[k] = value;
-    state.params[m.key] = cur;
-    buildEngines();
+const captions = methods.map((m) => m.summary.split(/(?<=\.) /)[0]);
+function glyph(canvas = $("glyph"), id = mid) {
+  const c = canvas.getContext("2d");
+  c.clearRect(0, 0, 170, 120);
+  c.lineJoin = "round";
+  c.lineCap = "round";
+  const oval = (x, y, a, b, angle = 0, col = contourInk) => {
+    c.beginPath();
+    c.ellipse(x, y, a, b, angle, 0, tau);
+    c.lineWidth = 2.6;
+    c.strokeStyle = col;
+    c.stroke();
   };
-  m.params.forEach((p, k) => {
-    const id = `param-${k}`;
-    const wrap = document.createElement('label');
-    wrap.htmlFor = id;
-    if (p.type === 'choice') {
-      wrap.className = 'param choice';
-      const opts = p.options.map(([v, text]) => `<option value="${v}"${v === vals[k] ? ' selected' : ''}>${escapeHtml(text)}</option>`).join('');
-      wrap.innerHTML = `<span>${escapeHtml(p.label)}</span><select id="${id}">${opts}</select>`;
-      wrap.querySelector('select').addEventListener('change', (ev) => commit(k, Number(ev.target.value)));
-    } else if (p.type === 'toggle') {
-      wrap.className = 'param check';
-      wrap.innerHTML = `<input id="${id}" type="checkbox"${vals[k] ? ' checked' : ''} /><span>${escapeHtml(p.label)}</span>`;
-      wrap.querySelector('input').addEventListener('change', (ev) => commit(k, ev.target.checked ? 1 : 0));
-    } else {
-      wrap.className = 'param range';
-      // A non-finite `def` means "the engine picks the default" — stickiness depends on the
-      // posterior — so the readout says `auto` and the slider parks mid-range until moved.
-      const auto = !Number.isFinite(vals[k]);
-      const shown = auto ? (p.min + p.max) / 2 : vals[k];
-      const readout = auto ? 'auto' : shown;
-      wrap.innerHTML = `<span class="row"><span>${escapeHtml(p.label)}</span><output for="${id}">${readout}</output></span><input id="${id}" type="range" min="${p.min}" max="${p.max}" step="${p.step}" value="${shown}" />`;
-      const input = wrap.querySelector('input');
-      const out = wrap.querySelector('output');
-      input.addEventListener('input', () => (out.textContent = input.value));
-      input.addEventListener('change', () => commit(k, Number(input.value)));
+  const stroke = (p, col = pine, width = 3, dash = []) => line(c, p, col, width, dash);
+  const path = (p, col = wine) => {
+    stroke(p, col, 3.8);
+    p.forEach((q) => dot(c, ...q, 3.7, col, paper, 0.8));
+    dot(c, ...p.at(-1), 6, col, paper, 1.3);
+  };
+  const curve = (f) => seq(51, (i) => f(i / 50)),
+    ring = () => {
+      for (let i = 1; i <= 3; i++) oval(84, 60, i * 23, i * 14, -0.38);
+    };
+  const type = [
+    "grid",
+    "map",
+    "ladder",
+    "fork",
+    "orbit",
+    "tree",
+    "flight",
+    "walk",
+    "jet",
+    "curl",
+    "box",
+    "tail",
+    "orbit",
+    "map",
+    "nested",
+    "ladder",
+    "bounce",
+    "swap",
+    "nested",
+    "cells",
+    "couple",
+    "draft",
+    "points",
+    "bridge",
+    "zig",
+    "swap",
+  ][id];
+  if (type === "grid" || type === "map") {
+    const project = (x, y) =>
+      id === 1
+        ? [85 + 62 * x + 14 * sin(5 * y), 15 + y * 88]
+        : type === "grid"
+          ? [85 + x * 65 * exp(-1.6 * y), 11 + 98 * y]
+          : [85 + x * 69, 81 - 45 * x * x + (y - 0.5) * 53];
+    for (let i = 0; i < 7; i++) {
+      stroke(
+        curve((t) => project(i / 3 - 1, t)),
+        contourInk,
+        2.4,
+      );
+      stroke(
+        curve((t) => project(t * 2 - 1, i / 6)),
+        contourInk,
+        2.4,
+      );
     }
-    params.append(wrap);
-  });
-
-  const legend = $('legend');
-  legend.innerHTML = '';
-  for (const item of m.legend) {
-    const li = document.createElement('li');
-    li.style.color = legendColor(item.ink);
-    li.innerHTML = `<span class="swatch${item.dashed ? ' dashed' : ''}"></span><span style="color: var(--ink-2)">${escapeHtml(item.label)}</span>`;
-    legend.append(li);
-  }
-
-  const cmp = $('compare');
-  cmp.disabled = state.method === 'nuts';
-  cmp.checked = refActive();
-}
-
-function showPosteriorNotes() {
-  const info = ensureDensity().info;
-  $('posterior-name').textContent = info.name;
-  $('posterior-blurb').textContent = info.blurb;
-  $('btn-reroll').hidden = state.target !== 'fuzzed';
-  for (const b of document.querySelectorAll('.tile')) b.setAttribute('aria-pressed', String(b.dataset.key === state.target));
-}
-
-function selectTarget(key) {
-  if (!targets.includes(key)) return;
-  state.target = key;
-  writeHash();
-  showPosteriorNotes();
-  buildEngines();
-}
-
-function selectMethod(key) {
-  if (!methods.includes(key)) return;
-  state.method = key;
-  for (const b of document.querySelectorAll('.mbtn')) b.setAttribute('aria-pressed', String(b.dataset.key === key));
-  writeHash();
-  showMethodNotes();
-  buildEngines();
-}
-
-function writeHash() {
-  const h = new URLSearchParams({ posterior: state.target, method: state.method });
-  if (state.target === 'fuzzed') h.set('fuzz', String(state.targetSeed));
-  history.replaceState(null, '', `#${h}`);
-}
-
-function readHash() {
-  const h = new URLSearchParams(location.hash.slice(1));
-  if (h.get('posterior') && targets.includes(h.get('posterior'))) state.target = h.get('posterior');
-  if (h.get('method') && methods.includes(h.get('method'))) state.method = h.get('method');
-  const speed = Number(h.get('speed'));
-  if (h.has('speed') && Number.isInteger(speed) && speed >= 0 && speed < SPEEDS.length) state.speed = speed;
-  const fuzz = Number(h.get('fuzz'));
-  if (Number.isInteger(fuzz) && fuzz > 0 && fuzz <= 0xffffffff) state.targetSeed = fuzz;
-}
-
-// ---------------------------------------------------------------- loop
-
-let lastTs = 0;
-let acc = 0;
-let lastReadout = 0;
-
-function tick(ts) {
-  const dt = Math.min(250, ts - (lastTs || ts));
-  lastTs = ts;
-  if (state.running) {
-    const sp = SPEEDS[state.speed];
-    const t0 = performance.now();
-    if (sp.draws) {
-      for (let k = 0; k < sp.draws && state.running && performance.now() - t0 < FRAME_BUDGET_MS; k++) {
-        for (const p of activePanels()) nextDraw(p);
+    path(seq(8, (i) => project(0.74 * cos(i * 0.45), 0.12 + 0.093 * i)));
+  } else if (type === "tree" || type === "fork") {
+    for (let i = 0; i < 3; i++)
+      for (let j = 0; j < 2 ** i; j++) {
+        const x = 12 + (146 * (j + 0.5)) / 2 ** i,
+          y = 101 - 26 * i;
+        for (const s of [-1, 1])
+          stroke(
+            [
+              [x, y],
+              [x + (s * 36) / 2 ** i, y - 26],
+            ],
+            j % 2 ? pen : pine,
+          );
       }
-    } else {
-      acc += (dt / 1000) * sp.hz;
-      while (acc >= 1 && state.running && performance.now() - t0 < FRAME_BUDGET_MS) {
-        for (const p of activePanels()) p.engine.step_micro();
-        acc -= 1;
-        pauseAtStage();
-      }
-      if (acc > 4) acc = 0;
+    path(
+      type === "tree"
+        ? [
+            [85, 101],
+            [121, 75],
+            [139, 49],
+            [148, 23],
+            [142, 12],
+            [127, 15],
+          ]
+        : [
+            [85, 101],
+            [49, 75],
+            [67, 49],
+            [58, 23],
+          ],
+    );
+  } else if (["bridge", "swap", "ladder"].includes(type)) {
+    for (let i = 1; i <= 2; i++) {
+      oval(41, 77, i * 18, i * 12, -0.55);
+      oval(129, 43, i * 17, i * 12, id === 25 ? 1.05 : -0.55);
     }
-  }
-  if (ts - lastReadout > 1000 / READOUT_HZ) {
-    lastReadout = ts;
-    sampleReadouts();
+    if (id === 2)
+      stroke(
+        [
+          [20, 27],
+          [56, 20],
+          [94, 12],
+        ],
+        pen,
+        2.7,
+        [5, 6],
+      );
+    if (type === "ladder") for (let i = 1; i < 4; i++) oval(42 + 22 * i, 77 - 8 * i, 24, 14, -0.55, gold);
+    if (type === "swap")
+      stroke(
+        [
+          [72, 10],
+          [101, 109],
+        ],
+        gold,
+        2,
+        [5, 6],
+      );
+    stroke(
+      curve((t) => [41 + 88 * t, 77 - 34 * t - (type === "swap" ? 0 : 38 * sin(t * pi))]),
+      wine,
+      3.6,
+      [7, 5],
+    );
+    dot(c, 41, 77, 5, pen);
+    dot(c, 129, 43, 6, wine);
+  } else if (type === "box" || type === "cells") {
+    c.strokeStyle = pine;
+    c.lineWidth = 2.5;
+    c.strokeRect(17, 11, 136, 98);
+    if (type === "box") {
+      for (let p of [
+        [
+          [17, 54],
+          [153, 54],
+        ],
+        [
+          [84, 11],
+          [84, 109],
+        ],
+        [
+          [52, 11],
+          [52, 54],
+        ],
+        [
+          [84, 81],
+          [153, 81],
+        ],
+        [
+          [120, 54],
+          [120, 109],
+        ],
+        [
+          [17, 31],
+          [84, 31],
+        ],
+      ])
+        stroke(p, pine, 2);
+      c.fillStyle = fills[0.8];
+      c.fillRect(85, 55, 34, 25);
+    } else
+      for (let p of [
+        [
+          [17, 65],
+          [68, 47],
+          [96, 67],
+          [153, 39],
+        ],
+        [
+          [68, 47],
+          [62, 11],
+        ],
+        [
+          [96, 67],
+          [90, 109],
+        ],
+      ])
+        stroke(p);
+    dot(c, 102, 67, 5, wine);
+    dot(c, 37, 42, 4, pen);
+  } else if (type === "couple" || type === "draft") {
+    path(
+      [
+        [11, 94],
+        [34, 71],
+        [60, 85],
+        [90, 54],
+        [117, 35],
+        [152, 43],
+      ],
+      pen,
+    );
+    path([
+      [12, 32],
+      [41, 19],
+      [70, 32],
+      [90, 54],
+      [117, 35],
+      [152, 43],
+    ]);
+    if (type === "draft")
+      stroke(
+        [
+          [60, 85],
+          [99, 96],
+          [146, 76],
+        ],
+        gold,
+        3,
+        [5, 5],
+      );
+  } else if (type === "tail") {
+    stroke(
+      curve((t) => [12 + 146 * t, 104 - 86 * exp(-((t - 0.35) ** 2) / 0.049)]),
+      pine,
+    );
+    for (let i = 1; i < 12; i++)
+      stroke(
+        [
+          [13 + i * 12, 105],
+          [13 + i * 12, 100 - 65 * exp(-((i - 4) ** 2) / 8) - i * 1.3],
+        ],
+        i > 7 ? wine : pen,
+        5,
+      );
   } else {
-    for (const p of activePanels()) {
-      p.phase.textContent = p.engine.phase_label();
-      p.phase.dataset.tone = String(p.engine.phase_tone());
-    }
+    ring();
+    if (id === 14) {
+      oval(83, 60, 30, 18, 0.63, gold);
+      path([
+        [29, 81],
+        [65, 43],
+        [85, 65],
+        [110, 27],
+        [145, 69],
+      ]);
+    } else if (id === 22) {
+      for (let i = 0; i < 9; i++) {
+        let x = 26 + 55 * (i % 3),
+          y = 20 + 38 * Math.floor(i / 3);
+        oval(x, y, 13, 13, 0, gold);
+        dot(c, x, y, 4.2, pen);
+      }
+    } else if (id === 12) {
+      path(seq(12, (i) => [85 + 61 * cos(i * 0.49), 60 + 32 * sin(i * 0.49)]));
+      stroke(
+        [
+          [85, 60],
+          [146, 60],
+        ],
+        gold,
+      );
+    } else if (id === 9) {
+      path(seq(12, (i) => [85 + cos(i * 0.6) * (10 + i * 5), 60 + sin(i * 0.6) * (8 + i * 3)]));
+      stroke(
+        [
+          [42, 57],
+          [134, 28],
+        ],
+        pen,
+        3,
+        [4, 5],
+      );
+    } else if (type === "jet")
+      for (let i = 0; i < 11; i++) {
+        let p = [84 + cos(i * 2.4) * (30 + i * 4), 60 + sin(i * 2.4) * (19 + i * 3)];
+        stroke([[84, 60], p], i === 8 ? wine : gold, 2.5);
+        dot(c, ...p, 4, pen);
+      }
+    else if (type === "nested" || type === "points") {
+      for (let i = 0; i < 18; i++)
+        dot(
+          c,
+          84 + cos(i * 2.4) * 14 * sqrt(i),
+          60 + sin(i * 2.4) * 8 * sqrt(i) - cos(i * 2.4) * 4 * sqrt(i),
+          i === 17 ? 6 : 3.5,
+          i === 17 ? wine : pen,
+        );
+    } else if (type === "orbit" || type === "curl")
+      path(seq(16, (i) => [85 + cos(i * 0.49) * (64 - i * 2), 60 + sin(i * 0.49) * (40 - i * 1.7)]));
+    else if (type === "zig")
+      path([
+        [14, 91],
+        [54, 38],
+        [77, 65],
+        [77, 100],
+        [123, 39],
+        [151, 77],
+      ]);
+    else if (type === "bounce")
+      path([
+        [12, 60],
+        [58, 98],
+        [110, 15],
+        [149, 78],
+      ]);
+    else if (type === "walk")
+      path([
+        [21, 81],
+        [60, 68],
+        [45, 37],
+        [98, 45],
+        [117, 76],
+        [141, 58],
+      ]);
+    else path(seq(11, (i) => [20 + i * 13, 74 - 34 * sin(i * 0.44)]));
   }
-  renderAll();
-  requestAnimationFrame(tick);
 }
-
-/**
- * Run a panel to its next draw. With "Pause at each stage" on, the main panel goes one move at
- * a time, so a stage that produces no draw (all of Cascade's planning) still gets its pause.
- */
-function nextDraw(p) {
-  if (p !== panels.main || !$('stage-pause').checked || !readStages().length) {
-    p.engine.step_draws(1);
+let previewToken = 0;
+function list() {
+  const post = menu === "posterior",
+    groups = post ? tax : families,
+    items = post ? targets : methods;
+  const clean = (s) =>
+    s
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[^a-z0-9]/g, "");
+  const term = clean($("query").value),
+    box = $("results");
+  box.replaceChildren();
+  box.classList.toggle("methods", !post);
+  const token = ++previewToken,
+    pending = [];
+  groups.forEach(([name, ids], i) => {
+    if (filter !== -1 && filter !== i) return;
+    const found = ids.filter((id) =>
+      clean(
+        [
+          name,
+          items[id].key,
+          items[id].name,
+          post ? meta[id] : items[id].short,
+          post ? "" : captions[id],
+          post ? "" : items[id].num,
+        ].join(" "),
+      ).includes(term),
+    );
+    if (!found.length) return;
+    const group = document.createElement("section");
+    group.innerHTML = "<h3>" + name + "</h3>";
+    found.forEach((id) => {
+      const item = items[id],
+        b = document.createElement("button");
+      b.className = "option";
+      b.dataset.key = item.key;
+      b.setAttribute("aria-pressed", String((post ? tid : mid) === id));
+      b.innerHTML =
+        '<canvas width="170" height="120" aria-hidden="true"></canvas><span>' +
+        (post ? item.name : mName(item)) +
+        "<small>" +
+        (post
+          ? meta[id]
+          : id < 4
+            ? item.name.split(" · ")[1]
+            : item.name === item.short
+              ? captions[id]
+              : item.name) +
+        "</small></span>";
+      if (post) pending.push([b.firstChild, id]);
+      else glyph(b.firstChild, id);
+      b.onclick = () => {
+        closeMenu();
+        if (post) tid = id;
+        else mid = id;
+        choose();
+      };
+      group.append(b);
+    });
+    box.append(group);
+  });
+  if (!box.children.length) box.textContent = "No matches. Try another name or family.";
+  box.scrollTop = 0;
+  function thumbnails() {
+    if (token !== previewToken) return;
+    for (let i = 0; i < 5 && pending.length; i++) thumb(...pending.shift());
+    if (pending.length) requestAnimationFrame(thumbnails);
+  }
+  thumbnails();
+}
+function closeMenu() {
+  if (!menu) return;
+  $(menu).setAttribute("aria-expanded", "false");
+  $("catalog").hidden = true;
+  $(menu).focus({ preventScroll: true });
+  menu = null;
+  previewToken++;
+}
+function openMenu(id) {
+  if (menu === id) {
+    closeMenu();
     return;
   }
-  const before = p.engine.draws_done();
-  for (let i = 0; i < 20000 && state.running && p.engine.draws_done() === before; i++) {
-    p.engine.step_micro();
-    pauseAtStage();
-  }
-}
-
-/** With "Pause at each stage" on, stop as soon as the method moves to its next stage. */
-let lastStage = '';
-// Start from the stage showing when the box is ticked, not one remembered from earlier.
-$('stage-pause').addEventListener('change', () => { lastStage = stageSignature(readStages()); });
-function pauseAtStage() {
-  if (!$('stage-pause').checked) return;
-  const stages = readStages();
-  // Between two stages nothing is in progress: wait for the next one to start, so each stage pauses once.
-  if (!stages.some((st) => st[1] === '1')) return;
-  const sig = stageSignature(stages);
-  if (lastStage && sig !== lastStage) {
-    setRunning(false);
-    sampleReadouts(true);
-  }
-  lastStage = sig;
-}
-
-function renderAll() {
-  for (const p of activePanels()) renderPanel(p);
-}
-
-function setRunning(on) {
-  state.running = on;
-  const b = $('btn-play');
-  b.textContent = on ? 'Pause' : 'Play';
-  b.setAttribute('aria-pressed', String(on));
-}
-
-function stepOnce(full) {
-  setRunning(false);
-  for (const p of activePanels()) {
-    if (full) p.engine.step_draws(1);
-    else p.engine.step_micro();
-  }
-  sampleReadouts(true);
-  renderAll();
-}
-
-function bindControls() {
-  $('btn-play').addEventListener('click', () => setRunning(!state.running));
-  $('btn-step').addEventListener('click', () => stepOnce(false));
-  $('btn-draw').addEventListener('click', () => stepOnce(true));
-  $('btn-reset').addEventListener('click', () => {
-    state.seed += 1;
-    buildEngines();
+  closeMenu();
+  menu = id;
+  filter = -1;
+  const post = id === "posterior";
+  $(id).setAttribute("aria-expanded", "true");
+  $("catalog").hidden = false;
+  text("menuTitle", post ? "Posterior index" : "Algorithm index");
+  $("query").value = "";
+  $("query").placeholder = post ? "Search 27 posteriors" : "Search 26 algorithms";
+  $("filters").replaceChildren();
+  ["All", ...(post ? tax : families).map((g) => g[0])].forEach((label, i) => {
+    const b = document.createElement("button");
+    b.textContent = label;
+    b.setAttribute("aria-pressed", String(i === 0));
+    b.onclick = () => {
+      filter = i - 1;
+      for (const el of $("filters").children) el.setAttribute("aria-pressed", String(b === el));
+      list();
+    };
+    $("filters").append(b);
   });
-  const speed = $('speed');
-  speed.value = String(state.speed);
-  const showSpeed = () => ($('speed-out').textContent = SPEEDS[state.speed].label);
-  showSpeed();
-  speed.addEventListener('input', () => {
-    state.speed = Number(speed.value);
-    showSpeed();
-  });
-  $('compare').addEventListener('change', (ev) => {
-    state.compare = ev.target.checked;
-    buildEngines();
-  });
-  $('btn-reroll').addEventListener('click', () => {
-    state.targetSeed = state.targetSeed >= 0xffffffff ? 1 : state.targetSeed + 1;
-    writeHash();
-    showPosteriorNotes();
-    drawThumbnails();
-    buildEngines();
-  });
-
-  window.addEventListener('keydown', (ev) => {
-    if (ev.target.closest('input, select, textarea') || ev.metaKey || ev.ctrlKey || ev.altKey) return;
-    const k = ev.key.toLowerCase();
-    if (k === ' ' && !ev.target.closest('button')) {
-      ev.preventDefault();
-      setRunning(!state.running);
-    } else if (k === 's') stepOnce(false);
-    else if (k === 'd') stepOnce(true);
-    else if (k === 'r') $('btn-reset').click();
-    else if (k === 'c' && state.method !== 'nuts') {
-      state.compare = !state.compare;
-      $('compare').checked = state.compare;
-      buildEngines();
-    }
-  });
-
-  let resizeTimer = 0;
-  window.addEventListener('resize', () => {
-    clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => {
-      drawThumbnails();
-      renderAll();
-      drawConvergence();
-    }, 120);
-  });
-  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
-    readPalette();
-    for (const p of Object.values(panels)) p.bgKey = '';
-    drawThumbnails();
-    drawConvergence();
-    showMethodNotes();
-  });
+  list();
+  $("query").focus({ preventScroll: true });
 }
-
-// ---------------------------------------------------------------- boot
-
-async function main() {
-  await init();
-  if (document.fonts?.ready) await document.fonts.ready;
-  readPalette();
-  targets = target_keys().split(',');
-  methods = method_keys().split(',');
-  if (!methods.includes(state.method)) state.method = methods.includes('nuts') ? 'nuts' : methods[0];
-  readHash();
-  buildPosteriorList();
-  buildMethodIndex();
-  bindControls();
-  setRunning(state.running);
-  showPosteriorNotes();
-  showMethodNotes();
-  buildEngines();
-  requestAnimationFrame(tick);
-}
-
-main().catch((err) => {
-  console.error(err);
-  const p = document.createElement('p');
-  p.className = 'load-error';
-  p.textContent = `The simulation core did not load (${err.message}). Reload the page; if it persists, your browser may block WebAssembly.`;
-  document.querySelector('.plate').prepend(p);
+for (let id of ["posterior", "algorithm"]) $(id).onclick = () => openMenu(id);
+$("query").oninput = list;
+$("close").onclick = closeMenu;
+document.addEventListener("pointerdown", (e) => {
+  if (menu && !e.target.closest("#catalog,.chooser")) closeMenu();
 });
+function dot(c, x, y, r, color, border, size = 1) {
+  c.beginPath();
+  c.arc(x, y, r, 0, tau);
+  c.fillStyle = color;
+  c.fill();
+  if (border) {
+    c.strokeStyle = border;
+    c.lineWidth = size;
+    c.stroke();
+  }
+}
+function line(c, points, color, width = 1, dash = []) {
+  if (points.length < 2) return;
+  c.beginPath();
+  for (const [x, y] of points) c.lineTo(x, y);
+  c.strokeStyle = color;
+  c.lineWidth = width;
+  c.setLineDash(dash);
+  c.stroke();
+  c.setLineDash([]);
+}
+function label(c, value, x, y, align = "center", style = "15px Alegreya", color = ink) {
+  c.fillStyle = color;
+  c.textAlign = align;
+  c.textBaseline = "middle";
+  c.font = style;
+  c.fillText(value, x, y);
+}
+function resize() {
+  const canvas = $("map"),
+    W = canvas.clientWidth,
+    H = canvas.clientHeight,
+    scale = Math.max(2, window.devicePixelRatio || 1);
+  if (!W || !H) return;
+  canvas.width = round(W * scale);
+  canvas.height = round(H * scale);
+  const small = W < 490,
+    margin = small ? 36 : 55,
+    strip = layers.strips ? (small ? 36 : 64) : 10;
+  const [l, r, b, t] = field.bounds,
+    space = W - margin - strip - 19,
+    avail = H - strip - (small ? 44 : 57);
+  const width = target.eq === "1" ? Math.min(space, (avail * (r - l)) / (t - b)) : space;
+  const height = target.eq === "1" ? Math.min(avail, (width * (t - b)) / (r - l)) : avail;
+  const L = margin + (space - width) / 2,
+    T = strip + 9 + (avail - height) / 2,
+    B = T + height,
+    R = L + width;
+  const X = (x) => L + ((x - l) * width) / (r - l),
+    Y = (y) => B - ((y - b) * height) / (t - b),
+    xy = ([x, y]) => [X(x), Y(y)];
+  const base = document.createElement("canvas");
+  base.width = canvas.width;
+  base.height = canvas.height;
+  const g = base.getContext("2d");
+  g.scale(scale, scale);
+  view = { W, H, scale, small, L, R, B, T, width, height, strip, X, Y, xy, base };
+  g.fillStyle = paper;
+  g.fillRect(0, 0, W, H);
+  if (layers.hpd) terrain(g, field, L, T, width, height);
+  const ticks = (a, z, n) => {
+    const raw = (z - a) / n,
+      f = 10 ** Math.floor(Math.log10(raw)),
+      delta = ([1, 2, 2.5, 5, 10].find((v) => v * f >= raw) || 10) * f;
+    return seq(
+      Math.floor(z / delta + 1e-8) - Math.ceil(a / delta) + 1,
+      (i) => +((Math.ceil(a / delta) + i) * delta).toFixed(4),
+    );
+  };
+  for (let x of ticks(l, r, small ? 5 : 10)) {
+    line(
+      g,
+      [
+        [X(x), T],
+        [X(x), B],
+      ],
+      dim + "38",
+      0.8,
+      [2, 4],
+    );
+    line(
+      g,
+      [
+        [X(x), B],
+        [X(x), B + 4],
+      ],
+      contourInk,
+    );
+    label(g, String(x).replace("-", "−"), X(x), B + 15, "center", small ? "12px Alegreya" : "14px Alegreya", pine);
+  }
+  for (let y of ticks(b, t, small ? 5 : 9)) {
+    line(
+      g,
+      [
+        [L, Y(y)],
+        [R, Y(y)],
+      ],
+      dim + "38",
+      0.8,
+      [2, 4],
+    );
+    line(
+      g,
+      [
+        [L - 4, Y(y)],
+        [L, Y(y)],
+      ],
+      contourInk,
+    );
+    label(g, String(y).replace("-", "−"), L - 8, Y(y), "right", small ? "12px Alegreya" : "14px Alegreya", pine);
+  }
+  g.strokeStyle = contourInk;
+  g.lineWidth = 0.85;
+  g.strokeRect(L, T, width, height);
+  const font = small ? "italic 14px Alegreya" : "italic 18px Alegreya";
+  label(g, target.xl, (L + R) / 2, B + (small ? 30 : 36), "center", font);
+  g.save();
+  g.translate(small ? 9 : 15, (T + B) / 2);
+  g.rotate(-pi / 2);
+  label(g, target.yl, 0, 0, "center", font);
+  g.restore();
+  if (layers.strips) {
+    for (const a of [0, 1]) {
+      const m = a ? field.my : field.mx,
+        mx = Math.max(...m);
+      const p = seq(m.length, (i) =>
+        a
+          ? [R + 5 + ((strip - 10) * m[i]) / mx, T + (height * i) / field.n]
+          : [L + (width * i) / field.n, T - 5 - ((strip - 10) * m[i]) / mx],
+      );
+      g.beginPath();
+      g.moveTo(...(a ? [R + 5, T] : [L, T - 5]));
+      for (const q of p) g.lineTo(...q);
+      g.lineTo(...(a ? [R + 5, B] : [R, T - 5]));
+      g.closePath();
+      g.fillStyle = fills[0.8];
+      g.fill();
+      line(g, p, pine, 1.25);
+    }
+  }
+
+  if (layers.hpd && !small) {
+    // Pick a point on the right edge of each actual level set. Stagger
+    // the labels even for very narrow funnels and isolated peaks.
+    [0.5, 0.8, 0.95, 0.99].forEach((mass, i) => {
+      const cutoff = field.levels.find(([m]) => m === mass)[1];
+      let best = Infinity,
+        x,
+        y;
+      const tx = L + width * 0.84,
+        ty = T + height * 0.62 + i * Math.min(24, height * 0.074);
+      for (let j = 0; j < field.k; j++) {
+        let k = field.n;
+        while (k >= 0 && field.d[j * field.k + k] < cutoff) k--;
+        if (k < 0) continue;
+        const px = L + (width * (k + 0.5)) / field.k,
+          py = T + (height * (j + 0.5)) / field.k;
+        const cost = Math.abs(py - ty) + 0.22 * Math.abs(px - tx);
+        if (cost < best) {
+          best = cost;
+          x = px;
+          y = py;
+        }
+      }
+      if (!Number.isFinite(best)) return;
+      line(
+        g,
+        [
+          [x, y],
+          [tx - 18, ty],
+          [tx - 4, ty],
+        ],
+        pine + "b0",
+        0.85,
+      );
+      dot(g, x, y, 1.8, pine);
+      g.fillStyle = paper + "d5";
+      g.fillRect(tx - 2, ty - 9, 31, 18);
+      label(g, round(mass * 100) + "%", tx, ty, "left", "italic 15px Alegreya", pine);
+    });
+  }
+  render();
+}
+function empirical(c) {
+  const { L, R, T, width, height, strip } = view;
+  const n = 88,
+    h = engine.marginals(n);
+  for (const a of [0, 1]) {
+    const values = seq(n, (i) => {
+      let v = 0;
+      for (let j = Math.max(0, i - 5); j <= Math.min(n - 1, i + 5); j++)
+        v += h[a ? 2 * n - 1 - j : j] * exp(-0.5 * ((i - j) / 1.45) ** 2);
+      return v;
+    });
+    const max = Math.max(...values) || 1;
+    line(
+      c,
+      seq(n, (i) =>
+        a
+          ? [R + 5 + ((strip - 10) * values[i]) / max, T + ((i + 0.5) / n) * height]
+          : [L + ((i + 0.5) / n) * width, T - 5 - ((strip - 10) * values[i]) / max],
+      ),
+      pen,
+      1.7,
+    );
+  }
+}
+function machinery(c) {
+  const { xy, X, Y } = view,
+    ops = engine.scene(),
+    labels = engine.scene_labels().split("\x1f");
+  for (let a = 0; a < ops.length;) {
+    const [op, k, alpha, size, flags, n] = ops.slice(a, a + 6),
+      v = ops.slice(a + 6, a + 6 + n);
+    a += 6 + n;
+    if (!(k >= 6 ? layers.frame : layers.path)) continue;
+    const col = [wine, violet, dim, pine, wine, gold, gold, pine][k],
+      dash = flags & 1 ? [5, 4] : [];
+    c.globalAlpha = alpha;
+    const points = seq(Math.floor(n / 2), (i) => xy(v.slice(i * 2, i * 2 + 2)));
+    if (op === 1 || op === 6) {
+      if (flags & 2) points.push(points[0]);
+      line(c, points, col, size, dash);
+    }
+    if (op === 2) points.forEach((p) => dot(c, ...p, size, col));
+    if (op === 3) {
+      let max = 0;
+      for (let i = 2; i < n; i += 3) max = Math.max(max, v[i]);
+      for (let i = 0; i < n; i += 3) {
+        const weight = Math.max(0, v[i + 2]) / (max || 1);
+        c.globalAlpha = alpha * sqrt(weight);
+        dot(c, X(v[i]), Y(v[i + 1]), size * sqrt(weight), col);
+      }
+    }
+    if (op === 4)
+      line(
+        c,
+        seq(61, (i) =>
+          xy([v[0] + v[2] * cos((i * pi) / 30), v[1] + v[3] * cos((i * pi) / 30) + v[4] * sin((i * pi) / 30)]),
+        ),
+        col,
+        1.6,
+        dash,
+      );
+    if (op === 5) {
+      const box = [X(v[0]), Y(v[1]), X(v[2]) - X(v[0]), Y(v[3]) - Y(v[1])];
+      c.strokeStyle = col;
+      c.fillStyle = col;
+      c.setLineDash(dash);
+      if (flags & 4) c.fillRect(...box);
+      else c.strokeRect(...box);
+      c.setLineDash([]);
+    }
+    if (op === 6) {
+      const [[x, y], [u, z]] = points,
+        angle = Math.atan2(z - y, u - x);
+      for (const s of [-1, 1])
+        line(
+          c,
+          [
+            [u, z],
+            [u - 7 * cos(angle + s * 0.5), z - 7 * sin(angle + s * 0.5)],
+          ],
+          col,
+          size,
+        );
+    }
+    if (op === 7) for (let i = 0; i < points.length; i += 2) line(c, points.slice(i, i + 2), col, size);
+    if (op === 8 || op === 9)
+      dot(c, ...points[0], size, op === 9 ? col : "transparent", op === 9 ? paper : col, 1.75);
+
+    if (op === 10) label(c, labels[v[2]], X(v[0]) + 7, Y(v[1]) - 10, "left", "italic 14px Alegreya", col);
+  }
+  c.globalAlpha = 1;
+}
+function render() {
+  const { base, W, H, scale, xy, L, T, width, height, small } = view,
+    c = $("map").getContext("2d");
+  c.setTransform(scale, 0, 0, scale, 0, 0);
+  c.drawImage(base, 0, 0, W, H);
+  c.save();
+  c.beginPath();
+  c.rect(L, T, width, height);
+  c.clip();
+  c.lineJoin = "round";
+  c.lineCap = "round";
+
+  if (layers.dots) {
+    const samples = engine.samples(4000);
+    let max = 0;
+    for (let i = 2; i < samples.length; i += 3) max = Math.max(max, samples[i]);
+    for (let i = 0; i < samples.length; i += 3) {
+      const w = samples[i + 2];
+      if (w <= 0) continue;
+      dot(
+        c,
+        view.X(samples[i]),
+        view.Y(samples[i + 1]),
+        (small ? 1.65 : 2.4) * (0.4 + 0.6 * sqrt(w / (max || 1))),
+        pen + "c9",
+        paper + "ad",
+        0.65,
+      );
+    }
+  }
+  if (layers.path || layers.frame) machinery(c);
+  c.restore();
+  if (layers.strips) {
+    if (engine.sample_count()) empirical(c);
+    if (!small) {
+      const x = L > 100 ? L - 97 : L;
+      c.fillStyle = paper + "ed";
+      c.fillRect(x - 4, T - 56, 96, 42);
+      label(c, "Exact", x + 25, T - 45, "left", "italic 15px Alegreya", pine);
+      label(c, "Empirical", x + 25, T - 25, "left", "italic 15px Alegreya", pen);
+      line(
+        c,
+        [
+          [x + 3, T - 45],
+          [x + 19, T - 45],
+        ],
+        contourInk,
+        5,
+      );
+      line(
+        c,
+        [
+          [x + 3, T - 25],
+          [x + 19, T - 25],
+        ],
+        pen,
+        1.8,
+      );
+    }
+  }
+  readout();
+}
+$("map").onpointermove = (e) => {
+  const { L, R, T, B, width, height } = view,
+    {
+      bounds: [l, r, b, t],
+    } = field,
+    x = e.offsetX,
+    y = e.offsetY;
+  const out = $("probe");
+  out.hidden = x < L || x > R || y < T || y > B;
+  out.textContent =
+    "(" + (l + ((x - L) / width) * (r - l)).toFixed(2) + ", " + (t - ((y - T) / height) * (t - b)).toFixed(2) + ")";
+  out.style.left = (x > R - 115 ? x - 115 : x + 12) + "px";
+  out.style.top = y - 32 + "px";
+};
+$("map").onpointerleave = () => ($("probe").hidden = true);
+document.querySelectorAll(".key").forEach(
+  (el) =>
+    (el.onclick = () => {
+      const k = el.dataset.layer;
+      layers[k] = !layers[k];
+      el.setAttribute("aria-pressed", String(layers[k]));
+      resize();
+    }),
+);
+const familyOf = (groups, id) => groups.find((g) => g[1].includes(id))[0];
+const records = (s) => (s ? s.split("\x1e").map((row) => row.split("\x1f")) : []);
+const speedSteps = [0.25, 0.5, 1, 2, 4, 8];
+const speed = () => speedSteps[+$("rate").value];
+const tickRate = speedSteps.indexOf(Number(hash.get("speed")));
+if (tickRate >= 0) $("rate").value = tickRate;
+const newSeed = () => crypto.getRandomValues(new Uint32Array(1))[0] || 1;
+let due = 0,
+  stageCode,
+  frame;
+
+function permalink() {
+  const options = new URLSearchParams({
+    posterior: target.key,
+    method: method.key,
+    seed,
+    targetSeed,
+    speed: speed(),
+  });
+  history.replaceState(null, "", "#" + options);
+  text("seed", "Seed " + seed);
+  text("rateOut", speed() + "×");
+}
+function settings() {
+  params = [NaN, NaN];
+  const inputs = $("inputs");
+  inputs.replaceChildren();
+  method.params.forEach((p, i) => {
+    const label = document.createElement("label");
+    label.className = "setting";
+    label.title = "Changing this setting restarts the run with the same seed.";
+    const caption = document.createElement("span");
+    caption.textContent = p.label;
+    const input = document.createElement(p.options ? "select" : "input");
+    label.append(caption, input);
+    params[i] = p.def;
+    if (p.options) {
+      for (const [v, name] of p.options) input.add(new Option(name, v));
+      input.value = p.def;
+    } else if (p.type === "toggle") {
+      input.type = "checkbox";
+      input.checked = !!p.def;
+    } else {
+      Object.assign(input, {
+        type: "range",
+        min: p.min,
+        max: p.max,
+        step: p.step,
+        value: Number.isFinite(p.def) ? p.def : p.min,
+      });
+      const out = document.createElement("output");
+      out.value = Number.isFinite(p.def) ? p.def : "Auto";
+      label.append(out);
+      input.oninput = () => {
+        out.value = input.value;
+      };
+    }
+    input.onchange = () => {
+      params[i] = p.type === "toggle" ? Number(input.checked) : Number(input.value);
+      restart();
+    };
+    inputs.append(label);
+  });
+}
+function choose() {
+  target = targets[tid];
+  method = methods[mid];
+  field = grid(tid);
+  text("targetName", target.name);
+  text("methodName", mName(method));
+  text("targetMeta", familyOf(tax, tid) + " · " + target.xl + " × " + target.yl);
+  text("methodMeta", mid < 4 ? method.name.split(" · ")[1] : familyOf(families, mid));
+  text("source", kernel(method));
+  $("reroll").hidden = target.key !== "fuzzed";
+  text("targetHeading", target.name);
+  text("blurb", target.blurb);
+  text("equation", equations[tid]);
+  text("methodHeading", method.name);
+  text("summary", method.summary);
+  $("formula").innerHTML = method.formula;
+  thumb($("thumbnail"), tid);
+  glyph();
+  settings();
+  restart();
+}
+function restart() {
+  engine?.free();
+  engine = new Engine(target.key, targetSeed, method.key, seed, ...params);
+  due = 0;
+  stageCode = null;
+  permalink();
+  resize();
+  play(playing);
+}
+function checkpoint(i) {
+  play(false);
+  if (engine.advance_to_stage(i)) {
+    render();
+    play(false);
+  } else text("event", "This route skips that stage.");
+}
+function stages() {
+  const code = engine.stages();
+  if (code === stageCode) return;
+  stageCode = code;
+  const rows = code ? records(code) : [[method.short, "1"]];
+  const ol = $("pipeline");
+  while (ol.children.length > rows.length) ol.lastChild.remove();
+  rows.forEach(([name, state], i) => {
+    let li = ol.children[i];
+    if (!li) {
+      li = document.createElement("li");
+      const b = document.createElement("button");
+      b.innerHTML = "<b></b><span></span>" + icon("down", 15);
+      b.onclick = () => checkpoint(i);
+      li.append(b);
+      ol.append(li);
+    }
+    li.className = ["", "current", "done", "skipped"][state];
+    const b = li.firstChild;
+    b.setAttribute("aria-current", state === "1" ? "step" : "false");
+    b.disabled = state === "3";
+    b.title = b.disabled ? "Skipped on this route" : "Pause at " + name;
+    b.querySelector("b").textContent = i + 1;
+    b.querySelector("span").textContent = name;
+  });
+}
+const stageHints = new Map([
+  ["Pilot & basin discovery", "Each path follows a climb toward a mode."],
+  ["CGTT frame check", "The axes show local curvature at each candidate mode."],
+  ["Freeze geometry", "The two dots mark the chain starts."],
+  ["Live chain stepping", "The chains take turns. The line traces the latest move."],
+]);
+function readout() {
+  stages();
+  const phase = engine.phase_label();
+  text("event", method.key === "sota" ? (stageHints.get(phase) ?? phase) : phase);
+  text("draws", num(engine.sample_count()));
+  text("evals", num(engine.evals()));
+  const dl = $("draws").closest("dl"),
+    metrics = records(engine.metrics()).filter(([k]) => k !== "Draws" && k !== "Oracle evaluations");
+  if (!metrics.some(([k]) => k === "Geometry"))
+    metrics.push([
+      "Geometry",
+      [
+        "Local ellipses",
+        "Transport map",
+        "Particle islands",
+        "Frozen map",
+        "Adapted scales",
+        "Trajectory tree",
+        "Leapfrog path",
+        "Gaussian jumps",
+        "Radial probes",
+        "Curl field",
+        "Interval boxes",
+        "Student-t chart",
+        "Harmonic frame",
+        "Coordinate grid",
+        "Conditional slices",
+        "Temperature path",
+        "Linear flights",
+        "Reflections",
+        "Live points",
+        "Laguerre cells",
+        "Coupled paths",
+        "Draft paths",
+        "Probe field",
+        "Local charts",
+        "Velocity flips",
+        "Basin maps",
+      ][mid],
+    ]);
+  while (dl.children.length > metrics.length + 2) dl.lastChild.remove();
+  metrics.forEach(([k, v], i) => {
+    let row = dl.children[i + 2];
+    if (!row) {
+      row = document.createElement("div");
+      row.className = "line";
+      row.innerHTML = "<dt></dt><dd></dd>";
+      dl.append(row);
+    }
+    row.firstChild.textContent = k;
+    row.lastChild.textContent = v;
+    row.lastChild.id = k === "Geometry" ? "geometry" : "";
+  });
+  if (engine.halted()) play(false);
+}
+function play(on) {
+  cancelAnimationFrame(frame);
+  playing = on && !engine.halted();
+  $("play").innerHTML = playing ? icon("pause") + "Pause" : icon("play") + "Play";
+  $("status").classList.toggle("on", playing);
+  text("status", playing ? "Running" : engine.halted() ? "Stopped" : "Paused");
+  if (playing) {
+    due = 0;
+    frame = requestAnimationFrame(tick);
+  }
+}
+function tick(now) {
+  if (!playing) return;
+  if (now >= due && !menu) {
+    const rate = speed(),
+      start = performance.now(),
+      before = engine.stages();
+    let changed = false;
+    // A long pilot or a new MBAR pool can require thousands of small moves.
+    // Yield at every stage boundary and as soon as the first draw appears.
+    const pilot =
+      method.key === "mbar" || (!engine.sample_count() && ["cascade_v04", "sheaf_atlas"].includes(method.key));
+    const limit = pilot ? 24 * Math.max(1, rate / 2) : Math.max(1, rate / 2);
+    for (let i = 0; i < limit; i++) {
+      const drew = engine.step_micro();
+      changed = engine.stages() !== before;
+      if (changed || (pilot && drew) || engine.halted() || performance.now() - start > 7) break;
+    }
+    if (changed && $("pauseStage").checked) play(false);
+    due = now + (changed ? 620 : engine.sample_count() ? 34 : 54) / Math.min(rate, 2);
+    render();
+  }
+  if (playing) frame = requestAnimationFrame(tick);
+}
+$("play").onclick = () => {
+  if (engine.halted()) restart();
+  play(!playing);
+};
+$("step").onclick = () => {
+  play(false);
+  engine.step_micro();
+  render();
+};
+$("next").onclick = () => {
+  play(false);
+  engine.step_draws(1);
+  render();
+};
+$("reset").onclick = () => {
+  seed = newSeed();
+  restart();
+};
+$("rate").oninput = permalink;
+$("reroll").onclick = () => {
+  targetSeed = newSeed();
+  cache.delete("fuzzed:true");
+  cache.delete("fuzzed:false");
+  previews.delete(tid);
+  targets[tid] = describe("fuzzed");
+  choose();
+};
+for (const button of document.querySelectorAll("[data-step]"))
+  button.onclick = () => {
+    closeMenu();
+    const delta = Number(button.dataset.step);
+    if (button.closest(".target-card")) tid = (tid + delta + targets.length) % targets.length;
+    else mid = (mid + delta + methods.length) % methods.length;
+    choose();
+  };
+function repaint(dark) {
+  theme(dark);
+  previews.clear();
+  thumb($("thumbnail"), tid);
+  glyph();
+  resize();
+  if (menu) list();
+}
+$("theme").onclick = () => {
+  preference = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  try {
+    localStorage.setItem("atlas-theme", preference);
+  } catch {}
+  repaint(preference === "dark");
+};
+systemTheme.onchange = (e) => {
+  if (!preference) repaint(e.matches);
+};
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    closeMenu();
+    return;
+  }
+  if (
+    menu ||
+    e.ctrlKey ||
+    e.altKey ||
+    e.metaKey ||
+    e.target.closest("input,select,textarea") ||
+    (e.key === " " && e.target.closest("button,summary"))
+  )
+    return;
+  const control = { " ": "play", s: "step", d: "next", r: "reset" }[e.key.toLowerCase()];
+  if (control) {
+    e.preventDefault();
+    $(control).click();
+  }
+});
+choose();
+new ResizeObserver(resize).observe($("map"));
+document.fonts.ready.then(resize);
+play(true);

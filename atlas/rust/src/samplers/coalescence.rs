@@ -7,17 +7,14 @@
 //! the stored paths, the meeting time and the streaming Glynn–Rhee estimate of E[x₁];
 //! E[x₂] comes from the engine's `glynn_rhee_from_stored_path` on the same paths.
 //!
-//! This module only replays the stored paths one step per micro-step and keeps the
-//! running average of the per-pair estimates. Engine evaluations happen when a pair is
-//! computed, so the evaluation count jumps at the start of each pair.
+//! The averaging window and the full meeting trace appear together.
 
-use crate::core::{Draws, DrawKind, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
 use crate::nmx::NmxTarget;
 use crate::rng::Rng;
 use crate::scene::{Ink, Scene};
 use numenomics_algo::coalescence::{
-    glynn_rhee_from_stored_path, run_coalescence_traced_replicate, CoalescenceConfig,
-    CoupledReplicateTrace,
+    glynn_rhee_from_stored_path, run_coalescence_traced_replicate, CoalescenceConfig, CoupledReplicateTrace,
 };
 use numenomics_core::oracle::CapabilitySet;
 use numenomics_core::plan::{ExecutionDevice, ExecutionPrecision, InferencePlan, OutputRequest};
@@ -36,8 +33,6 @@ fn device() -> ExecutionDevice {
 enum Stage {
     /// No pair yet, or the last one has been shown in full.
     NeedPair,
-    /// Replaying the current pair; `t` is the step on screen.
-    Replay,
     /// Pair shown in full; next micro-step computes a new one.
     Done,
     /// The engine refused the configuration or the target.
@@ -64,8 +59,16 @@ pub struct Coalescence {
 
 impl Coalescence {
     pub fn new(o: &Oracle, params: [f64; 2], rng: &mut Rng) -> Self {
-        let lag = if params[0].is_finite() { (params[0] as usize).clamp(1, 12) } else { 4 };
-        let hmc_prob = if params[1].is_finite() { params[1].clamp(0.0, 1.0) } else { 0.5 };
+        let lag = if params[0].is_finite() {
+            (params[0] as usize).clamp(1, 12)
+        } else {
+            4
+        };
+        let hmc_prob = if params[1].is_finite() {
+            params[1].clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
         // Start pairs on the scale of the viewport (the engine draws N(0, s² I)).
         let b = o.target.bounds();
         let span = (b[1] - b[0]).min(b[3] - b[2]);
@@ -128,7 +131,6 @@ impl Coalescence {
                 self.tail_x = tr.x_path[0].clone();
                 self.tail_y = tr.y_path[0].clone();
                 self.trace = Some(tr);
-                self.stage = Stage::Replay;
             }
             Err(e) => {
                 self.error = e;
@@ -176,38 +178,36 @@ impl Coalescence {
 
 impl Sampler for Coalescence {
     fn step(&mut self, o: &Oracle, _rng: &mut Rng) -> bool {
-        match self.stage {
-            Stage::Failed => false,
-            Stage::NeedPair | Stage::Done => {
-                self.next_pair(o);
-                false
-            }
-            Stage::Replay => {
-                let tr = self.trace.as_ref().unwrap();
-                let last = tr.x_path.len() - 1;
-                self.t += 1;
-                let t = self.t;
-                let x = [tr.x_path[t][0], tr.x_path[t][1]];
-                let y = Self::y_at(tr, t, self.cfg.lag);
-                let y = [y[0], y[1]];
-                // Only transitions inside the averaging window are draws; burn-in is not.
-                let kept = t >= self.cfg.window_start && t <= self.cfg.window_end;
-                if kept {
-                    self.draws.push(x, 1.0);
-                }
-                self.tail_x.extend_from_slice(&x);
-                self.tail_y.extend_from_slice(&y);
-                for tail in [&mut self.tail_x, &mut self.tail_y] {
-                    if tail.len() > 2 * TAIL {
-                        tail.drain(..2);
-                    }
-                }
-                if t >= last {
-                    self.finish_pair();
-                }
-                kept
-            }
+        self.next_pair(o);
+        if self.stage == Stage::Failed {
+            return false;
         }
+        let tr = self.trace.as_ref().unwrap();
+        self.t = tr.x_path.len() - 1;
+        for x in tr
+            .x_path
+            .iter()
+            .take(self.cfg.window_end + 1)
+            .skip(self.cfg.window_start)
+        {
+            self.draws.push([x[0], x[1]], 1.0);
+        }
+        self.tail_x = tr
+            .x_path
+            .iter()
+            .skip(tr.x_path.len().saturating_sub(TAIL))
+            .flatten()
+            .copied()
+            .collect();
+        self.tail_y = tr
+            .y_path
+            .iter()
+            .skip(tr.y_path.len().saturating_sub(TAIL))
+            .flatten()
+            .copied()
+            .collect();
+        self.finish_pair();
+        true
     }
 
     fn halted(&self) -> bool {
@@ -215,7 +215,6 @@ impl Sampler for Coalescence {
     }
 
     fn phase(&self) -> Phase {
-        let lag = self.cfg.lag;
         match self.stage {
             Stage::Failed => Phase::new(format!("Engine refused: {}", self.error), Tone::Bad),
             Stage::NeedPair => Phase::new("Ready", Tone::Idle),
@@ -223,12 +222,6 @@ impl Sampler for Coalescence {
                 Some(tau) => Phase::new(format!("Pair done, met at t = {tau}"), Tone::Good),
                 None => Phase::new(format!("Pair censored at {} steps", self.cfg.max_steps), Tone::Bad),
             },
-            Stage::Replay if self.t < lag => Phase::new(format!("Lead-in, t = {}", self.t), Tone::Secondary),
-            Stage::Replay if self.met_by(self.t) => {
-                let tau = self.trace.as_ref().and_then(|t| t.meeting_time).unwrap_or(0);
-                Phase::new(format!("Met at t = {tau}, finishing window"), Tone::Good)
-            }
-            Stage::Replay => Phase::new(format!("Coupled, t = {}", self.t), Tone::Active),
         }
     }
 
@@ -240,7 +233,10 @@ impl Sampler for Coalescence {
         out.push(Metric::new("Pairs finished", format!("{}", self.pairs)));
         if let Some(m) = self.unbiased_mean() {
             let n = self.pairs as f64;
-            out.push(Metric::new("Mean meeting time", format!("{:.1}", self.sum_meet as f64 / n)));
+            out.push(Metric::new(
+                "Mean meeting time",
+                format!("{:.1}", self.sum_meet as f64 / n),
+            ));
             let se = |d: usize| ((self.sum_h2[d] / n - m[d] * m[d]).max(0.0) / n).sqrt();
             out.push(Metric::new("Unbiased E[x₁]", format!("{:.2} ± {:.2}", m[0], se(0))));
             out.push(Metric::new("Unbiased E[x₂]", format!("{:.2} ± {:.2}", m[1], se(1))));
@@ -257,10 +253,10 @@ impl Sampler for Coalescence {
         let y = Self::y_at(tr, t, self.cfg.lag);
         let met = self.met_by(t);
         s.path(Ink::Primary, &self.tail_x, 1.4, 0.55);
-        if !met {
+        {
             s.path(Ink::Secondary, &self.tail_y, 1.4, 0.55);
         }
-        if t > 0 && self.stage == Stage::Replay {
+        if t > 0 && self.stage == Stage::Done {
             let px = &tr.x_path[t - 1];
             s.arrow(Ink::Primary, [px[0], px[1]], [x[0], x[1]], 1.6, 0.9);
             if t > self.cfg.lag && !met {
@@ -301,7 +297,7 @@ mod tests {
         let mut guard = 0;
         while s.pairs < 300 && guard < 1_000_000 {
             s.step(&o, &mut rng);
-            if s.stage == Stage::Replay && s.met_by(s.t) {
+            if s.stage == Stage::Done && s.met_by(s.t) {
                 let tr = s.trace.as_ref().unwrap();
                 assert_eq!(tr.x_path[s.t], *Coalescence::y_at(tr, s.t, s.cfg.lag));
             }
@@ -314,7 +310,12 @@ mod tests {
         let n = s.pairs as f64;
         for d in 0..2 {
             let se = ((s.sum_h2[d] / n - m[d] * m[d]).max(0.0) / n).sqrt();
-            assert!(m[d].abs() < 4.0 * se + 0.05, "coord {d}: {} ± {se} over {} pairs", m[d], s.pairs);
+            assert!(
+                m[d].abs() < 4.0 * se + 0.05,
+                "coord {d}: {} ± {se} over {} pairs",
+                m[d],
+                s.pairs
+            );
         }
     }
 }

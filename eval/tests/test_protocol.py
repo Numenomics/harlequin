@@ -286,6 +286,72 @@ class V05ExportTests(unittest.TestCase):
         self.assertEqual(release["atlas"]["n_targets"], 0)
         self.assertEqual(release["highd"], {"n_targets": 0, "n_seeds": 0, "vnext_converged": 0, "gate": {"vnext": 0, "v02": 0}, "targets": []})
 
+    def test_equivalence_ladder_and_capped_sizes(self):
+        self.assertEqual(bakeoff.IID_SIZES, {
+            "Precision": 1000, "Standard": 250, "Intermediate": 62, "Exploratory": 15, "none": 0
+        })
+        suite, filename = bakeoff.CPU_FILES[0]
+        doc = _run_doc("cpu-1", "dev", ["toy_2d"], self.METHODS)
+        agg = doc["per_case"]["toy_2d"][self.METHODS[0]]
+        doc["cells"][0][3] = 804
+        agg["median_n_rel"] = 902
+        cell = bakeoff.cpu_targets(doc, suite, filename)[0]["methods"]["numenomics"]
+        self.assertEqual(cell["apin"]["rungs"], "Precision×2")
+        self.assertEqual(cell["seeds"]["n_rel"], [804, 1000])
+        doc["cells"][0][3] = 1001
+        with self.assertRaisesRegex(ValueError, "invalid n_rel"):
+            bakeoff.cpu_targets(doc, suite, filename)
+
+    def test_check_compares_exact_bytes_without_writing(self):
+        out = self.dir / "export.json"
+        args = [sys.executable, bakeoff.__file__, "--apin-dir", self.dir, "--out", out]
+        subprocess.run(args, check=True, capture_output=True)
+        subprocess.run([*args, "--check"], check=True, capture_output=True)
+        out.write_bytes(b"{}")
+        self.assertEqual(subprocess.run([*args, "--check"], capture_output=True).returncode, 1)
+        self.assertEqual(out.read_bytes(), b"{}")
+
+    @unittest.skipUnless(bakeoff.DEFAULT_APIN_DIR.is_dir(), "apin inputs unavailable")
+    def test_unrounded_measures_across_all_lanes(self):
+        payload = json.loads(bakeoff.DEFAULT_OUT.read_bytes())
+        sources = {source["suite"]: json.loads((bakeoff.DEFAULT_APIN_DIR / source["file"]).read_bytes())
+                   for source in payload["provenance"]["sources"]}
+        friends = payload["friends"]
+        self.assertEqual(len(friends["bnn_posterior"]), 27)
+        rows = [(t["suite"], t["target"], k, v["apin"]) for t in payload["paper_evals"]["targets"]
+                for k, v in t["methods"].items()]
+        rows.extend(("cpu-8/applied", r["model"], r["method"], r["apin"])
+                    for r in friends["classical"] + friends["bnn_posterior"])
+        for suite, target, method, m in rows:
+            doc = sources[suite]
+            if suite.startswith("gpu"):
+                run = next(r for r in doc["runs"] if r["method"] == method)
+                for key in ["s_standard", "s_exploratory", "precision"]:
+                    self.assertEqual(m[key], run[key])
+                case = run["metrics"]["cases"][0]
+                for key in ["bias_ess", "wall_s", "mean_err", "spread_err", "tail_err", "asinh_mmd",
+                            "min_ess_bulk", "min_ess_tail", "max_split_rhat", "ok"]:
+                    self.assertEqual(m[key], case[key])
+            else:
+                raw = bakeoff.NUMENOMICS_WORKER if method == "numenomics" else method
+                case = doc["per_case"][target][raw]
+                self.assertEqual(m["bias_ess"], case["bias_ess"]["bias_ess"])
+                self.assertEqual(m["worst_group"], case["bias_ess"]["worst_group"])
+                self.assertEqual(m["rungs"], bakeoff.compact_counts(case["rungs"]))
+                for key in ["median_n_rel", "rmst_s", "reliability"]:
+                    self.assertEqual(m[key], case[key])
+                for key in ["wall_s", "compile_s", "evals"]:
+                    self.assertEqual(m[key], case["median_" + key] or None)
+                rate = m["bias_ess"] * 1000 / m["evals"] if m["evals"] else None
+                self.assertEqual(m["bias_ess_per_1k_evals"], rate)
+                if "routing" in case:
+                    self.assertEqual(m["routing_kernel"], bakeoff.compact_counts(case["routing"]["kernel"]))
+                if "predictive_summary" in case:
+                    pred = next(r for r in friends["nn_bnn"] if r["model"] == target and r["method"] == method)
+                    for key, value in case["predictive_summary"].items():
+                        self.assertEqual(pred[key], value)
+            self.assertEqual(m["bias_ess_per_s"], m["bias_ess"] / m["wall_s"])
+
     def test_committed_release_fits_the_budget(self):
         committed = bakeoff.DEFAULT_OUT.read_bytes()
         self.assertLess(len(committed), bakeoff.MAX_BYTES)
@@ -331,7 +397,7 @@ class V05ExportTests(unittest.TestCase):
                 bakeoff.build_release(self.dir)
         for mutate, message in [
             (lambda d: d["cells"][0].__setitem__(1, "timeout"), "statuses"),
-            (lambda d: d["cells"][0].__setitem__(3, 15), "rung counts|median n_rel"),
+            (lambda d: d["cells"][0].__setitem__(3, 15), "rung counts|median n_rel|invalid n_rel"),
             (lambda d: d["cells"].pop(), "expected"),
             (lambda d: d["cells"][0].__setitem__(6, 1), "quarantined"),
             (lambda d: d["cells"][0].__setitem__(0, "b0000-m8"), "outside the plan"),

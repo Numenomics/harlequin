@@ -1,3 +1,6 @@
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
+const { createHash } = require("node:crypto");
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const {
@@ -7,37 +10,67 @@ const {
   isApinRunPayload,
   adaptApinRunRecords,
   normalizeRelease,
+  restoreArchive,
+  benchmarkRows,
+  distribution,
+  standing,
+  winners,
+  engineName,
+  certified,
+  iidLabel,
+  iidSize,
 } = require("../web/results.js");
-const release = require("../web/data/releases/9ed045a.json");
+function readArchive(rev) {
+  const read = (name) => readFileSync(join(__dirname, "../web/data/releases", name), "utf8");
+  const source = read(rev + ".json");
+  return restoreArchive(source, JSON.parse(source).atlas.cell_files.map(read));
+}
+const release = JSON.parse(readArchive("9ed045a"));
 const v05 = require("../web/data/releases/v05_sota.json");
 const manifest = require("../web/data/releases.json");
 const { targets, n_seeds } = release.paper_evals;
 
 test("completion counts observed runs, including partial results and timeouts", () => {
-  assert.deepEqual(completion(targets, "Cascade_vNext"), {totals: [40, 22, 10, 0], n: 72});
+  assert.deepEqual(completion(targets, "Cascade_vNext"), { totals: [40, 22, 10, 0], n: 72 });
   assert.equal(completion(targets, "Nutpie").n, 60);
-  assert.deepEqual(completion(targets.filter(t => t.locked_ood), "Cascade_vNext").totals, [8, 11, 5, 0]);
+  assert.deepEqual(
+    completion(
+      targets.filter((t) => t.locked_ood),
+      "Cascade_vNext",
+    ).totals,
+    [8, 11, 5, 0],
+  );
   assert.deepEqual(completion(targets, "TailFlow_SBI").totals, [0, 0, 15, 0]);
   assert.deepEqual(atlasCompletion(release.atlas, "vnext_eps004"), [170, 170]);
 });
 
 test("every seed is stricter than a median or a completed run", () => {
-  const count = method => targets.filter(t => allPass(t.methods[method], n_seeds)).length;
+  const count = (method) => targets.filter((t) => allPass(t.methods[method], n_seeds)).length;
   assert.equal(count("Cascade_vNext"), 1);
   assert.equal(count("Plain_NUTS"), 7);
-  assert.equal(targets.filter(t => t.methods.Plain_NUTS.gate).length, 8);
+  assert.equal(targets.filter((t) => t.methods.Plain_NUTS.gate).length, 8);
 });
 
 test("missing diagnostics, failed or duplicate seeds cannot pass", () => {
   const good = { seed: [0, 1], status: ["ok", "ok"], max_rhat: [1, 1.01], divs: [0, 0] };
-  assert.ok(allPass({seeds: good}, 2));
-  assert.ok(!allPass({seeds: good}, 3));
-  for (const change of [{seed: [0, 0]}, {max_rhat: [1, null]}, {divs: [0]}, {status: ["ok", "incomplete"]}]) {
-    assert.ok(!allPass({seeds: {...good, ...change}}, 2));
+  assert.ok(allPass({ seeds: good }, 2));
+  assert.ok(!allPass({ seeds: good }, 3));
+  for (const change of [
+    { seed: [0, 0] },
+    { max_rhat: [1, null] },
+    { divs: [0] },
+    { status: ["ok", "incomplete"] },
+  ]) {
+    assert.ok(!allPass({ seeds: { ...good, ...change } }, 2));
   }
   // R-hat or divergences that were never recorded are null or absent, not 0
-  assert.ok(!allPass({seeds: {seed: [0, 1], status: ["ok", "ok"], max_rhat: [null, null], divs: [null, null]}}, 2));
-  assert.ok(!allPass({seeds: {seed: [0, 1], status: ["ok", "ok"]}}, 2));
+  assert.ok(
+    !allPass(
+      { seeds: { seed: [0, 1], status: ["ok", "ok"], max_rhat: [null, null], divs: [null, null] } },
+      2,
+    ),
+  );
+  assert.ok(!allPass({ seeds: { seed: [0, 1], status: ["ok", "ok"] } }, 2));
 });
 
 test("apin run.json adapter ingests single and multi-record payloads alongside schema 3 releases", () => {
@@ -78,7 +111,10 @@ test("apin run.json adapter ingests single and multi-record payloads alongside s
   assert.equal(cell.ess_per_s, 800);
   assert.equal(cell.ess_per_kgrad, 200);
   assert.equal(cell.apin.primary_score, 0.933);
-  assert.deepEqual(completion(adapted.paper_evals.targets, "defensive_is_bridge"), { totals: [1, 0, 0, 0], n: 1 });
+  assert.deepEqual(completion(adapted.paper_evals.targets, "defensive_is_bridge"), {
+    totals: [1, 0, 0, 0],
+    n: 1,
+  });
   assert.equal(allPass(cell, 1), true);
 
   const second = {
@@ -103,13 +139,16 @@ test("apin run.json adapter ingests single and multi-record payloads alongside s
 
 test("v0.5 bake-off completion counts every run, with crashes and invalid draws in the last slot", () => {
   const { targets: bakeoff } = normalizeRelease(v05).paper_evals;
-  assert.deepEqual(completion(bakeoff, "numenomics"), {totals: [42, 0, 0, 0], n: 42});
-  assert.deepEqual(completion(bakeoff, "numenomics_gpu_t4"), {totals: [6, 0, 0, 0], n: 6});
-  assert.deepEqual(completion(bakeoff, "nutpie"), {totals: [36, 0, 0, 6], n: 42});
-  assert.deepEqual(completion(bakeoff, "numpyro"), {totals: [40, 0, 0, 2], n: 42});
-  assert.deepEqual(completion(bakeoff, "walnutpie"), {totals: [42, 0, 0, 0], n: 42});
+  assert.deepEqual(completion(bakeoff, "numenomics"), { totals: [42, 0, 0, 0], n: 42 });
+  assert.deepEqual(completion(bakeoff, "numenomics_gpu_t4"), { totals: [6, 0, 0, 0], n: 6 });
+  assert.deepEqual(completion(bakeoff, "nutpie"), { totals: [36, 0, 0, 6], n: 42 });
+  assert.deepEqual(completion(bakeoff, "numpyro"), { totals: [40, 0, 0, 2], n: 42 });
+  assert.deepEqual(completion(bakeoff, "walnutpie"), { totals: [42, 0, 0, 0], n: 42 });
   assert.equal(bakeoff.length, 24);
-  assert.deepEqual(bakeoff.filter(t => t.suite.startsWith("gpu-")).map(t => t.suite), ["gpu-T4/dev", "gpu-T4/val", "gpu-T4/holdout"]);
+  assert.deepEqual(
+    bakeoff.filter((t) => t.suite.startsWith("gpu-")).map((t) => t.suite),
+    ["gpu-T4/dev", "gpu-T4/val", "gpu-T4/holdout"],
+  );
 });
 
 test("v0.5 cells complete to schema 3 with unmeasured diagnostics null, never passing or failing", () => {
@@ -135,10 +174,11 @@ test("v0.5 cells complete to schema 3 with unmeasured diagnostics null, never pa
   assert.equal(cpu.div_free, 0);
   assert.equal(cpu.ran, 2);
   assert.equal(cpu.gate, null);
-  assert.equal(cpu.min_ess, 433.688);
-  assert.equal(cpu.apin.bias_ess, 433.688);
-  // the median is taken over the recorded seed times, as for any schema-3 cell
-  assert.ok(Math.abs(cpu.time_s - (1.0026 + 0.7307) / 2) < 1e-12);
+  assert.equal(cpu.min_ess, 433.68795909317714);
+  assert.equal(cpu.apin.bias_ess, 433.68795909317714);
+  // per_case has the exact median. The two seed times are rounded.
+  assert.equal(cpu.time_s, 0.8666311285005577);
+  assert.equal(cpu.apin.bias_ess_per_s, cpu.apin.bias_ess / cpu.time_s);
   assert.equal(cpu.evals, 146860.5);
   assert.equal(cpu.apin.rungs, "Precision×2");
   assert.equal(cpu.apin.routing_kernel, "MultiChartBridge×2");
@@ -149,7 +189,9 @@ test("v0.5 cells complete to schema 3 with unmeasured diagnostics null, never pa
   assert.equal("evals" in unrecorded.seeds, false);
 
   // a crashed seed is counted, not dropped
-  const partial = bakeoff.find(t => t.suite === "cpu-1/val" && t.target === "val_rotated_multidriver_funnel_16d").methods.numpyro;
+  const partial = bakeoff.find(
+    (t) => t.suite === "cpu-1/val" && t.target === "val_rotated_multidriver_funnel_16d",
+  ).methods.numpyro;
   assert.deepEqual(partial.seeds.status, ["crash", "ok"]);
   assert.equal(partial.status, "incomplete");
   assert.equal(partial.ok_count, 1);
@@ -171,11 +213,15 @@ test("v0.5 cells complete to schema 3 with unmeasured diagnostics null, never pa
 
 test("v0.5 ratios compare like with like on Bias-ESS and skip zero denominators", () => {
   const { targets: bakeoff, rel_summary } = v05.paper_evals;
-  const cpu = bakeoff.filter(t => t.suite.startsWith("cpu-"));
-  assert.ok(cpu.every(t => Object.keys(t.rel).every(k => k === "nutpie")));
-  assert.ok(bakeoff.filter(t => t.suite.startsWith("gpu-")).every(t => Object.keys(t.rel).every(k => k === "blackjax_nuts_t4")));
+  const cpu = bakeoff.filter((t) => t.suite.startsWith("cpu-"));
+  assert.ok(cpu.every((t) => Object.keys(t.rel).every((k) => k === "nutpie")));
+  assert.ok(
+    bakeoff
+      .filter((t) => t.suite.startsWith("gpu-"))
+      .every((t) => Object.keys(t.rel).every((k) => k === "blackjax_nuts_t4")),
+  );
   // nutpie produced no usable draw set on these models, so there is nothing to divide by
-  const skipped = cpu.filter(t => !t.rel.nutpie).map(t => `${t.suite} ${t.target}`);
+  const skipped = cpu.filter((t) => !t.rel.nutpie).map((t) => `${t.suite} ${t.target}`);
   assert.deepEqual(skipped, [
     "cpu-1/dev ill_cond_gaussian_100d",
     "cpu-1/holdout holdout_skew_anisotropic_64d",
@@ -196,21 +242,45 @@ test("v0.5 friends split into 36 classical rows and 20 BNN predictions", () => {
   assert.equal(f.classical.length, 36);
   assert.equal(f.nn_bnn.length, 20);
   // rows follow the plan's case order
-  assert.deepEqual(f.classical_models, ["friends_few_group_j4", "friends_ordinal_j5_k4", "friends_hmetad_sdt", "friends_gp_lengthscale_funnel"]);
-  assert.deepEqual(f.nn_datasets, ["friends_bnn_xor_moons", "friends_breast_cancer_bnn", "friends_digits_bnn"]);
-  for (const model of f.classical_models) assert.equal(f.classical.filter(r => r.model === model).length, 9);
+  assert.deepEqual(f.classical_models, [
+    "friends_few_group_j4",
+    "friends_ordinal_j5_k4",
+    "friends_hmetad_sdt",
+    "friends_gp_lengthscale_funnel",
+  ]);
+  assert.deepEqual(f.nn_datasets, [
+    "friends_bnn_xor_moons",
+    "friends_breast_cancer_bnn",
+    "friends_digits_bnn",
+  ]);
+  for (const model of f.classical_models)
+    assert.equal(f.classical.filter((r) => r.model === model).length, 9);
   // a ratio against nutpie only where nutpie produced a usable draw set
-  assert.deepEqual(f.classical.filter(r => r.rel).map(r => r.model), ["friends_few_group_j4", "friends_ordinal_j5_k4", "friends_hmetad_sdt"]);
-  assert.ok(f.classical.filter(r => r.rel).every(r => r.method === "numenomics" && r.rel.nutpie.min_ess > 0));
-  const abstained = f.classical.find(r => r.model === "friends_gp_lengthscale_funnel" && r.method === "numenomics");
+  assert.deepEqual(
+    f.classical.filter((r) => r.rel).map((r) => r.model),
+    ["friends_few_group_j4", "friends_ordinal_j5_k4", "friends_hmetad_sdt"],
+  );
+  assert.ok(
+    f.classical.filter((r) => r.rel).every((r) => r.method === "numenomics" && r.rel.nutpie.min_ess > 0),
+  );
+  const abstained = f.classical.find(
+    (r) => r.model === "friends_gp_lengthscale_funnel" && r.method === "numenomics",
+  );
   assert.deepEqual(abstained.seeds.status, ["abstain", "abstain"]);
   assert.equal(abstained.status, "incomplete");
-  const perDataset = Object.fromEntries(f.nn_datasets.map(d => [d, f.nn_bnn.filter(r => r.dataset === d).length]));
-  assert.deepEqual(perDataset, {"friends_bnn_xor_moons": 7, "friends_breast_cancer_bnn": 7, "friends_digits_bnn": 6});
+  const perDataset = Object.fromEntries(
+    f.nn_datasets.map((d) => [d, f.nn_bnn.filter((r) => r.dataset === d).length]),
+  );
+  assert.deepEqual(perDataset, {
+    friends_bnn_xor_moons: 7,
+    friends_breast_cancer_bnn: 7,
+    friends_digits_bnn: 6,
+  });
   for (const r of f.nn_bnn) {
     assert.equal(r.dim, null);
     assert.equal(r.model, r.dataset);
-    for (const key of ["acc_pct", "nll", "elpd", "ece", "brier"]) assert.equal(typeof r[key], "number", `${r.dataset}/${r.method} ${key}`);
+    for (const key of ["acc_pct", "nll", "elpd", "ece", "brier"])
+      assert.equal(typeof r[key], "number", `${r.dataset}/${r.method} ${key}`);
     assert.equal(typeof r.timeout, "boolean");
   }
 });
@@ -218,7 +288,10 @@ test("v0.5 friends split into 36 classical rows and 20 BNN predictions", () => {
 test("release index defaults to the bake-off and archives the v0.3 releases intact", () => {
   assert.equal(manifest.default_rev, "v05_sota");
   assert.equal(manifest.baseline_rev, "9ed045a");
-  assert.deepEqual(manifest.releases.map(r => r.rev), ["v05_sota", "9ed045a", "3c665b32", "bcddd967", "4527f33"]);
+  assert.deepEqual(
+    manifest.releases.map((r) => r.rev),
+    ["v05_sota", "9ed045a", "3c665b32", "bcddd967", "4527f33"],
+  );
   const [current, ...archived] = manifest.releases;
   assert.equal(current.date, "2026-12-12");
   assert.equal(current.label, "Numenomics v0.5 — apin SOTA bake-off (Referee v2)");
@@ -234,4 +307,138 @@ test("release index defaults to the bake-off and archives the v0.3 releases inta
   }
   assert.equal(archived[0].label, "Cascade Symmetry-Quotient — archived pre-v0.5 (v0.3 dev)");
   assert.equal(archived[0].summary[0].headline, "1/29");
+});
+
+test("every archive download reproduces the original JSON byte for byte", () => {
+  const expected = {
+    "9ed045a": "ec3c385e6b8842216c8d0cd403144156b67393f6a3d5b7477f028c78aa1efe9f",
+    "3c665b32": "bc1a687fec7bbb8b87f346c724fb9303e1db326c4ba27cdff0327744996de087",
+    bcddd967: "873678e2e7a68c486d04d4828363f997e7f7eb22339cc04a43435c5e73126863",
+    "4527f33": "4de4170e19ca3d9fe955cb077d010ef5858750ffbaac6f3f7865d6d236646a8f",
+  };
+  for (const [rev, hash] of Object.entries(expected)) {
+    assert.equal(createHash("sha256").update(readArchive(rev)).digest("hex"), hash);
+  }
+});
+
+const good = { reliability: "ok", bias_ess: 40, wall_s: 5, rungs: "Standard×2" };
+const failed = { ...good, reliability: "silent_fail", bias_ess: 100, wall_s: 1 };
+const abstained = { ...failed, reliability: "abstain" };
+test("iid@n uses the weaker seed for eligibility and shows both passes", () => {
+  assert.deepEqual(
+    ["Precision", "Standard", "Intermediate", "Exploratory", "none", "Fail"].map(iidSize),
+    [1000, 250, 62, 15, 0, 0],
+  );
+  assert.equal(iidLabel({ rungs: "Precision×2" }), "iid@1000 ×2");
+  assert.equal(iidLabel({ rungs: { none: 1, Standard: 1 } }), "iid@250 · Fail");
+  assert.equal(iidLabel({ rungs: "none×2" }), "Fail ×2");
+  assert.ok(!certified({ ...good, rungs: "none×1+Precision×1" }));
+  assert.ok(!certified({ ...good, bias_ess: 2 }));
+  assert.ok(!certified({ ...good, rungs: null }));
+  assert.ok(certified(good));
+});
+
+test("unconditional quantiles include silent failures, abstentions and missing values", () => {
+  const cells = [good, failed, abstained, { ...good, bias_ess: 60 }];
+  assert.deepEqual(distribution(cells, "bias_ess"), {
+    q1: 0,
+    median: 20,
+    q3: 45,
+    pass250: 2,
+    pass15: 2,
+    fail: 1,
+    abstain: 1,
+  });
+  assert.equal(distribution(cells, "wall_s").median, Infinity);
+  assert.equal(distribution([good, good, failed], "wall_s").median, 5);
+  assert.equal(distribution([failed, abstained], "wall_s").median, Infinity);
+  assert.equal(distribution(cells, "bias_ess_per_1k_evals").median, 0);
+  assert.equal(distribution(cells, "elpd").median, -Infinity);
+  assert.equal(distribution(cells, "ece").median, Infinity);
+});
+
+test("optima exclude flagged results even on ties and require iid@62 for speed", () => {
+  const row = {
+    methods: {
+      good,
+      tied: { ...good },
+      failed,
+      abstained,
+      fast: { ...good, rungs: "Exploratory×2", wall_s: 2, bias_ess: 20 },
+    },
+  };
+  assert.deepEqual([...winners(row, "bias_ess")], ["good", "tied"]);
+  assert.deepEqual([...winners(row, "wall_s")], ["good", "tied"]);
+  assert.equal(winners({ methods: { failed, abstained } }, "bias_ess").size, 0);
+  assert.equal(winners(row, "ece").size, 0);
+  const tie = { methods: { good, failed: { ...failed, bias_ess: 40 } } };
+  assert.deepEqual([...winners(tie, "bias_ess")], ["good"]);
+});
+
+test("real release retains all posterior cells and ranks engines independently of the displayed measure", () => {
+  const all = benchmarkRows(v05);
+  const cpu = all.filter((t) => t.lane === "cpu-1");
+  assert.equal(cpu.length, 12);
+  const ids = Object.keys(cpu[0].methods);
+  const order = standing(cpu, ids, "bias_ess");
+  assert.equal(order[0].id, "numenomics");
+  assert.equal(order[0].pass250, 8);
+  assert.equal(order[0].median, 113.61659445990125);
+  assert.deepEqual(
+    order.map((a) => a.id),
+    standing(cpu, ids, "wall_s").map((a) => a.id),
+  );
+  const bnn = all.filter((t) => t.split === "bnn");
+  assert.equal(bnn.length, 3);
+  assert.equal(bnn.flatMap((t) => Object.values(t.methods)).length, 27);
+  assert.equal(bnn.flatMap((t) => Object.values(t.methods)).filter((m) => m.predictive).length, 20);
+  assert.equal(bnn[0].methods.numenomics.reliability, "abstain");
+  assert.equal(all.filter((t) => t.suite === 2).length, 3);
+  assert.equal(
+    all.some((t) => t.lane === "cpu-8" && t.split === "holdout"),
+    false,
+  );
+});
+
+test("raw apin.run.v1 and GPU uploads preserve engine keys, rates and predictions", () => {
+  const method = "numenomics:/content/numenomics/target/release/numenomics-worker";
+  for (const id of [method, "numenomics", "numenomics_gpu_t4"]) assert.equal(engineName(id), "Cascade");
+  const doc = {
+    schema: "apin.run.v1",
+    hardware_profile: "cpu-8",
+    split: "applied",
+    methods: [method],
+    case_ids: ["custom_bnn"],
+    per_case: {
+      custom_bnn: {
+        [method]: {
+          bias_ess: { bias_ess: 17, worst_group: "rbf" },
+          median_wall_s: 2,
+          median_evals: 4000,
+          rungs: { Standard: 2 },
+          reliability: "ok",
+          predictive_summary: { elpd: -13, ece: 0.23 },
+        },
+      },
+    },
+  };
+  assert.ok(isApinRunPayload(doc));
+  const m = benchmarkRows(doc)[0].methods.numenomics;
+  assert.equal(m.bias_ess_per_s, 8.5);
+  assert.equal(m.bias_ess_per_1k_evals, 4.25);
+  assert.equal(m.predictive.elpd, -13);
+  assert.equal(iidLabel(m), "iid@250 ×2");
+  assert.throws(() => benchmarkRows({ ...doc, quarantined_shards: [0] }), /quarantined/);
+  const gpu = benchmarkRows({
+    schema_version: "v3.2-colab-gpu-t4",
+    runs: [
+      {
+        method: "numenomics_gpu_t4",
+        precision: "fp64",
+        metrics: { cases: [{ case: "toy_2d", bias_ess: 50, wall_s: 2 }] },
+      },
+    ],
+  });
+  assert.equal(gpu[0].methods.numenomics_gpu_t4.bias_ess_per_s, 25);
+  assert.equal(gpu[0].methods.numenomics_gpu_t4.precision, "fp64");
 });

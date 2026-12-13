@@ -4,7 +4,7 @@
 //! whole tree), a divergence (|ΔH| > 1000) or the maximum depth. One micro-step is one
 //! leapfrog step.
 
-use crate::core::{Draws, DrawKind, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
 use crate::scene::{Ink, Scene};
 use crate::targets::log_add_exp;
@@ -90,12 +90,19 @@ impl Nuts {
     pub fn new(o: &Oracle, params: [f64; 2]) -> Self {
         let q = o.target.init_point();
         let (lp, g) = o.lp_grad(q);
-        let mut draws = Draws::new(DrawKind::Markov);
-        draws.push(q, 1.0);
+        let draws = Draws::new(DrawKind::Markov);
         let end = End { q, p: [0.0; 2], g };
         Self {
-            eps: if params[0].is_finite() { params[0].clamp(0.01, 1.0) } else { 0.16 },
-            max_depth: if params[1].is_finite() { (params[1] as usize).clamp(1, 10) } else { 5 },
+            eps: if params[0].is_finite() {
+                params[0].clamp(0.01, 1.0)
+            } else {
+                0.16
+            },
+            max_depth: if params[1].is_finite() {
+                (params[1] as usize).clamp(1, 10)
+            } else {
+                5
+            },
             q,
             lp,
             g,
@@ -132,7 +139,11 @@ impl Nuts {
         let p = [rng.normal(), rng.normal()];
         self.q0 = self.q;
         self.h0 = -self.lp + 0.5 * (p[0] * p[0] + p[1] * p[1]);
-        let end = End { q: self.q, p, g: self.g };
+        let end = End {
+            q: self.q,
+            p,
+            g: self.g,
+        };
         self.minus = end;
         self.plus = end;
         self.depth = 0;
@@ -171,7 +182,11 @@ impl Nuts {
     fn finish(&mut self) {
         let moved = self.prop.0 != self.q0;
         self.transitions += 1;
-        let mean_alpha = if self.n_alpha > 0 { self.alpha_sum / self.n_alpha as f64 } else { 0.0 };
+        let mean_alpha = if self.n_alpha > 0 {
+            self.alpha_sum / self.n_alpha as f64
+        } else {
+            0.0
+        };
         self.accept_stat_sum += mean_alpha.clamp(0.0, 1.0);
         self.leapfrogs_last = self.fwd.len() / 2 + self.bwd.len() / 2 - 2;
         if moved {
@@ -295,9 +310,18 @@ impl Sampler for Nuts {
                 Phase::new("Momentum drawn", Tone::Idle)
             }
             Stage::Building => {
-                let (tone, word) = if self.dir > 0.0 { (Tone::Active, "Forward") } else { (Tone::Secondary, "Backward") };
+                let (tone, word) = if self.dir > 0.0 {
+                    (Tone::Active, "Forward")
+                } else {
+                    (Tone::Secondary, "Backward")
+                };
                 Phase::new(
-                    format!("{word}, depth {} ({}/{})", self.depth, self.sub_states.len(), self.sub_target),
+                    format!(
+                        "{word}, depth {} ({}/{})",
+                        self.depth,
+                        self.sub_states.len(),
+                        self.sub_target
+                    ),
                     tone,
                 )
             }
@@ -315,7 +339,10 @@ impl Sampler for Nuts {
 
     fn metrics(&self, out: &mut Vec<Metric>) {
         let n = self.transitions.max(1) as f64;
-        out.push(Metric::new("Mean accept stat", format!("{:.0}%", 100.0 * self.accept_stat_sum / n)));
+        out.push(Metric::new(
+            "Mean accept stat",
+            format!("{:.0}%", 100.0 * self.accept_stat_sum / n),
+        ));
         out.push(Metric::new("U-turns", format!("{}", self.uturns)));
         out.push(Metric::new("Divergences", format!("{}", self.divergences)));
     }
@@ -341,7 +368,13 @@ impl Sampler for Nuts {
                 } else if self.stage == Stage::Building {
                     let end = if self.dir > 0.0 { self.plus } else { self.minus };
                     let v = [self.dir * end.p[0], self.dir * end.p[1]];
-                    s.arrow(Ink::Focus, end.q, [end.q[0] + 0.25 * v[0], end.q[1] + 0.25 * v[1]], 1.6, 0.9);
+                    s.arrow(
+                        Ink::Focus,
+                        end.q,
+                        [end.q[0] + 0.25 * v[0], end.q[1] + 0.25 * v[1]],
+                        1.6,
+                        0.9,
+                    );
                 }
                 s.ring(Ink::Accept, self.prop.0, 6.0, 0.8);
                 s.ring(Ink::Frame, self.q0, 4.0, 0.7);
@@ -382,7 +415,11 @@ mod tests {
         for _ in 0..600 {
             s.step(&o, &mut rng);
             if s.stage == Stage::Building && !s.sub_states.is_empty() {
-                if s.dir > 0.0 { saw_fwd = true } else { saw_bwd = true }
+                if s.dir > 0.0 {
+                    saw_fwd = true
+                } else {
+                    saw_bwd = true
+                }
             }
             if s.fwd.len() > 2 && s.bwd.len() > 2 {
                 saw_both = true;
@@ -408,7 +445,8 @@ mod tests {
         }
         let xyw = &s.draws().xyw;
         let m = xyw.len() / 3;
-        let mean: [f64; 2] = [0, 1].map(|d| xyw.chunks_exact(3).skip(m / 5).map(|c| c[d]).sum::<f64>() / (m - m / 5) as f64);
+        let mean: [f64; 2] =
+            [0, 1].map(|d| xyw.chunks_exact(3).skip(m / 5).map(|c| c[d]).sum::<f64>() / (m - m / 5) as f64);
         assert!(mean[0].abs() < 0.3 && mean[1].abs() < 0.3, "{mean:?}");
     }
 }

@@ -1,252 +1,68 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Cascade benchmarks</title>
-  <meta name="color-scheme" content="light dark">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..800&display=swap" rel="stylesheet">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='%23257de0'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="styles.css">
-</head>
-<body>
-  <nav class="num-bar" aria-label="Numenomics sites">
-    <div class="wrap num-bar-inner">
-      <a href="https://numenomics.com">Numenomics</a>
-      <a href="https://apin.numenomics.com">apin</a>
-      <a href="https://atlas.numenomics.com">Atlas</a>
-      <a href="https://eval.numenomics.com" aria-current="page">Eval</a>
-      <a href="https://papers.numenomics.com">Papers</a>
-      <a class="num-bar-gh" href="https://github.com/Numenomics">GitHub</a>
-    </div>
-  </nav>
-  <header class="top">
-    <div class="wrap top-row">
-      <h1 class="brand">Cascade benchmarks</h1>
-      <div class="pickers">
-        <label class="picker">
-          <span>Release</span>
-          <select id="release-select"></select>
-        </label>
-        <label class="picker">
-          <span>Compare with</span>
-          <select id="baseline-select"></select>
-        </label>
-      </div>
-      <div class="badges">
-        <span class="badge" id="hw-badge" title="Hardware">—</span>
-        <button type="button" class="chip-btn" id="load-apin" title="Load Numenomics/apin run.json record(s)">Load apin run.json</button>
-        <input type="file" id="apin-file" accept=".json,application/json" hidden>
-        <a id="download" download>Download results (JSON)</a>
-      </div>
-    </div>
-  </header>
-
-  <nav class="xref-bar" aria-label="Related Numenomics benchmark sites">
-    <div class="wrap xref-row">
-      <span class="xref-note">Related sites</span>
-      <a href="https://apin.numenomics.com"><b>apin Flywheel</b><span>unified apin v3 benchmark &amp; paired Referee v2 leaderboard</span></a>
-      <a href="https://papers.numenomics.com"><b>Paper 16</b><span>two-phase posterior engine with split-reference evaluation</span></a>
-      <a href="https://atlas.numenomics.com"><b>Teaching atlas</b><span>2D interactive teaching atlas</span></a>
-    </div>
-  </nav>
-
-  <nav class="tabs-bar" aria-label="Benchmark groups">
-    <div class="wrap tabs" role="tablist" id="tabs">
-      <button role="tab" id="tab-paper" aria-controls="panel-paper" data-tab="paper" aria-selected="true">Posterior models <em id="tc-paper"></em></button>
-      <button role="tab" id="tab-highd" aria-controls="panel-highd" data-tab="highd" aria-selected="false" tabindex="-1">High dimensions <em id="tc-highd"></em></button>
-      <button role="tab" id="tab-friends" aria-controls="panel-friends" data-tab="friends" aria-selected="false" tabindex="-1">Applied models <em id="tc-friends"></em></button>
-      <button role="tab" id="tab-atlas" aria-controls="panel-atlas" data-tab="atlas" aria-selected="false" tabindex="-1">2D distributions <em id="tc-atlas"></em></button>
-    </div>
-  </nav>
-
-  <main class="wrap">
-    <!-- ======================================================= PAPER -->
-    <section class="panel" id="panel-paper" role="tabpanel" aria-labelledby="tab-paper">
-      <header class="panel-head">
-        <h2>Run completion by method</h2>
-        <p class="dims" id="paper-dims"></p>
-
-        <div class="pills" role="radiogroup" aria-label="Model group" id="paper-suite"></div>
-        <div id="run-summary"></div>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cascade benchmarks</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="styles.css" />
+    <script defer src="results.js"></script>
+    <script defer src="charts.js"></script>
+    <script defer src="app.js"></script>
+  </head>
+  <body>
+    <div class="eval-sheet">
+      <nav class="num-bar" aria-label="Numenomics sites">
+        <a class="brand" href="https://numenomics.com"
+          ><svg
+            aria-hidden="true"
+            width="25"
+            height="22"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+          >
+            <path d="M3 18c4-9 14-9 18 0M6.5 18c2.6-5.4 8.4-5.4 11 0M10.2 18c1-1.6 2.6-1.6 3.6 0" /></svg
+          >Numenomics</a
+        >
+        <a href="https://apin.numenomics.com/">apin</a><a href="https://atlas.numenomics.com/">Atlas</a>
+        <a aria-current="page" href="https://eval.numenomics.com/">Eval</a
+        ><a href="https://papers.numenomics.com/">Papers</a>
+        <a class="gh" href="https://github.com/Numenomics">GitHub <span class="out">↗</span></a>
+        <button id="theme" aria-label="Toggle light and dark themes">Light / Dark</button>
+      </nav>
+      <header class="top">
+        <h1>Cascade benchmarks</h1>
+        <div class="tools">
+          <label
+            ><span>Release &nbsp;</span
+            ><select id="release" aria-label="Release and archive"></select
+          ></label>
+          <input hidden type="file" id="file" accept=".json,application/json" />
+          <button id="load">Load apin run.json</button>
+          <button class="download" disabled id="download" title="Download JSON" aria-label="Download JSON">
+            <svg
+              width="15"
+              height="16"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              aria-hidden="true"
+            >
+              <path d="M8 1v9m-4-4 4 4 4-4M2 10v4h12v-4" /></svg
+            >Download JSON
+          </button>
+        </div>
       </header>
-      <div id="paper-body">
-        <h3 id="paper-fig-title">Chain diagnostics</h3>
-        <p class="guide" id="paper-guide">The screen requires R̂ ≤ 1.01 and zero divergences. The median column uses available values, including partial runs. The stricter column requires every seed to finish and pass. The two NUTS variants use the same local sampler with different metric adaptation.</p>
-        <div class="win-grid" id="paper-sum"></div>
-        <details class="guide" id="paper-read">
-          <summary>How to read the measurements</summary>
-          <p>R̂ measures agreement between chains. Cascade reports the larger of nested and split R̂ for stationary runs. NUTS reports rank-normalized split R̂. A low value alone cannot rule out missed modes.</p>
-          <p>Effective sample size (ESS) measures how much information the draws carry. Cascade can report importance-weight ESS after refinement. NUTS reports minimum bulk ESS. The ratios below include partial runs and compare different estimators. They cannot establish a speed advantage.</p>
-          <p>Each model has one result per seed and method. Charts show medians of available values, including partial results. A dash means no value was reported. Evaluations can include density calls without gradients. The simulator tests use TailFlow. The Pathfinder tests use the local implementation.</p>
-        </details>
-        <div class="fig">
-
-          <div class="controls">
-            <div class="seg" role="radiogroup" aria-label="Posterior metric" id="paper-metric">
-              <button role="radio" data-v="gate" aria-checked="true">Diagnostics</button>
-              <button role="radio" data-v="rel" aria-checked="false">Efficiency ratios</button>
-              <button role="radio" data-v="ess_per_kgrad" aria-checked="false">ESS / 1k evaluations</button>
-              <button role="radio" data-v="frontier" aria-checked="false">ESS vs evaluations</button>
-              <button role="radio" data-v="frontier_err" aria-checked="false">|μ̂ − μ*|/σ* vs evaluations</button>
-              <button role="radio" data-v="rhat" aria-checked="false">max R̂</button>
-              <button role="radio" data-v="divs" aria-checked="false">Divergences</button>
-              <button role="radio" data-v="min_ess" aria-checked="false">Reported ESS</button>
-              <button role="radio" data-v="ess_per_s" aria-checked="false">ESS/s</button>
-              <button role="radio" data-v="err" aria-checked="false">|μ̂ − μ*|/σ* · |σ̂ − σ*|/σ*</button>
-              <button role="radio" data-v="time_s" aria-checked="false">Wall time (s)</button>
-              <button role="radio" data-v="evals" aria-checked="false">Evaluations</button>
-            </div>
-          </div>
-          <div class="key" id="paper-key"></div>
-          <div class="host" id="paper-fig"></div>
-        </div>
-        <div class="fig">
-          <div class="fig-head"><h3>Results by model</h3></div>
-          <div class="host" id="paper-table"></div>
-        </div>
-      </div>
-      <div class="empty" id="paper-empty" hidden></div>
-    </section>
-
-    <!-- ======================================================= HIGH-D -->
-    <section class="panel" id="panel-highd" role="tabpanel" aria-labelledby="tab-highd" hidden>
-      <header class="panel-head">
-        <h2>Accuracy and sampling speed</h2>
-        <p class="dims" id="highd-dims"></p>
-        <p class="guide" id="highd-guide">The accuracy test requires the reference error and R̂ to meet this suite’s tolerances on a majority of seeds. The separate diagnostic screen checks median R̂ and divergences. Speed is measured against Cascade v0.2.</p>
-        <div class="win-grid" id="highd-sum"></div>
-      </header>
-      <div class="fig">
-        <div class="controls">
-          <div class="seg" role="radiogroup" aria-label="High-D metric" id="highd-metric">
-            <button role="radio" data-v="gated" aria-checked="true">Bulk &amp; Tail ESS/s</button>
-            <button role="radio" data-v="rhat" aria-checked="false">max R̂ · Divergences</button>
-            <button role="radio" data-v="bulk_tail" aria-checked="false">Bulk &amp; Tail ESS</button>
-            <button role="radio" data-v="kgrad" aria-checked="false">ESS / 1k evaluations</button>
-            <button role="radio" data-v="rel" aria-checked="false">× v0.2</button>
-            <button role="radio" data-v="frontier" aria-checked="false">ESS vs evaluations</button>
-            <button role="radio" data-v="err" aria-checked="false">|μ̂ − μ*|/σ* · |σ̂ − σ*|/σ*</button>
-            <button role="radio" data-v="eps" aria-checked="false">Worst moment error ε</button>
-            <button role="radio" data-v="tte" aria-checked="false">Time to ε (s)</button>
-            <button role="radio" data-v="bess" aria-checked="false">Bias-ESS/s</button>
-            <button role="radio" data-v="div" aria-checked="false">Divergences &amp; censored %</button>
-          </div>
-          <label class="check"><input type="checkbox" id="highd-ghost" checked> Show comparison release</label>
-        </div>
-        <div class="key" id="highd-key"></div>
-        <div class="host" id="highd-fig"></div>
-      </div>
-      <div class="fig">
-        <div class="fig-head"><h3>Results by model</h3></div>
-        <div class="host" id="highd-table"></div>
-      </div>
-    </section>
-
-    <!-- ======================================================= FRIENDS -->
-    <section class="panel" id="panel-friends" role="tabpanel" aria-labelledby="tab-friends" hidden>
-      <header class="panel-head">
-        <h2>Applied models</h2>
-        <p class="dims" id="friends-dims"></p>
-        <p class="guide" id="friends-guide">The first table covers the classical models. Neural network results below measure prediction and calibration on held-out data.</p>
-        <div class="win-grid" id="friends-sum"></div>
-      </header>
-      <div class="fig">
-        <div class="fig-head"><h3>Classical models</h3></div>
-        <div class="controls">
-          <div class="seg" role="radiogroup" aria-label="Classical metric" id="friends-metric">
-            <button role="radio" data-v="gate" aria-checked="true">Diagnostics</button>
-            <button role="radio" data-v="rel" aria-checked="false">× NUTS</button>
-            <button role="radio" data-v="ess_per_kgrad" aria-checked="false">ESS / 1k evaluations</button>
-            <button role="radio" data-v="frontier" aria-checked="false">ESS vs evaluations</button>
-            <button role="radio" data-v="min_ess" aria-checked="false">Reported ESS</button>
-            <button role="radio" data-v="ess_per_s" aria-checked="false">ESS/s</button>
-            <button role="radio" data-v="rhat" aria-checked="false">max R̂</button>
-            <button role="radio" data-v="divs" aria-checked="false">Divergences</button>
-            <button role="radio" data-v="err" aria-checked="false">|μ̂ − μ*|/σ* · |σ̂ − σ*|/σ*</button>
-            <button role="radio" data-v="time_s" aria-checked="false">Wall time</button>
-            <button role="radio" data-v="evals" aria-checked="false">Evaluations</button>
-          </div>
-          <label class="check"><input type="checkbox" id="friends-ghost" checked> Show comparison release</label>
-        </div>
-        <div class="key" id="friends-key"></div>
-        <div class="host" id="friends-fig"></div>
-        <div class="host" id="friends-table"></div>
-      </div>
-      <div class="fig" id="nn-block">
-        <div class="fig-head"><h3>Neural network predictions</h3></div>
-        <div class="controls">
-          <div class="seg" role="radiogroup" aria-label="NN y-axis metric" id="nn-metric">
-            <button role="radio" data-v="acc_pct" aria-checked="true">Acc %</button>
-            <button role="radio" data-v="nll" aria-checked="false">NLL</button>
-            <button role="radio" data-v="elpd" aria-checked="false">ELPD</button>
-            <button role="radio" data-v="ece" aria-checked="false">ECE</button>
-          </div>
-        </div>
-        <div class="key" id="nn-key"></div>
-        <div class="host" id="nn-fig"></div>
-        <div class="host" id="nn-table"></div>
-      </div>
-    </section>
-
-    <!-- ======================================================= ATLAS -->
-    <section class="panel" id="panel-atlas" role="tabpanel" aria-labelledby="tab-atlas" hidden>
-      <header class="panel-head">
-        <h2>2D distributions</h2>
-        <p class="dims" id="atlas-dims"></p>
-        <p class="guide" id="atlas-guide">Lower total variation (TV) means a closer match to the reference grid. Counts include ties and use all reported TV values. The general comparison excludes the two methods with oracle access. The two ε settings can use different amounts of computation.</p>
-        <p class="guide" id="atlas-note"></p>
-        <div class="win-grid" id="atlas-wins"></div>
-      </header>
-
-      <div class="fig">
-        <div class="controls">
-          <div class="seg" role="radiogroup" aria-label="Atlas metric" id="atlas-metric">
-            <button role="radio" data-v="tv" aria-checked="true">Total Variation (TV = ½∑|p̂ − p|)</button>
-            <button role="radio" data-v="time" aria-checked="false">Wall time (s)</button>
-            <button role="radio" data-v="ok" aria-checked="false">Completed runs</button>
-            <button role="radio" data-v="pareto" aria-checked="false">TV vs time Pareto</button>
-          </div>
-          <label class="picker small" id="atlas-target-wrap" hidden>
-            <span>Target</span>
-            <select id="atlas-target"></select>
-          </label>
-          <label class="check"><input type="checkbox" id="atlas-ghost" checked> Show comparison release</label>
-        </div>
-        <div class="key" id="atlas-key"></div>
-        <div class="host" id="atlas-fig"></div>
-      </div>
-
-      <div class="fig">
-        <div class="fig-head">
-          <h3>Sampler matrix</h3>
-          <div class="seg" role="radiogroup" aria-label="Matrix cell encoding" id="atlas-enc">
-            <button role="radio" data-v="tv" aria-checked="true">TV = ½∑|p̂ − p|</button>
-            <button role="radio" data-v="rel" aria-checked="false">TV ÷ row best</button>
-            <button role="radio" data-v="time" aria-checked="false">Time (s)</button>
-            <button role="radio" data-v="rank" aria-checked="false">Rank</button>
-            <button role="radio" data-v="ok" aria-checked="false">Completed</button>
-          </div>
-        </div>
-        <div class="host" id="atlas-matrix"></div>
-      </div>
-
-      <div class="fig">
-        <div class="fig-head">
-          <h3 id="atlas-detail-title">Pinned</h3>
-          <button type="button" class="chip-btn" id="atlas-unpin" hidden>Unpin</button>
-        </div>
-        <div class="host" id="atlas-detail"></div>
-      </div>
-    </section>
-  </main>
-
-  <footer class="wrap foot" id="foot"></footer>
-
-  <script src="charts.js"></script>
-  <script src="results.js"></script>
-  <script src="app.js"></script>
-</body>
+      <p id="error" role="alert" hidden></p>
+      <main id="main">Loading benchmarks…</main>
+      <footer>
+        <span id="source"></span
+        ><a href="https://apin.numenomics.com/#records-h">apin results <span class="out">↗</span></a>
+      </footer>
+    </div>
+  </body>
 </html>

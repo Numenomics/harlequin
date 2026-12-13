@@ -1,7 +1,7 @@
 //! Static HMC: fixed step size ε and fixed number of leapfrog steps L, then a
 //! Metropolis correction on the energy error. One micro-step is one leapfrog step.
 
-use crate::core::{Draws, DrawKind, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
 use crate::scene::{Ink, Scene};
 
@@ -39,11 +39,18 @@ pub struct Hmc {
 impl Hmc {
     pub fn new(o: &Oracle, params: [f64; 2]) -> Self {
         let q = o.target.init_point();
-        let mut draws = Draws::new(DrawKind::Markov);
-        draws.push(q, 1.0);
+        let draws = Draws::new(DrawKind::Markov);
         Self {
-            eps: if params[0].is_finite() { params[0].clamp(0.01, 1.0) } else { 0.16 },
-            n_steps: if params[1].is_finite() { params[1].max(1.0) as usize } else { 12 },
+            eps: if params[0].is_finite() {
+                params[0].clamp(0.01, 1.0)
+            } else {
+                0.16
+            },
+            n_steps: if params[1].is_finite() {
+                params[1].max(1.0) as usize
+            } else {
+                12
+            },
             q,
             draws,
             stage: Stage::Ready,
@@ -106,7 +113,10 @@ impl Sampler for Hmc {
             return false;
         }
         let e = self.eps;
-        let p_half = [self.cur_p[0] + 0.5 * e * self.cur_g[0], self.cur_p[1] + 0.5 * e * self.cur_g[1]];
+        let p_half = [
+            self.cur_p[0] + 0.5 * e * self.cur_g[0],
+            self.cur_p[1] + 0.5 * e * self.cur_g[1],
+        ];
         let q = [self.cur_q[0] + e * p_half[0], self.cur_q[1] + e * p_half[1]];
         self.traj.extend_from_slice(&q);
         self.cur_q = q;
@@ -129,9 +139,7 @@ impl Sampler for Hmc {
     fn phase(&self) -> Phase {
         match self.stage {
             Stage::Ready => Phase::new("Ready", Tone::Idle),
-            Stage::Integrating => {
-                Phase::new(format!("Leapfrog {}/{}", self.done_steps, self.n_steps), Tone::Active)
-            }
+            Stage::Integrating => Phase::new(format!("Leapfrog {}/{}", self.done_steps, self.n_steps), Tone::Active),
             Stage::Accepted => Phase::new(format!("Accepted, ΔH = {:+.2}", self.last_dh), Tone::Good),
             Stage::Rejected => Phase::new(
                 format!("Rejected, α = {:.0}%", 100.0 * (-self.last_dh).min(0.0).exp()),
@@ -146,7 +154,11 @@ impl Sampler for Hmc {
     }
 
     fn metrics(&self, out: &mut Vec<Metric>) {
-        let rate = if self.proposed > 0 { self.accepted as f64 / self.proposed as f64 } else { 0.0 };
+        let rate = if self.proposed > 0 {
+            self.accepted as f64 / self.proposed as f64
+        } else {
+            0.0
+        };
         out.push(Metric::new("Acceptance", format!("{:.0}%", 100.0 * rate)));
         out.push(Metric::new("ε × L", format!("{:.2} × {}", self.eps, self.n_steps)));
     }
