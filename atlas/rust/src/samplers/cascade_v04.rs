@@ -1,6 +1,7 @@
-//! Cascade v0.4. Fit cascade-next's conditional shell to a live NUTS pilot.
+//! Cascade v0.4. Fit cascade-next's transport shell to a live NUTS pilot.
 //! A ShellPlan contains proposals and random uniforms, never evaluated draws.
-//! Apply the independence correction one oracle call at a time.
+//! Apply the independence correction one oracle call at a time, refilling
+//! proposal batches from the same frozen pilot cloud so the chain runs continuously.
 use super::nuts::Nuts;
 use crate::core::{mat, DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
@@ -10,12 +11,15 @@ use cascade_next::{shell_plan, ShellFit, ShellPlan};
 const DISCARD: usize = 32;
 
 pub struct CascadeV04 {
-    count: usize,
-    budget: u64,
+    pilot_len: usize,
+    fit: ShellFit,
     pilot: Nuts,
+    cloud: Vec<Vec<f64>>,
     plan: Option<ShellPlan>,
     next: usize,
-    current: usize,
+    burned: usize,
+    current: [f64; 2],
+    last_proposal: Option<([f64; 2], bool)>,
     ratio: f64,
     accepted: usize,
     draws: Draws,
@@ -23,24 +27,29 @@ pub struct CascadeV04 {
 }
 
 impl CascadeV04 {
+    /// `params[0]`: NUTS pilot draws, 50..=1000 (default 500).
+    /// `params[1]`: frozen shell family (0 Conditional shell, 1 Cloud mixture, 2 Affine Gaussian).
     pub fn new(o: &Oracle, params: [f64; 2], _rng: &mut Rng) -> Self {
-        let count = if params[0].is_finite() {
-            params[0].round().clamp(50., 4000.) as usize
+        let pilot_len = if params[0].is_finite() {
+            params[0].round().clamp(50., 1000.) as usize
         } else {
-            1000
+            500
         };
-        let budget = if params[1].is_finite() {
-            params[1].round().clamp(10., 60.) as u64 * 1000
-        } else {
-            45000
+        let fit = match params[1].is_finite().then(|| params[1].round() as i64) {
+            Some(1) => ShellFit::Cloud,
+            Some(2) => ShellFit::Affine,
+            _ => ShellFit::Conditional,
         };
         Self {
-            count,
-            budget,
+            pilot_len,
+            fit,
             pilot: Nuts::new(o, [0.15, 5.]),
+            cloud: Vec::new(),
             plan: None,
             next: 0,
-            current: 0,
+            burned: 0,
+            current: [0.0; 2],
+            last_proposal: None,
             ratio: f64::NEG_INFINITY,
             accepted: 0,
             draws: Draws::new(DrawKind::Markov),
@@ -51,7 +60,7 @@ impl CascadeV04 {
     fn stage(&self) -> usize {
         if self.plan.is_none() {
             0
-        } else if self.next <= DISCARD + 1 {
+        } else if self.draws.is_empty() {
             1
         } else {
             2
@@ -60,59 +69,74 @@ impl CascadeV04 {
 }
 impl Sampler for CascadeV04 {
     fn step(&mut self, o: &Oracle, rng: &mut Rng) -> bool {
-        if o.evals() >= self.budget {
-            self.error = Some("Evaluation budget reached".into());
+        if self.error.is_some() {
             return false;
         }
-        let Some(plan) = &self.plan else {
-            if self.pilot.draws().len() < self.count {
+        if self.plan.is_none() {
+            if self.pilot.draws().len() < self.pilot_len {
                 // Keep each pilot step small even when a tree reaches its depth limit.
                 for _ in 0..16 {
-                    if self.pilot.step(o, rng) || o.evals() >= self.budget {
+                    if self.pilot.step(o, rng) {
                         break;
                     }
                 }
             } else {
-                let cloud: Vec<_> = self
+                self.cloud = self
                     .pilot
                     .draws()
                     .xyw
                     .chunks_exact(3)
                     .map(|p| p[..2].to_vec())
                     .collect();
-                match shell_plan(&cloud, rng.next_u64(), ShellFit::Conditional) {
+                match shell_plan(&self.cloud, rng.next_u64(), self.fit) {
                     Ok(plan) => self.plan = Some(plan),
                     Err(e) => self.error = Some(format!("Could not fit a shell ({e:?})")),
                 }
             }
             return false;
-        };
+        }
+        if self.next >= self.plan.as_ref().unwrap().proposals.len() {
+            match shell_plan(&self.cloud, rng.next_u64(), self.fit) {
+                Ok(fresh) => {
+                    self.plan = Some(fresh);
+                    self.next = 0;
+                }
+                Err(e) => {
+                    self.error = Some(format!("Could not extend shell ({e:?})"));
+                    return false;
+                }
+            }
+        }
+        let plan = self.plan.as_ref().unwrap();
         let i = self.next;
-        let x = &plan.proposals[i];
-        let ratio = o.lp([x[0], x[1]]) - plan.scores[i];
-        if ratio.is_finite() && plan.log_uniforms[i] < ratio - self.ratio {
-            self.current = i;
+        let prop = [plan.proposals[i][0], plan.proposals[i][1]];
+        let ratio = o.lp(prop) - plan.scores[i];
+        let in_burnin = self.burned <= DISCARD;
+        let accept = ratio.is_finite() && (!self.ratio.is_finite() || plan.log_uniforms[i] < ratio - self.ratio);
+        if accept {
+            self.current = prop;
             self.ratio = ratio;
-            if i > DISCARD {
+            if !in_burnin {
                 self.accepted += 1;
             }
         }
+        self.last_proposal = Some((prop, accept));
         self.next += 1;
-        if i <= DISCARD {
+        if in_burnin {
+            self.burned += 1;
             return false;
         }
         if !self.ratio.is_finite() {
             self.error = Some("No proposal reached the support.".into());
             return false;
         }
-        let p = &plan.proposals[self.current];
-        self.draws.push([p[0], p[1]], 1.0);
+        self.draws.push(self.current, 1.0);
         true
     }
     fn checkpoint(&mut self, index: usize) -> bool {
         index == self.stage()
             && match index {
-                0 => self.pilot.draws().len() >= self.count,
+                0 => self.pilot.draws().len() >= self.pilot_len,
                 1 => true,
                 _ => !self.draws.is_empty(),
             }
@@ -124,7 +148,7 @@ impl Sampler for CascadeV04 {
             .map(|(i, &s)| {
                 (
                     s.into(),
-                    if i < self.stage() || self.halted() {
+                    if i < self.stage() {
                         2
                     } else if i == self.stage() {
                         1
@@ -136,7 +160,7 @@ impl Sampler for CascadeV04 {
             .collect()
     }
     fn halted(&self) -> bool {
-        self.error.is_some() || self.draws.len() >= self.count
+        self.error.is_some()
     }
     fn phase(&self) -> Phase {
         if let Some(e) = &self.error {
@@ -144,11 +168,11 @@ impl Sampler for CascadeV04 {
         }
         match self.stage() {
             0 => Phase::new(
-                format!("Pilot point {} of {}", self.pilot.draws().len(), self.count),
+                format!("Pilot point {} of {}", self.pilot.draws().len(), self.pilot_len),
                 Tone::Secondary,
             ),
             1 => Phase::new("Checking the frozen proposal", Tone::Secondary),
-            _ => Phase::new(format!("{} of {} draws", self.draws.len(), self.count), Tone::Good),
+            _ => Phase::new(format!("Independence MH · draw {}", self.draws.len()), Tone::Active),
         }
     }
     fn draws(&self) -> &Draws {
@@ -157,10 +181,11 @@ impl Sampler for CascadeV04 {
     fn metrics(&self, out: &mut Vec<Metric>) {
         out.push(Metric::new(
             "Geometry",
-            if self.plan.is_some() {
-                "Conditional shell"
-            } else {
-                "Pilot tree"
+            match (self.plan.is_some(), self.fit) {
+                (false, _) => "Pilot tree",
+                (true, ShellFit::Conditional) => "Conditional shell",
+                (true, ShellFit::Cloud) => "Cloud mixture",
+                (true, ShellFit::Affine) => "Affine Gaussian",
             },
         ));
         if let Some(p) = &self.plan {
@@ -190,18 +215,13 @@ impl Sampler for CascadeV04 {
             s.ellipse(Ink::Frame, mean, l, 1., 0.9, 0);
             s.ellipse(Ink::Frame, mean, l, 2., 0.7, flag::DASHED);
         }
-        if self.next > 0 {
-            let x = &p.proposals[self.current];
-            let j = self.next - 1;
-            let y = &p.proposals[j];
-            s.dashed(Ink::Primary, &[x[0], x[1], y[0], y[1]], 1.4, 0.9);
-            s.ring(
-                if j == self.current { Ink::Accept } else { Ink::Reject },
-                [y[0], y[1]],
-                6.,
-                1.,
-            );
-            s.marker(Ink::Primary, [x[0], x[1]], 4.);
+        if let Some((y, accepted)) = self.last_proposal {
+            if self.ratio.is_finite() {
+                let x = self.current;
+                s.dashed(Ink::Primary, &[x[0], x[1], y[0], y[1]], 1.4, 0.9);
+                s.marker(Ink::Primary, x, 4.);
+            }
+            s.ring(if accepted { Ink::Accept } else { Ink::Reject }, y, 6., 1.);
         }
     }
 }
@@ -209,14 +229,14 @@ impl Sampler for CascadeV04 {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn production_scores_each_new_proposal() {
-        let mut engine = crate::Engine::new("banana", 1, "cascade_v04", 42, 100., 45.);
+    fn production_scores_each_new_proposal_and_refills_past_pilot_size() {
+        let mut engine = crate::Engine::new("banana", 1, "cascade_v04", 42, 100., 0.);
         assert!(engine.advance_to_stage(1));
         assert_eq!(engine.sample_count(), 0);
         assert_eq!(engine.step_draws(1), 1);
         let before = engine.evals();
-        assert_eq!(engine.step_draws(99), 99);
-        assert_eq!(engine.evals(), before + 99.);
-        assert!(engine.halted());
+        assert_eq!(engine.step_draws(1250), 1250);
+        assert_eq!(engine.evals(), before + 1250.);
+        assert!(!engine.halted());
     }
 }

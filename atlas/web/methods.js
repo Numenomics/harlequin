@@ -6,13 +6,6 @@ export const METHODS = [
     engine: true,
     params: [
       {
-        label: "Draws per chain",
-        min: 100,
-        max: 1000,
-        step: 50,
-        def: 500,
-      },
-      {
         label: "Route",
         type: "choice",
         def: 0,
@@ -22,6 +15,11 @@ export const METHODS = [
           [2, "Split-Harmonic ROW-MHMC"],
           [3, "Multi-Chart Bridge"],
         ],
+      },
+      {
+        label: "CGTT coordinate warp",
+        type: "toggle",
+        def: 1,
       },
     ],
     summary:
@@ -35,18 +33,21 @@ export const METHODS = [
     engine: true,
     params: [
       {
-        label: "Draws",
+        label: "Pilot draws",
         min: 100,
-        max: 4000,
-        step: 100,
-        def: 1000,
+        max: 1000,
+        step: 50,
+        def: 500,
       },
       {
-        label: "Evaluation budget (×1000)",
-        min: 10,
-        max: 60,
-        step: 5,
-        def: 45,
+        label: "Shell family",
+        type: "choice",
+        def: 0,
+        options: [
+          [0, "Conditional shell"],
+          [1, "Cloud mixture"],
+          [2, "Affine Gaussian"],
+        ],
       },
     ],
     summary:

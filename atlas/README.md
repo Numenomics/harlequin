@@ -21,7 +21,7 @@ Click a stage to repeat the run from the same seed and pause there. **Reseed** c
 `Engine::new` starts with zero draws. Some kernels evaluate their initial position once. The evaluation counter tracks calls to the sampler’s oracle. Plotting the target density and drawing the reference curves use separate evaluations.
 
 - **Cascade v0.5 · SotaPlan** runs one Pathfinder scout per step. The visible scouts show local curvature. The library then runs its own search as part of the plan fit. Inspect the fitted frame and frozen starts before advancing the chains. Each move alternates between two chains and keeps the previous state. The route chooses WALNUTS-NUTS, split-harmonic ROW-MHMC or a multi-chart bridge.
-- **Cascade v0.4 · Frozen Transport** fits a conditional shell to a NUTS pilot. Atlas scores one proposal at a time and applies the shell’s independence Metropolis correction.
+- **Cascade v0.4 · Frozen Transport** fits a frozen transport shell (conditional, cloud mixture or affine Gaussian) to a NUTS pilot. Atlas scores one proposal at a time, applies independence Metropolis and refills proposal batches from the same frozen pilot so the chain runs continuously.
 - **Cascade v0.3 · TCE** searches for a starting point and solves the particle ensemble in one library call. The intermediate stage buttons inspect diagnostics from that solve. Atlas publishes the ensemble together, checks the optional coupled tail and continues with HMC moves from the ensemble members.
 - **Cascade v0.2 · Discrete Cascade** exposes six views of the library’s transform fit. The gate selects an importance sampler, tempered SMC or a chain in the transformed coordinates.
 

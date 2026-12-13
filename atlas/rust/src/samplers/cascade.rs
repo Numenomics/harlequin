@@ -84,7 +84,7 @@ enum Stage {
     Stationary,
     Coupled,
     Readout,
-    Done,
+    Failed,
 }
 
 fn readout_name(r: Readout) -> &'static str {
@@ -285,7 +285,7 @@ impl Cascade {
             None => {
                 self.note = format!("Cascade failed ({err})");
                 self.set_phase(self.note.clone(), Tone::Bad);
-                self.go(Stage::Done);
+                self.go(Stage::Failed);
             }
         }
         false
@@ -296,7 +296,7 @@ impl Cascade {
     fn do_coupled(&mut self, o: &Oracle) -> bool {
         if self.coupled.is_none() {
             let Some(out) = self.out.as_ref() else {
-                self.go(Stage::Done);
+                self.go(Stage::Failed);
                 return false;
             };
             let b = self.bounds;
@@ -348,7 +348,7 @@ impl Cascade {
         let x = &self.draws.xyw[3 * index..3 * index + 2];
         let Some(cur) = Point::new(&pot, x.to_vec()) else {
             self.note = "Invalid stationary start".into();
-            self.go(Stage::Done);
+            self.go(Stage::Failed);
             return false;
         };
         self.previous = Some([x[0], x[1]]);
@@ -361,11 +361,7 @@ impl Cascade {
         let next = hmc_transition(&pot, &cur, eps, 8, &metric, &mut sub);
         self.draws.push([next.next.x[0], next.next.x[1]], 1.);
         self.cursor += 1;
-        self.stage = if self.cursor >= 1000 {
-            Stage::Done
-        } else {
-            Stage::Readout
-        };
+        self.stage = Stage::Readout;
         self.set_phase(format!("Stationary move {}", self.cursor), Tone::Active);
         true
     }
@@ -706,7 +702,7 @@ impl Sampler for Cascade {
     fn step(&mut self, o: &Oracle, rng: &mut Rng) -> bool {
         match self.stage {
             Stage::Plan => self.do_plan(o),
-            Stage::Done => false,
+            Stage::Failed => false,
             _ if self.coupled_on && self.coupled.is_none() => self.do_coupled(o),
             _ => self.advance_lane(o, rng),
         }
@@ -753,7 +749,7 @@ impl Sampler for Cascade {
     }
 
     fn halted(&self) -> bool {
-        self.stage == Stage::Done
+        self.stage == Stage::Failed
     }
 
     fn metrics(&self, out: &mut Vec<Metric>) {
@@ -952,7 +948,7 @@ mod tests {
         let mut rng = Rng::new(11);
         let mut c = Cascade::new(&o, params, &mut rng);
         let mut guard = 0;
-        while c.stage != Stage::Done && guard < guard_max {
+        while c.stage != Stage::Failed && c.cursor < 1200 && guard < guard_max {
             c.step(&o, &mut rng);
             guard += 1;
         }
@@ -990,13 +986,14 @@ mod tests {
                 .out
                 .as_ref()
                 .unwrap_or_else(|| panic!("{id:?}: no TCE output ({})", c.note));
-            assert_eq!(c.stage, Stage::Done, "{id:?}");
+            assert_eq!(c.stage, Stage::Readout, "{id:?}");
+            assert!(!c.halted(), "{id:?}");
             let finite = out
                 .draws
                 .iter()
                 .filter(|p| p.len() >= 2 && p[0].is_finite() && p[1].is_finite())
                 .count();
-            assert_eq!(c.draws.len(), finite + 1000, "{id:?}: readout draws");
+            assert_eq!(c.draws.len(), finite + 1200, "{id:?}: readout draws");
             assert!(!c.draws.is_empty(), "{id:?}");
             assert!(c.draws.xyw.iter().all(|v| v.is_finite()), "{id:?}: non-finite draw");
             lines.push(format!(
@@ -1033,7 +1030,8 @@ mod tests {
         assert_eq!(it[7].0, "Stationary");
         assert_eq!(it[8].0, "Coupled T0");
         assert_eq!(it[9].0, "Readout");
-        assert!(it.iter().all(|(_, st)| *st == 2 || *st == 3), "{it:?}");
+        assert!(it[..9].iter().all(|(_, st)| *st == 2 || *st == 3), "{it:?}");
+        assert_eq!(it[9].1, 1, "{it:?}");
     }
 
     #[test]

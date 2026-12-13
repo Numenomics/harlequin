@@ -131,7 +131,7 @@ struct Anchor {
 pub struct Sota {
     stage: Stage,
     seed: u64,
-    draws_per_chain: usize,
+    enable_cgtt: bool,
     force_kernel: Option<SotaKernel>,
     probes: Vec<[f64; 2]>,
     paths: Vec<Vec<[f64; 2]>>,
@@ -146,24 +146,21 @@ pub struct Sota {
 }
 
 impl Sota {
-    /// `params[0]`: draws per chain, 100..=1000 (default 500).
-    /// `params[1]`: route override (0 auto, 1 WALNUTS-NUTS, 2 Split-Harmonic ROW-MHMC,
+    /// `params[0]`: route override (0 auto, 1 WALNUTS-NUTS, 2 Split-Harmonic ROW-MHMC,
     /// 3 Multi-Chart Bridge).
+    /// `params[1]`: 1 (or non-finite) enables the CGTT coordinate warp, 0 disables it.
     pub fn new(o: &Oracle, params: [f64; 2], rng: &mut Rng) -> Self {
-        let draws_per_chain = match params[0].is_finite().then(|| params[0].round() as i64) {
-            Some(n) => n.clamp(100, 1000) as usize,
-            None => 500,
-        };
-        let force_kernel = match params[1].is_finite().then(|| params[1].round() as i64) {
+        let force_kernel = match params[0].is_finite().then(|| params[0].round() as i64) {
             Some(1) => Some(SotaKernel::WalnutsNuts),
             Some(2) => Some(SotaKernel::RowMhmc),
             Some(3) => Some(SotaKernel::MultiChartBridge),
             _ => None,
         };
+        let enable_cgtt = !params[1].is_finite() || params[1] >= 0.5;
         Self {
             stage: Stage::Pilot,
             seed: rng.next_u64(),
-            draws_per_chain,
+            enable_cgtt,
             force_kernel,
             probes: modes::grid_starts(o.target.bounds(), 4),
             paths: vec![],
@@ -203,11 +200,11 @@ impl Sota {
             max_evals: 120_000,
             max_seconds: None,
             n_chains: N_CHAINS,
-            draws_per_chain: self.draws_per_chain,
+            draws_per_chain: 500,
             warmup_frac: 0.25,
             seed: self.seed,
             require_coupled_burnin: false,
-            enable_cgtt: true,
+            enable_cgtt: self.enable_cgtt,
             force_kernel: self.force_kernel,
         };
         let t = AtlasTarget { o, trace: None };
@@ -411,16 +408,13 @@ impl Sampler for Sota {
         if let Some(e) = &self.error {
             return Phase::new(e.clone(), Tone::Bad);
         }
-        if self.halted() {
-            return Phase::new("Chains complete", Tone::Good);
-        }
         Phase::new(NAMES[self.stage as usize], Tone::Active)
     }
     fn draws(&self) -> &Draws {
         &self.draws
     }
     fn halted(&self) -> bool {
-        self.error.is_some() || self.draws.len() >= N_CHAINS * self.draws_per_chain
+        self.error.is_some()
     }
     fn stages(&self) -> Vec<(String, u8)> {
         NAMES
@@ -429,7 +423,7 @@ impl Sampler for Sota {
             .map(|(i, &name)| {
                 (
                     name.into(),
-                    if i < self.stage as usize || self.halted() {
+                    if i < self.stage as usize {
                         2
                     } else if i == self.stage as usize {
                         1
@@ -549,7 +543,7 @@ mod tests {
     #[test]
     fn inspect_and_resume_each_route() {
         for route in 0..=3 {
-            let mut e = Engine::new("banana", 1, "sota", 42, 100.0, route as f64);
+            let mut e = Engine::new("banana", 1, "sota", 42, route as f64, 1.0);
             for i in [3, 0, 1, 2, 3] {
                 assert!(e.advance_to_stage(i));
                 assert_eq!(e.sampler.stages()[i].1, 1);
@@ -559,13 +553,13 @@ mod tests {
             if route > 0 {
                 assert!(e.metrics().contains(["", "WALNUTS", "ROW-MHMC", "Bridge"][route]));
             }
-            for _ in 1..200 {
-                let before = e.evals();
-                assert!(e.step_micro());
-                assert!(e.evals() > before);
-            }
-            assert!(e.halted());
-            assert!(e.samples(200).iter().all(|x| x.is_finite()));
+            assert_eq!(e.step_draws(1250), 1250);
+            assert!(!e.halted());
+            assert_eq!(e.sample_count(), 1251);
+            assert!(e.samples(1300).iter().all(|x| x.is_finite()));
         }
+        let mut no_cgtt = Engine::new("banana", 1, "sota", 42, 0.0, 0.0);
+        assert!(no_cgtt.advance_to_stage(2));
+        assert!(no_cgtt.metrics().contains("CGTT rank\u{1f}0"));
     }
 }
