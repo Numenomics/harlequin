@@ -1,5 +1,7 @@
 # 161 · Echo Chamber
 
+Virtual speakers excite standing waves whose combined pressure matches the measured log densities.
+
 **Can we reconstruct a posterior by making an imaginary room sing the right notes?**
 
 Treat log densities as microphone readings. Solve for a set of virtual speakers whose echoes reproduce them all.

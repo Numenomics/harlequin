@@ -1,5 +1,7 @@
 # 154 · Maxwell’s Demon
 
+Two interpolators average on different scales. Local contributions to Jensen–Shannon divergence guide extra measurements.
+
 **Where would a demon spend one more measurement if it could hear two thermometers arguing?**
 
 One observer smooths log density, the other smooths density. Send the next probe where their probability assignments disagree.

@@ -1,5 +1,7 @@
 # 153 · Pulsar Clocks
 
+A sequence of clocks encodes log density as phase. Each slower clock resolves the turn count of the next.
+
 **What if an entire log density could be read from clocks that keep losing count?**
 
 Encode each measurement as a hand on a clock. A slow clock remembers the turn count while faster ones refine the angle.

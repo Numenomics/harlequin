@@ -1,5 +1,7 @@
 # 160 · Sandpile
 
+Grain topplings on a coarse density map guide the placement of new probes.
+
 **What if the most informative places are where avalanches keep passing through?**
 
 Pour grains onto a coarse posterior. Follow the history of the landslides after the pile settles.

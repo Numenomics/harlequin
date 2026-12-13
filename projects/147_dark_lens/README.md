@@ -1,5 +1,7 @@
 # 147 · Dark Lens
 
+A gravitational field from the difference between a coarse posterior and the prior bends a second pass of probes.
+
 **Can a mode bend probes toward itself before they hit it?**
 
 Treat the difference between a coarse posterior and the flat prior as invisible mass. At 12 × 12 grid sites compute trapezoidal area weights $a_i$ and excess $m_i = a_i p_i / \sum_j a_j p_j - a_i / \sum_j a_j$. The excess sums to zero, so a flat target leaves the scout rays straight.

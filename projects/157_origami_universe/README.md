@@ -1,5 +1,7 @@
 # 157 · Origami Universe
 
+Four mirrored log densities split into even and odd components that interpolate separately across two folds.
+
 **Can four mirror universes share one posterior without erasing their differences?**
 
 Fold the square twice. Split each stack of four readings into agreement, two directional differences and a diagonal difference.

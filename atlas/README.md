@@ -31,9 +31,10 @@ Live: <https://atlas.numenomics.com>
 | harlequin 79 | Sheaf-glued local atlas | [`projects/79`](../projects/79_sheaf_atlas) | atlas's own `[f64; 2]` (2D teaching demo) |
 | harlequin 82 | Laguerre SDOT | [`projects/82`](../projects/82_laguerre_sdot) | atlas's own `[f64; 2]` (2D teaching demo) |
 | harlequin 118 | Windowed sticky Zig-Zag | [`projects/118`](../projects/118_windowed_sticky_zigzag) | atlas's own `[f64; 2]` (2D teaching demo) |
+| harlequin 159 | Fermi Sea | [`projects/159`](../projects/159_fermi_sea) | atlas’s own 2D teaching demo with pivoted Cholesky selection |
 | Baseline | NUTS, static HMC, random-walk Metropolis | — | atlas's own `[f64; 2]` (2D teaching demo), so each leapfrog step can be shown |
 
-> **2D teaching demos vs. `numenomics`-engine samplers:** The `harlequin` and `Baseline` entries (`nuts`, `hmc`, `rwm`, `bps`, `teleport`, `nested`, `sheaf_atlas`, `laguerre_sdot`, `sticky_zigzag`) are hand-rolled 2D `[f64; 2]` teaching visualizers written specifically for Atlas so individual micro-steps can be inspected. They are distinct from the `numenomics`-engine-backed samplers above and are **never** used for benchmark claims (all benchmark evaluation lives in [`Numenomics/apin`](https://github.com/Numenomics/apin)).
+> **2D teaching demos vs. `numenomics`-engine samplers:** The `harlequin` and `Baseline` entries (`nuts`, `hmc`, `rwm`, `bps`, `teleport`, `nested`, `sheaf_atlas`, `fermi_sea`, `laguerre_sdot`, `sticky_zigzag`) are hand-rolled 2D `[f64; 2]` teaching visualizers written specifically for Atlas so individual micro-steps can be inspected. They are distinct from the `numenomics`-engine-backed samplers above and are **never** used for benchmark claims (all benchmark evaluation lives in [`Numenomics/apin`](https://github.com/Numenomics/apin)).
 
 Paper 03 (Bayes-AFL) appears as the *Fuzzed posterior*: a random invertible warp of a mixture with an exact density. Papers 06, 09 and 12 compare models or bound expectations without drawing samples, so they have no sheet.
 
@@ -44,6 +45,8 @@ The v0.3 Cascade sheet follows the TCE pipeline stage by stage: the multi-path P
 Most engine entry points run a whole batch. Where that is so, the page runs the batch and then replays its output one step at a time; each module's doc comment says which parts of the picture are engine output and which are drawn by the atlas for illustration.
 
 ## Posteriors
+
+Two targets come from the [planar experiments](../projects/planar_posterior.md). Try [Crossing traces](https://atlas.numenomics.com/#posterior=crossing_traces&method=fermi_sea) to see how Fermi Sea spreads probes across two intersecting ridges, or [Phase aliases](https://atlas.numenomics.com/#posterior=phase_aliases&method=fermi_sea) to see how it handles repeated peaks. The sampler works in log odds. Both coordinates include the change-of-variables factor so that transforming the draws back with the logistic function recovers the unit-square targets.
 
 Banana, Neal's funnel, eight schools (θ₁ against log τ, everything else integrated out exactly), two moons, four modes, ring of eight, Student-t with ν = 1.8, donut, a stiff Gaussian (condition number 576), a 16-point logistic regression, squiggle, spike and slab (a needle and a broad Gaussian with half the mass each), a frequency comb (frequency against amplitude of a sinusoid read five times, once per time unit, so every alias is a mode), the fuzzed posterior, and seven posteriors from real or simulated data: a Gaussian-process fit to the motorcycle-crash data (log length-scale against log noise-to-signal, with the curve and the signal variance integrated out exactly), a periodic Gaussian process (log period against log length-scale, the signal variance integrated out), a saturating-growth fit to six oxygen-demand measurements, the two means of a mixture fitted to Old Faithful eruption lengths, which has two mirror-image modes (label switching), the meta-d′ model for confidence ratings in the hmetad parameterisation (log M against a log confidence-criterion gap), a four-level ordinal regression with crossed subject and item random intercepts integrated out by quadrature (fixed effect against log σ_subject), and two first-layer weights of a six-unit tanh network trained on two moons. Each is drawn with contours at the 50, 80, 95 and 99 % highest-density regions.
 
@@ -63,7 +66,7 @@ atlas/
 │       ├── core.rs     # Sampler trait, counting Oracle, draws, ESS, 2x2 helpers, mode search
 │       ├── nmx.rs      # Oracle -> numenomics DensityOracle/GradEvaluator/... adapter
 │       ├── scene.rs    # draw list: samplers describe their machinery, the page renders it
-│       ├── targets.rs  # the 21 posteriors
+│       ├── targets.rs  # posterior definitions and viewport metadata
 │       ├── lib.rs      # wasm-bindgen Engine
 │       ├── tests.rs    # contract tests every method must pass on every posterior
 │       └── samplers/   # one module per method

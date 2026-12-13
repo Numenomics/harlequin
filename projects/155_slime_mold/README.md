@@ -1,5 +1,7 @@
 # 155 · Slime Mold
 
+Flow through a grid of resistors reinforces promising edges and guides 112 midpoint probes.
+
 **Could a hungry network draw a posterior by deciding which tubes to keep alive?**
 
 Pump fluid from high-density patches toward a uniform drain. Reinforce the tubes that carry it.

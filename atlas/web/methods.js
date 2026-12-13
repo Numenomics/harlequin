@@ -392,6 +392,23 @@ export const METHODS = [
     ],
   },
   {
+    key: 'fermi_sea', name: 'Fermi Sea (2D teaching demo)', short: 'Fermi Sea', num: '159', group: 'harlequin', source: 'harlequin 159 (2D teaching demo)', tier: 'T2',
+    params: [
+      { label: 'Exclusion length', min: 0.025, max: 0.1, step: 0.001, def: 0.063 },
+      { label: 'Extra probes', min: 16, max: 112, step: 8, def: 112 },
+    ],
+    summary: 'A new probe has to reach probable terrain and bring information the earlier probes missed. Watch nearby candidates fade after each choice.',
+    body: '<p><b>Survey.</b> Read a 12 × 12 grid. Interpolate the log density onto 1,024 possible probe sites. Each site gets a vector whose length grows with density. Nearby vectors point in similar directions.</p><p><b>Exclude.</b> Pick the longest remaining vector. Remove its projection from every other vector using pivoted Cholesky. The next probe can land on the same ridge, but it has to contribute a new direction. Increase the exclusion length to spread the probes farther apart.</p><p><b>Freeze and draw.</b> This 2D teaching version uses bilinear interpolation for the survey and the nearest measured density to assign mass to each of 32 × 32 cells. It jitters draws within cells and takes 5% from a broad Gaussian that reaches beyond the view. Each weight uses the full mixture density. The Python prototype uses cubic interpolation and a uniform component on a bounded square. A narrow, unseen peak can defeat either pilot.</p>',
+    formula: 'Kᵢⱼ = aᵢ aⱼ exp(−‖uᵢ − uⱼ‖² / 2ℓ²), &nbsp; w ∝ π / q',
+    legend: [
+      { ink: 'frame', label: 'Initial grid' },
+      { ink: 'secondary', label: 'Remaining information, then frozen cell mass' },
+      { ink: 'primary', label: 'Selected probes' },
+      { ink: 'focus', label: 'Latest probe' },
+      { ink: 'accept', label: 'Latest weighted draw' },
+    ],
+  },
+  {
     key: 'sheaf_atlas', name: 'Sheaf-glued local atlas (2D teaching demo)', short: 'Sheaf atlas', num: '79', group: 'harlequin', source: 'harlequin 79 (2D teaching demo)', tier: 'T2',
     params: [
       { label: 'Charts (max K)', min: 1, max: 12, step: 1, def: 6 },

@@ -16,6 +16,8 @@ pub enum TargetId {
     StiffGaussian,
     Logistic,
     Squiggle,
+    CrossingTraces,
+    PhaseAliases,
     RingOfEight,
     Motorcycle,
     Bod,
@@ -29,7 +31,7 @@ pub enum TargetId {
     NeuralNet,
 }
 
-pub const ALL_TARGETS: [TargetId; 21] = [
+pub const ALL_TARGETS: [TargetId; 23] = [
     TargetId::Banana,
     TargetId::Funnel,
     TargetId::EightSchools,
@@ -42,6 +44,8 @@ pub const ALL_TARGETS: [TargetId; 21] = [
     TargetId::StiffGaussian,
     TargetId::Logistic,
     TargetId::Squiggle,
+    TargetId::CrossingTraces,
+    TargetId::PhaseAliases,
     TargetId::Motorcycle,
     TargetId::Bod,
     TargetId::Mixture,
@@ -66,6 +70,8 @@ impl TargetId {
             Self::StiffGaussian => "stiff_gaussian",
             Self::Logistic => "logistic",
             Self::Squiggle => "squiggle",
+            Self::CrossingTraces => "crossing_traces",
+            Self::PhaseAliases => "phase_aliases",
             Self::RingOfEight => "ring_of_eight",
             Self::Motorcycle => "motorcycle",
             Self::Bod => "bod",
@@ -731,6 +737,8 @@ impl Target {
             TargetId::StiffGaussian => "Stiff Gaussian",
             TargetId::Logistic => "Logistic regression",
             TargetId::Squiggle => "Squiggle",
+            TargetId::CrossingTraces => "Crossing traces",
+            TargetId::PhaseAliases => "Phase aliases",
             TargetId::RingOfEight => "Ring of eight",
             TargetId::Motorcycle => "Motorcycle GP",
             TargetId::Bod => "Oxygen demand",
@@ -757,6 +765,8 @@ impl Target {
             TargetId::StiffGaussian => "A Gaussian with condition number 576. Leapfrog stability needs ε below 0.24, so the long axis takes hundreds of steps.",
             TargetId::Logistic => "Two coefficients of a logistic regression on 16 points with a weak prior. Skewed where the data nearly separate.",
             TargetId::Squiggle => "A sine-shaped ridge. Curvature changes sign along the valley.",
+            TargetId::CrossingTraces => "A sensor can reverse the sign of a wave. Two thin paths cross twice. Can the sampler switch paths at a crossing and still give the stronger signal its 70% share? Both axes use log odds.",
+            TargetId::PhaseAliases => "A periodic reading repeats along a curved band. Several locations explain the same phase. Watch whether the sampler reaches all the peaks. Both axes use log odds.",
             TargetId::RingOfEight => "Eight equal modes on a circle, far apart. A test of whether a method finds all of them.",
             TargetId::Motorcycle => "Gaussian-process regression on the motorcycle crash-test data (every fourth of the 133 points). The curve and the signal variance are integrated out exactly, which leaves the kernel's length-scale against the noise-to-signal ratio.",
             TargetId::Bod => "A saturating curve fitted to six oxygen-demand measurements. The data cannot tell a high ceiling approached slowly from a low one reached fast, so the posterior is a long bent ridge.",
@@ -780,6 +790,7 @@ impl Target {
             TargetId::Bod => ("log ceiling θ₁", "log rate θ₂"),
             TargetId::Mixture => ("mean μ₁ (min)", "mean μ₂ (min)"),
             TargetId::Comb => ("frequency f", "amplitude A"),
+            TargetId::CrossingTraces | TargetId::PhaseAliases => ("logit u", "logit v"),
             TargetId::GpPeriodic => ("log period p", "log length-scale ℓ"),
             TargetId::MetaD => ("log M = log(meta-d′/d′)", "log criterion gap"),
             TargetId::Ordinal => ("fixed effect β", "log σ_subject"),
@@ -797,6 +808,7 @@ impl Target {
                 | TargetId::Motorcycle
                 | TargetId::Bod
                 | TargetId::Comb
+                | TargetId::CrossingTraces
                 | TargetId::GpPeriodic
                 | TargetId::MetaD
                 | TargetId::Ordinal
@@ -820,6 +832,8 @@ impl Target {
             TargetId::StiffGaussian => [-6.0, 6.0, -4.5, 4.5],
             TargetId::Logistic => [-1.5, 6.5, -6.0, 1.5],
             TargetId::Squiggle => [-6.0, 6.0, -4.0, 4.0],
+            TargetId::CrossingTraces => [-5.0, 5.0, -2.0, 2.0],
+            TargetId::PhaseAliases => [-5.5, 5.5, -5.5, 5.5],
             TargetId::RingOfEight => [-4.6, 4.6, -4.6, 4.6],
             TargetId::Motorcycle => [0.2, 2.4, -4.4, 0.4],
             TargetId::Bod => [2.4, 4.2, -2.9, 1.7],
@@ -868,6 +882,8 @@ impl Target {
             TargetId::StiffGaussian => [-3.0, -0.5],
             TargetId::Logistic => [0.5, -0.5],
             TargetId::Squiggle => [-3.0, 1.0],
+            TargetId::CrossingTraces => [-2.5, 0.65],
+            TargetId::PhaseAliases => [-3.0, -1.5],
             TargetId::RingOfEight => [3.0, 0.2],
             TargetId::Motorcycle => [1.9, -0.8],
             TargetId::Bod => [3.5, -1.7],
@@ -970,6 +986,20 @@ impl Target {
                 acc
             }
             TargetId::Comb => comb_log_prob(x, y),
+            TargetId::CrossingTraces | TargetId::PhaseAliases => {
+                // Pull the unit-square experiments in templates/planar_posterior.py back
+                // to the real plane. Evaluate the log Jacobian without subtracting from 1.
+                let (u, v) = (log_sigmoid(x).exp(), log_sigmoid(y).exp());
+                let jac = log_sigmoid(x) + log_sigmoid(-x) + log_sigmoid(y) + log_sigmoid(-y);
+                let tau = std::f64::consts::TAU;
+                if self.id == TargetId::CrossingTraces {
+                    let wave = 0.28 * (tau * (u + 0.08)).sin();
+                    let branch = |w: f64| -0.5 * ((v - 0.5 - w) / 0.029).powi(2);
+                    jac + log_add_exp(0.7_f64.ln() + branch(wave), 0.3_f64.ln() + branch(-wave))
+                } else {
+                    jac + 3.0 * (tau * (3.0 * u + v)).cos() - 0.5 * ((v - u * u - 0.1) / 0.09).powi(2)
+                }
+            }
             TargetId::GpPeriodic => gp_periodic_log_prob(x, y),
             TargetId::MetaD => metad_log_prob(x, y),
             TargetId::Ordinal => ordinal_log_prob(x, y),
@@ -1095,6 +1125,23 @@ mod tests {
         let mut v: Vec<Target> = ALL_TARGETS.iter().map(|&id| Target::new(id, 1)).collect();
         v.push(Target::new(TargetId::Fuzzed, 9));
         v
+    }
+
+    #[test]
+    fn planar_targets_match_python_after_change_of_variables() {
+        // Independent values from the Python targets plus log(u(1-u)v(1-v)).
+        let logit = |u: f64| (u / (1.0 - u)).ln();
+        for (u, v, crossing, aliases) in [
+            (0.25, 0.4, -16.868226283621173, -4.819604316285013),
+            (0.59, 0.43, -21.465697829102044, -1.9184917061955598),
+            (0.8, 0.72, -5.1150800061246064, -1.2718366822936882),
+        ] {
+            for (id, expected) in [(TargetId::CrossingTraces, crossing), (TargetId::PhaseAliases, aliases)] {
+                let t = Target::new(id, 1);
+                assert!((t.log_prob([logit(u), logit(v)]) - expected).abs() < 1e-10);
+                assert!(t.log_prob([1000.0, -1000.0]).is_finite());
+            }
+        }
     }
 
     #[test]

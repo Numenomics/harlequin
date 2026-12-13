@@ -1,5 +1,7 @@
 # 146 · Romanesco
 
+Nested golden-angle spirals concentrate probes near promising tips before a cubic fit fills the gaps.
+
 **Where should the next floret grow?**
 
 Spend 108 probes on a sunflower spiral stretched into the square and four on the corners. The angle between tips is $\pi(3-\sqrt5)$ and radius grows as the square root of the tip index. Each generation picks nine high-density tips, excluding a neighborhood after every pick. Each tip sprouts an eight-point spiral. Halving the radius in the second generation lets a child become a parent.

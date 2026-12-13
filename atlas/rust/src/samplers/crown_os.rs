@@ -566,6 +566,22 @@ impl AtlasBox {
             TargetId::SpikeSlab => mixture(SPIKE_SLAB.iter().map(|&(w, mx, my, s)| {
                 N::civ(near((w / (s * s)).ln())).add(x.sub(N::c(mx)).half_sq(s)).add(y.sub(N::c(my)).half_sq(s))
             })),
+            TargetId::CrossingTraces | TargetId::PhaseAliases => {
+                let (u, v) = (x.log_sigmoid().exp(), y.log_sigmoid().exp());
+                let jac = x.log_sigmoid().add(x.neg().log_sigmoid())
+                    .add(y.log_sigmoid()).add(y.neg().log_sigmoid());
+                if self.target.id == TargetId::CrossingTraces {
+                    let wave = u.add(N::c(0.08)).k(2.0 * PI).sin().k(0.28);
+                    let offset = v.sub(N::c(0.5));
+                    let a = offset.sub(wave).half_sq(0.029).add(N::civ(near(0.7_f64.ln())));
+                    let b = offset.add(wave).half_sq(0.029).add(N::civ(near(0.3_f64.ln())));
+                    jac.add(a.lae(b))
+                } else {
+                    let phase = u.k(3.0).add(v).k(2.0 * PI);
+                    let cosine = phase.add(N::civ(near(PI / 2.0))).sin();
+                    jac.add(cosine.k(3.0)).add(v.sub(u.sq()).sub(N::c(0.1)).half_sq(0.09))
+                }
+            }
             TargetId::Comb => {
                 let mut ss = N::c(0.0);
                 for (&t, &d) in COMB_T.iter().zip(&COMB_Y) {

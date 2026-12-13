@@ -1,5 +1,7 @@
 # 148 · Quantum Slits
 
+Signed diffraction kernels combine square roots of measured densities. Squaring the resulting wave gives a proposal.
+
 **What if evidence can interfere destructively?**
 
 Give each of 256 apertures a real amplitude $A_{ij}=\exp((\ell_{ij}-\max \ell)/2)$. Spread it with a separable, signed kernel $K(t)=\operatorname{sinc}(t)\operatorname{sinc}(t/3)$ for $|t|<3$ and zero beyond. Normalize each row to preserve a constant wave.

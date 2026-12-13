@@ -46,6 +46,23 @@ Five of these projects change **where to look**. Maxwell’s Demon, Slime Mold, 
 
 All sixteen experiments use the same four synthetic targets. The two held-out cases were already known when this second batch was designed. These comparisons motivate testing on fresh densities and in higher dimensions.
 
+## Related catalog projects
+
+These pairs share an inspiration. The planar experiments use 256 log-density readings on a square and a common importance correction. The related projects have different inputs, outputs or sampling rules, so their scores are not directly comparable.
+
+| Inspiration | Related project | Planar experiment |
+| :--- | :--- | :--- |
+| Romanesco | [126](126_romanesco_phyllotaxis/) fits a Gaussian mixture using pooled spiral probes | [146](146_romanesco/) interpolates on nested spiral points |
+| Gravitational lensing | [127](127_dark_matter_lensing/) uses halo-guided MCMC jumps | [147](147_dark_lens/) deflects a second survey |
+| Quarks | [128](128_quark_chromodynamics/) updates complementary groups of chains | [152](152_spinning_baryons/) estimates local slopes with triplets |
+| Slime mold | [131](131_physarum_slime_mold/) fits Gaussian tubes along surviving branches | [155](155_slime_mold/) uses conductance to place midpoint probes |
+| Standing waves | [133](133_cymatic_chladni/) reconstructs a field from gradients | [161](161_echo_chamber/) solves for sources from log densities |
+| Origami | [136](136_miura_ori_origami/) learns piecewise affine folds | [157](157_origami_universe/) interpolates symmetry components |
+
+## Inference Atlas
+
+Watch [Fermi Sea on Crossing traces](https://atlas.numenomics.com/#posterior=crossing_traces&method=fermi_sea) or [Phase aliases](https://atlas.numenomics.com/#posterior=phase_aliases&method=fermi_sea). The browser shows both targets in log odds, with the Jacobian included. The [teaching implementation](159_fermi_sea/README.md#inference-atlas) illustrates the probe rule. Use the Python harness for the recorded comparisons.
+
 ## Reproduce a run
 
 From the repository root, run any of the following with the project directory of interest. No reference cache is required.

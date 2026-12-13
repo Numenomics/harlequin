@@ -1,5 +1,7 @@
 # 149 · Vinyl Grooves
 
+Fourier series interpolate along concentric tracks, and radial splines interpolate between them.
+
 **Can a stylus read a posterior one revolution at a time?**
 
 Map the square smoothly into a disk. Lay down eight concentric tracks carrying 4, 12, …, 60 equally spaced observations. Shift every other track by half a sample. Map the probes back into the square before querying the target.

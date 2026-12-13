@@ -1,5 +1,7 @@
 # 158 · Fossil Migration
 
+Interpolating conditional quantile paths connects populations across slices of a density.
+
 **What if separated slices are fossils of a population moving through time?**
 
 Follow equal population ranks from one slice to the next. Then swap the roles of space and time.

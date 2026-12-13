@@ -1,5 +1,7 @@
 # 152 · Spinning Baryons
 
+Three satellite probes estimate a slope at each anchor. A thin plate spline restores information lost in the slope estimates.
+
 **Can four readings tell us which way a surface tilts?**
 
 Put three satellites around a central probe, like three quarks in a baryon. Turn every other triplet by 60°.

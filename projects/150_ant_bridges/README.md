@@ -1,5 +1,7 @@
 # 150 · Ant Bridges
 
+Midpoint probes check whether high-density vertices connect across a triangle before a quadratic correction fills the gap.
+
 **Should two attractive endpoints be connected?**
 
 Build a triangular mesh on 144 sites. Score each unique edge by the mean of its endpoint log densities. Send a scout to the midpoint of each of the 112 most promising bridges. The scout reports the gap $g_{ij}$ between the measured and predicted log density.

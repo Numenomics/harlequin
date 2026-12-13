@@ -1,5 +1,7 @@
 # 151 · Ice Fracture
 
+A thin plate spline directs new queries to places with both high density and high bending energy.
+
 **If the log posterior were a sheet of ice, where would it crack?**
 
 Pin a thin plate spline to 144 log-density observations. On a 48 × 48 candidate lattice, estimate bending energy $B=f_{xx}^2+2f_{xy}^2+f_{yy}^2$ by finite differences. Curvature exposes places where another measurement could change the surface.

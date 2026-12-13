@@ -1,5 +1,7 @@
 # 156 · Cuttlefish Skin
 
+Local excitation and longer-range inhibition organize pigment cells into a pattern of probe sites.
+
 **Could camouflage decide where the next sensor should open?**
 
 Let nearby pigment cells excite one another while more distant cells inhibit them. Turn the resulting spots into queries.
