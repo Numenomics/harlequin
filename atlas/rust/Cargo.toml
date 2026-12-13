@@ -11,17 +11,17 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 wasm-bindgen = "0.2.130"
 # The real engine. Pinned so the page and the engine move together; bump deliberately.
-# Rev 3b115b7 (v0.5.1) exposes the frozen SotaPlan for the v0.5 teaching sheet
+# Rev e6938b2 (v0.5.2) exposes the frozen SotaPlan for the v0.5 teaching sheet
 # alongside v0.2 (numenomics-algo), v0.3 (numenomics-vnext::tce) and v0.4 (cascade-next).
-numenomics-core = { git = "https://github.com/Numenomics/numenomics", rev = "3b115b7e6bba2da8bbc5773860a2cb9202761250" }
-numenomics-diag = { git = "https://github.com/Numenomics/numenomics", rev = "3b115b7e6bba2da8bbc5773860a2cb9202761250" }
-numenomics-algo = { git = "https://github.com/Numenomics/numenomics", rev = "3b115b7e6bba2da8bbc5773860a2cb9202761250", default-features = false }
-numenomics-gpu = { git = "https://github.com/Numenomics/numenomics", rev = "3b115b7e6bba2da8bbc5773860a2cb9202761250" }
-numenomics-ir = { git = "https://github.com/Numenomics/numenomics", rev = "3b115b7e6bba2da8bbc5773860a2cb9202761250", default-features = false }
-cascade-next = { git = "https://github.com/Numenomics/numenomics", rev = "3b115b7e6bba2da8bbc5773860a2cb9202761250", default-features = false }
+numenomics-core = { git = "https://github.com/Numenomics/numenomics", rev = "e6938b279cf1455a7ef9b634029ce37ff55f0e20" }
+numenomics-diag = { git = "https://github.com/Numenomics/numenomics", rev = "e6938b279cf1455a7ef9b634029ce37ff55f0e20" }
+numenomics-algo = { git = "https://github.com/Numenomics/numenomics", rev = "e6938b279cf1455a7ef9b634029ce37ff55f0e20", default-features = false }
+numenomics-gpu = { git = "https://github.com/Numenomics/numenomics", rev = "e6938b279cf1455a7ef9b634029ce37ff55f0e20" }
+numenomics-ir = { git = "https://github.com/Numenomics/numenomics", rev = "e6938b279cf1455a7ef9b634029ce37ff55f0e20", default-features = false }
+cascade-next = { git = "https://github.com/Numenomics/numenomics", rev = "e6938b279cf1455a7ef9b634029ce37ff55f0e20", default-features = false }
 # Cascade vNext: the finished TCE engine (v0.3) and SotaPlan (v0.5). `default-features = false`
 # keeps the build WASM-clean (no Rayon threads, no filesystem, no clock).
-numenomics-vnext = { git = "https://github.com/Numenomics/numenomics", rev = "3b115b7e6bba2da8bbc5773860a2cb9202761250", default-features = false }
+numenomics-vnext = { git = "https://github.com/Numenomics/numenomics", rev = "e6938b279cf1455a7ef9b634029ce37ff55f0e20", default-features = false }
 
 [profile.release]
 opt-level = 3
