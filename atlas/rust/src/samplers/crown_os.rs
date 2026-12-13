@@ -24,7 +24,8 @@ use crate::rng::Rng;
 use crate::samplers::psis_is::engine_seed;
 use crate::scene::{flag, Ink, Scene};
 use crate::targets::{
-    Target, TargetId, BOD_DAYS, BOD_DEMAND, BOD_SIGMA, COMB_SIGMA, COMB_T, COMB_Y, FAITHFUL_MIN, MIXTURE_SIGMA, SPIKE_SLAB,
+    Target, TargetId, BOD_DAYS, BOD_DEMAND, BOD_SIGMA, COMB_SIGMA, COMB_T, COMB_Y, FAITHFUL_MIN, MIXTURE_SIGMA,
+    ROSENSWEIG_CROWN, SPIKE_SLAB,
 };
 use numenomics_algo::crown_os::{run_crown_os, CrownOsConfig, CrownOsRunOutput};
 use numenomics_core::cert::{CrownOsCell, CrownOsTargetSpec, GuaranteeLevel, Interval, IntervalBoundTarget, ProofInputs};
@@ -566,6 +567,46 @@ impl AtlasBox {
             TargetId::SpikeSlab => mixture(SPIKE_SLAB.iter().map(|&(w, mx, my, s)| {
                 N::civ(near((w / (s * s)).ln())).add(x.sub(N::c(mx)).half_sq(s)).add(y.sub(N::c(my)).half_sq(s))
             })),
+            TargetId::MoireLattice => {
+                let hp = N::civ(near(0.5 * PI));
+                let a1 = x.k(2.90).add(y.k(1.05)).add(N::civ(near(0.30))).add(hp);
+                let a2 = x.k(-1.10).add(y.k(2.85)).sub(N::civ(near(0.50))).add(hp);
+                x.half_sq(1.40).add(y.half_sq(1.40)).add(a1.sin().k(1.45)).add(a2.sin().k(1.35))
+            }
+            TargetId::RosensweigCrown => mixture(ROSENSWEIG_CROWN.iter().map(|&(w, mx, my, s)| {
+                N::civ(near((w / (s * s)).ln())).add(x.sub(N::c(mx)).half_sq(s)).add(y.sub(N::c(my)).half_sq(s))
+            })),
+            TargetId::InducedFit => {
+                let (s, c) = (0.26f64).sin_cos();
+                let dx0 = x.add(N::civ(near(2.35)));
+                let dy0 = y.add(N::c(0.75));
+                let u0 = dx0.mul(N::c(c)).add(dy0.mul(N::c(s)));
+                let v0 = dx0.mul(N::c(-s)).add(dy0.mul(N::c(c)));
+                let l0 = N::civ(near((0.36f64 / (0.15 * 1.05)).ln()))
+                    .add(u0.half_sq(0.15))
+                    .add(v0.half_sq(1.05));
+
+                let dx1 = x.sub(N::civ(near(2.35)));
+                let dy1 = y.add(N::c(0.75));
+                let u1 = dx1.mul(N::c(c)).add(dy1.mul(N::c(s)));
+                let v1 = dx1.mul(N::c(-s)).add(dy1.mul(N::c(c)));
+                let l1 = N::civ(near((0.34f64 / (1.05 * 0.15)).ln()))
+                    .add(u1.half_sq(1.05))
+                    .add(v1.half_sq(0.15));
+
+                let bx2 = x.sq().k(1.0 / (0.95 * 0.95));
+                let shift_y = bx2.sub(N::c(1.0)).k(0.42);
+                let l2 = N::civ(near((0.30f64 / (0.95 * 0.19)).ln()))
+                    .add(x.half_sq(0.95))
+                    .add(y.sub(N::civ(near(2.05))).add(shift_y).half_sq(0.19));
+                l0.lae(l1).lae(l2)
+            }
+            TargetId::MiuraAccordion => {
+                let eps2 = N::civ(near(0.08 * 0.08));
+                let ax = x.sq().add(eps2).sqrt();
+                let fold = ax.sub(N::c(1.25)).sq().add(eps2).sqrt().k(1.30).sub(N::civ(near(0.85)));
+                x.half_sq(1.45).add(y.sub(fold).half_sq(0.20))
+            }
             TargetId::CrossingTraces | TargetId::PhaseAliases => {
                 let (u, v) = (x.log_sigmoid().exp(), y.log_sigmoid().exp());
                 let jac = x.log_sigmoid().add(x.neg().log_sigmoid())

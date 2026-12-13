@@ -1,0 +1,3 @@
+timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
+2026-12-13T11:01:06+00:00	449b15b	baseline	-0.322538	-0.452245	True	1.43	fixed Gaussian i.i.d. MC IS T0 baseline | hi_err=0.3225 hi_lzrmse=0.1582 ho_err=0.4522 ho_lzrmse=0.2119
+2026-12-13T11:02:13+00:00	449b15b	poc_prime_lissajous_hann_chord	-0.063865	-0.067269	True	1.62	prime-logarithm Lissajous polyrhythm + Hann acoustic mastering taper + Stein moment CVs (T0) | hi_err=0.0639 hi_lzrmse=0.0327 ho_err=0.0673 ho_lzrmse=0.0368

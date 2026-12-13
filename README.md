@@ -4,13 +4,14 @@ Harlequin contains three ways to explore Bayesian inference.
 
 - [Inference Atlas](https://atlas.numenomics.com) runs samplers beside NUTS in the browser. See the [WebAssembly implementation](atlas/README.md).
 - [Cascade benchmarks](https://eval.numenomics.com) compares completed runs, diagnostics, accuracy and cost. The [evaluation guide](eval/README.md) explains the datasets and reproduction limits.
-- The [catalog](ONTOLOGY.md) organizes 125 prototypes. Each project has a mathematical description and a Python verification harness. The shared harness targets small synthetic examples. The [apin arena](https://github.com/Numenomics/apin) scores independent submissions.
+- The [catalog](ONTOLOGY.md) organizes 161 prototypes. Each project has a mathematical description and a Python verification harness. The shared harness targets small synthetic examples. The [apin arena](https://github.com/Numenomics/apin) scores independent submissions.
 
 ## Catalog overview
 
-- Total ideas cataloged: `125 / 125`
-- Exactness tiers: `T0`: 5, `T1`: 5, `T2`: 93, `T3`: 9, `T4`: 10, `T5`: 3
+- Total ideas cataloged: `161 / 161`
+- Exactness tiers: `T0`: 7, `T1`: 7, `T2`: 123, `T3`: 9, `T4`: 12, `T5`: 3
 - Every project includes an executable `harness.py` that checks mathematical invariants, evaluation budgets, and synthetic target accuracy.
+- [Sixteen ways to spend 256 posterior queries](projects/planar_posterior.md) compares the planar experiments and links to the Fermi Sea demo in Atlas.
 
 ## Graduation to `apin`
 
@@ -29,9 +30,9 @@ harlequin/
 │   └── cache/                 # Pre-computed reference posteriors (gitignored)
 ├── templates/                 # 6 output-representation harness templates and brief template
 ├── scripts/                   # build_cache.py, update_readme.py
-├── projects/                  # 125 Bayesian inference prototypes (01..125)
+├── projects/                  # 161 Bayesian inference prototypes (01..161)
 ├── ONTOLOGY.md                # 6-axis taxonomy and Polishability Bridge
-└── orchestrator_manifest.json # Complete 125-project representation and tier routing table
+└── orchestrator_manifest.json # Complete 161-project representation and tier routing table
 ```
 
 ## Ontology summary
@@ -63,9 +64,9 @@ uv run python scripts/build_cache.py
 uv run python scripts/update_readme.py
 ```
 
-## 125-idea catalog
+## 161-idea catalog
 
-### Correlated sample streams (53)
+### Correlated sample streams (59)
 
 Markov chains and particle flows returning correlated posterior draws.
 
@@ -124,8 +125,14 @@ Markov chains and particle flows returning correlated posterior draws.
 | #120 | [Tempered Coupled Ensemble (TCE)](projects/120_tempered_coupled_ensemble/README.md) | `T2` | A single ensemble engine steered by free parallel width $W$ and a continuous temperature path: adaptive tempering warmup, MBAR readout with a forward/reverse residual $\chi^2$, and a lag-1 coupled tail that returns finite-sample unbiased $T0$ expectations together with meeting-time total-variation bounds. |
 | #122 | [Symplectically Split Continuous–Discrete–Ordinal Kinetic Flow (CDO-Kinetic Flow)](projects/122_cdo_kinetic_flow/README.md) | `T2` | A non-reversible Markov kernel for mixed-measure posteriors on $\mathbb{R}^{d_c}\times\mathbb{Z}^{d_o}\times\prod_m\{1,\dots,K_m\}$. |
 | #124 | [Automatic 1D Ray Taylor-Model Thinning, Pole-Aware Barrier Horizons & Sticky BPS (AutoHorizon-SPDMP)](projects/124_autohorizon_spdmp/README.md) | `T2` | This project compiles certified Poisson thinning bounds for sticky PDMPs, so they no longer have to be derived by hand. |
+| #127 | [Dark-matter halo and gravitational-lensing samplers](projects/127_dark_matter_lensing/README.md) | `T2` | An MCMC sampler for compact modes separated by flat, near-zero-gradient voids. |
+| #128 | [SU(3) quark color-confinement and spin-exchange samplers](projects/128_quark_chromodynamics/README.md) | `T2` | An ensemble MCMC sampler that groups 12 chains into four Red-Green-Blue baryon triplets and updates one color charge at a time, using frozen complementary diquarks to set local funnel scales, rank-1 flux-tube directions, and involutive midpoint reflections. |
+| #129 | [Special-relativistic Maxwell-Jüttner HMC](projects/129_relativistic_born_infeld/README.md) | `T2` | Hamiltonian Monte Carlo with Einstein's relativistic kinetic energy $K(u) = m c^2 (\sqrt{1 + \lVert u \rVert^2} - 1)$ and exact closed-form rejection sampling from the $D$-dimensional Maxwell-Jüttner momentum distribution, built to stop leapfrog trajectories from blowing up on steep quartic and sextic walls. |
+| #137 | [Kerr ergosphere frame-dragging and Penrose superradiance MCMC](projects/137_kerr_ergosphere_penrose/README.md) | `T2` | An MCMC sampler for thin, high-aspect-ratio orbital rings and vortex manifolds. |
+| #139 | [Floquet discrete time-crystal subharmonic HMC](projects/139_floquet_time_crystal/README.md) | `T2` | An MCMC sampler for rotated, ill-conditioned anharmonic posteriors that calibrates a frozen phonon normal-mode preconditioner during warmup and drives each 5-step HMC cycle through $\approx 2.25$ radians ($\approx 129^\circ$), inducing period-doubled antithetic oscillations across the mode. |
+| #144 | [Enzymatic induced-fit and allosteric catalysis MCMC](projects/144_enzyme_allosteric_catalysis/README.md) | `T2` | An MCMC sampler for multimodal posteriors whose modes have incompatible shapes and orientations (orthogonal $8.5:1$ cigars paired with curved non-Gaussian banana wells behind $> 20$-nat barriers). |
 
-### Weighted particle clouds (28)
+### Weighted particle clouds (48)
 
 Particle sets with importance or path weights and normalizing-constant estimates.
 
@@ -159,8 +166,28 @@ Particle sets with importance or path weights and normalizing-constant estimates
 | #110 | [FEP-Style Cycle-Closure Perturbation Graphs for Multi-Model Bayes](projects/110_model_fep_graph/README.md) | `T2` | Simultaneous Bayesian model selection across families of $M = 16$ nested and varying-dimension probabilistic models using a sparse 2-edge-connected perturbation graph, conditional Student-$t$ dimension-lifting bridges, weighted Graph Laplacian reconciliation, and zero-ground-truth cycle-closure holonomy diagnostics. |
 | #123 | [MegaKernel Surrogate-SMC](projects/123_megakernel_surrogate_smc/README.md) | `T2` | Tempered SMC whose inner mutation kernel is compiled entirely onto a stage-frozen surrogate of the log target, so the exact oracle is evaluated exactly once per particle per temperature rung and every proposal is filtered by an exact Christen–Fox delayed-acceptance correction. |
 | #125 | [Extended-Space Feynman-Dirichlet t-PoE Score-Matched Proposal & Tempered Bridge](projects/125_feynman_poe_bridge/README.md) | `T2` | A heavy-tailed multivariate-Student-t Product of Experts (PoE) is fitted by score matching, lifted into an exactly normalised Feynman–Dirichlet extended space, and polished into an unbiased-$\hat Z$ / asymptotically exact posterior sampler by a two-rung tempered bridge. **The intractable PoE normalising constant is never evaluated.** |
+| #130 | [Superconducting BCS Cooper-pair antipodal samplers](projects/130_cooper_pair_bcs/README.md) | `T2` | An annealed sequential Monte Carlo (SMC) sampler that pairs 512 walkers into opposite-position, opposite-momentum Cooper singlets around a fitted Fermi-surface reference and uses antipodal Andreev reflections to balance asymmetric multi-vortex lattices. |
+| #135 | [Holographic AdS/CFT Poincaré bulk-boundary samplers](projects/135_holographic_ads_cft/README.md) | `T0` | A finite-sample unbiased (`T0`) Feynman-Kac particle sampler that anneals from a broad "IR bulk" Gaussian down to sharp multimodal "UV boundary" targets along uniform proper-distance steps in Poincaré hyperbolic geometry, scaling HMC step sizes with bulk depth $z_k$. |
+| #138 | [Ferrofluid Rosensweig spike-instability samplers](projects/138_ferrofluid_rosensweig/README.md) | `T2` | A weighted-particle sampler for multimodal targets where a broad central decoy basin hides narrow, high-mass outer spikes. |
+| #141 | [Mycorrhizal carbon-phosphorus barter-market samplers](projects/141_mycorrhizal_barter_market/README.md) | `T2` | A weighted-particle sampler for unequal-peak multimodal posteriors where tall, narrow dominant modes (~20$\times$ higher peak density) outcompete wider, lower-peak minor modes during ordinary Boltzmann resampling. |
+| #146 | [Romanesco](projects/146_romanesco/README.md) | `T2` | Nested golden-angle spirals concentrate probes near promising tips before a cubic fit fills the gaps. |
+| #147 | [Dark Lens](projects/147_dark_lens/README.md) | `T2` | A gravitational field from the difference between a coarse posterior and the prior bends a second pass of probes. |
+| #148 | [Quantum Slits](projects/148_quantum_slits/README.md) | `T2` | Signed diffraction kernels combine square roots of measured densities. Squaring the resulting wave gives a proposal. |
+| #149 | [Vinyl Grooves](projects/149_vinyl_grooves/README.md) | `T2` | Fourier series interpolate along concentric tracks, and radial splines interpolate between them. |
+| #150 | [Ant Bridges](projects/150_ant_bridges/README.md) | `T2` | Midpoint probes check whether high-density vertices connect across a triangle before a quadratic correction fills the gap. |
+| #151 | [Ice Fracture](projects/151_ice_fracture/README.md) | `T2` | A thin plate spline directs new queries to places with both high density and high bending energy. |
+| #152 | [Spinning Baryons](projects/152_spinning_baryons/README.md) | `T2` | Three satellite probes estimate a slope at each anchor. A thin plate spline restores information lost in the slope estimates. |
+| #153 | [Pulsar Clocks](projects/153_pulsar_clocks/README.md) | `T2` | A sequence of clocks encodes log density as phase. Each slower clock resolves the turn count of the next. |
+| #154 | [Maxwell’s Demon](projects/154_maxwell_demon/README.md) | `T2` | Two interpolators average on different scales. Local contributions to Jensen–Shannon divergence guide extra measurements. |
+| #155 | [Slime Mold](projects/155_slime_mold/README.md) | `T2` | Flow through a grid of resistors reinforces promising edges and guides 112 midpoint probes. |
+| #156 | [Cuttlefish Skin](projects/156_cuttlefish_skin/README.md) | `T2` | Local excitation and longer-range inhibition organize pigment cells into a pattern of probe sites. |
+| #157 | [Origami Universe](projects/157_origami_universe/README.md) | `T2` | Four mirrored log densities split into even and odd components that interpolate separately across two folds. |
+| #158 | [Fossil Migration](projects/158_fossil_migration/README.md) | `T2` | Interpolating conditional quantile paths connects populations across slices of a density. |
+| #159 | [Fermi Sea](projects/159_fermi_sea/README.md) | `T2` | Pivoted Cholesky selects probes that combine high predicted density with low redundancy. |
+| #160 | [Sandpile](projects/160_sandpile/README.md) | `T2` | Grain topplings on a coarse density map guide the placement of new probes. |
+| #161 | [Echo Chamber](projects/161_echo_chamber/README.md) | `T2` | Virtual speakers excite standing waves whose combined pressure matches the measured log densities. |
 
-### Explicit tractable densities (24)
+### Explicit tractable densities (28)
 
 Normalized densities q(theta) supporting direct sampling, exact log_q evaluation, and importance polishing.
 
@@ -190,8 +217,12 @@ Normalized densities q(theta) supporting direct sampling, exact log_q evaluation
 | #97 | [Learned perturb-and-MAP](projects/97_perturb_map/README.md) | `T2` | Importance sampling (IS) from a learned strictly convex surrogate energy whose linearly perturbed argmin defines a global bijection with an exact implicit-differentiation Jacobian. |
 | #99 | [Adaptive α-divergence manifold flows](projects/99_alpha_manifold_flow/README.md) | `T2` | A mass-covering variational fit within a strict 2,000-evaluation budget that trains a full-covariance Gaussian mixture on the statistical manifold via adaptive $\alpha(t)$-divergence natural-gradient updates and a Multiple Importance Sampling replay buffer. |
 | #119 | [CAP: Compositional Amortised Block Proposals with Exact Correction](projects/119_cap_block_proposals/README.md) | `T2` | A proof of concept for [Proposal F4](https://github.com/Numenomics/harlequin/issues/17). |
+| #126 | [Fractal Romanesco phyllotaxis densities](projects/126_romanesco_phyllotaxis/README.md) | `T2` | A gradient-free importance-sampling proposal that probes the target along three self-similar generations of golden-angle Fibonacci spirals, pools all evaluated florets with deterministic-mixture weights, and fits an anisotropic Gaussian mixture with an exact normalized $\log q$. |
+| #131 | [Physarum slime-mold vascular network transport](projects/131_physarum_slime_mold/README.md) | `T2` | A tractable-density proposal for thin branched, looped and filamentary posteriors. |
+| #136 | [Miura-Ori rigid origami crease-folding densities](projects/136_miura_ori_origami/README.md) | `T2` | A gradient-free importance-sampling proposal for non-differentiable V-chevron, W-accordion, and ReLU-cone posteriors. |
+| #142 | [Bat FM-chirp biosonar glint-tomography densities](projects/142_bat_echolocation_sonar/README.md) | `T2` | A gradient-free importance-sampling proposal for $O(D)$-rotated 8D–10D curved shells and multi-mode clusters under a 1,000-call fit budget. |
 
-### Implicit pushforward generators (4)
+### Implicit pushforward generators (6)
 
 Direct sample generators without a tractable log_q density.
 
@@ -201,8 +232,10 @@ Direct sample generators without a tractable log_q density.
 | #38 | [One-step implicit WGF samplers](projects/38_implicit_wgf/README.md) | `T4` | A one-step linear pushforward $G(z) = \mu + Lz$ whose parameters are fitted from target score evaluations alone, by the Wasserstein-2 gradient flow of $\mathrm{KL}(q \,\Vert\, p)$ projected onto Gaussians. |
 | #39 | [Adversarial Stein-game inference](projects/39_stein_game/README.md) | `T4` | A linear pushforward $G(z) = \mu + Lz$ trained from target scores alone by amortized Stein variational gradient descent, with an adversary that reweights the kernel scales of the Stein discrepancy. |
 | #121 | [TailFlow-SBI: Heavy-Tailed Flow Matching + Self-Healing NPE/NLE Bridge](projects/121_tailflow_sbi/README.md) | `T4` | Conditional rectified flow matching for simulation-based inference with a Student-$t_\nu$ source ($\nu > 4$) instead of a Gaussian, multi-fidelity control-variate training, a prior-free likelihood-ratio head $r(y,\theta) \approx p(y\mid\theta)/p(y)$, and a self-healing bridge: calibrated OOD triggers, truncated sequential refinement (TSNPE), and zero-retraining prior shift. |
+| #133 | [Acoustic cymatics and Chladni standing-wave generators](projects/133_cymatic_chladni/README.md) | `T4` | An implicit sampler that sees only the first-order score $s(\theta) = \nabla \log p(\theta)$ (no $\log p$ values) on a 1,200-query budget, reconstructs log wave-amplitude across a 2D vibrating plate in the free-edge Chladni Neumann cosine eigenbasis, and deposits draws by Born's rule $\lvert \psi_0 \rvert^2$. |
+| #143 | [Twisted bilayer Moiré spectral-demodulator generators](projects/143_twisted_bilayer_moire/README.md) | `T4` | A gradient-free implicit sampler for corrugated multi-wavevector interference posteriors (25 to 45 separated lattice dimples in 4D–6D) on a 900-evaluation budget. |
 
-### Sampling-free functionals (11)
+### Sampling-free functionals (13)
 
 Direct estimates of moments, marginals, quantiles, or log evidence without full posterior sampling.
 
@@ -219,8 +252,10 @@ Direct estimates of moments, marginals, quantiles, or log evidence without full 
 | #111 | [Marginalizing Person-Level Wiener Drift Analytically in Hierarchical Latent-Trait Regression](projects/111_wiener_drift_collapse/README.md) | `T0` | Exact Gaussian marginalization of the person-level drift in hierarchical drift-diffusion (DDM) regression: Girsanov splits each trial's Wiener likelihood into a drift-independent zero-drift series (cached once per trial) plus a quadratic drift tilt, so the drift integral is closed form and the conditional drift is restored exactly as $\mathcal N(h/Q, 1/Q)$. |
 | #113 | [Exact Prefix-Integral Marginalization of Ordered Cutpoints Across Empty Ordinal Categories](projects/113_empty_ordinal_cutpoints/README.md) | `T0` | This PoC computes the exact mass of the whole ordered cutpoint block in an Albert–Chib cumulative ordinal model and draws i.i.d. block samples given the utilities. |
 | #114 | [Randomized Bracket-Level Unbiasing of Normalized Posterior Functionals](projects/114_randomized_bracket_unbias/README.md) | `T0` | Exact finite-sample unbiased estimation of a normalized posterior functional $\mu = \int h f / \int f$ by randomizing the refinement level of a deterministic ratio bracket: the Rhee–Glynn single-term telescoping estimator $H = a_0 + \Delta_L / p_L$, plus the Bernoulli-factory event variant, with explicit $(s, r)$ finite-variance / finite-work regimes. |
+| #132 | [Cut-and-project quasicrystal phason integrators](projects/132_quasicrystal_penrose/README.md) | `T2` | Estimates $\log Z$, the posterior mean, marginal variances, and a cubic-quadratic expectation within 512 target evaluations, using a two-stage $2D$-superspace cut-and-project quasicrystal point set paired with Hermite and Stein control variates. |
+| #140 | [Pythagorean prime-harmonic polyrhythmic Lissajous integrators](projects/140_pythagorean_polyrhythm/README.md) | `T0` | A finite-sample unbiased (`T0`) estimator of $Z$ (and consistent estimator of posterior means and variances) under a 320-evaluation budget. |
 
-### Certified sets and audits (5)
+### Certified sets and audits (7)
 
 Deterministic enclosures, moment bounds, failure detectors, and adversarial fuzzers.
 
@@ -231,6 +266,8 @@ Deterministic enclosures, moment bounds, failure detectors, and adversarial fuzz
 | #55 | [Lasserre moment-SOS hierarchy posteriors](projects/55_lasserre_sos/README.md) | `T1` | Certified Tier-1 interval bounds on first and second moments of polynomial exponential-family densities on $[-1, 1]^D$, solved via a primal-dual Lasserre Moment-SOS semidefinite program with vanishing-boundary Stein constraints and verified dual SOS certificates. |
 | #108 | [Bayes-AFL model fuzzer](projects/108_bayes_afl/README.md) | `T1` | A coverage-guided red-team fuzzer that mutates small invertible test posteriors with exact ground truth to expose false-confidence and false-escalation failures in the BayesSort router of project 102. |
 | #116 | [Randomised certificates from O(1)-gap enclosures (CRS)](projects/116_crs_certificates/README.md) | `T1` | Bounding the transport residual to an `O(1)` gap on a fixed core partition, then stratified sampling with width-proportional allocation, gives a finite-sample unbiased evidence estimate with a Hoeffding tail certificate and exact rejection draws — without refining deterministically to `eps`. |
+| #134 | [Black-hole event-horizon and Hawking-flux certified enclosures](projects/134_hawking_horizon_audit/README.md) | `T1` | Rigorous interval bounds `(lo, hi)` on $\log Z$ and the posterior second moment $\mathbb E_p[\theta_0^2]$ over all of unbounded $\mathbb R^D$ ($D \in \{2, 3\}$), combining an anharmonic outer event-horizon tail bound with priority-queue 2nd-order diagonal-`erf` Taylor enclosures inside the horizon. |
+| #145 | [Spider-web pre-stressed tensegrity simplicial enclosures](projects/145_spider_tensegrity_pluck/README.md) | `T1` | Rigorous interval bounds `(lo, hi)` on $\log Z$ and $\mathbb E_p[\theta_0]$ for globally convex, obliquely tilted ($30^\circ$–$56^\circ$), high-stiffness ($28:1$ to $55:1$) ridge potentials on $[-3.5, 3.5]^2$ under 600 jet queries, using principal-axis simplicial meshing, exact convex secant-vs-tangent bounds, and closed-form triangle exponential divided differences. |
 
 ## License
 

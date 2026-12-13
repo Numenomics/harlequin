@@ -10,6 +10,7 @@ pub mod cascade_v02;
 pub mod cascade_v04;
 pub mod coalescence;
 pub mod crown_os;
+pub mod enzyme_catalysis;
 pub mod fermi_sea;
 pub mod hmc;
 pub mod inla;
@@ -31,12 +32,11 @@ pub mod sticky_zigzag;
 pub mod teleport;
 
 /// Every method key the page may request.
-pub const METHOD_KEYS: &[&str] = &["sota", "cascade_v04", "cascade", "cascade_v02", "nuts", "hmc", "rwm", "coalescence", "speculative", "jet_is", "crown_os", "levy_curl", "psis_is", "krylov_magnus", "reparam_hmc", "inla", "mbar", "mams", "bps", "teleport", "nested", "sheaf_atlas", "fermi_sea", "laguerre_sdot", "sticky_zigzag"];
+pub const METHOD_KEYS: &[&str] = &["sota", "cascade_v04", "cascade", "cascade_v02", "nuts", "hmc", "rwm", "coalescence", "speculative", "jet_is", "crown_os", "levy_curl", "psis_is", "krylov_magnus", "reparam_hmc", "inla", "mbar", "mams", "bps", "teleport", "nested", "sheaf_atlas", "laguerre_sdot", "sticky_zigzag", "enzyme_catalysis", "fermi_sea"];
 
 pub fn build(key: &str, o: &Oracle, params: [f64; 2], rng: &mut Rng) -> Option<Box<dyn Sampler>> {
     Some(match key {
         "nuts" => Box::new(nuts::Nuts::new(o, params)),
-        "fermi_sea" => Box::new(fermi_sea::FermiSea::new(o, params)),
         "hmc" => Box::new(hmc::Hmc::new(o, params)),
         "rwm" => Box::new(rwm::Rwm::new(o, params)),
         "coalescence" => Box::new(coalescence::Coalescence::new(o, params, rng)),
@@ -60,6 +60,8 @@ pub fn build(key: &str, o: &Oracle, params: [f64; 2], rng: &mut Rng) -> Option<B
         "sheaf_atlas" => Box::new(sheaf_atlas::SheafAtlas::new(o, params, rng)),
         "laguerre_sdot" => Box::new(laguerre_sdot::LaguerreSdot::new(o, params, rng)),
         "sticky_zigzag" => Box::new(sticky_zigzag::StickyZigZag::new(o, params, rng)),
+        "fermi_sea" => Box::new(fermi_sea::FermiSea::new(o, params)),
+        "enzyme_catalysis" => Box::new(enzyme_catalysis::EnzymeCatalysis::new(o, params, rng)),
         _ => return None,
     })
 }

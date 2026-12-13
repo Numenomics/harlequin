@@ -442,6 +442,25 @@ export const METHODS = [
       { ink: 'frame', label: 'Window box the bound covers', dashed: true },
     ],
   },
+  {
+    key: 'enzyme_catalysis', name: 'Enzymatic induced-fit (2D teaching demo)', short: 'Induced-Fit MCMC', num: '144', group: 'harlequin', source: 'harlequin 144 (2D teaching demo)', tier: 'T2',
+    params: [
+      { label: 'Holo catalysis λ', min: 0.15, max: 0.85, step: 0.05, def: 0.68 },
+      { label: 'Induced-fit jump share', min: 0, max: 0.85, step: 0.05, def: 0.35 },
+    ],
+    summary: 'Couples an unmodified Apo chain with a saddle-bridged Holo walker and Jacobian-corrected Cholesky conformational jumps that rotate shapes mid-leap.',
+    body: '<p>Plain mirror jumps (like <i>Mode teleportation</i>, harlequin 09) reflect an offset across the perpendicular bisector of two modes. Try that on <i>Induced-fit trio</i>: a draw from the vertical 7:1 cigar lands broadside across the narrow wall of the horizontal cigar and rejects almost every time.</p><p>Before sampling begins, this sheet climbs from a grid of starts, runs a short pocket probe inside each discovered basin to capture both thin cigars and curved banana arms, and freezes each pocket’s conformational factor <i>(μ<sub>k</sub>, L<sub>k</sub>)</i> alongside a transition-state bridge density <i>q<sub>enz</sub></i>. During sampling, the free-solution <b>Apo</b> walker (targeting the exact posterior) alternates three reversible moves: HMC preconditioned by a randomly drawn pocket factor, zero-extra-call replica swaps with an enzyme-bound <b>Holo</b> walker moving on the lowered barrier surface <i>(1 − λ) log π + λ log q<sub>enz</sub></i>, and an induced-fit jump <i>y = μ<sub>j</sub> + L<sub>j</sub> H<sub>α</sub> L<sub>i</sub><sup>−1</sup>(x − μ<sub>i</sub>)</i> whose Householder involution <i>H<sub>α</sub></i> and determinant ratio <i>|det L<sub>j</sub> / det L<sub>i</sub>|</i> rotate a vertical cigar straight into a horizontal cigar while keeping detailed balance exact. Only Apo states are published as draws.</p><p><i>2D teaching demo:</i> hand-rolled <code>[f64; 2]</code> visualizer written for Atlas; distinct from <code>numenomics</code>-engine-backed samplers and never used for benchmark claims.</p>',
+    formula: 'y = μ<sub>j</sub> + L<sub>j</sub> H<sub>α</sub> L<sub>i</sub><sup>−1</sup>(x − μ<sub>i</sub>), &nbsp;Δlog|J| = log|det L<sub>j</sub> / det L<sub>i</sub>|, &nbsp;log π<sub>Holo</sub> = (1 − λ) log π + λ log q<sub>enz</sub>',
+    legend: [
+      { ink: 'frame', label: 'Frozen pocket conformations (1.5σ)' },
+      { ink: 'ghost', label: 'Transition-state saddle bridges; recent Apo trace', dashed: true },
+      { ink: 'secondary', label: 'Catalyzed Holo complex walker' },
+      { ink: 'accept', label: 'Accepted induced-fit conformational jump' },
+      { ink: 'focus', label: 'Allosteric Holo ↔ Apo release swap' },
+      { ink: 'reject', label: 'Rejected jump or HMC move' },
+      { ink: 'primary', label: 'Current Apo state and trajectory' },
+    ],
+  },
 ];
 
 /** Fallback description for an engine key without a catalogue entry. */

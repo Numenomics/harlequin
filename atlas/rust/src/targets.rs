@@ -29,9 +29,13 @@ pub enum TargetId {
     MetaD,
     Ordinal,
     NeuralNet,
+    MoireLattice,
+    RosensweigCrown,
+    InducedFit,
+    MiuraAccordion,
 }
 
-pub const ALL_TARGETS: [TargetId; 23] = [
+pub const ALL_TARGETS: [TargetId; 27] = [
     TargetId::Banana,
     TargetId::Funnel,
     TargetId::EightSchools,
@@ -46,6 +50,10 @@ pub const ALL_TARGETS: [TargetId; 23] = [
     TargetId::Squiggle,
     TargetId::CrossingTraces,
     TargetId::PhaseAliases,
+    TargetId::MoireLattice,
+    TargetId::RosensweigCrown,
+    TargetId::InducedFit,
+    TargetId::MiuraAccordion,
     TargetId::Motorcycle,
     TargetId::Bod,
     TargetId::Mixture,
@@ -83,6 +91,10 @@ impl TargetId {
             Self::MetaD => "meta_d",
             Self::Ordinal => "ordinal",
             Self::NeuralNet => "neural_net",
+            Self::MoireLattice => "moire_lattice",
+            Self::RosensweigCrown => "rosensweig_crown",
+            Self::InducedFit => "induced_fit",
+            Self::MiuraAccordion => "miura_accordion",
         }
     }
 
@@ -702,6 +714,18 @@ fn nn_log_prob(w1: f64, w2: f64) -> f64 {
     ll - 0.5 * (w1 * w1 + w2 * w2)
 }
 
+/// Broad central decoy basin (30% mass) surrounded by six narrow outer spikes (70% mass):
+/// `(weight, mean_x, mean_y, sigma)`.
+pub const ROSENSWEIG_CROWN: [(f64, f64, f64, f64); 7] = [
+    (0.30, 0.0, 0.0, 1.20),
+    (0.13, 2.761, 0.705, 0.24),
+    (0.11, 0.768, 2.745, 0.24),
+    (0.12, -1.993, 2.039, 0.24),
+    (0.11, -2.761, -0.705, 0.24),
+    (0.12, -0.768, -2.745, 0.24),
+    (0.11, 1.993, -2.039, 0.24),
+];
+
 #[derive(Clone, Debug)]
 pub struct Target {
     pub id: TargetId,
@@ -750,6 +774,10 @@ impl Target {
             TargetId::MetaD => "Meta-d′ confidence",
             TargetId::Ordinal => "Multilevel ordinal",
             TargetId::NeuralNet => "Neural-network weights",
+            TargetId::MoireLattice => "Moiré superlattice",
+            TargetId::RosensweigCrown => "Rosensweig crown",
+            TargetId::InducedFit => "Induced-fit trio",
+            TargetId::MiuraAccordion => "Miura-Ori pleat",
         }
     }
 
@@ -778,6 +806,10 @@ impl Target {
             TargetId::MetaD => "The meta-d′ model for confidence ratings in the hmetad parameterisation: log M = log(meta-d′/d′) against a log confidence-criterion gap, with d′ and the type-1 criterion fixed. The ridge is the trade-off between metacognitive efficiency and how far the confidence criteria spread.",
             TargetId::Ordinal => "A four-level ordinal regression with crossed subject and item random intercepts (two subjects, two items). All four intercepts are integrated out together by Gauss–Hermite quadrature, leaving the fixed effect against the between-subject scale.",
             TargetId::NeuralNet => "Two first-layer weights of a six-unit tanh network trained on two moons, with every other weight fixed at its fitted value. The symmetric hidden units mirror the modes, as they do in a full network posterior.",
+            TargetId::MoireLattice => "A Gaussian envelope modulated by two rotated cosine gratings (harlequin 143). Constructive interference carves twenty-odd isolated dimples separated by deep nodal troughs.",
+            TargetId::RosensweigCrown => "A broad central basin holding 30% of the mass surrounded by six sharp outer spikes holding the rest (harlequin 138). Gradient starts near the middle fall into the wide decoy pool.",
+            TargetId::InducedFit => "Two orthogonal 7:1 cigars and a curved banana pocket separated by deep barriers (harlequin 144). Isometric mirror jumps between the cigars land broadside on the opposite wall and reject.",
+            TargetId::MiuraAccordion => "A W-shaped origami accordion crease with three sharp mountain and valley hinges (harlequin 136). Smooth Gaussian proposals round off the kinks and spill mass into the empty V-valleys.",
         }
     }
 
@@ -844,6 +876,10 @@ impl Target {
             TargetId::MetaD => [-0.8, 0.4, -1.6, -0.2],
             TargetId::Ordinal => [-2.5, 2.5, -2.0, 1.0],
             TargetId::NeuralNet => [-4.5, 2.5, -6.0, 1.0],
+            TargetId::MoireLattice => [-4.8, 4.8, -4.8, 4.8],
+            TargetId::RosensweigCrown => [-4.6, 4.6, -4.6, 4.6],
+            TargetId::InducedFit => [-4.8, 4.8, -4.4, 4.4],
+            TargetId::MiuraAccordion => [-4.8, 4.8, -2.4, 4.0],
             TargetId::Fuzzed => {
                 let flow = self.flow.as_ref().expect("fuzzed target has a flow");
                 let mut rng = Rng::new(7 + self.seed as u64);
@@ -894,6 +930,10 @@ impl Target {
             TargetId::MetaD => [0.2, -0.5],
             TargetId::Ordinal => [2.0, 0.5],
             TargetId::NeuralNet => [1.5, -1.0],
+            TargetId::MoireLattice => [-2.1, 1.8],
+            TargetId::RosensweigCrown => [0.3, -0.2],
+            TargetId::InducedFit => [-2.35, -0.2],
+            TargetId::MiuraAccordion => [-2.2, 0.6],
             TargetId::Fuzzed => {
                 let b = self.bounds;
                 [b[0] + 0.35 * (b[1] - b[0]), b[2] + 0.55 * (b[3] - b[2])]
@@ -1004,6 +1044,42 @@ impl Target {
             TargetId::MetaD => metad_log_prob(x, y),
             TargetId::Ordinal => ordinal_log_prob(x, y),
             TargetId::NeuralNet => nn_log_prob(x, y),
+            TargetId::MoireLattice => {
+                let a1 = 2.90 * x + 1.05 * y + 0.30;
+                let a2 = -1.10 * x + 2.85 * y - 0.50;
+                -0.5 * ((x / 1.40).powi(2) + (y / 1.40).powi(2)) + 1.45 * a1.cos() + 1.35 * a2.cos()
+            }
+            TargetId::RosensweigCrown => {
+                let mut acc = f64::NEG_INFINITY;
+                for (w, mx, my, s) in ROSENSWEIG_CROWN {
+                    let l = (w / (s * s)).ln() - 0.5 * ((x - mx).powi(2) + (y - my).powi(2)) / (s * s);
+                    acc = log_add_exp(acc, l);
+                }
+                acc
+            }
+            TargetId::InducedFit => {
+                let (s, c) = (0.26f64).sin_cos();
+                let u0 = c * (x + 2.35) + s * (y + 0.75);
+                let v0 = -s * (x + 2.35) + c * (y + 0.75);
+                let l0 = (0.36f64 / (0.15 * 1.05)).ln() - 0.5 * ((u0 / 0.15).powi(2) + (v0 / 1.05).powi(2));
+
+                let u1 = c * (x - 2.35) + s * (y + 0.75);
+                let v1 = -s * (x - 2.35) + c * (y + 0.75);
+                let l1 = (0.34f64 / (1.05 * 0.15)).ln() - 0.5 * ((u1 / 1.05).powi(2) + (v1 / 0.15).powi(2));
+
+                let bx = x / 0.95;
+                let by = (y - 2.05 + 0.42 * (bx * bx - 1.0)) / 0.19;
+                let l2 = (0.30f64 / (0.95 * 0.19)).ln() - 0.5 * (bx * bx + by * by);
+                log_add_exp(log_add_exp(l0, l1), l2)
+            }
+            TargetId::MiuraAccordion => {
+                let eps2 = 0.08 * 0.08;
+                let ax = (x * x + eps2).sqrt();
+                let d = ax - 1.25;
+                let fold = 1.30 * (d * d + eps2).sqrt() - 0.85;
+                let r = y - fold;
+                -0.5 * (x / 1.45).powi(2) - 0.5 * (r / 0.20).powi(2)
+            }
             TargetId::Fuzzed => self.flow.as_ref().map_or(f64::NEG_INFINITY, |f| f.log_prob(p)),
         }
     }
@@ -1045,6 +1121,26 @@ impl Target {
                 let u = y - 1.4 * (1.5 * x).sin();
                 let iu = u / (0.32 * 0.32);
                 [-x / (2.2 * 2.2) + iu * 1.4 * 1.5 * (1.5 * x).cos(), -iu]
+            }
+            TargetId::MoireLattice => {
+                let a1 = 2.90 * x + 1.05 * y + 0.30;
+                let a2 = -1.10 * x + 2.85 * y - 0.50;
+                let iv = 1.0 / (1.40 * 1.40);
+                [
+                    -x * iv - 1.45 * 2.90 * a1.sin() + 1.35 * 1.10 * a2.sin(),
+                    -y * iv - 1.45 * 1.05 * a1.sin() - 1.35 * 2.85 * a2.sin(),
+                ]
+            }
+            TargetId::MiuraAccordion => {
+                let eps2 = 0.08 * 0.08;
+                let ax = (x * x + eps2).sqrt();
+                let d = ax - 1.25;
+                let b = (d * d + eps2).sqrt();
+                let fold = 1.30 * b - 0.85;
+                let dfold_dx = 1.30 * (d / b) * (x / ax);
+                let r = y - fold;
+                let ir = r / (0.20 * 0.20);
+                [-x / (1.45 * 1.45) + ir * dfold_dx, -ir]
             }
             _ => self.fd_grad(p),
         }

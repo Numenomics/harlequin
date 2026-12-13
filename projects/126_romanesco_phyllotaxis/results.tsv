@@ -1,0 +1,5 @@
+timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
+2026-12-13T00:47:14+00:00	7c9a1ba	baseline	0.023548	-0.270915	True	0.67	single-Gaussian MC moment baseline | hi_ess=0.151 hi_k=0.313 hi_swd=0.162 ho_ess=0.042 ho_k=0.933 ho_swd=0.346
+2026-12-13T00:48:52+00:00	7c9a1ba	poc_fractal_vogel_3gen	0.171292	-0.207286	True	1.00	3-gen Rayleigh-Vogel golden-angle spiral buds + pooled AMIS subspace EM | hi_ess=0.306 hi_k=0.437 hi_swd=0.139 ho_ess=0.044 ho_k=0.822 ho_swd=0.256
+2026-12-13T00:49:50+00:00	7c9a1ba	iter2_apical_fractal_vogel	0.230292	0.669778	True	1.05	apical 1D probe + 3-gen Rayleigh-Vogel golden spirals + shared-ambient AMIS EM | hi_ess=0.389 hi_k=0.635 hi_swd=0.128 ho_ess=0.735 ho_k=0.244 ho_swd=0.057
+2026-12-13T00:50:08+00:00	7c9a1ba	iter3_shrinkage_ambient_vogel	0.455145	0.587974	True	1.04	defensive outer-ring ambient probe scale + empirical-Bayes shrinkage ambient variance | hi_ess=0.543 hi_k=0.304 hi_swd=0.085 ho_ess=0.664 ho_k=0.289 ho_swd=0.065
