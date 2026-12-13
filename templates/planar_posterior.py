@@ -1,4 +1,4 @@
-"""Common weighted-particle experiment for projects 109–114."""
+"""Common weighted-particle experiment for projects 109–124."""
 
 from __future__ import annotations
 

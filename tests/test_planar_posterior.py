@@ -1,4 +1,4 @@
-"""Contracts for the six planar posterior proposals and their IS correction."""
+"""Contracts for the planar posterior proposals and their IS correction."""
 
 from importlib import import_module
 
@@ -17,8 +17,21 @@ PROJECTS = [
     "114_ice_fracture",
 ]
 
+SECOND_BATCH = [
+    "115_spinning_baryons",
+    "116_pulsar_clocks",
+    "117_maxwell_demon",
+    "118_slime_mold",
+    "119_cuttlefish_skin",
+    "120_origami_universe",
+    "121_fossil_migration",
+    "122_fermi_sea",
+    "123_sandpile",
+    "124_echo_chamber",
+]
 
-@pytest.mark.parametrize("project", PROJECTS)
+
+@pytest.mark.parametrize("project", PROJECTS + SECOND_BATCH)
 def test_fit_uses_only_relative_density_and_stays_within_budget(project):
     fit = import_module(f"projects.{project}.{project[4:]}").fit
     mass, calls = bench.fit_proposal(fit, bench.range_fix)
@@ -30,6 +43,20 @@ def test_fit_uses_only_relative_density_and_stays_within_budget(project):
     np.testing.assert_allclose(mass, shifted, atol=1e-9)
     truth, _, _ = bench.reference(bench.range_fix)
     assert np.abs(mass - truth).sum() / 2 < 0.15
+
+
+@pytest.mark.parametrize("project", SECOND_BATCH)
+def test_no_repeat_queries_or_spurious_modes_on_a_flat_target(project):
+    fit = import_module(f"projects.{project}.{project[4:]}").fit
+    sites = []
+
+    def flat(points):
+        sites.extend(points)
+        return np.full(len(points), -13.0)
+
+    mass, _ = bench.fit_proposal(fit, flat)
+    assert len(np.unique(sites, axis=0)) == bench.PILOT
+    np.testing.assert_allclose(mass * mass.size, 1, atol=1e-6)
 
 
 def test_vinyl_round_trip():
