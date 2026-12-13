@@ -219,8 +219,23 @@ pub fn gated_hz_psis(log_w: &[f64]) -> Smoothed {
     let alpha = k_hat.map_or(0.0, |k| regime_gate(k, mid.tail_len));
     let (lw, delta) = if alpha > 0.0 {
         let hz = compute_hz_psis_with_config(log_w, &cfg(HzPsisMode::SeReg));
+        // Both `mid` and `hz` return normalized log-weights (divided by Z_mid and Z_hz),
+        // while leaving non-tail body weights untouched before normalization. Recover
+        // ln(Z_hz / Z_mid) from the smallest finite weight (guaranteed non-tail since M < S)
+        // so the blend `(1 - alpha) * w_mid + alpha * w_hz` happens on the shared
+        // pre-normalization scale (Paper 14 Algorithm 1).
+        let body_idx = log_w
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| w.is_finite())
+            .min_by(|(_, a), (_, b)| a.total_cmp(b))
+            .map(|(i, _)| i);
+        let delta_log_z = body_idx
+            .map(|i| mid.smoothed_log_weights[i] - hz.smoothed_log_weights[i])
+            .filter(|d| d.is_finite())
+            .unwrap_or(0.0);
         let a = mid.smoothed_log_weights.iter().map(|v| v.exp());
-        let b = hz.smoothed_log_weights.iter().map(|v| v.exp());
+        let b = hz.smoothed_log_weights.iter().map(|v| (v + delta_log_z).exp());
         (
             a.zip(b)
                 .map(|(a, b)| ((1.0 - alpha) * a + alpha * b).ln())

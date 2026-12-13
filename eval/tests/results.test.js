@@ -442,3 +442,63 @@ test("raw apin.run.v1 and GPU uploads preserve engine keys, rates and prediction
   assert.equal(gpu[0].methods.numenomics_gpu_t4.bias_ess_per_s, 25);
   assert.equal(gpu[0].methods.numenomics_gpu_t4.precision, "fp64");
 });
+
+test("adaptApinRunRecords aggregates repeated seeds and separates hardware profiles", () => {
+  const base = {
+    arena: "posterior",
+    output_contract: "distribution",
+    access_contract: "blackbox",
+    workload: "single",
+    hardware_profile: "cpu-1",
+    suite: "core",
+    method: "defensive_is_bridge",
+    primary_score: 0.9,
+    wall_s_median: 0.5,
+    metrics: { target: "eight_schools", dim: 10, max_rhat: 1.004, divs: 0, min_ess: 400 },
+  };
+  const seed15 = { ...base, id: "r15", seed: 15, primary_score: 0.2 };
+  const seed16 = {
+    ...base,
+    id: "r16",
+    seed: 16,
+    primary_score: 0.8,
+    status: "timeout",
+    wall_s_median: 10.0,
+    metrics: { target: "eight_schools", dim: 10, status: "timeout", max_rhat: null, divs: null, min_ess: null },
+  };
+  const gpuRun = {
+    ...base,
+    id: "r_gpu",
+    seed: 15,
+    hardware_profile: "gpu-T4",
+    wall_s_median: 0.2,
+  };
+
+  const adapted = adaptApinRunRecords([seed15, seed16, gpuRun], { rev: "multi-seed-hw" });
+  const reversed = adaptApinRunRecords([seed16, seed15, gpuRun], { rev: "multi-seed-hw" });
+  assert.equal(adapted.paper_evals.n_targets, 2);
+  assert.equal(adapted.paper_evals.n_seeds, 2);
+
+  const cpuTarget = adapted.paper_evals.targets.find((t) => t.suite === "cpu-1/core");
+  const gpuTarget = adapted.paper_evals.targets.find((t) => t.suite === "gpu-T4/core");
+  assert.ok(cpuTarget, "expected cpu-1/core target");
+  assert.ok(gpuTarget, "expected gpu-T4/core target");
+  assert.equal(cpuTarget.target, "eight_schools (cpu-1)");
+  assert.equal(gpuTarget.target, "eight_schools (gpu-T4)");
+
+  const cpuCell = cpuTarget.methods.defensive_is_bridge;
+  const cpuCellRev = reversed.paper_evals.targets.find((t) => t.suite === "cpu-1/core").methods.defensive_is_bridge;
+  assert.equal(cpuCell.n, 2);
+  assert.equal(cpuCell.ok_count, 1);
+  assert.equal(cpuCell.timeout_count, 1);
+  assert.equal(cpuCell.status, "incomplete");
+  assert.equal(cpuCell.apin.primary_score, 0.5);
+  assert.equal(cpuCellRev.apin.primary_score, 0.5);
+  assert.deepEqual(cpuCell.seeds.seed, [15, 16]);
+  assert.deepEqual(cpuCell.seeds.status, ["ok", "timeout"]);
+
+  const gpuCell = gpuTarget.methods.defensive_is_bridge;
+  assert.equal(gpuCell.n, 1);
+  assert.equal(gpuCell.time_s, 0.2);
+  assert.deepEqual(gpuCell.seeds.seed, [15]);
+});

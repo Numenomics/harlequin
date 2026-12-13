@@ -90,8 +90,10 @@ const EvalResults = (() => {
             (rec.s_standard !== undefined && rec.s_standard !== null)
           ? "ok"
           : "unverified";
+    const rawSeed = rec.seed ?? metrics.seed;
+    const seedVal = Number.isInteger(rawSeed) ? rawSeed : 0;
     return {
-      seed: [0],
+      seed: [seedVal],
       status: [status],
       time_s: [timeS],
       evals: [evals],
@@ -171,6 +173,54 @@ const EvalResults = (() => {
         s_precision: finiteNum(rec.s_precision),
         method_summary: typeof rec.method_summary === "string" ? rec.method_summary : null,
       },
+      _apin_scores: {
+        primary_score: [finiteNum(rec.primary_score ?? rec.claimed_primary_score ?? rec.s_standard)],
+        s_exploratory: [finiteNum(rec.s_exploratory)],
+        s_standard: [finiteNum(rec.s_standard)],
+        s_precision: [finiteNum(rec.s_precision)],
+      },
+    };
+  }
+
+  function mergeSeedArrays(a, b) {
+    const keys = [
+      "seed",
+      "status",
+      "time_s",
+      "evals",
+      "divs",
+      "max_rhat",
+      "min_ess",
+      "ess_per_s",
+      "mean_err",
+      "sd_err",
+      "sliced_w1",
+      "ess_per_kgrad",
+    ];
+    const out = {};
+    for (const k of keys) {
+      out[k] = [...(a[k] || []), ...(b[k] || [])];
+    }
+    return out;
+  }
+
+  function mergeSeedCells(prev, next) {
+    const mergedSeeds = mergeSeedArrays(prev.seeds, next.seeds);
+    const scoreKeys = ["primary_score", "s_exploratory", "s_standard", "s_precision"];
+    const mergedScores = {};
+    const summarizedScores = {};
+    for (const k of scoreKeys) {
+      mergedScores[k] = [...(prev._apin_scores?.[k] || [prev.apin[k]]), ...(next._apin_scores?.[k] || [next.apin[k]])];
+      summarizedScores[k] = median(mergedScores[k]);
+    }
+    return {
+      ...summarizeSeeds(mergedSeeds),
+      apin: {
+        ...prev.apin,
+        ...Object.fromEntries(Object.entries(next.apin).filter(([, v]) => v !== null && v !== undefined)),
+        ...summarizedScores,
+      },
+      _apin_scores: mergedScores,
     };
   }
 
@@ -183,6 +233,11 @@ const EvalResults = (() => {
     const hwProfiles = new Set();
     let maxSeeds = 1;
 
+    const distinctHw = new Set(
+      records.map((r) => (typeof r.hardware_profile === "string" ? r.hardware_profile.trim() : "")).filter(Boolean),
+    );
+    const multiHw = distinctHw.size > 1;
+
     for (const rec of records) {
       const metrics =
         rec.metrics && typeof rec.metrics === "object"
@@ -190,20 +245,23 @@ const EvalResults = (() => {
           : rec.claimed_metrics && typeof rec.claimed_metrics === "object"
             ? rec.claimed_metrics
             : {};
-      const suite = rec.suite || rec.arena || "apin";
+      const hw = typeof rec.hardware_profile === "string" ? rec.hardware_profile.trim() : "";
+      const baseSuite = rec.suite || rec.arena || "apin";
+      const suite = multiHw && hw ? `${hw}/${baseSuite}` : baseSuite;
       const arena = rec.arena || "posterior";
       const targetName =
         metrics.target ||
         rec.target ||
-        `${arena}:${suite} (${rec.output_contract || "distribution"}, ${rec.access_contract || "blackbox"}, ${rec.workload || "single"})`;
+        `${arena}:${baseSuite} (${rec.output_contract || "distribution"}, ${rec.access_contract || "blackbox"}, ${rec.workload || "single"})`;
       const dim = finiteNum(metrics.dim ?? rec.dim) ?? 0;
-      const lockedOod = Boolean(rec.locked_ood ?? metrics.locked_ood ?? suite === "ood_heldout");
-      const key = `${suite}\0${targetName}`;
+      const lockedOod = Boolean(rec.locked_ood ?? metrics.locked_ood ?? baseSuite === "ood_heldout");
+      const key = `${hw}\0${baseSuite}\0${targetName}`;
 
+      const targetLabel = multiHw && hw ? `${targetName} (${hw})` : targetName;
       if (!targetMap.has(key)) {
         targetMap.set(key, {
           suite,
-          target: targetName,
+          target: targetLabel,
           dim,
           locked_ood: lockedOod,
           methods: Object.create(null),
@@ -216,15 +274,24 @@ const EvalResults = (() => {
       const entry = targetMap.get(key);
       if (dim > 0 && entry.dim === 0) entry.dim = dim;
       const cell = buildSeedCell(rec, metrics);
-      entry.methods[rec.method] = cell;
-      if (cell.n > maxSeeds) maxSeeds = cell.n;
+      const merged = entry.methods[rec.method] ? mergeSeedCells(entry.methods[rec.method], cell) : cell;
+      entry.methods[rec.method] = merged;
+      if (merged.n > maxSeeds) maxSeeds = merged.n;
       if (!methods.includes(rec.method)) methods.push(rec.method);
-      if (typeof rec.hardware_profile === "string" && rec.hardware_profile) {
-        hwProfiles.add(rec.hardware_profile);
+      if (hw) {
+        hwProfiles.add(hw);
       }
     }
 
-    const targets = [...targetMap.values()];
+    const targets = [...targetMap.values()].map((t) => ({
+      ...t,
+      methods: Object.fromEntries(
+        Object.entries(t.methods).map(([m, cell]) => {
+          const { _apin_scores: _, ...clean } = cell;
+          return [m, clean];
+        }),
+      ),
+    }));
     const nOod = targets.filter((t) => t.locked_ood).length;
     const hwText = hwProfiles.size ? [...hwProfiles].join(", ") : "apin";
     const first = records[0];

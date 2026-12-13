@@ -226,8 +226,10 @@ impl Sampler for Inla {
             _ => {
                 let polish = if self.polished {
                     format!("k̂ = {k} ≥ 0.7, so the engine polished the cloud with IMH")
-                } else {
+                } else if self.k_hat.is_some() {
                     format!("k̂ = {k} < 0.7, weights kept")
+                } else {
+                    "k̂ = undefined, raw weights kept".to_string()
                 };
                 Phase::new(
                     format!(

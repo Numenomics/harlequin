@@ -888,10 +888,12 @@ def main() -> None:
         ]
 
     index_path = DATA_DIR / "releases.json"
+    existing_manifest: dict[str, Any] = {}
     entries: list[dict[str, Any]] = []
-    if args.bench_dir and index_path.exists():
-        existing = json.loads(index_path.read_text())
-        entries = [r for r in existing.get("releases", []) if r["rev"] != args.rev]
+    if index_path.exists():
+        existing_manifest = json.loads(index_path.read_text())
+        rebuilt_revs = {spec[1] for spec in specs}
+        entries = [r for r in existing_manifest.get("releases", []) if r["rev"] not in rebuilt_revs]
 
     for bench_dir, rev, label, date, lean_n, is_3c in specs:
         payload = build_release(bench_dir, rev, label, date, lean_n, is_baseline_3c=is_3c, archived=bool(args.archive_root))
@@ -907,10 +909,23 @@ def main() -> None:
         }
         entries.insert(0 if args.bench_dir else len(entries), entry)
 
+    revs = {e["rev"] for e in entries}
+    prev_default = existing_manifest.get("default_rev")
+    prev_baseline = existing_manifest.get("baseline_rev")
+    default_rev = (
+        prev_default
+        if args.archive_root and prev_default in revs
+        else entries[0]["rev"]
+    )
+    baseline_rev = (
+        prev_baseline
+        if args.archive_root and prev_baseline in revs
+        else (entries[1]["rev"] if len(entries) > 1 else entries[0]["rev"])
+    )
     manifest = {
         "schema": SCHEMA_VERSION,
-        "default_rev": entries[0]["rev"],
-        "baseline_rev": entries[1]["rev"] if len(entries) > 1 else entries[0]["rev"],
+        "default_rev": default_rev,
+        "baseline_rev": baseline_rev,
         "releases": entries,
     }
     index_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")

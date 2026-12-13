@@ -183,10 +183,10 @@ def pareto_khat(log_weights: np.ndarray) -> float:
     if not np.all(np.isfinite(lw)):
         return float("inf")
 
-    if np.allclose(lw, lw[0], atol=1e-12):
+    lw = lw - np.max(lw)
+    if np.allclose(lw, lw[0], rtol=0.0, atol=1e-12):
         return 0.0
 
-    lw = lw - np.max(lw)
     w = np.exp(lw)
     w_sorted = np.sort(w)
     s = len(w_sorted)

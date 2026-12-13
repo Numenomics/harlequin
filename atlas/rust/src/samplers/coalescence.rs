@@ -238,8 +238,13 @@ impl Sampler for Coalescence {
                 format!("{:.1}", self.sum_meet as f64 / n),
             ));
             let se = |d: usize| ((self.sum_h2[d] / n - m[d] * m[d]).max(0.0) / n).sqrt();
-            out.push(Metric::new("Unbiased E[x₁]", format!("{:.2} ± {:.2}", m[0], se(0))));
-            out.push(Metric::new("Unbiased E[x₂]", format!("{:.2} ± {:.2}", m[1], se(1))));
+            let (label1, label2) = if self.censored > 0 {
+                ("Met-pair E[x₁]", "Met-pair E[x₂]")
+            } else {
+                ("Unbiased E[x₁]", "Unbiased E[x₂]")
+            };
+            out.push(Metric::new(label1, format!("{:.2} ± {:.2}", m[0], se(0))));
+            out.push(Metric::new(label2, format!("{:.2} ± {:.2}", m[1], se(1))));
         }
         if self.censored > 0 {
             out.push(Metric::new("Censored pairs", format!("{}", self.censored)));
@@ -269,7 +274,15 @@ impl Sampler for Coalescence {
         }
         if let Some(m) = self.unbiased_mean() {
             s.ring(Ink::Accept, m, 7.0, 0.9);
-            s.label(Ink::Accept, m, "unbiased mean");
+            s.label(
+                Ink::Accept,
+                m,
+                if self.censored > 0 {
+                    "met-pair mean (censored)"
+                } else {
+                    "unbiased mean"
+                },
+            );
         }
         if met {
             let tau = tr.meeting_time.unwrap() as usize;

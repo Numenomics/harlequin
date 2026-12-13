@@ -349,6 +349,16 @@ def test_exec_token_single_use():
         tok2(lambda x: x + 1, 41)
 
 
+def test_pareto_khat_shift_invariance():
+    rng = np.random.default_rng(12345)
+    lw = rng.normal(loc=0.0, scale=1.5, size=200)
+    k0 = pareto_khat(lw)
+    assert k0 > 0.1
+    assert np.isclose(pareto_khat(lw + 1e6), k0, atol=1e-9)
+    assert np.isclose(pareto_khat(lw - 1e6), k0, atol=1e-9)
+    assert pareto_khat(np.full(50, 1e6)) == 0.0
+
+
 def test_hardened_tier_gates_smoke():
     r0 = gate_t0_finite_unbiased([1.01, 0.99, 1.02, 0.98], true_val=1.0)
     assert isinstance(r0, GateResult) and r0.passed and r0.tier == "T0"
