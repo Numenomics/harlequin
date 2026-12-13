@@ -269,6 +269,38 @@ mod tests {
     use crate::targets::{Target, TargetId};
 
     #[test]
+    fn weighted_draws_recover_the_stronger_trace_and_mass_beyond_the_view() {
+        let o = Oracle::new(Target::new(TargetId::CrossingTraces, 1));
+        let mut f = FermiSea::new(&o, [f64::NAN; 2]);
+        let mut rng = Rng::new(42);
+        while f.draws.len() < 32_768 {
+            f.step(&o, &mut rng);
+        }
+
+        let (mut signal, mut separated, mut tails, mut total) = (0.0, 0.0, 0.0, 0.0);
+        for draw in f.draws.xyw.chunks_exact(3) {
+            let (x, y, w) = (draw[0], draw[1], draw[2]);
+            total += w;
+            if x.abs() > 5.0 {
+                tails += w;
+            }
+            // Away from crossings, the sign of logit(v) identifies the branch.
+            let u = 1.0 / (1.0 + (-x).exp());
+            let wave = 0.28 * (TAU * (u + 0.08)).sin();
+            if wave.abs() > 0.1 {
+                separated += w;
+                if wave * y > 0.0 {
+                    signal += w;
+                }
+            }
+        }
+        assert!((signal / separated - 0.7).abs() < 0.03);
+        // The u marginal is uniform up to negligible truncation of the two ridges.
+        let tail_probability = 2.0 / (1.0 + 5.0_f64.exp());
+        assert!((tails / total - tail_probability).abs() < 0.008);
+    }
+
+    #[test]
     fn exclusion_shrinks_scores_without_reusing_sites() {
         let o = Oracle::new(Target::new(TargetId::CrossingTraces, 1));
         let mut rng = Rng::new(1);
