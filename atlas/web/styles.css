@@ -96,64 +96,236 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
  */
 @font-face {
   font-family: Alegreya;
+  font-display: swap;
   src: url(alegreya.woff2);
   font-weight: 400 900;
 }
 @font-face {
   font-family: Alegreya;
+  font-display: swap;
   src: url(alegreya-italic.woff2);
   font-weight: 400 900;
   font-style: italic;
 }
 @font-face {
   font-family: "Alegreya SC";
+  font-display: swap;
   src: url(alegreya-sc.woff2);
   font-weight: 500;
 }
 
+@font-face {
+  font-family: "Alegreya Sans";
+  src: url("https://numenomics.com/assets/fonts/alegreya-sans-400.woff2") format("woff2");
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Alegreya Sans";
+  src: url("https://numenomics.com/assets/fonts/alegreya-sans-500.woff2") format("woff2");
+  font-weight: 500;
+  font-display: swap;
+}
+
 :root {
   color-scheme: light;
-  --page: #f2f1e8;
-  --plate: #fbfaf5;
-  --ink: #1d302d;
-  --pine: #245749;
-  --dim: #56665c;
-  --rule: #c9cdbf;
-  --pen: #254f87;
-  --ochre: #96681b;
-  --red: #af3541;
-  --violet: #654892;
+  --num-paper: #fafbf7;
+  --num-ink: #172f49;
+  --num-body: #364959;
+  --num-line: #c4d2cc;
+  --num-blue: #204e79;
+  --num-green: #427769;
+  --num-signal: #ba4021;
+  --page: var(--num-paper);
+  --ink: var(--num-ink);
+  --dim: var(--num-body);
+  --rule: var(--num-line);
+  --pine: var(--num-green);
+  --pen: var(--num-blue);
+  --red: var(--num-signal);
+  --sans: "Alegreya Sans", "Trebuchet MS", sans-serif;
   --sc: "Alegreya SC", Georgia, serif;
-  --soft: #e6ecdf;
-  --hover: #dce7d7;
-  --keyline: #a9bfab;
-  --contour: #4e7e63;
-  --outer: #e3ebdb;
-  --third: #cbdcc7;
-  --second: #a7c7af;
-  --inner: #79a991;
+  --plate: #ffffff;
+  --ochre: #96681b;
+  --violet: #654892;
+  --soft: #eaf3ef;
+  --hover: #dcece5;
+  --keyline: #a7bfb7;
+  --contour: #4e7e70;
+  --outer: #e3efe9;
+  --third: #cbded6;
+  --second: #a7c7bc;
+  --inner: #79a99a;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --num-paper: #101f28;
+    --num-ink: #e7f0ef;
+    --num-body: #c4d4d8;
+    --num-line: #3a5258;
+    --num-blue: #a4cdf2;
+    --num-green: #8cc9b5;
+    --num-signal: #ff916a;
+    --plate: #142731;
+    --violet: #c9acf5;
+    --ochre: #e2ad38;
+    --soft: #192e37;
+    --hover: #233e48;
+    --keyline: #54726e;
+    --contour: #86b5a3;
+    --outer: #193334;
+    --third: #203f3e;
+    --second: #2a514b;
+    --inner: #39685d;
+  }
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --page: #18140f;
-  --plate: #221d16;
-  --ink: #ece5d5;
-  --dim: #cfc5b0;
-  --rule: #554b3c;
-  --pine: #a9cb88;
-  --red: #ff8297;
-  --violet: #5ec4a6;
-  --pen: #88bdf0;
+  --num-paper: #101f28;
+  --num-ink: #e7f0ef;
+  --num-body: #c4d4d8;
+  --num-line: #3a5258;
+  --num-blue: #a4cdf2;
+  --num-green: #8cc9b5;
+  --num-signal: #ff916a;
+  --plate: #142731;
+  --violet: #c9acf5;
   --ochre: #e2ad38;
-  --soft: #303726;
-  --hover: #404532;
-  --keyline: #606b4e;
-  --contour: #89a672;
-  --outer: #24291e;
-  --third: #283121;
-  --second: #303c28;
-  --inner: #3b4b31;
+  --soft: #192e37;
+  --hover: #233e48;
+  --keyline: #54726e;
+  --contour: #86b5a3;
+  --outer: #193334;
+  --third: #203f3e;
+  --second: #2a514b;
+  --inner: #39685d;
 }
+
+.num-header {
+  background: var(--num-paper);
+  border-bottom: 1px solid var(--num-line);
+}
+.num-nav {
+  width: min(89%, 74rem);
+  margin-inline: auto;
+  min-height: 4.25rem;
+  display: flex;
+  align-items: stretch;
+  gap: clamp(1rem, 2.5vw, 2.25rem);
+  font-family: "Alegreya Sans", "Trebuchet MS", sans-serif;
+  font-size: 1.0625rem;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--num-ink);
+}
+.num-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin-right: auto;
+  font-family: Alegreya, Georgia, serif;
+  font-weight: 650;
+  font-size: 1.4rem;
+  line-height: 1;
+  letter-spacing: -0.025em;
+  color: var(--num-ink);
+  text-decoration: none;
+}
+.num-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: clamp(1rem, 2.4vw, 2rem);
+}
+.num-tabs a {
+  display: inline-flex;
+  align-items: center;
+  position: relative;
+  color: var(--num-body);
+  text-decoration: none;
+  padding-inline: 0.1rem;
+}
+.num-tabs a:hover,
+.num-tabs a[aria-current="page"] {
+  color: var(--num-ink);
+}
+.num-tabs a[aria-current="page"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: var(--num-signal);
+}
+.num-util {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  padding-left: clamp(1rem, 2.2vw, 1.75rem);
+  position: relative;
+}
+.num-util::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  height: 1.15rem;
+  border-left: 1px solid var(--num-line);
+}
+.num-gh {
+  color: var(--num-body);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.num-brand:hover, .num-gh:hover {
+  color: var(--num-ink);
+}
+.num-nav :focus-visible {
+  outline: 2px solid var(--num-signal);
+  outline-offset: 2px;
+}
+@media (width < 42.5rem) {
+  .num-nav {
+    flex-wrap: wrap;
+    gap: 0 0.5rem;
+  }
+  .num-brand { min-height: 3.5rem; }
+  .num-util { padding-left: 0; gap: 0.5rem; }
+  .num-util::before { display: none; }
+  .num-tabs {
+    order: 1;
+    width: 100%;
+    justify-content: space-between;
+    min-height: 2.6rem;
+    gap: 0.5rem;
+  }
+}
+/* Both apps update the button contents when the theme changes. */
+#theme {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  border: 1px solid var(--num-line);
+  border-radius: 50%;
+  color: var(--num-body);
+  font-size: 0;
+}
+#theme > * { display: none; }
+#theme::before {
+  content: "";
+  width: 0.8rem;
+  height: 0.8rem;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  background: linear-gradient(90deg, currentColor 50%, transparent 50%);
+}
+#theme:hover {
+  border-color: var(--num-blue);
+  color: var(--num-blue);
+}
+
 html,
 body {
   margin: 0;
@@ -165,12 +337,9 @@ body {
 }
 .atlas-sheet {
   position: relative;
-  max-width: 1440px;
+  width: min(89%, 74rem);
   margin: auto;
-  background: var(--page);
-  border: 1px solid var(--rule);
-  padding: 16px 20px;
-  border-radius: 4px;
+  padding-bottom: 1.5rem;
   color: var(--ink);
   font:
     400 17px/1.35 Alegreya,
@@ -228,8 +397,6 @@ svg {
   display: block;
   flex: none;
 }
-.num-bar,
-.brand,
 .head,
 .chooser,
 .transport,
@@ -248,44 +415,24 @@ footer {
   display: flex;
   align-items: center;
 }
-.num-bar {
-  gap: 21px;
-  border-bottom: 1px solid var(--rule);
-  padding: 0 0 11px;
-  font: 500 16px/1.2 var(--sc);
-  letter-spacing: 0.025em;
+.missing {
+  display: block;
+  padding-block: 15vh;
+  text-align: center;
+  border: 0;
+  color: var(--ink);
+  font: 1.125rem/1.4 var(--sans);
 }
-.num-bar a {
-  position: relative;
-  text-decoration: none;
+.missing p {
+  margin-block: 1rem 2rem;
+  font: italic 1.8rem Alegreya, Georgia, serif;
   color: var(--dim);
 }
-.num-bar a:hover,
-.num-bar a[aria-current],
-.brand {
-  color: var(--pine) !important;
-}
-.num-bar a[aria-current]:after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -14px;
-  height: 2px;
-  background: var(--pine);
-}
-.brand {
-  gap: 7px;
-  font-size: 18px;
-}
-.num-bar .repo {
-  display: flex;
-  margin-left: auto;
-  gap: 6px;
-  align-items: center;
+.transport, .key, .setting, .line, footer, .browse, #filters, .chooser em {
+  font-family: var(--sans);
 }
 .head {
-  padding: 18px 0 19px;
+  padding: 1.5rem 0;
   gap: clamp(20px, 4vw, 85px);
 }
 h1 {
@@ -740,8 +887,8 @@ details p {
 /* Both catalogues share a bounded sheet anchored below the title. */
 #catalog {
   position: absolute;
-  left: 20px;
-  right: 20px;
+  left: 0;
+  right: 0;
   z-index: 5;
   box-shadow: 0 13px 28px #102e232b;
   background: var(--plate);
@@ -853,6 +1000,9 @@ details p {
   width: 30px;
   flex: none;
   text-align: center;
+}
+@media (max-width: 1180px) {
+  .atlas-sheet { width: 94%; }
 }
 @media (max-width: 1100px) {
   .head {
@@ -1020,17 +1170,6 @@ details p {
   }
 }
 @media (max-width: 665px) {
-  .num-bar {
-    font-size: 14px;
-    gap: 12px;
-    flex-wrap: wrap;
-  }
-  .num-bar a[aria-current]:after {
-    bottom: -11px;
-  }
-  .brand {
-    font-size: 16px;
-  }
   .title p,
   .chooser canvas {
     display: none;
@@ -1109,16 +1248,6 @@ details p {
   }
 }
 @media (max-width: 480px) {
-  .num-bar {
-    gap: 8px;
-    font-size: 13px;
-  }
-  .num-bar svg {
-    display: none;
-  }
-  .brand {
-    font-size: 14px;
-  }
   .chooser {
     padding: 6px;
   }
@@ -1426,21 +1555,6 @@ li.done b {
     gap: 9px;
   }
 }
-#theme {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  border: 1px solid var(--keyline);
-  border-radius: 4px;
-  padding: 4px 8px;
-  color: var(--pine);
-}
-#theme:hover {
-  background: var(--hover);
-}
-.num-bar a[aria-current]:after {
-  bottom: -17px;
-}
 #frameKey svg {
   color: var(--ochre);
 }
@@ -1454,27 +1568,4 @@ dt {
 }
 #pipeline button:disabled svg {
   display: none;
-}
-@media (max-width: 740px) {
-  .num-bar {
-    gap: 12px;
-  }
-  .num-bar .repo {
-    display: none;
-  }
-  #theme {
-    margin-left: auto;
-  }
-}
-@media (max-width: 520px) {
-  .num-bar {
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-  .num-bar .brand {
-    width: 100%;
-  }
-  #theme {
-    padding: 3px 4px;
-  }
 }
