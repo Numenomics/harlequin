@@ -1,12 +1,8 @@
 # 119 · CAP: Compositional Amortised Block Proposals with Exact Correction
 
-A proof of concept for [Proposal F4](https://github.com/Numenomics/harlequin/issues/17).
-A tiny factor-level amortizer proposes the 2-D person-level conditional; an
-analytically normalised Student-t mixture head makes its density exact;
-importance sampling corrects it to unbiased evidence and weighted particles, and
-Block Conditional SIR (i-SIR within Gibbs) turns it into an MCMC stream with an
-explicit uniform-ergodicity constant. The same amortizer composes to any number
-of persons without retraining.
+Factor-level amortized Student-$t$ mixture proposals for person-level conditionals, paired with defensive importance weighting and Block Conditional SIR so one small network composes across group sizes without retraining.
+
+Built for [Proposal F4](https://github.com/Numenomics/harlequin/issues/17): a small amortizer proposes each 2-D person-level conditional with an analytically normalized Student-$t$ mixture head, importance sampling produces unbiased evidence estimates and weighted particles, and i-SIR within Gibbs yields an MCMC stream with an explicit uniform-ergodicity rate under the defensive bound.
 
 | | |
 | :--- | :--- |

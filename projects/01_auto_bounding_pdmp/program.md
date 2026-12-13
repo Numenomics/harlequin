@@ -1,6 +1,6 @@
 # Research Program: 01_auto_bounding_pdmp
 
-You are an autonomous Bayesian inference researcher operating in an isolated `git worktree` for `projects/01_auto_bounding_pdmp/`.
+Research brief for `projects/01_auto_bounding_pdmp/`.
 
 ## Objective
 Design an adaptive local Poisson rate upper-bounder `propose_bound(target, theta, v, grad_theta)` for the Bouncy Particle Sampler (BPS) that maximizes Effective Sample Size per gradient evaluation while maintaining **zero** bound violations ($\lambda(t) \le \bar{\lambda}(t)$ at every thinning event).

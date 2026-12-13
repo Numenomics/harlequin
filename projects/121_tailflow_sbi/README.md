@@ -1,6 +1,8 @@
 # 121 · TailFlow-SBI: Heavy-Tailed Flow Matching + Self-Healing NPE/NLE Bridge
 
-Conditional rectified flow matching for simulation-based inference with a Student-$t_\nu$ source ($\nu > 4$) instead of a Gaussian, multi-fidelity control-variate training, a prior-free likelihood-ratio head $r(y,\theta) \approx p(y\mid\theta)/p(y)$, and a self-healing bridge: calibrated OOD triggers, truncated sequential refinement (TSNPE), and zero-retraining prior shift.
+Conditional rectified flow matching from a heavy-tailed Student-$t_\nu$ source ($\nu > 4$) for simulation-based inference, paired with a likelihood-ratio head for out-of-distribution detection, truncated sequential refinement, and prior shift without retraining.
+
+Also tests multi-fidelity control-variate training and split-conformal coverage diagnostics against dense-quadrature Student-$t$ posteriors.
 
 | | |
 | :--- | :--- |

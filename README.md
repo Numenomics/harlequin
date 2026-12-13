@@ -1,49 +1,50 @@
 # Harlequin
 
-Harlequin contains three ways to explore Bayesian inference.
+Harlequin holds 161 Bayesian inference prototypes in JAX, the browser-based [Inference Atlas](https://atlas.numenomics.com), and the [benchmark archive](https://eval.numenomics.com).
 
-- [Inference Atlas](https://atlas.numenomics.com) runs samplers beside NUTS in the browser. See the [WebAssembly implementation](atlas/README.md).
-- [Cascade benchmarks](https://eval.numenomics.com) compares completed runs, diagnostics, accuracy and cost. The [evaluation guide](eval/README.md) explains the datasets and reproduction limits.
-- The [catalog](ONTOLOGY.md) organizes 161 prototypes. Each project has a mathematical description and a Python verification harness. The shared harness targets small synthetic examples. The [apin arena](https://github.com/Numenomics/apin) scores independent submissions.
+- [Inference Atlas](https://atlas.numenomics.com) compiles the [Numenomics Rust engine](https://github.com/Numenomics/numenomics) ([numenomics.com](https://numenomics.com)) to WebAssembly and runs 26 samplers side by side with NUTS in the browser. See [`atlas/README.md`](atlas/README.md).
+- [Benchmark results](https://eval.numenomics.com) displays the frozen `apin` Referee v2 three-lane bake-off (`v05_sota`) alongside earlier Cascade development releases. See [`eval/README.md`](eval/README.md).
+- The [prototype catalog](ONTOLOGY.md) organizes 161 executable JAX experiments (`projects/01..161`) across six output representations and six exactness tiers, linked to the [research papers](https://papers.numenomics.com).
 
 ## Catalog overview
 
 - Total ideas cataloged: `161 / 161`
 - Exactness tiers: `T0`: 7, `T1`: 7, `T2`: 123, `T3`: 9, `T4`: 12, `T5`: 3
-- Every project includes an executable `harness.py` that checks mathematical invariants, evaluation budgets, and synthetic target accuracy.
-- [Sixteen ways to spend 256 posterior queries](projects/planar_posterior.md) compares the planar experiments and links to the Fermi Sea demo in Atlas.
+- Every project includes an executable `harness.py` checking invariants, evaluation budgets, and synthetic target accuracy.
+- [Sixteen ways to spend 256 posterior queries](projects/planar_posterior.md) compares the planar experiments (`146`–`161`) and links to the Fermi Sea sheet in Atlas.
 
-## Graduation to `apin`
+## Prototype checks vs. independent evaluation (`apin`)
 
-Harlequin explores breadth across inference ideas on fast synthetic targets. Promising methods graduate from this showroom into [`Numenomics/apin`](https://github.com/Numenomics/apin), where they are tested in unpooled `(arena, hardware_profile, suite)` views under `apin`'s zero-family-leakage split registry (`dev` / `val` / `holdout`) on real Stan posteriors, exact-truth Frontier cases, and GPU workloads. As ideas graduate, entries here will link to their `apin` records.
+The shared harness in `shared/` screens ideas quickly on small synthetic log-densities. Independent benchmarking and public leaderboards live in [`Numenomics/apin`](https://github.com/Numenomics/apin) ([apin.numenomics.com](https://apin.numenomics.com)), which scores submissions under fixed budgets and secret-salted affine transforms across `dev` / `val` / `holdout` Stan bundles, Frontier geometries, and GPU targets (using continuous single-run `open_score` on live boards and paired split-reference Bias-ESS in Referee v2 bake-offs).
 
 ## Repository layout
 
 ```text
 harlequin/
-├── atlas/                     # Inference Atlas: Rust/WASM sampler showroom on the numenomics engine
-├── shared/                    # Frozen prototype harness (serious benchmarks live in Numenomics/apin)
+├── atlas/                     # Inference Atlas: Rust/WASM 2D sampler visualizer (atlas.numenomics.com)
+├── eval/                      # Static benchmark viewer and archived releases (eval.numenomics.com)
+├── shared/                    # Synthetic prototype harness (independent benchmarks live in Numenomics/apin)
 │   ├── __init__.py            # Freeze notice, jax_enable_x64=True, shared cache resolution
 │   ├── targets.py             # Held-in and held-out synthetic benchmark log-densities
 │   ├── metrics.py             # SWD, Energy Distance, RBF MMD, split-ESS, PSIS k_hat, TVD
 │   ├── gates.py               # MeteredTarget, CountedTarget, ExecToken, T0-T5 gate helpers
 │   └── cache/                 # Pre-computed reference posteriors (gitignored)
-├── templates/                 # 6 output-representation harness templates and brief template
+├── templates/                 # 6 output-representation harness templates, planar template, and brief template
 ├── scripts/                   # build_cache.py, update_readme.py
 ├── projects/                  # 161 Bayesian inference prototypes (01..161)
-├── ONTOLOGY.md                # 6-axis taxonomy and Polishability Bridge
-└── orchestrator_manifest.json # Complete 161-project representation and tier routing table
+├── ONTOLOGY.md                # Six output representations, six exactness tiers, and polishing assumptions
+└── orchestrator_manifest.json # 161-project primary representation and tier routing table
 ```
 
 ## Ontology summary
 
-Every idea sits at one output representation (`templates/`) and one exactness tier (`shared/gates.py`). See [`ONTOLOGY.md`](ONTOLOGY.md) for definitions.
+Each project has one primary output representation (`templates/`) and one primary exactness tier (`shared/gates.py`). See [`ONTOLOGY.md`](ONTOLOGY.md) for gate definitions and assumptions.
 
-| Axis | Categories |
+| Dimension | Categories |
 | :--- | :--- |
 | Output representations | `mcmc_stream`, `weighted_particles`, `tractable_density`, `implicit_generator`, `functional`, `certified_audit` |
 | Exactness tiers | `T0` Finite-sample unbiased, `T1` Certified containment, `T2` Asymptotically exact, `T3` Tunable stability, `T4` Structural projection, `T5` Frequentist coverage |
-| Polishability bridge | Promotes fast `T3`/`T4` approximations to `T2`/`T0`/`T1` via importance sampling, MCMC preconditioning, or certified audits. |
+| Polishing routes | Upgrade `T3`/`T4` approximations via importance weighting (given support coverage and tail control), Metropolis/SIR kernels, or interval audits. |
 
 ## Quickstart
 
@@ -54,7 +55,7 @@ uv sync
 # Enable the >200 KB pre-commit blob guard (once per clone)
 git config core.hooksPath .githooks
 
-# Build reference cache on CPU
+# Build reference cache on CPU (needed for standard targets; planar projects 146..161 need no cache)
 uv run python scripts/build_cache.py
 
 # Run a project verification harness
@@ -120,7 +121,7 @@ Markov chains and particle flows returning correlated posterior draws.
 | #109 | [CROWN-Accelerated Piecewise-Tilted OS* Sampling](projects/109_crown_os_star/README.md) | `T0` | Exact continuous OS* rejection sampling on unbounded $\mathbb{R}^d$ accelerated by backward linear bound propagation (CROWN) over traced `jaxpr` computation graphs. |
 | #112 | [Count-Vector Orbit-Mass Estimation under Broken Exchangeability](projects/112_orbit_mass/README.md) | `T2` | Labeled binary configurations $z\in\{0,1\}^N$ split into exact orbits $\mathcal{O}_n=\{z:\sum_i z_i=n\}$ with $\|\mathcal{O}_n\|=\binom{N}{n}$. |
 | #115 | [Sticky Release Rates for Interacting Inclusion Indicators](projects/115_sticky_release_rates/README.md) | `T2` | Sparse sticky Zig-Zag on mixed Lebesgue + Dirac face measures, where a pairwise Ising potential acts on the inclusion indicators $\eta_i=\mathbf 1_{x_i\neq0}$. |
-| #117 | [Implicit Laplace Transport with Block Conditional SIR (ILT)](projects/117_ilt_block_csir/README.md) | `T2` | A domain-derived **wall chart** pushes bounded latents to $\mathbb{R}$; a fixed-$K$ **SoftAbs Implicit Laplace Transport** then gives an exact bijection for any Newton count and any Hessian sign pattern; **parallel block conditional SIR** refreshes conditionally independent latent blocks one pool at a time, so the $O(N)$ pseudo-marginal product penalty of one-shot importance sampling never appears. |
+| #117 | [Implicit Laplace Transport with Block Conditional SIR (ILT)](projects/117_ilt_block_csir/README.md) | `T2` | An MCMC sampler for bounded hierarchical latents that maps box and ray domains to $\mathbb{R}$, preconditions blocks with a saddle-free SoftAbs Newton transport, and refreshes conditionally independent blocks via parallel conditional SIR. |
 | #118 | [Windowed Sticky Zig-Zag with Certified Lookahead](projects/118_windowed_sticky_zigzag/README.md) | `T2` | Sticky Zig-Zag (Bierkens, Grazzi, van der Meulen, Schauer 2023) samples $\mu(dx)\propto e^{-\Psi(x)}\prod_i(dx_i+\kappa_i^{-1}\delta_0(dx_i))$. |
 | #120 | [Tempered Coupled Ensemble (TCE)](projects/120_tempered_coupled_ensemble/README.md) | `T2` | A single ensemble engine steered by free parallel width $W$ and a continuous temperature path: adaptive tempering warmup, MBAR readout with a forward/reverse residual $\chi^2$, and a lag-1 coupled tail that returns finite-sample unbiased $T0$ expectations together with meeting-time total-variation bounds. |
 | #122 | [Symplectically Split Continuous–Discrete–Ordinal Kinetic Flow (CDO-Kinetic Flow)](projects/122_cdo_kinetic_flow/README.md) | `T2` | A non-reversible Markov kernel for mixed-measure posteriors on $\mathbb{R}^{d_c}\times\mathbb{Z}^{d_o}\times\prod_m\{1,\dots,K_m\}$. |
@@ -216,7 +217,7 @@ Normalized densities q(theta) supporting direct sampling, exact log_q evaluation
 | #91 | [Active-subspace posterior factorization](projects/91_active_subspace/README.md) | `T2` | Importance sampling for 50- to 100-dimensional inverse problems that discovers the low-rank likelihood subspace from posterior gradients, fits a refined proposal in that subspace, and pairs it with the exact Gaussian prior on the orthogonal complement. |
 | #97 | [Learned perturb-and-MAP](projects/97_perturb_map/README.md) | `T2` | Importance sampling (IS) from a learned strictly convex surrogate energy whose linearly perturbed argmin defines a global bijection with an exact implicit-differentiation Jacobian. |
 | #99 | [Adaptive α-divergence manifold flows](projects/99_alpha_manifold_flow/README.md) | `T2` | A mass-covering variational fit within a strict 2,000-evaluation budget that trains a full-covariance Gaussian mixture on the statistical manifold via adaptive $\alpha(t)$-divergence natural-gradient updates and a Multiple Importance Sampling replay buffer. |
-| #119 | [CAP: Compositional Amortised Block Proposals with Exact Correction](projects/119_cap_block_proposals/README.md) | `T2` | A proof of concept for [Proposal F4](https://github.com/Numenomics/harlequin/issues/17). |
+| #119 | [CAP: Compositional Amortised Block Proposals with Exact Correction](projects/119_cap_block_proposals/README.md) | `T2` | Factor-level amortized Student-$t$ mixture proposals for person-level conditionals, paired with defensive importance weighting and Block Conditional SIR so one small network composes across group sizes without retraining. |
 | #126 | [Fractal Romanesco phyllotaxis densities](projects/126_romanesco_phyllotaxis/README.md) | `T2` | A gradient-free importance-sampling proposal that probes the target along three self-similar generations of golden-angle Fibonacci spirals, pools all evaluated florets with deterministic-mixture weights, and fits an anisotropic Gaussian mixture with an exact normalized $\log q$. |
 | #131 | [Physarum slime-mold vascular network transport](projects/131_physarum_slime_mold/README.md) | `T2` | A tractable-density proposal for thin branched, looped and filamentary posteriors. |
 | #136 | [Miura-Ori rigid origami crease-folding densities](projects/136_miura_ori_origami/README.md) | `T2` | A gradient-free importance-sampling proposal for non-differentiable V-chevron, W-accordion, and ReLU-cone posteriors. |
@@ -231,7 +232,7 @@ Direct sample generators without a tractable log_q density.
 | #31 | [Martingale posteriors and predictive resampling](projects/31_martingale_posteriors/README.md) | `T5` | A martingale-posterior sampler that imputes 120 future observations via Normal-Inverse-Gamma predictive resampling with online variance updates, antithetic Student-t innovations, and exact finite-horizon truncation tails. |
 | #38 | [One-step implicit WGF samplers](projects/38_implicit_wgf/README.md) | `T4` | A one-step linear pushforward $G(z) = \mu + Lz$ whose parameters are fitted from target score evaluations alone, by the Wasserstein-2 gradient flow of $\mathrm{KL}(q \,\Vert\, p)$ projected onto Gaussians. |
 | #39 | [Adversarial Stein-game inference](projects/39_stein_game/README.md) | `T4` | A linear pushforward $G(z) = \mu + Lz$ trained from target scores alone by amortized Stein variational gradient descent, with an adversary that reweights the kernel scales of the Stein discrepancy. |
-| #121 | [TailFlow-SBI: Heavy-Tailed Flow Matching + Self-Healing NPE/NLE Bridge](projects/121_tailflow_sbi/README.md) | `T4` | Conditional rectified flow matching for simulation-based inference with a Student-$t_\nu$ source ($\nu > 4$) instead of a Gaussian, multi-fidelity control-variate training, a prior-free likelihood-ratio head $r(y,\theta) \approx p(y\mid\theta)/p(y)$, and a self-healing bridge: calibrated OOD triggers, truncated sequential refinement (TSNPE), and zero-retraining prior shift. |
+| #121 | [TailFlow-SBI: Heavy-Tailed Flow Matching + Self-Healing NPE/NLE Bridge](projects/121_tailflow_sbi/README.md) | `T4` | Conditional rectified flow matching from a heavy-tailed Student-$t_\nu$ source ($\nu > 4$) for simulation-based inference, paired with a likelihood-ratio head for out-of-distribution detection, truncated sequential refinement, and prior shift without retraining. |
 | #133 | [Acoustic cymatics and Chladni standing-wave generators](projects/133_cymatic_chladni/README.md) | `T4` | An implicit sampler that sees only the first-order score $s(\theta) = \nabla \log p(\theta)$ (no $\log p$ values) on a 1,200-query budget, reconstructs log wave-amplitude across a 2D vibrating plate in the free-edge Chladni Neumann cosine eigenbasis, and deposits draws by Born's rule $\lvert \psi_0 \rvert^2$. |
 | #143 | [Twisted bilayer Moiré spectral-demodulator generators](projects/143_twisted_bilayer_moire/README.md) | `T4` | A gradient-free implicit sampler for corrugated multi-wavevector interference posteriors (25 to 45 separated lattice dimples in 4D–6D) on a 900-evaluation budget. |
 
