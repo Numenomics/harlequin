@@ -13,7 +13,44 @@ export const GROUPS = [
 
 export const METHODS = [
   {
-    key: 'cascade', name: 'Cascade', short: 'Cascade', group: 'flagship', source: 'Numenomics Cascade', tier: 'T2', engine: 'numenomics_vnext::tce::run_tce',
+    key: 'sota', name: 'Numenomics v0.5 · SotaPlan', short: 'SotaPlan v0.5', num: '16', group: 'flagship', source: 'Paper 16', tier: 'T2', engine: 'numenomics_vnext::sota::run_sota',
+    params: [
+      { label: 'Draws per chain', min: 50, max: 500, step: 10, def: 250 },
+      {
+        label: 'Route', type: 'choice', def: 0,
+        options: [[0, 'Auto (engine routes)'], [1, 'WALNUTS-NUTS'], [2, 'Split-Harmonic ROW-MHMC'], [3, 'Multi-Chart Bridge']],
+      },
+    ],
+    summary: 'The newest engine generation: it discovers the geometry in a budgeted warmup — Pathfinder basins, then a CGTT conditional-subspace pullback — freezes one routed kernel, and samples. The page replays its draws.',
+    body: '<p><b>1. Pathfinder Basins.</b> Multi-path Pathfinder, on about a tenth of the evaluation budget, finds the basins and their weights. <b>2. CGTT Subspace.</b> A staged discovery probes whether the Hessian varies along a low-dimensional driver subspace; if it does, a multi-driver CGTT map pulls the target back to near-isotropic latent coordinates (a constant Hessian declines at Stage 0 and skips the chase). <b>3. Frozen Kernel.</b> The warmup routes to one production kernel: WALNUTS-enabled NUTS in the whitened coordinates, split-harmonic ROW-MHMC with a fitted DPLR harmonic model for constant-Hessian targets, or the multi-chart residual bridge with radial tails and a DEO ladder for separated basins or heavy tails (an HZ-PSIS <i>k̂</i> probe prices the tails). <b>4. Readout.</b> Fixed-length chains run under a hard evaluation cap; the engine abstains honestly rather than publish fewer than two draws per chain.</p><p>The readouts report the routed kernel, the effective basin count, the CGTT rank, the PSIS <i>k̂</i>, the harmonic rank, the step size and thinning, and the warmup share of the evaluations. Use the route menu to force a kernel the router would not have picked and compare its geometry with the automatic choice. This sheet is a 2D teaching illustration of the mechanism, not a benchmark: quantitative, high-dimensional evaluation lives in <a href="https://apin-flywheel.m0hawk.workers.dev">apin</a> (<a href="https://github.com/Numenomics/apin">github.com/Numenomics/apin</a>).</p>',
+    formula: 'θ = CGTT(center + L y), &nbsp;kernel ∈ {WALNUTS-NUTS, ROW-MHMC, Multi-Chart Bridge}, &nbsp;warmup ≤ 25% of budget',
+    legend: [
+      { ink: 'accept', label: 'Running posterior mean and ellipse (1σ, 2σ)' },
+      { ink: 'frame', label: 'Routed kernel; basin / CGTT summary' },
+      { ink: 'secondary', label: 'Basin and CGTT readout' },
+      { ink: 'focus', label: 'Latest readout draw' },
+      { ink: 'reject', label: 'Abstention (budget exhausted before 2 draws/chain)' },
+    ],
+  },
+  {
+    key: 'cascade_v04', name: 'Numenomics v0.4 · Frozen Transport', short: 'Frozen Transport v0.4', group: 'flagship', source: 'Numenomics Cascade', tier: 'T2', engine: 'cascade_next::sample_guarded',
+    params: [
+      { label: 'Draws', min: 100, max: 4000, step: 100, def: 1000 },
+      { label: 'Evaluation budget (×1000)', min: 10, max: 60, step: 5, def: 45 },
+    ],
+    summary: 'A pilot fits a transport proposal and freezes it; every production draw is then a fresh proposal from that frozen map, Metropolis-corrected against the target.',
+    body: '<p>The previous generation\'s idea, carried to its frozen limit. A short pilot fits a proposal — a Gaussian chart at the mode, a conditional model, a radial mixture, or a grid — and checks it away from the typical set before trusting it. Only then does production start, and the proposal never changes again: each draw is an independent proposal from the frozen map, accepted or rejected by the exact Metropolis ratio, so a bad fit costs efficiency, not correctness.</p><p>If no proposal passes its checks, the engine falls back to a local-quadratic control chain (the <i>Trajectory</i> readouts name the proposal, the coordinates it acts in, the accepted moves, the refresh behaviour and the evaluations). The page reveals the engine\'s trajectory one draw at a time. This sheet is a 2D teaching illustration of the mechanism, not a benchmark: quantitative, high-dimensional evaluation lives in <a href="https://apin-flywheel.m0hawk.workers.dev">apin</a> (<a href="https://github.com/Numenomics/apin">github.com/Numenomics/apin</a>).</p>',
+    formula: 'q frozen after pilot; &nbsp;α = min(1, π(y) q(x) / π(x) q(y))',
+    legend: [
+      { ink: 'secondary', label: 'Recent trajectory' },
+      { ink: 'accept', label: 'Running mean' },
+      { ink: 'focus', label: 'Latest draw' },
+      { ink: 'frame', label: 'Frozen proposal kind' },
+      { ink: 'reject', label: 'Engine failure (see Note)' },
+    ],
+  },
+  {
+    key: 'cascade', name: 'Numenomics v0.3 · Cascade (TCE)', short: 'Cascade v0.3', group: 'flagship', source: 'Numenomics Cascade', tier: 'T2', engine: 'numenomics_vnext::tce::run_tce',
     params: [
       {
         label: 'Depth', type: 'choice', def: 0,
@@ -35,7 +72,7 @@ export const METHODS = [
     ],
   },
   {
-    key: 'cascade_v02', name: 'Numenomics Cascade (v0.2)', short: 'Cascade v0.2', group: 'flagship', source: 'numenomics v0.2 (legacy)', tier: 'T2', engine: 'numenomics_algo::{transform, cascade}',
+    key: 'cascade_v02', name: 'Numenomics v0.2 · Discrete Cascade', short: 'Cascade v0.2', group: 'flagship', source: 'numenomics v0.2 (legacy)', tier: 'T2', engine: 'numenomics_algo::cascade',
     params: [
       {
         label: 'Route', type: 'choice', def: 0,

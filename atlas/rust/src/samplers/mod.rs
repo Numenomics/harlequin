@@ -7,6 +7,7 @@ use crate::rng::Rng;
 pub mod bps;
 pub mod cascade;
 pub mod cascade_v02;
+pub mod cascade_v04;
 pub mod coalescence;
 pub mod crown_os;
 pub mod hmc;
@@ -23,12 +24,13 @@ pub mod psis_is;
 pub mod reparam_hmc;
 pub mod rwm;
 pub mod sheaf_atlas;
+pub mod sota;
 pub mod speculative;
 pub mod sticky_zigzag;
 pub mod teleport;
 
 /// Every method key the page may request.
-pub const METHOD_KEYS: &[&str] = &["cascade", "cascade_v02", "nuts", "hmc", "rwm", "coalescence", "speculative", "jet_is", "crown_os", "levy_curl", "psis_is", "krylov_magnus", "reparam_hmc", "inla", "mbar", "mams", "bps", "teleport", "nested", "sheaf_atlas", "laguerre_sdot", "sticky_zigzag"];
+pub const METHOD_KEYS: &[&str] = &["sota", "cascade_v04", "cascade", "cascade_v02", "nuts", "hmc", "rwm", "coalescence", "speculative", "jet_is", "crown_os", "levy_curl", "psis_is", "krylov_magnus", "reparam_hmc", "inla", "mbar", "mams", "bps", "teleport", "nested", "sheaf_atlas", "laguerre_sdot", "sticky_zigzag"];
 
 pub fn build(key: &str, o: &Oracle, params: [f64; 2], rng: &mut Rng) -> Option<Box<dyn Sampler>> {
     Some(match key {
@@ -41,6 +43,8 @@ pub fn build(key: &str, o: &Oracle, params: [f64; 2], rng: &mut Rng) -> Option<B
         "crown_os" => Box::new(crown_os::CrownOs::new(o, params)),
         "levy_curl" => Box::new(levy_curl::LevyCurl::new(o, params, rng)),
         "psis_is" => Box::new(psis_is::PsisIs::new(o, params)),
+        "sota" => Box::new(sota::Sota::new(o, params, rng)),
+        "cascade_v04" => Box::new(cascade_v04::CascadeV04::new(o, params, rng)),
         "cascade" => Box::new(cascade::Cascade::new(o, params, rng)),
         "cascade_v02" => Box::new(cascade_v02::Cascade::new(o, params, rng)),
         "krylov_magnus" => Box::new(krylov_magnus::KrylovMagnus::new(o, params)),

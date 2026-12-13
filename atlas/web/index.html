@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Inference Atlas</title>
-  <meta name="description" content="Watch Bayesian samplers from the Numenomics papers, the Cascade engine and the harlequin idea catalogue work on 2D posteriors, side by side with NUTS. Runs entirely in your browser (Rust compiled to WebAssembly)." />
+  <meta name="description" content="An interactive 2D teaching atlas: watch Bayesian samplers from the Numenomics papers, the four-generation Cascade engine lineage (v0.2 to v0.5 SotaPlan) and the harlequin idea catalogue work on 2D posteriors, side by side with NUTS. For teaching and illustration only, never a benchmark — quantitative benchmarks live in apin. Runs entirely in your browser (Rust compiled to WebAssembly)." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Alegreya:ital,wght@0,400..800;1,400..800&family=Alegreya+SC:wght@400;500;700&display=swap" rel="stylesheet" />
@@ -17,7 +17,7 @@
   <header class="masthead">
     <div class="title-block">
       <h1>Inference Atlas</h1>
-      <p class="tagline">Bayesian samplers at work on two-dimensional posteriors, each beside NUTS.</p>
+      <p class="tagline">Bayesian samplers at work on two-dimensional posteriors, each beside NUTS. This atlas is an interactive teaching and illustration tool for inspecting sampler geometry and micro-steps — it is <b>never a benchmark</b>. For quantitative benchmarks, high-dimensional evaluations and leaderboards, see <a href="https://apin-flywheel.m0hawk.workers.dev">apin</a> (<a href="https://github.com/Numenomics/apin">github.com/Numenomics/apin</a>).</p>
     </div>
     <nav class="posteriors" aria-label="Posterior">
       <ul id="posterior-list" class="posterior-list"></ul>
@@ -126,7 +126,7 @@
   </div>
 
   <footer class="colophon">
-    <p>Built from <a href="https://github.com/Numenomics/harlequin">Numenomics/harlequin</a>. The flagship and paper methods call the <a href="https://github.com/Numenomics/numenomics">Numenomics Cascade</a> engine, compiled into this page. The harlequin sheets and the baselines are small versions written for this page. All of them are 2D teaching versions: they keep each method's mechanism, not its benchmark performance.</p>
+    <p>Built from <a href="https://github.com/Numenomics/harlequin">Numenomics/harlequin</a>. The flagship and paper methods call the <a href="https://github.com/Numenomics/numenomics">Numenomics Cascade</a> engine, compiled into this page. The harlequin sheets and the baselines are small versions written for this page. All of them are 2D teaching versions: they keep each method's mechanism, not its benchmark performance. This atlas is for teaching and illustration only and makes no benchmark claims; all quantitative benchmarks, high-dimensional evaluations and leaderboards live in <a href="https://apin-flywheel.m0hawk.workers.dev">apin</a> (<a href="https://github.com/Numenomics/apin">github.com/Numenomics/apin</a>).</p>
   </footer>
 
   <script type="module" src="app.js"></script>
