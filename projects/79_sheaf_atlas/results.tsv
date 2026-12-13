@@ -1,3 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:57:48+00:00	82067ae	baseline	-0.130190	-0.135157	True	0.53	wave13 baseline | hi_ess=0.028 hi_k=1.29 hi_swd=0.789 ho_ess=0.017 ho_k=1.12 ho_swd=0.760
-2026-12-04T22:31:26+00:00	0e77a8e	ok	0.986041	0.984432	True	0.25	query-discovered sheaf atlas: radial shell charts + quadratic-warp product charts | hi_ess=1.000 hi_k=0.46 hi_swd=0.070 ho_ess=1.000 ho_k=0.24 ho_swd=0.078
+2026-12-04T22:31:26+00:00	0e77a8e	discard	0.986041	0.984432	True	0.25	superseded: broken fallback Hessian/IS weights and 3D block crash | hi_ess=1.000 hi_k=0.46 hi_swd=0.070 ho_ess=1.000 ho_k=0.24 ho_swd=0.078
+2026-12-05T02:23:32+00:00	e540467	keep	0.986041	0.984432	True	0.30	cech-nerve local tangent atlas, fixed fallback precision/IS weights and 3D block support | hi_ess=1.000 hi_k=0.46 hi_swd=0.070 ho_ess=1.000 ho_k=0.24 ho_swd=0.078

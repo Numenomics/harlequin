@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
-from scipy.special import logsumexp
+from scipy.special import gammaln, logsumexp
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
@@ -88,6 +88,18 @@ class NonConvexTarget:
             raise ValueError(f"Unknown target: {name}")
 
         self.ref_samples = self._sample_reference(2000, seed=8290 + self.dim)
+        self.true_log_z = self._compute_true_log_z()
+
+    def _compute_true_log_z(self) -> float:
+        if self.kind == "gmm":
+            return 0.0
+        d = self.dim
+        log_surf = float(np.log(2.0) + 0.5 * d * np.log(np.pi) - gammaln(0.5 * d))
+        r = np.linspace(1e-6, self.radius + 12.0 * self.sigma, 20_000)
+        log_f = (d - 1) * np.log(r) - 0.5 * ((r - self.radius) / self.sigma) ** 2
+        m = float(np.max(log_f))
+        log_int = m + float(np.log(np.trapezoid(np.exp(log_f - m), r)))
+        return log_surf + log_int
 
     def _sample_reference(self, n: int, seed: int) -> np.ndarray:
         rng = np.random.default_rng(seed)
@@ -96,7 +108,12 @@ class NonConvexTarget:
             return self.centers[idx] + rng.normal(0.0, self.sigma, size=(n, self.dim))
         u = rng.normal(size=(n, self.dim))
         u /= np.linalg.norm(u, axis=-1, keepdims=True)
-        r = np.maximum(self.radius + rng.normal(0.0, self.sigma, size=(n, 1)), 0.1)
+        # Exact radial marginal p(r) proportional to r^(d-1) exp(-0.5 ((r - R)/sigma)^2)
+        grid = np.linspace(max(1e-4, self.radius - 10.0 * self.sigma), self.radius + 10.0 * self.sigma, 50_001)
+        log_r = (self.dim - 1) * np.log(grid) - 0.5 * ((grid - self.radius) / self.sigma) ** 2
+        cdf = np.cumsum(np.exp(log_r - logsumexp(log_r)))
+        cdf /= cdf[-1]
+        r = grid[np.clip(np.searchsorted(cdf, rng.random(n)), 0, len(grid) - 1)][:, None]
         return r * u
 
     @property
@@ -190,11 +207,15 @@ def evaluate_split(target_names: list[str]) -> dict[str, float | bool]:
 
         log_p = target.log_prob_batch(samples)
         log_w = log_p - log_q
+        log_z_hat = float(logsumexp(log_w) - np.log(len(samples)))
+        log_z_err = abs(log_z_hat - target.true_log_z)
         ess = is_ess(log_w)
         k_hat = pareto_khat(log_w)
         swd = sliced_wasserstein_distance(samples, target.ref_samples, n_projections=64, seed=idx)
         mean_err = float(np.linalg.norm(np.mean(samples, axis=0) - np.mean(target.ref_samples, axis=0)) / np.sqrt(target.dim))
 
+        # Normalization self-consistency gate: catches unnormalized or mismatched log_q.
+        gates_ok = gates_ok and np.isfinite(log_z_err) and (log_z_err < 0.75)
         gates_ok = gates_ok and gate_asymptotic_exact(swd, mean_err, max_swd=6.0, max_moment_err=6.0)
         ess_ratios.append(ess / len(samples))
         khats.append(k_hat)

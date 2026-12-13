@@ -1,3 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:53:03+00:00	fcfbf42	baseline	2034.894491	3153.104939	True	0.38	wave12 baseline | hi_ess_s=2034.9 hi_err=0.0237 ho_ess_s=3153.1 ho_err=0.0173
-2026-12-04T22:10:51+00:00	623dd75	keep	11068174.553823	9440865.517034	True	2.60	Laplace-Schur einsum contraction + exact Gaussian antithetic draws (8x20k) | hi_ess_s=11068174.6 hi_err=0.0000 ho_ess_s=9440865.5 ho_err=0.0000
+2026-12-04T22:10:51+00:00	623dd75	discard	11068174.553823	9440865.517034	True	2.60	Laplace-Schur einsum contraction + exact Gaussian antithetic draws (8x20k, invalid: cross-chain mirroring) | hi_ess_s=11068174.6 hi_err=0.0000 ho_ess_s=9440865.5 ho_err=0.0000
+2026-12-05T02:01:58+00:00	e540467	keep	13768571.595022	10864447.992039	True	2.33	Laplace-Schur einsum contraction + independent Gaussian draws (8x20k) | hi_ess_s=13768571.6 hi_err=0.0012 ho_ess_s=10864448.0 ho_err=0.0006

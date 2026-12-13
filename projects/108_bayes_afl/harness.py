@@ -41,8 +41,9 @@ from timsort_router import solve_bayessort  # noqa: E402
 RESULTS_FILE = Path(__file__).resolve().parent / "results.tsv"
 DEFAULT_TIMEOUT_SEC = 120.0
 MAX_WALL_SEC = 90.0
-N_ITERATIONS = 4
+N_ITERATIONS = 8
 TOP_K = 3
+MAX_BLUE_EVALS = 80_000
 
 FIELDNAMES = [
     "timestamp",
@@ -115,6 +116,16 @@ def evaluate_split(seed: int) -> dict[str, Any]:
             "n_branches": 0,
             "mean_e_true": 0.0,
         }
+    n_mutations = int(fuzz_out.get("n_mutations", 0))
+    if n_mutations < 1:
+        return {
+            "score": float("-inf"),
+            "gate_pass": False,
+            "gate_reason": f"AFL mutations did not run (n_mutations={n_mutations})",
+            "per_ce": [],
+            "n_branches": 0,
+            "mean_e_true": 0.0,
+        }
     if len(counterexamples) > TOP_K:
         counterexamples = counterexamples[:TOP_K]
 
@@ -141,23 +152,30 @@ def evaluate_split(seed: int) -> dict[str, Any]:
             all_ok = False
             reasons.append(f"ce[{idx}] oracle unsolvable (e={orc_e:.3f})")
 
-        metered = MeteredTarget(prog.to_target(split=f"eval_{seed}"))
+        k_iso = jax.random.PRNGKey(40000 + seed * 100 + idx * 3)
+        blind_prog = prog.with_random_isometry(k_iso)
+        metered = MeteredTarget(
+            blind_prog.to_target(split=f"eval_{seed}"), max_evals=MAX_BLUE_EVALS
+        )
         tokens = {
             "stage1": ExecToken(f"eval_{seed}_{idx}:stage1"),
             "stage2": ExecToken(f"eval_{seed}_{idx}:stage2"),
             "stage3": ExecToken(f"eval_{seed}_{idx}:stage3"),
+            "exec": ExecToken(f"eval_{seed}_{idx}:exec"),
         }
         k_solve = jax.random.PRNGKey(30000 + seed * 100 + idx * 3)
         out = solve_bayessort(metered, k_solve, tokens)
         if not tokens["stage1"].consumed:
             raise PhaseViolationError(f"ce[{idx}]: stage1 ExecToken not consumed")
+        if not tokens["exec"].consumed:
+            raise PhaseViolationError(f"ce[{idx}]: exec ExecToken not consumed")
 
         draws = np.asarray(out["draws"], dtype=np.float64)
         log_w = np.asarray(out["log_w"], dtype=np.float64)
         check_no_nans(draws, name=f"ce_{idx}_draws")
         check_no_nans(log_w, name=f"ce_{idx}_log_w")
 
-        ev = evaluate_against_exact(prog, draws, log_w, seed=500 + seed * 50 + idx)
+        ev = evaluate_against_exact(blind_prog, draws, log_w, seed=500 + seed * 50 + idx)
         stage_used = int(out.get("stage_used", 3))
         evals = metered.total_calls
 

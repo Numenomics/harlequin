@@ -27,7 +27,7 @@ import shared  # noqa: F401
 from shared import get_cache_dir
 from shared.gates import (
     BudgetExceededError,
-    CountedTarget,
+    MeteredTarget,
     TimeoutError,
     check_no_nans,
     gate_asymptotic_exact,
@@ -88,8 +88,12 @@ def log_result(status: str, hi: float | str, ho: float | str, gate_pass: bool, w
 def _check_triangular_and_jacobian(map_fn, log_det_fn, dim: int, seed: int) -> bool:
     rng = np.random.default_rng(seed + 999)
     eps = 1e-6
-    for _ in range(2):
-        z = np.asarray(rng.normal(size=(dim,)), dtype=np.float64)
+    test_points = [
+        np.asarray(rng.normal(size=(dim,)), dtype=np.float64),
+        np.asarray(rng.normal(size=(dim,)), dtype=np.float64),
+        np.asarray(rng.normal(0.0, 15.0, size=(dim,)), dtype=np.float64),
+    ]
+    for z in test_points:
         J = np.zeros((dim, dim), dtype=np.float64)
         for j in range(dim):
             dz = np.zeros((dim,), dtype=np.float64)
@@ -120,7 +124,7 @@ def evaluate_split(target_names: list[str]) -> dict[str, float | bool]:
     for idx, name in enumerate(target_names):
         target = get_target(name)
         ref = np.load(get_cache_dir() / "targets" / f"{name}.npz")["samples"]
-        ct = CountedTarget(target, max_evals=MAX_EVALS_PER_TARGET)
+        ct = MeteredTarget(target, max_evals=MAX_EVALS_PER_TARGET)
         samples, log_q, map_fn, log_det_fn = fit_and_sample(ct, target.dim, seed=idx)
         check_no_nans(samples, name=f"{name}_samples")
         check_no_nans(log_q, name=f"{name}_log_q")

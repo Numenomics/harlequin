@@ -1,49 +1,48 @@
 # 08 · Active posterior quadrature with control variates
 
-Posterior means, variances, 95% quantiles and $\log Z$ from at most 1,000 target evaluations: a Laplace mixture found by multi-start optimization, warped Sobol points, self-normalized importance sampling and Stein control variates.
+Posterior means, variances, 95% quantiles and $\log Z$ from at most 1,000 target evaluations using two-stage active adaptive importance quadrature (AMIS-QMC), defensive Student-$t$ mixtures, balance-heuristic multiple importance sampling, and Stein control variates.
 
 | | |
 | :--- | :--- |
 | Output | Expectations without samples (`functional`) |
 | Exactness tier | `T2`, asymptotically exact |
-| Status | PoC. Score -5.43 held-in / -3.78 held-out, baseline -14.8 / -7.73 |
+| Status | PoC. Score -4.85 held-in / -3.37 held-out, baseline -14.75 / -7.73 |
 | Score | Minus the summed RMSE of mean, variance and q95 plus $0.1 \times \lvert \log \hat Z \rvert$ error, higher is better |
 
 ## The idea
 
-With 1,000 evaluations, plain Monte Carlo is too noisy and a single Gaussian proposal misses modes. `quadrature.py` spends part of the budget on finding where the mass is, builds an importance proposal there, and then cuts the variance of the estimates with control variates. The title says "active" quadrature. The code has no Bayesian-quadrature model and does not pick points one at a time. All sample points come from one fixed proposal.
+Under a 1,000-evaluation budget, plain Monte Carlo is noisy and a fixed single-stage proposal misses curved ridges or heavy tails. `quadrature.py` splits the budget across discovery, mode finding, and two sequential quadrature stages using only the public `MeteredTarget` methods (`log_prob` and `value_and_grad`).
 
-The steps are: 96 scrambled Sobol probes in the box $[-8, 8]^d$ (128 when $d > 12$); L-BFGS from the best probes, one middle probe and the origin; clustering of the end points into modes; a central-difference Hessian at each mode; a Gaussian mixture with weights $\propto p(\text{mode})\,\lvert\Sigma\rvert^{1/2}$ and covariances inflated by $1.3^2$; scrambled Sobol points pushed through that mixture; one batched value-and-gradient call for all of them.
+First, `_discovery` evaluates 64 scrambled Sobol probes in $[-8, 8]^d$ (128 when $d > 12$), `_find_modes` runs multi-start L-BFGS-B keeping the best visited point per start, and `_numerical_hessian` estimates local curvature at each distinct mode. Stage 1 builds a defensive multivariate Student-$t$ mixture $q_1$ (70% tight $\nu = 30$ at scale 1.05 and 30% heavy-tailed $\nu = 4$ at scale 1.40 per mode) and evaluates $n_1 = 256$ warped Sobol points. Stage 2 scores Stage-1 nodes by the active log-weight discrepancy $\log p(x) - \log q_1(x)$, adds a moment-matched Student-$t$ component plus up to 2 local components centered on the highest-discrepancy distinct nodes to form $q_2$, and evaluates the remaining budget from $q_2$. All Stage-1 and Stage-2 nodes are combined under the exact balance-heuristic mixture density $q_{\mathrm{mix}} = \frac{n_1}{n} q_1 + \frac{n_2}{n} q_2$, with Stein zero-variance control variates applied to the mean and second moment.
 
 ## Tricks
 
-- The Sobol sequence has $d + 1$ dimensions. The first coordinate assigns the mixture component by stratification, and the rest go through the Gaussian inverse CDF. This keeps the low-discrepancy structure inside each component.
-- Stein control variates use the scores that the sampling step already returned. Two functions per coordinate, $\partial_i \log p$ and $1 + x_i\,\partial_i \log p$, have mean zero under $p$. A weighted regression of $f$ on them gives the estimate as its intercept. It is used only when it cuts the weighted residual variance by at least 2% and the importance ESS is at least $\max(24, 1.5(2d + 1))$.
-- Modes more than 12 log-density units below the best one are dropped, and the log-determinant term in the mixture weights is capped at $\pm 50$, so a bad Hessian at a spurious mode cannot take over the mixture.
-- 320 evaluations are held back. If the importance ESS falls below $\max(16, 0.02 n)$, the code tries a fallback: untuned NUTS (blackjax, step size 0.25, unit mass) from the best mode, then Stein control variates on its draws. If NUTS runs out of budget before the scores of its draws can be computed, the fallback returns nothing and the importance estimates stand.
+- `_DefensiveTMixture.sample_qmc` draws power-of-2 scrambled Sobol points in $d + 2$ dimensions (1 coordinate for stratified component assignment, 1 for the $\chi^2_\nu$ radial scale, and $d$ for standard normals), preserving low-discrepancy structure without SciPy balance warnings.
+- `_covariance_from_hessian` floors precision eigenvalues at $\max(0.05, 10^{-4}\lambda_{\max})$ and caps covariance eigenvalues at 25.0, while `det_term_capped` bounds each mode's log-determinant contribution relative to the top mode. This stops non-concave ridge points from dominating the Laplace mixture.
+- Stein control variates (`_stein_design` and `_stein_estimate`) reuse the scores already returned by `value_and_grad_batch`. The basis functions $\partial_i \log p(x)$ and $1 + x_i\,\partial_i \log p(x)$ have exact mean zero under $p$, and the weighted ridge regression is accepted only when ESS $\ge \max(24, 1.5(2d + 1))$ and weighted residual variance drops by at least 2%.
+- Neither $\log \hat Z$ nor raw importance weights are clipped or capped. Adding an arbitrary constant $+17.3$ to `log_prob` shifts the returned `log_Z` by $+17.3$ cleanly.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | Self-normalized importance sampling with a fixed proposal that covers $p$ is consistent. Stein control variates have mean zero under $p$, so they leave the limit unchanged. |
-| Where it can break | A mode not found by L-BFGS gets little proposal mass and is underweighted with no warning. When the ESS is low, weights are capped at $1/(0.02 n)$, which biases the estimates. $\log \hat Z$ is clipped to $[-5, 5]$. |
-| What the harness checks | At most 1,000 target evaluations, value-and-gradient calls included. Finite mean, variance, q95 and $\log Z$, each with $\lvert x \rvert \le 10^6$. Wall time $\le 20$ s. No accuracy gate. |
-| Measured | Loss 5.43 held-in and 3.78 held-out, against 14.75 and 7.73 for the 512-point Sobol importance-sampling baseline. The log does not split the loss into its terms. |
+| In theory | Balance-heuristic multiple importance sampling with a heavy-tailed defensive mixture covering $p$ is consistent, and zero-mean Stein control variates leave the limit unchanged. |
+| Where it can break | Any isolated mode missed by the Sobol probes and L-BFGS-B starts receives little mass and is underweighted without a failure certificate. Because $q_2$ is adapted from Stage-1 nodes and combined with Stage 1 via balance-heuristic MIS, finite-sample adaptive bias can remain when budget is small. |
+| What the harness checks | At most 1,000 metered evaluations (`log_prob` and `value_and_grad` combined). Finite `mean`, `var`, `q95`, and `log_Z`, each with $\lvert x \rvert \le 10^6$. Wall time $\le 20$ s. No accuracy gate. |
+| Measured | Loss 4.85 held-in and 3.37 held-out in 1.94 s, against 14.75 and 7.73 for the 512-point Sobol importance-sampling baseline. |
 
 ## Good to know
 
-- The clip of $\log \hat Z$ to $[-5, 5]$ bounds the $\log Z$ term of the loss. All four targets have true $\log Z = 0$, so the clip can only help the score.
-- The NUTS fallback calls the private `_metered_lp` attribute of the metered target. The log does not show on which targets the fallback ran.
-- If the fallback does not trigger, the 320 reserved evaluations go unused.
-- The method needs gradients. It finds separated modes only if a Sobol probe lands in their basin. It returns $\log Z$.
-- RMSE terms are in raw coordinates, and the variance term grows with the scale of the target.
+- An earlier row in `results.tsv` that accessed private `target._metered_lp`, clipped $\log \hat Z$ to $[-5, 5]$, and capped raw importance weights is marked `discard`.
+- All target evaluations go through public `MeteredTarget.log_prob` and `MeteredTarget.value_and_grad` (including batched `jax.vmap` calls).
+- The method requires gradients of $\log p$ and returns $\log Z$.
+- RMSE terms are computed in raw coordinates, so high-variance coordinates (such as `rosenbrock_10d` odd dimensions) contribute most to the loss.
 
 ## Files
 
-- `quadrature.py`: the estimator. This is the file the research loop edits.
+- `quadrature.py`: discovery, mode finding, two-stage defensive Student-$t$ AMIS-QMC, and Stein control variates.
 - `harness.py`: the targets, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

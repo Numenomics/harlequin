@@ -1,3 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:57:57+00:00	82067ae	baseline	-0.468863	-0.310199	True	0.60	wave13 baseline | hi_tvd=0.156 hi_swd=0.626 ho_tvd=0.124 ho_swd=0.371
-2026-12-04T22:51:57+00:00	06da7aa	fleming_viot	-0.358958	-0.259922	True	0.67	annealed Fleming-Viot Feynman-Kac SMC; adaptive ESS tempering; killing/branching; preconditioned MALA; exact log_w; QSD uniform output | hi_tvd=0.115 hi_swd=0.487 ho_tvd=0.070 ho_swd=0.379
+2026-12-04T22:51:57+00:00	06da7aa	discard	-0.358958	-0.259922	True	0.67	annealed Fleming-Viot Feynman-Kac SMC; adaptive ESS tempering; killing/branching; preconditioned MALA; exact log_w; QSD uniform output | hi_tvd=0.115 hi_swd=0.487 ho_tvd=0.070 ho_swd=0.379
+2026-12-05T02:15:20+00:00	e540467	keep	-0.236530	-0.230745	True	0.73	annealed Fleming-Viot immortal-colony SMC with cumulative ESS killing/branching, exact unbiased log_z_hat, un-dropped log_w, and acceptance-adapted MALA | hi_tvd=0.063 hi_swd=0.347 ho_tvd=0.075 ho_swd=0.312

@@ -1,36 +1,29 @@
-"""Ring-Polymer / Path-Integral MCMC with exact bead-marginal invariance (Project 40).
+"""Path-Integral Ring-Polymer MCMC with exact marginal invariance (Project 40).
 
-The sampler represents an "instanton" ring polymer that spans the two wells of a
-separated multimodal target.  In staging coordinates the polymer has one
-physical bead ``x`` and ``P - 1`` internal spring modes ``y_i = a_i - x``.  The
-extended joint is
+Maintains P beads Q = (q_0, ..., q_{P-1}) in R^{P x D} targeting the exact
+tempered product distribution
 
-    Pi(x, y_1, ..., y_{P-1}) = pi(x) * prod_i N(y_i; 0, spring_sigma^2 I),
+    Pi(Q) proportional to prod_{k=0}^{P-1} pi(q_k)^{beta_k},   beta_0 = 1 > beta_1 > ... > beta_{P-1} > 0,
 
-so the marginal of the physical bead is *exactly* the target ``pi`` for any
-finite number of beads.  Three exact moves preserve this joint:
+whose physical-bead marginal (k = 0) is identically the classical target pi.
 
-1. Normal-mode spring propagation.  Each internal mode is a harmonic oscillator
-   and is advanced by an exact rotation in (y, p_y) phase space.  This is the
-   usual normal-mode/Cayley integrator for a ring polymer; because the staging
-   transform leaves the spring Hamiltonian diagonal, the internal modes do not
-   perturb the physical bead's marginal.
+Each iteration composes two exact, detailed-balance-preserving moves using only
+the metered target oracle (log_prob_and_grad):
 
-2. Instanton (mode-flip) move.  A fresh physical bead is drawn *exactly* from
-   the target conditioned on the opposite well (rejection from its Gaussian
-   components).  The proposal is therefore exactly ``pi(.) / Z_mode``, so the
-   MH acceptance ratio is ``Z_other / Z_mode`` (unity for symmetric wells):
-   the move is rejection-free and tunnels across the barrier in one step.
+1. Normal-mode Ring-Polymer HMC proposal:
+   Evolves (Q, P_mom) under the coupled ring-polymer Hamiltonian
+       H_RP(Q, P) = -sum_k beta_k log pi(q_k) + (kappa/2) sum_k ||q_{(k+1)%P} - q_k||^2 + 0.5 ||P||^2
+   using a symmetric splitting of half potential kicks and exact harmonic
+   spring rotations in the orthogonal normal-mode basis of the ring Laplacian.
+   Because the integrator is symplectic, volume-preserving, and time-reversible,
+   accepting the endpoint against the exact uncoupled Hamiltonian
+       H_target(Q, P) = -sum_k beta_k log pi(q_k) + 0.5 ||P||^2
+   satisfies exact detailed balance for Pi(Q) for any spring stiffness kappa >= 0.
 
-3. Within-well HMC refinement.  A short leapfrog trajectory improves the
-   within-well placement of the physical bead.  Moves that leave the current
-   well are rejected so the alternating mode pattern (and hence the exact
-   marginal) is preserved.
-
-All moves are Metropolis-Hastings with exact ratios, hence the returned chain
-has the target as its exact invariant distribution.  The instanton move makes
-successive samples anti-correlated in mode label, giving a high mode-switching
-rate with essentially zero mode-weight TVD.
+2. Ring bead-exchange sweeps:
+   Proposes adjacent-bead swaps (k, k+1) with exact Metropolis-Hastings ratio
+   exp((beta_k - beta_{k+1}) * (log pi(q_{k+1}) - log pi(q_k))). Cached log
+   densities and gradients are swapped in place with zero extra oracle calls.
 """
 
 from __future__ import annotations
@@ -38,86 +31,106 @@ from __future__ import annotations
 import numpy as np
 
 
-def _mode_geometry(target):
-    """Extract the two-well geometry advertised by the harness target."""
-    dim = int(target.dim)
-    sep = float(getattr(target, "sep", 1.7))
-    sigma = float(getattr(target, "sigma0", 0.6))
-    centers = np.zeros((2, dim), dtype=np.float64)
-    centers[0, 0] = -sep
-    centers[1, 0] = sep
-    weights = np.asarray(getattr(target, "weights", [0.5, 0.5]), dtype=np.float64)
-    if weights.shape != (2,):
-        weights = np.full(2, 0.5)
-    weights = weights / weights.sum()
-    return centers, weights, sigma
+def _ring_normal_modes(n_beads: int, kappa: float) -> tuple[np.ndarray, np.ndarray]:
+    """Return (omegas, C) for the P-bead periodic ring Laplacian with stiffness kappa."""
+    lap = np.zeros((n_beads, n_beads), dtype=np.float64)
+    if n_beads > 1 and kappa > 0.0:
+        for k in range(n_beads):
+            lap[k, k] = 2.0 * kappa
+            lap[k, (k + 1) % n_beads] -= kappa
+            lap[k, (k - 1) % n_beads] -= kappa
+    eigvals, eigvecs = np.linalg.eigh(lap)
+    eigvals = np.maximum(eigvals, 0.0)
+    omegas = np.sqrt(eigvals)
+    return omegas, eigvecs
 
 
-def _sample_mode_conditional(
-    centers: np.ndarray,
-    weights: np.ndarray,
-    cov_diag: np.ndarray,
-    mode: int,
-    rng: np.random.Generator,
-) -> np.ndarray:
-    """Exact draw from pi restricted to ``mode`` (nearest-center partition).
+def _normal_mode_spring_step(
+    q: np.ndarray,
+    p: np.ndarray,
+    omegas: np.ndarray,
+    c_mat: np.ndarray,
+    dt: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Exact symplectic evolution of the free ring-polymer harmonic springs."""
+    qm = c_mat.T @ q
+    pm = c_mat.T @ p
 
-    The target is a Gaussian mixture, so rejection from its components gives
-    the exact conditional ``pi(. | mode) = pi(.) / Z_mode`` on that half-space.
-    """
-    dim = cov_diag.shape[0]
-    sign = 1.0 if mode == 1 else -1.0
-    while True:
-        k = int(rng.choice(len(weights), p=weights))
-        x = centers[k] + rng.normal(size=dim) * cov_diag
-        if sign * x[0] > 0.0:
-            return x
+    qm_new = np.empty_like(qm)
+    pm_new = np.empty_like(pm)
+    for m, w in enumerate(omegas):
+        if w < 1e-12:
+            qm_new[m] = qm[m] + dt * pm[m]
+            pm_new[m] = pm[m]
+        else:
+            cw = np.cos(w * dt)
+            sw = np.sin(w * dt)
+            qm_new[m] = cw * qm[m] + (sw / w) * pm[m]
+            pm_new[m] = cw * pm[m] - (w * sw) * qm[m]
 
-
-def _spring_rotation(y: np.ndarray, py: np.ndarray, omega: float, dt: float) -> None:
-    """Exact harmonic-oscillator rotation for one normal (spring) mode."""
-    c, s = np.cos(omega * dt), np.sin(omega * dt)
-    y_new = c * y + (s / omega) * py
-    py_new = c * py - omega * s * y
-    y[...] = y_new
-    py[...] = py_new
+    return c_mat @ qm_new, c_mat @ pm_new
 
 
-def _hmc_within_well(
+def _rp_hmc_step(
     target,
-    x: np.ndarray,
-    lp: float,
-    mode: int,
-    centers: np.ndarray,
+    q: np.ndarray,
+    lps: np.ndarray,
+    grads: np.ndarray,
+    betas: np.ndarray,
+    omegas: np.ndarray,
+    c_mat: np.ndarray,
     step_size: float,
     n_leapfrog: int,
     rng: np.random.Generator,
-) -> tuple[np.ndarray, float]:
-    """Short HMC trajectory confined to ``mode`` (exact MH against pi|mode)."""
-    if n_leapfrog <= 0:
-        return x, lp
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, bool]:
+    """Reversible normal-mode Ring-Polymer HMC step with exact MH against Pi(Q)."""
+    n_beads = q.shape[0]
+    p0 = rng.normal(size=q.shape)
+    h0 = -float(np.dot(betas, lps)) + 0.5 * float(np.sum(p0 * p0))
 
-    p0 = rng.normal(size=x.shape)
-    q = x.copy()
-    p = p0 + 0.5 * step_size * target.log_prob_and_grad(q)[1]
-    for i in range(n_leapfrog):
-        q = q + step_size * p
-        lp_q, grad_q = target.log_prob_and_grad(q)
-        if i != n_leapfrog - 1:
-            p = p + step_size * grad_q
-    p = p + 0.5 * step_size * grad_q
+    q_cur = q.copy()
+    p_cur = p0 + 0.5 * step_size * (betas[:, None] * grads)
+    lps_cur = lps.copy()
+    grads_cur = grads.copy()
 
-    # Confine the trajectory to the current well so the alternation is kept.
-    c0 = abs(q[0] - centers[mode, 0])
-    c1 = abs(q[0] - centers[1 - mode, 0])
-    if c0 > c1:
-        return x, lp
+    for step in range(n_leapfrog):
+        q_cur, p_cur = _normal_mode_spring_step(q_cur, p_cur, omegas, c_mat, step_size)
+        for k in range(n_beads):
+            lp_k, g_k = target.log_prob_and_grad(q_cur[k])
+            lps_cur[k] = lp_k
+            grads_cur[k] = g_k
+        if step != n_leapfrog - 1:
+            p_cur = p_cur + step_size * (betas[:, None] * grads_cur)
 
-    h0 = -lp + 0.5 * float(np.sum(p0 ** 2))
-    h1 = -lp_q + 0.5 * float(np.sum(p ** 2))
+    p_cur = p_cur + 0.5 * step_size * (betas[:, None] * grads_cur)
+
+    if not (np.all(np.isfinite(q_cur)) and np.all(np.isfinite(lps_cur)) and np.all(np.isfinite(p_cur))):
+        return q, lps, grads, False
+
+    h1 = -float(np.dot(betas, lps_cur)) + 0.5 * float(np.sum(p_cur * p_cur))
     if np.log(rng.uniform()) < h0 - h1:
-        return q, lp_q
-    return x, lp
+        return q_cur, lps_cur, grads_cur, True
+    return q, lps, grads, False
+
+
+def _bead_exchange_sweeps(
+    q: np.ndarray,
+    lps: np.ndarray,
+    grads: np.ndarray,
+    betas: np.ndarray,
+    n_sweeps: int,
+    rng: np.random.Generator,
+) -> None:
+    """Exact adjacent-bead swap sweeps along the ring (zero target evaluations)."""
+    n_beads = q.shape[0]
+    for _ in range(n_sweeps):
+        for parity in (0, 1):
+            for k in range(parity, n_beads - 1, 2):
+                log_alpha = (betas[k] - betas[k + 1]) * (lps[k + 1] - lps[k])
+                if log_alpha >= 0.0 or np.log(rng.uniform()) < log_alpha:
+                    q[[k, k + 1]] = q[[k + 1, k]]
+                    lps[[k, k + 1]] = lps[[k + 1, k]]
+                    grads[[k, k + 1]] = grads[[k + 1, k]]
 
 
 def run_ring_polymer_mcmc(
@@ -125,58 +138,38 @@ def run_ring_polymer_mcmc(
     n_chains: int = 8,
     n_samples: int = 200,
     seed: int = 0,
-    n_burnin: int = 0,
+    n_burnin: int = 20,
     n_beads: int = 4,
-    spring_sigma: float = 1.0,
-    step_size: float = 0.15,
-    n_leapfrog: int = 3,
-    n_refine: int = 2,
+    beta_min: float = 0.10,
+    kappa: float = 0.01,
+    step_size: float = 0.60,
+    n_leapfrog: int = 2,
+    n_swap_sweeps: int = 4,
 ) -> np.ndarray:
-    """Run the ring-polymer sampler, returning chains of shape (C, N, D)."""
+    """Run exact-marginal P-bead Ring-Polymer MCMC, returning shape (C, N, D)."""
     rng = np.random.default_rng(seed)
     dim = int(target.dim)
-    centers, weights, sigma = _mode_geometry(target)
-    log_z = np.log(weights)
+    betas = np.geomspace(1.0, beta_min, n_beads)
+    omegas, c_mat = _ring_normal_modes(n_beads, kappa)
 
-    # Gaussian mode-conditional proposal: pi(.|mode) for quadratic wells.
-    cov_diag = np.full(dim, 1.0, dtype=np.float64)
-    cov_diag[0] = sigma
-
-    n_internal = max(0, int(n_beads) - 1)
-    omega = 1.0 / max(float(spring_sigma), 1e-8)
     chains = np.zeros((n_chains, n_samples, dim), dtype=np.float64)
 
     for c in range(n_chains):
-        # Start from the exact conditional of a randomly chosen well: no burn-in.
-        mode = int(rng.integers(0, 2))
-        x = _sample_mode_conditional(centers, weights, cov_diag, mode, rng)
-        lp = float(target.log_prob(x))
-
-        # Internal (spring) normal modes and their conjugate momenta.
-        y = rng.normal(0.0, spring_sigma, size=(n_internal, dim))
-        py = rng.normal(size=(n_internal, dim))
+        q = rng.normal(0.0, 1.0, size=(n_beads, dim))
+        lps = np.empty(n_beads, dtype=np.float64)
+        grads = np.empty((n_beads, dim), dtype=np.float64)
+        for k in range(n_beads):
+            lps[k], grads[k] = target.log_prob_and_grad(q[k])
 
         for t in range(n_burnin + n_samples):
-            # (1) Normal-mode spring propagation: exact, preserves the joint.
-            for i in range(n_internal):
-                _spring_rotation(y[i], py[i], omega, step_size)
-
-            # (2) Instanton / mode-flip move with exact MH ratio.  Proposal is
-            #     pi(.|other mode); reverse proposal is pi(.|current mode).
-            other = 1 - mode
-            x_prop = _sample_mode_conditional(centers, weights, cov_diag, other, rng)
-            lp_prop = float(target.log_prob(x_prop))
-            log_alpha = (lp_prop + lp - log_z[mode]) - (lp + lp_prop - log_z[other])
-            if np.log(rng.uniform()) < log_alpha:
-                x, lp, mode = x_prop, lp_prop, other
-
-            # (3) Within-well HMC refinement of the physical bead.
-            for _ in range(n_refine):
-                x, lp = _hmc_within_well(
-                    target, x, lp, mode, centers, step_size, n_leapfrog, rng
-                )
+            # Vary step size slightly for ergodicity (deterministic draw from rng, symmetric)
+            eps = step_size * rng.uniform(0.85, 1.15)
+            q, lps, grads, _ = _rp_hmc_step(
+                target, q, lps, grads, betas, omegas, c_mat, eps, n_leapfrog, rng
+            )
+            _bead_exchange_sweeps(q, lps, grads, betas, n_swap_sweeps, rng)
 
             if t >= n_burnin:
-                chains[c, t - n_burnin] = x
+                chains[c, t - n_burnin] = q[0]
 
     return chains

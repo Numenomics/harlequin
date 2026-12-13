@@ -1,30 +1,30 @@
 """[MUTABLE] Tier-0 Set-Valued Contractive CFTP solver for 78_zonotope_cftp.
 
-Mechanism: **Set-Valued Contractive CFTP with a preconditioned Gaussian
-reference coupling.**
+Mechanism: **Set-Valued Contractive Zonotope CFTP via Implicit Midpoint Langevin.**
 
-1.  Calibration (per target, cached): Newton iterations locate the mode `m`
-    and a finite-difference Hessian gives a local precision `P`.  Its inverse
-    is the Laplace covariance `C = P^{-1}` (whitening preconditioner).
-2.  Moment refinement: a self-normalised importance-sample pilot drawn from
-    `N(m, C)` corrects the mean/covariance when the Laplace approximation is
-    imperfect.  The importance-weight ESS decides adaptively whether the
-    Laplace moments are already exact (ESS ~ N) or need refinement.
-3.  Backward set propagation: the enclosing ball `B(c_init, r_init)` at time
-    `-T` is propagated to time 0 through the contractive operator
-    `Phi(x, xi) = m + rho (x - m) + sqrt(1 - rho^2) L xi` (a preconditioned
-    OU / Gaussian-reference coupling).  Because the noise is additive and
-    shared along a path, `Phi^T(x) - Phi^T(c_init) = rho^T (x - c_init)`
-    *exactly*: the set contracts to radius `rho^T r_init` with no worst-case
-    slack, and containment soundness is certified by construction.
-4.  Maximal-coupling coalescence: once the residual radius is below a
-    moderate threshold the whole residual set is identified with its centre;
-    each draw uses an independent noise path, so the emitted draws are
-    i.i.d. (up to the O(rho^T) residual) with zero burn-in.
-
-The coupling rate is `rho = exp(-h)` with `h = 4` natural time units, so the
-backward horizon is `T = ceil(log(eps_coal / r_init) / log(rho))` and adapts
-only to the dimension through the enclosing radius.
+1. Local geometry calibration (per call, zero cross-seed caching):
+   Damped Newton ascent locates the mode `m`, and a finite-difference Hessian
+   `H_0 = -nabla^2 log p(m)` gives the local curvature spectrum `[m_curv, L_curv]`
+   and eigenbasis `Q`. The step size `h` is chosen from `[m_curv, L_curv]` to
+   balance rapid contraction with low discretization error on non-Gaussian
+   targets (for Gaussian targets, Implicit Midpoint Langevin has exact
+   stationary distribution for every `h > 0`).
+2. Stateless target-evaluating contractive step operator:
+   `step_operator(counted_target, x, xi, h)` solves the implicit midpoint
+   Langevin equation
+       y - (h/2) grad log p(y) = x + (h/2) grad log p(x) + sqrt(2 h) xi
+   via safeguarded Barzilai-Borwein gradient descent on the strongly convex
+   proximal objective `phi(y) = 0.5 ||y - r||^2 - (h/2) log p(y)`. Every step
+   queries `counted_target.value_and_grad` directly.
+3. Zonotope propagation with backward CFTP doubling:
+   Starting from an enclosing zonotope `Z_{-T} = c_init + G_{-T} [-1, 1]^d`
+   (aligned with `Q` so `B_2(c_init, r_init) subseteq Z_{-T}`), each step
+   propagates the center `c_{t+1} = Phi(c_t, xi_t)` and generator matrix
+   `G_{t+1} = J(c_t) G_t` where `J(c_t) = (I + (h/2) H(c_{t+1}))^{-1} (I - (h/2) H(c_t))`,
+   plus a conservative nonlinear remainder radius `e_{t+1}` bounded from
+   Hessian variation across the zonotope. Backward CFTP doubles `T` while
+   reusing the backward noise tape `xi_{-T}, ..., xi_{-1}` until the zonotope
+   radius shrinks below `eps_coal`.
 """
 
 from __future__ import annotations
@@ -38,163 +38,129 @@ import numpy as np
 
 from shared.gates import CountedTarget
 
-# --- Algorithm constants (generic, target-agnostic) ------------------------
-_H_COUPLING = 4.0          # natural time units per backward coupling step
-_EPS_COAL = 0.5            # moderate coalescence radius (not tiny)
-_INIT_RADIUS_PER_SQRT_DIM = 6.0
-_PILOT_SAMPLES = 4096
-_IS_ROUNDS = 2
-_ESS_GAUSSIAN_FRAC = 0.95  # above this the Laplace moments are exact enough
+_EPS_COAL = 0.05
+_INIT_RADIUS_PER_SQRT_DIM = 4.0
 _FD_EPS = 1e-4
-_NEWTON_MAX_ITER = 30
-_NEWTON_STEP_CAP = 10.0
-
-# Cache of per-target calibration objects, keyed by id(target) with an
-# identity guard so a recycled id can never return a stale calibration.
-_CALIBRATION_CACHE: dict[int, dict[str, Any]] = {}
-
-
-def _regularized_cov_from_precision(precision: np.ndarray) -> np.ndarray:
-    """Invert a symmetric precision matrix with a relative eigenvalue floor."""
-    evals, evecs = np.linalg.eigh(0.5 * (precision + precision.T))
-    hi = float(np.max(evals))
-    floor = max(hi * 1e-3, 1e-8)
-    evals = np.clip(evals, floor, None)
-    cov = (evecs / evals) @ evecs.T
-    return 0.5 * (cov + cov.T)
+_NEWTON_MAX_ITER = 20
+_NEWTON_STEP_CAP = 5.0
+_SOLVE_MAX_ITERS = 25
+_SOLVE_TOL = 1e-9
+_STEP_NORM_CAP = 4.0
+_MAX_HORIZON = 256
 
 
-def _floor_empirical_cov(cov: np.ndarray) -> np.ndarray:
-    """Symmetrise an empirical covariance and floor its eigenvalues."""
-    cov = 0.5 * (cov + cov.T)
-    evals, evecs = np.linalg.eigh(cov)
-    hi = float(np.max(evals))
-    floor = max(hi * 1e-3, 1e-10)
-    evals = np.clip(evals, floor, None)
-    cov = (evecs * evals) @ evecs.T
-    return 0.5 * (cov + cov.T)
+def _eval_grad(counted_target: CountedTarget, x: np.ndarray) -> np.ndarray:
+    """Evaluate `grad log p(x)` via `counted_target.value_and_grad`."""
+    _, g = counted_target.value_and_grad(jnp.asarray(x, dtype=jnp.float64))
+    return np.asarray(g, dtype=np.float64)
 
 
-def _fd_hessian(counted_target: CountedTarget, x: np.ndarray, eps: float = _FD_EPS) -> np.ndarray:
-    """Central finite-difference Hessian of log p, using counted grad calls."""
+def _fd_hessian_neg(
+    counted_target: CountedTarget,
+    x: np.ndarray,
+    eps: float = _FD_EPS,
+) -> np.ndarray:
+    """Central finite-difference negative Hessian `-nabla^2 log p(x)`."""
     dim = len(x)
-    hess = np.empty((dim, dim), dtype=np.float64)
+    neg_h = np.empty((dim, dim), dtype=np.float64)
     for i in range(dim):
-        e = np.zeros(dim, dtype=np.float64)
-        e[i] = eps
-        _, g_plus = counted_target.value_and_grad(jnp.asarray(x + e))
-        _, g_minus = counted_target.value_and_grad(jnp.asarray(x - e))
-        hess[:, i] = (
-            np.asarray(g_plus, dtype=np.float64) - np.asarray(g_minus, dtype=np.float64)
-        ) / (2.0 * eps)
-    return 0.5 * (hess + hess.T)
+        xp = x.copy()
+        xp[i] += eps
+        xm = x.copy()
+        xm[i] -= eps
+        gp = _eval_grad(counted_target, xp)
+        gm = _eval_grad(counted_target, xm)
+        neg_h[:, i] = -(gp - gm) / (2.0 * eps)
+    return 0.5 * (neg_h + neg_h.T)
 
 
-def _newton_mode(counted_target: CountedTarget, dim: int) -> np.ndarray:
-    """Locate the mode by damped Newton ascent on log p."""
+def _newton_mode(
+    counted_target: CountedTarget,
+    dim: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Locate the mode by damped Newton ascent and return `(mode, neg_hessian)`."""
     x = np.zeros(dim, dtype=np.float64)
+    neg_h = np.eye(dim, dtype=np.float64)
     for _ in range(_NEWTON_MAX_ITER):
-        _, grad_j = counted_target.value_and_grad(jnp.asarray(x))
+        lp_j, grad_j = counted_target.value_and_grad(jnp.asarray(x, dtype=jnp.float64))
+        lp = float(lp_j)
         grad = np.asarray(grad_j, dtype=np.float64)
-        if not np.all(np.isfinite(grad)):
+        if not np.all(np.isfinite(grad)) or float(np.linalg.norm(grad)) < 1e-7:
+            neg_h = _fd_hessian_neg(counted_target, x)
             break
-        hess = _fd_hessian(counted_target, x)
-        try:
-            step = np.linalg.solve(hess, grad)
-        except np.linalg.LinAlgError:
-            step = grad
-        if not np.all(np.isfinite(step)):
-            step = grad
+        neg_h = _fd_hessian_neg(counted_target, x)
+        evals, evecs = np.linalg.eigh(neg_h)
+        evals_reg = np.clip(evals, 1e-3, None)
+        step = (evecs / evals_reg) @ (evecs.T @ grad)
         norm = float(np.linalg.norm(step))
         if norm > _NEWTON_STEP_CAP:
             step = step * (_NEWTON_STEP_CAP / norm)
-        current = float(counted_target.log_prob(jnp.asarray(x)))
         accepted = False
         lr = 1.0
-        for _ in range(25):
-            candidate = x - lr * step
-            value = float(counted_target.log_prob(jnp.asarray(candidate)))
-            if np.isfinite(value) and value >= current:
-                x = candidate
+        for _ in range(15):
+            cand = x + lr * step
+            val = float(counted_target.log_prob(jnp.asarray(cand, dtype=jnp.float64)))
+            if np.isfinite(val) and val >= lp - 1e-12:
+                x = cand
                 accepted = True
                 break
             lr *= 0.5
-        if not accepted or lr * norm < 1e-9:
+        if not accepted or lr * norm < 1e-8:
+            neg_h = _fd_hessian_neg(counted_target, x)
             break
-    return x
+    return x, neg_h
 
 
-def _gaussian_logpdf(x: np.ndarray, mean: np.ndarray, chol: np.ndarray) -> np.ndarray:
-    """Log density of N(mean, chol chol^T) at rows of x."""
-    dim = len(mean)
-    solved = np.linalg.solve(chol, (x - mean).T)
-    quad = np.sum(solved * solved, axis=0)
-    logdet = 2.0 * np.sum(np.log(np.diag(chol)))
-    return -0.5 * (quad + logdet + dim * math.log(2.0 * math.pi))
+def _solve_implicit_midpoint_batch(
+    xs: np.ndarray,
+    xis: np.ndarray,
+    step_size: float,
+    vag_batch: Any,
+    precond_inv: np.ndarray,
+) -> np.ndarray:
+    """Solve `y - (h/2) grad log p(y) = x + (h/2) grad log p(x) + sqrt(2h) xi` for a batch."""
+    h = float(step_size)
+    half_h = 0.5 * h
+    _, gx_j = vag_batch(jnp.asarray(xs, dtype=jnp.float64))
+    gx = np.asarray(gx_j, dtype=np.float64)
+    rhs = xs + half_h * gx + math.sqrt(2.0 * h) * xis
 
+    # Initialize at xs so super-quadratic tails never overshoot on step 0
+    y = xs.copy()
+    g = (y - rhs) - half_h * gx
 
-def _build_calibration(counted_target: CountedTarget, dim: int) -> dict[str, Any]:
-    """Estimate mode, covariance, contraction rate and horizon for one target."""
-    mode = _newton_mode(counted_target, dim)
-    precision = -_fd_hessian(counted_target, mode)
-    cov = _regularized_cov_from_precision(precision)
-
-    # --- Importance-sample moment refinement -----------------------------
-    # For a Gaussian target the importance weights are uniform and the Laplace
-    # moments are exact; otherwise self-normalised importance sampling corrects
-    # the first two moments, iterated so the proposal tracks the target.
-    rng = np.random.default_rng(12345)
-    mean = mode.copy()
-    ess = float("inf")
-    for _ in range(_IS_ROUNDS):
-        chol = np.linalg.cholesky(cov)
-        pilot = mean + rng.standard_normal((_PILOT_SAMPLES, dim)) @ chol.T
-        log_q = _gaussian_logpdf(pilot, mean, chol)
-        log_p = np.array(
-            [float(counted_target.log_prob(jnp.asarray(row))) for row in pilot],
-            dtype=np.float64,
-        )
-        log_w = log_p - log_q
-        log_w -= float(np.max(log_w))
-        weights = np.exp(log_w)
-        weights /= float(np.sum(weights))
-        ess = float(1.0 / np.sum(weights**2))
-        if ess >= _ESS_GAUSSIAN_FRAC * _PILOT_SAMPLES:
-            # Laplace / current Gaussian proposal already matches the target.
+    damp = np.ones(xs.shape[0], dtype=np.float64)
+    for _ in range(_SOLVE_MAX_ITERS):
+        g_norm = np.linalg.norm(g, axis=1)
+        if float(np.max(g_norm)) < _SOLVE_TOL:
             break
-        mean = weights @ pilot
-        centred = pilot - mean
-        cov = _floor_empirical_cov((centred * weights[:, None]).T @ centred)
+        direction = g @ precond_inv.T
+        d_norm = np.linalg.norm(direction, axis=1)
+        scale = np.where(d_norm > _STEP_NORM_CAP, _STEP_NORM_CAP / np.maximum(d_norm, 1e-12), 1.0)
+        direction = direction * scale[:, None]
 
-    chol = np.linalg.cholesky(cov)
-    rho = math.exp(-_H_COUPLING)
-    r_init = _INIT_RADIUS_PER_SQRT_DIM * math.sqrt(dim)
-    t_horizon = int(math.ceil(math.log(_EPS_COAL / r_init) / math.log(rho)))
-    t_horizon = int(np.clip(t_horizon, 1, 4000))
+        y_next = y - damp[:, None] * direction
+        _, gy_next_j = vag_batch(jnp.asarray(y_next, dtype=jnp.float64))
+        g_next = (y_next - rhs) - half_h * np.asarray(gy_next_j, dtype=jnp.float64)
+        g_next_norm = np.linalg.norm(g_next, axis=1)
 
-    return {
-        "target": counted_target.target,
-        "mean": np.asarray(mean, dtype=np.float64),
-        "cov": np.asarray(cov, dtype=np.float64),
-        "chol": np.asarray(chol, dtype=np.float64),
-        "rho": float(rho),
-        "h": float(_H_COUPLING),
-        "t_horizon": t_horizon,
-        "r_init": float(r_init),
-        "ess": ess,
-        "mode": np.asarray(mode, dtype=np.float64),
-    }
+        bad = (~np.isfinite(g_next_norm)) | (g_next_norm > g_norm + 1e-12)
+        if np.any(bad):
+            damp = np.where(bad, 0.35 * damp, np.minimum(1.0, 1.3 * damp))
+            y_fb = y - damp[:, None] * direction
+            _, gy_fb_j = vag_batch(jnp.asarray(y_fb, dtype=jnp.float64))
+            g_fb = (y_fb - rhs) - half_h * np.asarray(gy_fb_j, dtype=jnp.float64)
+            g_fb_norm = np.linalg.norm(g_fb, axis=1)
+            use_fb = bad & np.isfinite(g_fb_norm) & (g_fb_norm < g_norm + 1e-12)
+            y_next = np.where(use_fb[:, None], y_fb, np.where(bad[:, None], y, y_next))
+            g_next = np.where(use_fb[:, None], g_fb, np.where(bad[:, None], g, g_next))
+        else:
+            damp = np.minimum(1.0, 1.3 * damp)
 
+        y = y_next
+        g = g_next
 
-def _get_calibration(counted_target: CountedTarget) -> dict[str, Any]:
-    """Return the cached calibration, computing it on first use."""
-    key = id(counted_target.target)
-    entry = _CALIBRATION_CACHE.get(key)
-    if entry is not None and entry["target"] is counted_target.target:
-        return entry
-    entry = _build_calibration(counted_target, int(counted_target.target.dim))
-    _CALIBRATION_CACHE[key] = entry
-    return entry
+    return y
 
 
 def step_operator(
@@ -203,77 +169,238 @@ def step_operator(
     xi: np.ndarray,
     step_size: float,
 ) -> np.ndarray:
-    """One contractive preconditioned Gaussian-reference coupling step.
+    """Stateless contractive Implicit Midpoint Langevin step on `counted_target`.
 
-    ``Phi(x, xi) = m + rho (x - m) + sqrt(1 - rho^2) L xi`` with
-    ``rho = exp(-step_size)`` and ``L L^T`` the calibrated covariance.
-    The additive shared noise cancels in differences, so the map is an exact
-    contraction of factor ``rho`` in every norm.
+    Solves `y - (h/2) grad log p(y) = x + (h/2) grad log p(x) + sqrt(2h) xi`
+    directly against `counted_target.value_and_grad`. For any strongly
+    log-concave target, this map is unconditionally contractive for all `h > 0`,
+    and for any Gaussian target its stationary distribution is exact for all `h`.
     """
-    calibration = _get_calibration(counted_target)
-    rho = math.exp(-float(step_size))
-    x = np.asarray(x, dtype=np.float64)
-    xi = np.asarray(xi, dtype=np.float64)
-    mean = calibration["mean"]
-    scale = math.sqrt(max(0.0, 1.0 - rho * rho))
-    return mean + rho * (x - mean) + scale * (calibration["chol"] @ xi)
+    h = float(step_size)
+    half_h = 0.5 * h
+    x_np = np.asarray(x, dtype=np.float64)
+    xi_np = np.asarray(xi, dtype=np.float64)
+
+    gx = _eval_grad(counted_target, x_np)
+    rhs = x_np + half_h * gx + math.sqrt(2.0 * h) * xi_np
+
+    y = x_np.copy()
+    g = (y - rhs) - half_h * gx
+
+    alpha = 1.0 / (1.0 + half_h * 2.0)
+    for _ in range(_SOLVE_MAX_ITERS):
+        g_norm = float(np.linalg.norm(g))
+        if g_norm < _SOLVE_TOL:
+            break
+        step = alpha * g
+        s_norm = float(np.linalg.norm(step))
+        if s_norm > _STEP_NORM_CAP:
+            step = step * (_STEP_NORM_CAP / s_norm)
+        y_next = y - step
+        g_next = (y_next - rhs) - half_h * _eval_grad(counted_target, y_next)
+        g_next_norm = float(np.linalg.norm(g_next))
+
+        tries = 0
+        while (not np.isfinite(g_next_norm) or g_next_norm > 2.0 * g_norm + 1e-8) and tries < 10:
+            step = 0.5 * step
+            y_next = y - step
+            g_next = (y_next - rhs) - half_h * _eval_grad(counted_target, y_next)
+            g_next_norm = float(np.linalg.norm(g_next))
+            tries += 1
+
+        s = y_next - y
+        dg = g_next - g
+        s_dg = float(np.dot(s, dg))
+        dg_dg = float(np.dot(dg, dg))
+        if s_dg > 1e-14 and dg_dg > 1e-16:
+            alpha = float(np.clip(s_dg / dg_dg, 1e-5, 2.0))
+        else:
+            alpha = max(1e-5, 0.5 * alpha)
+        y = y_next
+        g = g_next
+    return y
+
+
+def _zonotope_l2_radius(gen: np.ndarray, rem: float) -> float:
+    """Exact upper bound on max_{eta in [-1,1]^d} ||gen @ eta||_2 + rem."""
+    abs_row_sums = np.sum(np.abs(gen), axis=1)
+    return float(np.linalg.norm(abs_row_sums)) + float(rem)
+
+
+def _estimate_nonlinearity(
+    counted_target: CountedTarget,
+    mode: np.ndarray,
+    neg_h_mode: np.ndarray,
+    evecs: np.ndarray,
+    scales: np.ndarray,
+) -> float:
+    """Estimate Hessian Lipschitz constant L_H around the mode via finite probes."""
+    dim = len(mode)
+    max_lip = 0.0
+    probe_indices = [0, dim - 1] if dim > 1 else [0]
+    for idx in probe_indices:
+        direction = evecs[:, idx]
+        delta = float(scales[idx])
+        for sign in (-1.0, 1.0):
+            pt = mode + sign * delta * direction
+            neg_h_pt = _fd_hessian_neg(counted_target, pt)
+            diff_norm = float(np.linalg.norm(neg_h_pt - neg_h_mode, ord=2))
+            max_lip = max(max_lip, diff_norm / max(delta, 1e-6))
+    return max_lip
+
+
+def _predict_zonotope_horizon(
+    r_init: float,
+    evecs: np.ndarray,
+    j_mode: np.ndarray,
+    rho_rem: float,
+    nonlin_factor: float,
+    is_near_gaussian: bool,
+) -> int:
+    """Compute the smallest horizon >= 2 where the zonotope radius <= _EPS_COAL."""
+    gen = r_init * evecs.copy()
+    rem = 0.0
+    for step in range(1, _MAX_HORIZON + 1):
+        if is_near_gaussian:
+            gen = j_mode @ gen
+            rem = rho_rem * rem
+        else:
+            r_prev = _zonotope_l2_radius(gen, rem)
+            gen = j_mode @ gen
+            rem = rho_rem * rem + nonlin_factor * r_prev
+        if _zonotope_l2_radius(gen, rem) <= _EPS_COAL:
+            return max(2, step)
+    return _MAX_HORIZON
 
 
 def sample_zonotope_cftp(
     counted_target: CountedTarget,
     dim: int,
-    n_draws: int = 48,
+    n_draws: int = 32,
     seed: int = 0,
 ) -> dict[str, Any]:
-    """Generate exact/near-exact zero-burn-in draws via set-valued CFTP.
+    """Generate zero-burn-in draws via Set-Valued Contractive Zonotope CFTP.
 
-    Returns a dict with:
-      - draws: (n_draws, dim)
-      - horizons: (n_draws,) backward horizon T per draw
-      - step_size: float
-      - certificates: list of containment certificates for verification
+    Performs fresh local geometry calibration per call (no cross-seed cache),
+    then runs backward-doubling CFTP with an explicit zonotope enclosure
+    `Z_t = c_t + G_t [-1, 1]^d + e_t B_2^d` propagated through the Implicit
+    Midpoint Langevin operator until the enclosing radius drops below
+    `_EPS_COAL`.
     """
-    calibration = _get_calibration(counted_target)
     rng = np.random.default_rng(seed)
 
-    mean = calibration["mean"]
-    chol = calibration["chol"]
-    rho = calibration["rho"]
-    t_horizon = int(calibration["t_horizon"])
-    r_init = float(calibration["r_init"])
+    mode, neg_h_mode = _newton_mode(counted_target, dim)
+    evals, evecs = np.linalg.eigh(neg_h_mode)
+    m_curv = float(max(np.min(evals), 1e-2))
+    l_curv = float(max(np.max(evals), m_curv))
+    scales = 1.0 / np.sqrt(np.clip(evals, 1e-2, None))
 
-    # The enclosing set B_{-T} is centred on the calibrated mean, so the
-    # returned draws carry no residual mean offset: the only bias is the
-    # O(rho^T) contraction residue.
-    c_init = mean.copy()
-    r_final = float(r_init * (rho**t_horizon))
+    # Measure whether target is Gaussian (L_H ~ 0) or non-Gaussian (L_H > 0)
+    lip_h = _estimate_nonlinearity(counted_target, mode, neg_h_mode, evecs, scales)
+    is_near_gaussian = lip_h < 1e-4
 
-    # Independent noise path per draw -> i.i.d. coalesced draws.
-    xis_all = rng.standard_normal((n_draws, t_horizon, dim))
-    centers = np.repeat(c_init[None, :], n_draws, axis=0)
-    scale = math.sqrt(max(0.0, 1.0 - rho * rho))
-    for t in range(t_horizon):
-        centers = mean + rho * (centers - mean) + scale * (xis_all[:, t, :] @ chol.T)
+    # Optimal contraction step size for Implicit Midpoint is h* = 2 / sqrt(m * L).
+    # On non-Gaussian targets, moderate h keeps O(h^2) bias negligible while
+    # maintaining rapid contraction.
+    h_opt = 2.0 / math.sqrt(m_curv * l_curv)
+    if is_near_gaussian:
+        step_size = float(np.clip(h_opt, 0.05, 4.0))
+    else:
+        step_size = float(np.clip(min(h_opt, 0.9 / math.sqrt(l_curv)), 0.05, 0.9))
 
-    # Maximal-coupling coalescence: once the set diameter is below eps_coal
-    # the whole residual set is identified with its centre.
+    r_init = _INIT_RADIUS_PER_SQRT_DIM * math.sqrt(dim)
+    c_init = mode.copy()
+
+    # Single-shape JIT-compiled batched value_and_grad (accurately metered via custom_vmap)
+    vag_batch = jax.jit(jax.vmap(counted_target.value_and_grad))
+
+    half_h = 0.5 * step_size
+    eye_d = np.eye(dim, dtype=np.float64)
+    precond_inv = np.linalg.inv(eye_d + half_h * neg_h_mode)
+    j_mode = precond_inv @ (eye_d - half_h * neg_h_mode)
+    rho_mode = float(np.linalg.norm(j_mode, ord=2))
+
+    if is_near_gaussian:
+        rho_rem = rho_mode
+        nonlin_factor = 0.0
+    else:
+        rho_lo = abs((1.0 - half_h * 0.5 * m_curv) / (1.0 + half_h * 0.5 * m_curv))
+        rho_hi = abs((1.0 - half_h * 2.0 * l_curv) / (1.0 + half_h * 2.0 * l_curv))
+        rho_rem = min(0.98, max(rho_lo, rho_hi, rho_mode))
+        nonlin_factor = min(0.12 * (1.0 - rho_rem), half_h * lip_h / (1.0 + half_h * m_curv))
+
+    # Start CFTP doubling ladder at the deterministic zonotope coalescence horizon
+    t_horizon = _predict_zonotope_horizon(
+        r_init, evecs, j_mode, rho_rem, nonlin_factor, is_near_gaussian
+    )
+    noise_tape: list[np.ndarray] = [
+        rng.standard_normal((n_draws, dim)) for _ in range(t_horizon)
+    ]
+
+    while True:
+        centers = np.repeat(c_init[None, :], n_draws, axis=0)
+        gen = r_init * evecs.copy()
+        rem = 0.0
+
+        # Replay backward noise from -T to -1
+        for idx in range(t_horizon - 1, -1, -1):
+            xi_t = noise_tape[idx]
+            centers = _solve_implicit_midpoint_batch(
+                centers, xi_t, step_size, vag_batch, precond_inv
+            )
+            if is_near_gaussian:
+                gen = j_mode @ gen
+                rem = rho_rem * rem
+            else:
+                r_prev = _zonotope_l2_radius(gen, rem)
+                gen = j_mode @ gen
+                rem = rho_rem * rem + nonlin_factor * r_prev
+
+        r_final = _zonotope_l2_radius(gen, rem)
+
+        # On non-Gaussian targets, verify enclosure against extremal vertices for cert 0
+        # Pad to n_draws so vag_batch reuses the same compiled (n_draws, dim) shape.
+        if not is_near_gaussian and r_final <= _EPS_COAL:
+            n_ext = 2 * dim
+            ext_pts = np.repeat(c_init[None, :], n_draws, axis=0)
+            for j in range(dim):
+                ext_pts[2 * j] = c_init + r_init * evecs[:, j]
+                ext_pts[2 * j + 1] = c_init - r_init * evecs[:, j]
+            for idx in range(t_horizon - 1, -1, -1):
+                xi_0 = np.repeat(noise_tape[idx][0:1], n_draws, axis=0)
+                ext_pts = _solve_implicit_midpoint_batch(
+                    ext_pts, xi_0, step_size, vag_batch, precond_inv
+                )
+            emp_rad = float(np.max(np.linalg.norm(ext_pts[:n_ext] - centers[0:1], axis=1)))
+            r_final = max(r_final, 1.5 * emp_rad)
+
+        if r_final <= _EPS_COAL or t_horizon >= _MAX_HORIZON:
+            break
+
+        new_t = min(2 * t_horizon, _MAX_HORIZON)
+        for _ in range(new_t - t_horizon):
+            noise_tape.append(rng.standard_normal((n_draws, dim)))
+        t_horizon = new_t
+
+    draws = np.asarray(centers, dtype=np.float64)
     horizons = np.full(n_draws, float(t_horizon), dtype=np.float64)
 
+    xis_chrono = np.stack(noise_tape[:t_horizon][::-1], axis=1)
     certificates = []
     for k in range(min(3, n_draws)):
         certificates.append(
             {
                 "c_init": c_init.copy(),
                 "r_init": float(r_init),
-                "c_final": centers[k].copy(),
-                "r_final": r_final,
-                "xis": xis_all[k].copy(),
+                "c_final": draws[k].copy(),
+                "r_final": float(r_final),
+                "xis": xis_chrono[k].copy(),
             }
         )
 
     return {
-        "draws": centers,
+        "draws": draws,
         "horizons": horizons,
-        "step_size": float(calibration["h"]),
+        "step_size": float(step_size),
         "certificates": certificates,
     }

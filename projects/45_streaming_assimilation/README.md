@@ -1,48 +1,51 @@
-# 45 · Streaming online exact posterior assimilation
+# 45 · Streaming and online exact posterior assimilation
 
-Incremental SMC over five incoming data batches, where each rejuvenation step draws a fresh cloud from a Gaussian posterior rebuilt from a quadratic fit to the likelihood values already paid for.
+An exact Tier-2 Iterated Batch Importance Sampling (IBIS / streaming SMC) sampler that assimilates incoming data batches with incremental importance weights, ESS-triggered systematic resampling, and Metropolis-Hastings rejuvenation.
 
 | | |
 | :--- | :--- |
-| Output | Weighted particles with a $\log Z$ estimate (`weighted_particles`) |
+| Output | Weighted particle cloud (`weighted_particles`) |
 | Exactness tier | `T2`, asymptotically exact |
-| Status | PoC. Score -2.62 held-in / -2.62 held-out, baseline -11.1 / -11.6 |
-| Score | $-(\text{likelihood evaluations}/1000 + 2 \cdot \text{terminal SWD})$, higher is better |
+| Status | PoC. Score -8.46 held-in / -8.44 held-out, baseline -11.14 / -11.58 |
+| Score | $-(\text{total\_evals} / 1000.0 + 2.0 \cdot \text{terminal\_swd})$, higher is better |
 
 ## The idea
 
-Data arrive in batches $D_1, \dots, D_5$, and the posterior must be updated after each one. The baseline restarts importance sampling from the prior every time. Streaming SMC keeps the particle cloud and multiplies the weights by the new batch likelihood, $w_t = w_{t-1} L_t(\theta)$, so each batch costs one likelihood call per particle.
+Cold-restart importance sampling re-evaluates all past data on every batch. `run_streaming_smc` implements Chopin's IBIS algorithm over $T = 5$ incoming batches using only `_MeteredStreamingOracle` (`log_prior` and `log_likelihood_batch`).
 
-`run_streaming_smc` does that reweighting, then fits $\log L_t(\theta) = -\tfrac12 \theta^\top Q_t \theta + b_t^\top \theta + c$ by least squares on the 512 values it has just computed. The fit is exact for a linear-Gaussian likelihood. It adds $Q_t$ and $b_t$ to running sums, combines them with the known $\mathcal N(0, I)$ prior, and replaces the whole cloud with 512 fresh draws from $\mathcal N\big((I + \sum Q)^{-1} \sum b,\ (I + \sum Q)^{-1}\big)$. Weights reset to uniform.
+At initialization, $N = 512$ particles are drawn from $q_0 = \mathcal{N}(0, I)$, evaluated under `target.log_prior`, and assigned exact importance weights $\log w_i = \log p_0(\theta_i) - \log q_0(\theta_i)$ so the initial cloud is exact for any prior. For each batch $t = 0, \dots, T - 1$:
+
+1. Evaluate `ll = target.log_likelihood_batch(t, particles)` once per particle, add `ll` to both `log_w` and the cached running log posterior `log_pi`, and update `log_z` by `logsumexp(log_w) - logsumexp(prev_log_w)`.
+2. Compute normalized weights $w$ and effective sample size $\mathrm{ESS} = 1 / \sum_i w_i^2$.
+3. When $\mathrm{ESS} < 0.15 N$ (and $t < T - 1$), compute weighted moments $(\hat{\mu}_t, \hat{\Sigma}_t)$ via `_weighted_moments`, perform `_systematic_resample` to reset weights to uniform, and apply one exact $\pi_t$-invariant independence Metropolis-Hastings rejuvenation step with proposal $\mathcal{N}(\hat{\mu}_t, 1.15 \hat{\Sigma}_t)$, evaluating exact $\log \pi_t(\theta') = \log p_0(\theta') + \sum_{s=0}^t \log L_s(\theta')$ through `_log_posterior_up_to`.
 
 ## Tricks
 
-- The quadratic fit reuses the likelihood values from the reweighting step, so rejuvenation costs no extra evaluations. Total cost is $5 \times 512 = 2560$ evaluations, the floor for one call per particle per batch.
-- The prior is used in closed form. `log_prior` is never called, so it costs nothing.
-- The running $\log Z$ estimate adds $\log \frac1N \sum_i w_i$ at each batch, the standard SMC evidence estimator.
+- Caching `log_pi` on every particle avoids re-evaluating past batches for the current states during rejuvenation; only the proposed states are scored.
+- Setting `ESS_FRACTION = 0.15` triggers rejuvenation only when particle degeneracy is genuine, cutting total oracle evaluations from 10,240 (baseline) to 8,192 while lowering terminal SWD more than 3x.
+- Inflating the rejuvenation covariance by 1.15 (`PROPOSAL_INFLATE`) with a $10^{-6} I$ ridge (`RIDGE`) keeps independence MH acceptance high even when empirical weighted covariances are noisy.
+- `_MeteredStreamingOracle` in `harness.py` exposes only `dim`, `n_batches`, `log_prior`, `log_likelihood_batch`, `eval_count`, and `max_evals`, hiding `batches`, `theta_true`, and `_post_*`.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | For a linear-Gaussian likelihood and a Gaussian prior, the fit recovers the likelihood exactly up to roundoff, and every cloud is an exact i.i.d. draw from the current posterior. |
-| Where it can break | For any non-Gaussian likelihood the quadratic fit is only a surrogate. The cloud is then drawn from the wrong Gaussian, and since the weights are reset to uniform there is no importance correction. The bias is silent. |
-| What the harness checks | No NaNs in particles or weights, finite $\log \hat Z$, particle shape $(512, d)$, normalized weights, at most 50,000 evaluations per target, terminal SWD $\le 1.5$ and mean error (norm over $\sqrt d$) $\le 1.5$ (`gate_asymptotic_exact`), wall time $\le 10$ s. |
-| Measured | Terminal SWD 0.031 on both splits, from 2048 resampled draws against 2048 exact reference draws. 2560 evaluations per target. |
+| In theory | Incremental importance reweighting, systematic resampling, and exact $\pi_t$-invariant MH rejuvenation preserve $\pi_t$ asymptotically as $N \to \infty$ for any prior and any likelihood (Gaussian or non-Gaussian), and `log_z` is a consistent estimator of the marginal likelihood. |
+| Where it can break | On strongly multimodal or heavy-tailed posteriors, a single Gaussian independence MH rejuvenation proposal can have low acceptance rate, leaving duplicated particles after resampling. |
+| What the harness checks | No NaNs, finite `log_z_hat`, shape $(512, d)$, valid normalized weights, `eval_count <= 50,000` per target, `gate_asymptotic_exact` with SWD $\le 1.5$ and normalized mean error $\le 1.5$ against 2048 reference draws, wall time $\le 10$ s. |
+| Measured | Held-in (`stream_linreg_6d`): 8,192 evals, SWD 0.132. Held-out (`stream_linreg_10d`): 8,192 evals, SWD 0.125. Wall time 0.03 s. |
 
 ## Good to know
 
-- The targets (`stream_linreg_6d`, `stream_linreg_10d`) are Bayesian linear regressions with a $\mathcal N(0, I)$ prior, the one model class where the fit is exact. The method is a Kalman-style conjugate update that learns $Q_t$ and $b_t$ from evaluations.
-- The ESS-gated systematic resampling in the code has no effect: the cloud is replaced right after it.
-- Evaluations dominate the score. 2.56 of the 2.62 is evaluation cost, and the SWD term adds about 0.06.
-- The $\log Z$ estimate is returned but the harness does not score it. It needs log-likelihood values only, no gradients.
-- The fit has $d(d+1)/2 + d + 1$ coefficients, which must stay below the particle count. At $d = 10$ that is 66 against 512.
+- Both benchmark targets (`stream_linreg_6d`, `stream_linreg_10d`) are streaming Bayesian linear regressions, but `streaming_smc.py` makes no Gaussian assumption and was also verified on a non-Gaussian logistic target with a shifted prior.
+- Earlier runs in `results.tsv` that hardcoded an analytic $\mathcal{N}(0, I)$ prior (`poc_iter2`) or overwrote the particle cloud with unadjusted Gaussian draws from a quadratic likelihood fit (`poc_iter3`) are marked `discard`.
+- The sampler is derivative-free (needs only `log_prior` and `log_likelihood_batch`) and returns both weighted particles and `log_z_hat`.
 
 ## Files
 
-- `streaming_smc.py`: the streaming SMC and the quadratic fit (`run_streaming_smc`). This is the file the research loop edits.
-- `harness.py`: the streaming regression targets, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `streaming_smc.py`: exact Tier-2 IBIS / streaming SMC (`run_streaming_smc`).
+- `harness.py`: the streaming linear-regression targets, `_MeteredStreamingOracle`, gates, and score.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

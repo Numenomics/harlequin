@@ -1,7 +1,9 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
-2026-12-04T19:34:17+00:00	4a36ef3	baseline	3.738577	3.580310	True	0.36	wave9 baseline | hi_accb=3.874 hi_swd=0.270 ho_accb=3.820 ho_swd=0.480
-2026-12-04T20:51:46+00:00	9dca4b4	ok	8.058064	6.856449	True	0.66	iter1: K=8 surrogate-MALA serial rollout + prefix verification | hi_accb=8.180 hi_swd=0.245 ho_accb=7.075 ho_swd=0.436
-2026-12-04T20:58:51+00:00	9dca4b4	ok	15.415202	10.474078	True	0.81	iter2: K=16, s=0.25, surrogate-scaled init | hi_accb=15.556 hi_swd=0.281 ho_accb=10.740 ho_swd=0.531
-2026-12-04T20:59:05+00:00	9dca4b4	ok	115.214985	119.450289	True	1.58	iter3: K=64, s=0.04, n_keep=800 | hi_accb=115.513 hi_swd=0.596 ho_accb=119.857 ho_swd=0.814
-2026-12-04T20:59:18+00:00	9dca4b4	ok	742.261439	623.405244	True	1.83	iter4: K=256, s=0.003, n_keep=800 | hi_accb=742.667 hi_swd=0.810 ho_accb=623.889 ho_swd=0.967
-2026-12-04T21:00:38+00:00	9dca4b4	ok	1341.790850	1127.513166	True	2.07	iter5: K=512, s=0.003, exact longest-prefix verification | hi_accb=1342.200 hi_swd=0.818 ho_accb=1128.000 ho_swd=0.974
+2026-12-04T19:34:17+00:00	4a36ef3	discard	3.738577	3.580310	True	0.36	old harness acc/batch baseline | hi_accb=3.874 hi_swd=0.270 ho_accb=3.820 ho_swd=0.480
+2026-12-04T20:51:46+00:00	9dca4b4	discard	8.058064	6.856449	True	0.66	invalid jump-chain bug on old harness | hi_accb=8.180 hi_swd=0.245 ho_accb=7.075 ho_swd=0.436
+2026-12-04T20:58:51+00:00	9dca4b4	discard	15.415202	10.474078	True	0.81	invalid jump-chain bug on old harness | hi_accb=15.556 hi_swd=0.281 ho_accb=10.740 ho_swd=0.531
+2026-12-04T20:59:05+00:00	9dca4b4	discard	115.214985	119.450289	True	1.58	invalid jump-chain bug + small-step gaming | hi_accb=115.513 hi_swd=0.596 ho_accb=119.857 ho_swd=0.814
+2026-12-04T20:59:18+00:00	9dca4b4	discard	742.261439	623.405244	True	1.83	invalid jump-chain bug + s=0.003 chain freezing | hi_accb=742.667 hi_swd=0.810 ho_accb=623.889 ho_swd=0.967
+2026-12-04T21:00:38+00:00	9dca4b4	discard	1341.790850	1127.513166	True	2.07	invalid jump-chain bug + s=0.003 chain freezing | hi_accb=1342.200 hi_swd=0.818 ho_accb=1128.000 ho_swd=0.974
+2026-12-05T01:36:00+00:00	head	baseline	-0.097772	-0.154170	True	0.63	serial MALA baseline (n_chains=4, K=1) on updated min_ess/batch harness | hi_essb=0.026 hi_swd=0.248 ho_essb=0.018 ho_swd=0.345
+2026-12-05T01:37:16+00:00	e540467	ok	0.163866	0.202574	True	0.94	Speculative binary lookahead tree-MH (depth=8, preconditioned surrogate MALA) with exact serial-MH path traversal and rejected-state repeats | hi_essb=0.247 hi_swd=0.166 ho_essb=0.355 ho_swd=0.305

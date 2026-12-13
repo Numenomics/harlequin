@@ -1,6 +1,7 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:28:50+00:00	da736ad	baseline	-0.255136	-0.491787	True	3.64	wave8 baseline | hi_rtr=0.0413 hi_tvd=0.1169 hi_swd=0.3127 ho_rtr=0.0175 ho_tvd=0.2123 ho_swd=0.4234
-2026-12-04T20:28:30+00:00	18e9820	ok	0.225044	0.106297	True	5.43	iter1: learned GMM variational ref + adaptive ladder + DEO | hi_rtr=0.3400 hi_tvd=0.0369 hi_swd=0.2056 ho_rtr=0.2838 ho_tvd=0.0700 ho_swd=0.1873
-2026-12-04T20:29:40+00:00	18e9820	ok	0.433072	0.357527	True	6.77	iter2: curvature-fit GMM variance + 4096 IS weights | hi_rtr=0.4900 hi_tvd=0.0185 hi_swd=0.1000 ho_rtr=0.4825 ho_tvd=0.0515 ho_swd=0.1095
-2026-12-04T20:33:14+00:00	18e9820	ok	0.965922	0.913114	True	7.98	iter8: graph hot-cold transport edge + interior DEO + exact Laplace reference | hi_rtr=1.0000 hi_tvd=0.0104 hi_swd=0.0667 ho_rtr=1.0000 ho_tvd=0.0330 ho_swd=0.1048
-2026-12-04T20:34:03+00:00	18e9820	ok	0.965922	0.913114	True	8.00	final: cleaned graph-NRPT + exact Laplace reference | hi_rtr=1.0000 hi_tvd=0.0104 hi_swd=0.0667 ho_rtr=1.0000 ho_tvd=0.0330 ho_swd=0.1048
+2026-12-04T20:28:30+00:00	18e9820	discard	0.225044	0.106297	True	5.43	iter1: learned GMM variational ref + adaptive ladder + DEO | hi_rtr=0.3400 hi_tvd=0.0369 hi_swd=0.2056 ho_rtr=0.2838 ho_tvd=0.0700 ho_swd=0.1873
+2026-12-04T20:29:40+00:00	18e9820	discard	0.433072	0.357527	True	6.77	iter2: curvature-fit GMM variance + 4096 IS weights | hi_rtr=0.4900 hi_tvd=0.0185 hi_swd=0.1000 ho_rtr=0.4825 ho_tvd=0.0515 ho_swd=0.1095
+2026-12-04T20:33:14+00:00	18e9820	discard	0.965922	0.913114	True	7.98	iter8: graph hot-cold transport edge + interior DEO (invalid: disconnected ladder + rtr=1.0 gaming) | hi_rtr=1.0000 hi_tvd=0.0104 hi_swd=0.0667 ho_rtr=1.0000 ho_tvd=0.0330 ho_swd=0.1048
+2026-12-04T20:34:03+00:00	18e9820	discard	0.965922	0.913114	True	8.00	final: cleaned graph-NRPT (invalid: disconnected ladder + rtr=1.0 gaming) | hi_rtr=1.0000 hi_tvd=0.0104 hi_swd=0.0667 ho_rtr=1.0000 ho_tvd=0.0330 ho_swd=0.1048
+2026-12-05T01:41:47+00:00	e540467	keep	-0.116751	-0.113349	True	8.83	connected 12-replica DEO + 2-hop chord graph, unimodal Gaussian ref, Syed adaptive ladder, true post-burn-in rtr | hi_rtr=0.1349 hi_tvd=0.0880 hi_swd=0.3780 ho_rtr=0.0811 ho_tvd=0.0789 ho_swd=0.1839

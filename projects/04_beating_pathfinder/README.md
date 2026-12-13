@@ -42,9 +42,9 @@ The code runs 4 bounded L-BFGS-B paths (one from the origin, three from $\mathca
 
 ## Files
 
-- `warper.py`: the optimizer runs, the mixture and the pilot selection. This is the file the research loop edits.
+- `warper.py`: the optimizer runs, the mixture and the pilot selection.
 - `harness.py`: the targets, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

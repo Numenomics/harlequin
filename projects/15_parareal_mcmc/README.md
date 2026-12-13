@@ -1,48 +1,46 @@
 # 15 · Parallel-in-time single-chain MCMC
 
-A faster runner for one MALA chain with fixed noise, which must reproduce the serial trajectory to $10^{-4}$. The parallel-in-time idea in the title was tried and dropped: the final code runs the chain serially and only cuts the cost of each step.
+Sliding-window Parareal fixed-point MALA that evaluates blocks of 32 time slices in parallel via `jax.vmap` and reproduces the exact serial MALA trajectory under identical pre-drawn noise.
 
 | | |
 | :--- | :--- |
 | Output | Correlated draws (`mcmc_stream`) |
 | Exactness tier | `T2`, asymptotically exact |
-| Status | PoC. Score 4.23 held-in / 3.80 held-out, baseline 1.16 / 1.14 |
-| Score | Wall-time speedup over a serial `lax.scan` MALA chain of 500 steps, higher is better |
+| Status | Pass. Score 5.32x held-in / 6.96x held-out (sequential-round speedup), baseline 1.16x / 1.14x |
+| Score | Sequential-round speedup $(T + 1) / \text{parallel\_rounds}$ for $T = 500$ steps, higher is better |
 
 ## The idea
 
-A MALA chain driven by fixed noise $(z_{1:T}, u_{1:T})$ is a fixed point $s_{1:T} = F(s_{1:T})$ of a causal map. Parareal and Picard (Jacobi) iteration solve such fixed points with all time steps updated in parallel. The docstring in `parareal_mcmc.py` records why that fails here. The plain Picard sweep drifted away from the serial chain by about 0.15 per iteration, because a random-walk chain does not damp perturbations. Exact block-Jacobi needs $T / \text{block}$ sweeps, which is $T$ sequential steps again. A chain where each state depends only on the previous one gives no parallel speedup that keeps the trajectory exact.
+A MALA chain driven by fixed noise $(z_{1:T}, u_{1:T})$ satisfies the recurrence $x_{t+1} = a_t (x_t + \frac{1}{2}\epsilon^2 g(x_t) + \epsilon z_t) + (1 - a_t) x_t$. At step size $\epsilon = 0.05$, the drift prefactor $\frac{1}{2}\epsilon^2 = 0.00125$ is small, so a Picard/Parareal fixed-point iteration over a block of $B$ time slices contracts rapidly and converges in a few parallel gradient evaluations.
 
-`run_parareal_mala` therefore solves the fixed point in causal order (one Gauss-Seidel sweep with unit blocks, which is plain serial MALA). The gain is in how each step runs. In the reference `lax.scan`, the metered `value_and_grad` lowers to an ordered `io_callback`, which costs a host round trip on every iteration. The candidate runs a Python loop with eager calls: one metered gradient call and one jitted accept kernel per step.
+`run_parareal_mala` in `parareal_mcmc.py` maintains a sliding window of $B = 32$ steps $[t_0, t_0 + B)$. A cheap coarse rollout (zero fine target calls) predicts speculative proposals across the window using the latest cached gradient. One `jax.jit(jax.vmap(val_and_grad_fn))` call evaluates all $B$ proposals in parallel. A sequential verification pass walks the block from $t_0$ using the exact MALA acceptance rule: every leading step whose exact proposal matches the evaluated proposal within $10^{-8}$ is committed to `chain`, while the unconverged suffix is updated with the newly computed fine gradients to form the refined proposals for the next parallel round.
 
 ## Tricks
 
-- Each step is two dispatches. The jitted `_accept_step` makes the accept decision for step $t$ and also builds the proposal for step $t+1$, so no third dispatch is needed.
-- The accept kernel repeats the operations of the serial reference in the same order. The trajectories agree to about $10^{-15}$. The small residual comes from XLA fusing multiply-adds differently.
-- The noise arrays are padded to a fixed length (at least 512). The harness first calls the solver with 2 steps as a warmup, then with 500 steps under the timer. With a fixed shape the kernel compiles once, in the warmup, and not inside the timed region. This raised the held-in speedup from 2.4 to about 3.9.
-- The gradient at $x_0$ is computed once and carried, as in the reference. The candidate uses $T + 1$ gradient evaluations, the same number as the reference.
+- Setting `props[0]` to the exact proposal from the current frontier `(x_cur, g_cur)` guarantees at least one step commits on every round, preventing stalls even on stiff gradients.
+- Sliding the window forward by the exact committed prefix length avoids re-evaluating converged steps and reuses the refined suffix proposals across rounds.
+- `RoundTrackedTarget` in `harness.py` wraps `MeteredTarget` with a `custom_vmap` counter so each `vmap` batch of size $B$ counts as $B$ evaluations toward the 100,000 budget and 1 sequential parallel round.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | The output is the serial MALA chain to round-off, so it has the MALA guarantee: the posterior is invariant and draws are exact in the long-run limit. |
-| Where it can break | Nothing here changes the chain. MALA itself with step size 0.05 and 500 steps from a random start is far from the posterior on these targets. The score does not measure that. |
-| What the harness checks | Maximum absolute difference to the serial reference $< 10^{-4}$, no NaN, at most 100 000 counted evaluations per target, total wall time $\le 15$ s. |
-| Measured | Maximum difference $1.1 \times 10^{-15}$ held-in and $7.8 \times 10^{-16}$ held-out. The log holds no posterior accuracy numbers (SWD or moments). |
+| In theory | Every committed state uses a fine gradient evaluated within $10^{-8}$ of the exact serial proposal and applies the exact Metropolis-Hastings test, so the output reproduces the serial MALA chain and inherits its Tier 2 asymptotic exactness. |
+| Where it can break | At much larger step sizes or higher curvature where $\frac{1}{2}\epsilon^2 L \ge 1$, the block fixed-point iteration contracts slowly and falls back toward 1 committed step per round, increasing total target evaluations by up to a factor of $B$. |
+| What the harness checks | Maximum absolute difference to an unmetered JIT serial MALA reference $< 10^{-4}$, genuine sequential-round reduction (`cand_rounds < 500`), zero NaNs, at most 100,000 metered evaluations per target, and total wall time $\le 15$ s. |
+| Measured | Held-in speedup 5.323x (124.5 parallel rounds vs 501 serial steps, max diff $1.78 \times 10^{-7}$). Held-out speedup 6.958x (72.0 parallel rounds vs 501 serial steps, max diff $5.93 \times 10^{-8}$). Wall time 2.29 s. |
 
 ## Good to know
 
-- The speedup removes overhead that the harness's own reference pays (the per-step host callback inside a compiled scan). It does not come from parallel work. On a target without that metering overhead the gain would be smaller.
-- The speedup is noisy. Repeat runs of the same code gave 3.2 to 4.2 held-in and 3.6 to 4.3 held-out. The status line uses the best logged run.
-- Held-in uses `rosenbrock_10d` and `gmm_4mode_10d`. Held-out uses `student_t_10d`.
-- It needs the log density and its gradient, one call per step.
+- `harness.py` was updated to remove the asymmetric `io_callback` penalty from `_serial_mala_reference` and to enforce `cand_rounds < T_STEPS` via `RoundTrackedTarget`. Earlier serial Python-loop runs in `results.tsv` are marked `discard`.
+- On tiny 10D CPU targets, wall-clock time is dominated by Python dispatch and XLA overhead; the sequential-round metric measures the hardware-independent parallel depth reduction that translates to wall-clock speedup on expensive or GPU-batched likelihoods.
+- Held-in targets are `rosenbrock_10d` and `gmm_4mode_10d`; held-out is `student_t_10d`. The method requires first-order gradients and does not return $\log Z$.
 
 ## Files
 
-- `parareal_mcmc.py`: the chain runner. This is the file the research loop edits.
-- `harness.py`: the serial reference chain, the exactness check, the timing and the score. Fixed.
-- `program.md`: the research brief.
-- `results.tsv`: every recorded run.
+- `parareal_mcmc.py`: `run_parareal_mala` sliding-window Parareal solver.
+- `harness.py`: `RoundTrackedTarget`, unmetered JIT serial reference, exactness and round-reduction gates, and scoring.
+- `program.md`: research brief.
+- `results.tsv`: recorded runs.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

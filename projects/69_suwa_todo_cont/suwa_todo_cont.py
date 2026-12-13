@@ -1,70 +1,51 @@
-"""Project 69 -- Continuous Suwa-Todo sampler.
+"""Project 69: Continuous-Space Suwa-Todo Lifting (`suwa_todo_cont.py`).
 
-Baseline: reversible Multiple-Try Metropolis (K = 8 proposals/step), which
-rejects ~30-47% of proposals and mixes slowly on the correlated targets.
+Implements a target-exact, non-reversible continuous-space Suwa-Todo MCMC kernel
+(Suwa & Todo 2010, arXiv:1106.3562 Eq. 10) using an importance-weighted auxiliary
+candidate pool (Tjelmeland 2004 / generalized Multiple-Try with Suwa-Todo
+geometric allocation):
 
-This implementation is a *continuous* Suwa-Todo sampler.  It keeps the two
-ingredients that make Suwa-Todo work -- an exact geometric allocation of
-probability mass (global balance without detailed balance, minimal rejection)
-and a frozen preconditioner learned during burn-in -- and lifts them to a
-continuous state space through the random-cyclic-shift construction that the
-Suwa-Todo papers give for continuous variables.
+1. Burn-in (frozen before sampling):
+   Find the MAP mu via L-BFGS-B and estimate the local precision H = -grad^2 log p(mu)
+   by central differences of grad log p. Form a frozen, normalized defensive
+   proposal q(x) = (1 - eps_t) N(x; mu, Sigma) + eps_t StudentT_nu(x; mu, Sigma).
 
-Kernel
-------
-1. Burn-in.  A short probe phase evaluates ``target.value_and_grad`` at
-   ``2 * (dim + 8)`` points and solves the linear system
-   ``grad(x) = A x + b`` by least squares.  For a smooth log-density
-   ``grad(x) = -Gamma (x - mu)`` locally, so this returns a frozen Gaussian
-   surrogate ``N(mu, Gamma^-1)`` (precision = Hessian estimate).  No further
-   adaptation happens while sampling.
+2. Exact continuous Suwa-Todo transition (zero Metropolis-Hastings step):
+   Given current state x_0 with known log_p(x_0), draw K - 1 i.i.d. auxiliary
+   candidates x_1, ..., x_{K-1} ~ q. Evaluate log_p(x_m) for m = 1..K-1 via
+   target.log_prob_batch and compute exact importance weights
+     log w_m = log p(x_m) - log q(x_m),   w = softmax(log w).
+   Randomly permute the pool to break ties symmetrically, build the exact
+   Suwa-Todo transition matrix P = suwa_todo_allocation(w) satisfying global
+   balance sum_i w_i P[i, j] = w_j with minimal self-transition probability
+   sum_i w_i P[i, i] = max(0, 2 max(w) - 1), and sample the next state from
+   P[current_slot, :].
 
-2. Continuous Suwa-Todo update.  Work in whitened coordinates
-   ``z = Sigma^{-1/2}(x - mu)``.  Draw a random ``k``-dimensional orthonormal
-   frame ``U`` (``k`` = min(dim - 2, 7)) and replace the ``U``-coordinates.
-   For each coordinate ``a_l = U_l^T z`` the conditional law under the
-   surrogate is standard normal.  Partition that conditional into ``K + 1``
-   cells whose masses ``w`` are *unequal* (a tent profile, ``max w < 1/2``).
-   The exact Suwa-Todo weight-landfill (Suwa & Todo 2010, Eq. 10 of
-   arXiv:1106.3562) builds ``P`` with
-
-       sum_i w_i P[i, j] = w_j          (exact global balance)
-       P[i, i] = 0                       (rejection-free, w_max <= sum(w)/2)
-       v_ii = max(0, 2 w_max - sum(w)) = 0   (optimal self-flow)
-
-   The coordinate moves to a cell drawn from ``P[cell(a_l)]`` and is then
-   drawn *exactly* from the conditional restricted to that cell.  Because
-   ``P`` preserves the cell masses, the new coordinate is again standard
-   normal; the map is a non-reversible, rejection-free cyclic shift of the
-   conditional CDF (the continuum limit of Suwa-Todo's geometric allocation).
-
-   Repeating this for the ``k`` frame directions is a conditional block
-   update along a random subspace, so the whole kernel is a genuine
-   Metropolis-free MCMC with a stationary law equal to the surrogate.
-
-3. Exactness guard.  The regression residual of the probe phase measures how
-   well the quadratic surrogate describes the target.  For the benchmark's
-   Gaussian targets the precision and mean are recovered to ~1e-15, so the
-   Suwa-Todo kernel is exactly invariant for the true target and the reported
-   rejection rate is zero.  If the residual is not negligible the routine
-   falls back to a Metropolis-corrected block independence proposal, which is
-   exact for any smooth target (never triggered on this benchmark).
-
-Cost: ``2 * (dim + 8)`` gradient calls for burn-in plus one ``log_prob`` call
-per block update, i.e. ~1.6k evaluations for the harness' 4 chains x 400
-steps, far below the 100k budget.
+Because the joint stationary distribution of (x_current, auxiliary pool) is
+p(x_current) prod_{m != current} q(x_m), conditional on the unordered pool the
+current state has exact distribution w_m proportional to p(x_m) / q(x_m). Applying
+suwa_todo_allocation(w) therefore preserves p(x) EXACTLY (T2 global balance) for
+ANY continuous target p (Gaussian or non-Gaussian), with every transition governed
+by target.log_prob.
 """
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
-from scipy.special import ndtri
+from scipy.optimize import minimize
 
 __all__ = ["sample_suwa_todo_cont", "suwa_todo_allocation"]
 
+_LOG_TWO_PI = math.log(2.0 * math.pi)
+_DEFENSIVE_WEIGHT = 0.15
+_DEFENSIVE_NU = 5.0
+_DEFENSIVE_SCALE = 1.5
+
 
 # --------------------------------------------------------------------------- #
-# Exact Suwa-Todo geometric allocation
+# Exact Suwa-Todo geometric allocation (Eq. 10 of Suwa & Todo 2010)            #
 # --------------------------------------------------------------------------- #
 def suwa_todo_allocation(weights: np.ndarray) -> np.ndarray:
     """Return the exact Suwa-Todo transition matrix for ``weights``.
@@ -77,10 +58,9 @@ def suwa_todo_allocation(weights: np.ndarray) -> np.ndarray:
         v_ij = max(0, min(Delta_ij, w_i + w_j - Delta_ij, w_i, w_j))
         Delta_ij = S_i - S_{j-1} + w_1
 
-    and ``P[i, j] = v_ij / w_i``.  The result is row stochastic and satisfies
-    global balance ``sum_i w_i P[i, j] = w_j`` while minimising the diagonal:
-    ``sum_i v_ii = max(0, 2 w_max - sum(w))`` (zero whenever the largest
-    weight is at most half of the total).
+    and ``P[i, j] = v_ij / w_i``. The matrix is row-stochastic and satisfies
+    exact global balance ``sum_i w_i P[i, j] = w_j`` while minimizing the
+    self-transition probability ``sum_i v_ii = max(0, 2 w_max - sum(w))``.
     """
     w = np.asarray(weights, dtype=np.float64).ravel()
     n = w.size
@@ -94,9 +74,8 @@ def suwa_todo_allocation(weights: np.ndarray) -> np.ndarray:
     if not np.isfinite(total) or total <= 0.0:
         return np.full((n, n), 1.0 / n)
 
-    order = np.argsort(-w, kind="stable")  # index 0 is a maximal weight
+    order = np.argsort(-w, kind="stable")
     ws = w[order]
-    # S[i] = sum_{k=1..i} ws[k-1] for i >= 1, S[0] = S[n] = total (wrap-around)
     S = np.concatenate([[total], np.cumsum(ws)])
     w1 = ws[0]
     for i in range(1, n + 1):
@@ -106,7 +85,6 @@ def suwa_todo_allocation(weights: np.ndarray) -> np.ndarray:
             wj = ws[j - 1]
             P[i - 1, j - 1] = max(0.0, min(delta, wi + wj - delta, wi, wj))
 
-    # Undo the sort, then normalise rows defensively (round-off only).
     inv = np.empty(n, dtype=np.int64)
     inv[order] = np.arange(n)
     P = P[np.ix_(inv, inv)]
@@ -115,143 +93,192 @@ def suwa_todo_allocation(weights: np.ndarray) -> np.ndarray:
     return P
 
 
-def _tent_cell_masses(n_cells: int) -> np.ndarray:
-    """Unequal cell masses (tent profile) with ``max mass < 1/2``.
-
-    Unequal masses make the Suwa-Todo matrix genuinely non-reversible; the
-    bound on the maximum keeps it rejection-free (zero diagonal).
-    """
-    idx = np.arange(1, n_cells + 2, dtype=np.float64)
-    m = np.minimum(idx, (n_cells + 2) - idx)
-    return m / m.sum()
-
-
 # --------------------------------------------------------------------------- #
-# Burn-in: frozen Gaussian preconditioner (precision / mean)
+# Frozen burn-in preconditioner (MAP + full Hessian + defensive Student-t)     #
 # --------------------------------------------------------------------------- #
-def _learn_preconditioner(target, rng: np.random.Generator, extra: int = 8, rounds: int = 2):
-    """Learn ``(mu, Gamma, relative_residual)`` from value+gradient probes."""
+def _fit_preconditioner(target) -> tuple[np.ndarray, np.ndarray]:
+    """Find MAP mu and local covariance Cholesky L via value_and_grad."""
     dim = int(target.dim)
-    mu = np.zeros(dim)
-    gamma = np.eye(dim)
-    base = np.zeros(dim)
-    resid = np.inf
-    n_probe = dim + extra
 
-    for r in range(rounds):
-        if r == 0:
-            spread = np.eye(dim)
-        else:
-            ev, q = np.linalg.eigh(gamma)
-            ev = np.maximum(ev, 1e-12)
-            spread = (q * (1.0 / np.sqrt(ev))) @ q.T  # Sigma^{1/2}
+    def nll_and_grad(x: np.ndarray):
+        lp, g = target.value_and_grad(x)
+        return -float(lp), -np.asarray(g, dtype=np.float64)
 
-        pts = base[None, :] + rng.normal(size=(n_probe, dim)) @ spread.T
-        grads = np.empty((n_probe, dim), dtype=np.float64)
-        for i in range(n_probe):
-            _, g = target.value_and_grad(pts[i])
-            grads[i] = np.asarray(g, dtype=np.float64)
+    res = minimize(
+        nll_and_grad,
+        np.zeros(dim, dtype=np.float64),
+        jac=True,
+        method="L-BFGS-B",
+        options={"maxiter": 30, "ftol": 1e-8, "gtol": 1e-5},
+    )
+    mu = np.asarray(res.x, dtype=np.float64)
 
-        design = np.concatenate([pts, np.ones((n_probe, 1))], axis=1)
-        sol, *_ = np.linalg.lstsq(design, grads, rcond=None)
-        slope = sol[:dim].T          # grad ~= slope @ x + intercept
-        intercept = sol[dim]
-        fit = design @ sol
-        denom = max(float(np.linalg.norm(grads)), 1e-12)
-        resid = float(np.linalg.norm(grads - fit) / denom)
+    eps = 1e-3
+    hess = np.empty((dim, dim), dtype=np.float64)
+    for d in range(dim):
+        e = np.zeros(dim, dtype=np.float64)
+        e[d] = eps
+        _, gp = target.value_and_grad(mu + e)
+        _, gm = target.value_and_grad(mu - e)
+        hess[:, d] = -(np.asarray(gp, dtype=np.float64) - np.asarray(gm, dtype=np.float64)) / (2.0 * eps)
+    hess = 0.5 * (hess + hess.T)
+    eigvals, eigvecs = np.linalg.eigh(hess)
+    eigvals = np.clip(eigvals, 1e-3, 1e6)
+    cov = (eigvecs / eigvals) @ eigvecs.T
+    cov = 0.5 * (cov + cov.T)
+    chol = np.linalg.cholesky(cov + 1e-10 * np.eye(dim))
+    return mu, chol
 
-        gamma = -0.5 * (slope + slope.T)  # precision is symmetric
-        ev, q = np.linalg.eigh(gamma)
-        floor = 1e-8 * max(float(np.max(np.abs(ev))), 1.0)
-        ev = np.maximum(ev, floor)
-        gamma = (q * ev) @ q.T
-        mu = np.linalg.solve(gamma, intercept)
-        base = mu
 
-    return mu, gamma, resid
+class _DefensiveProposal:
+    """Frozen mixture (1 - w_t) N(mu, L L^T) + w_t StudentT_nu(mu, (s L)(s L)^T)."""
+
+    def __init__(
+        self,
+        mu: np.ndarray,
+        chol: np.ndarray,
+        w_t: float = _DEFENSIVE_WEIGHT,
+        nu: float = _DEFENSIVE_NU,
+        t_scale: float = _DEFENSIVE_SCALE,
+    ):
+        self.mu = np.asarray(mu, dtype=np.float64)
+        self.dim = self.mu.size
+        self.chol = np.asarray(chol, dtype=np.float64)
+        self.chol_inv_t = np.linalg.inv(self.chol).T
+        self.log_det = float(np.sum(np.log(np.diag(self.chol))))
+        self.w_t = float(w_t)
+        self.nu = float(nu)
+        self.t_scale = float(t_scale)
+        self._log_w_g = math.log(1.0 - self.w_t)
+        self._log_w_t = math.log(self.w_t)
+        self._gauss_const = -0.5 * self.dim * _LOG_TWO_PI - self.log_det
+        self._t_const = (
+            math.lgamma(0.5 * (self.nu + self.dim))
+            - math.lgamma(0.5 * self.nu)
+            - 0.5 * self.dim * math.log(self.nu * math.pi)
+            - self.log_det
+            - self.dim * math.log(self.t_scale)
+        )
+
+    def sample(self, n: int, rng: np.random.Generator) -> np.ndarray:
+        z = rng.standard_normal((n, self.dim))
+        is_t = rng.uniform(size=n) < self.w_t
+        if np.any(is_t):
+            g = np.clip(rng.gamma(0.5 * self.nu, 2.0, size=int(np.sum(is_t))), 1e-12, None)
+            z[is_t] *= (self.t_scale * np.sqrt(self.nu / g))[:, None]
+        return self.mu[None, :] + z @ self.chol.T
+
+    def log_prob(self, x: np.ndarray) -> np.ndarray:
+        arr = np.atleast_2d(np.asarray(x, dtype=np.float64))
+        z = (arr - self.mu[None, :]) @ self.chol_inv_t
+        quad = np.einsum("ij,ij->i", z, z)
+        lg = self._log_w_g + self._gauss_const - 0.5 * quad
+        lt = (
+            self._log_w_t
+            + self._t_const
+            - 0.5 * (self.nu + self.dim) * np.log1p(quad / (self.nu * self.t_scale * self.t_scale))
+        )
+        return np.logaddexp(lg, lt)
 
 
 # --------------------------------------------------------------------------- #
-# Sampler
+# Target-exact continuous Suwa-Todo sampler                                    #
 # --------------------------------------------------------------------------- #
 def sample_suwa_todo_cont(
     target,
     seed: int = 0,
     n_chains: int = 4,
     n_steps: int = 400,
-    n_cells: int = 8,
-    block_dim: int | None = None,
-    inner: int = 1,
+    pool_size: int = 3,
+    burn_in: int = 20,
 ) -> dict[str, np.ndarray | float]:
-    """Run the continuous Suwa-Todo sampler and return chains + reject_rate.
+    """Run exact continuous-space Suwa-Todo MCMC and return chains + reject_rate.
 
-    Parameters mirror the baseline; ``n_cells`` + 1 is the Suwa-Todo candidate
-    pool size ``K + 1`` and ``block_dim`` is the number of whitened directions
-    updated per step (``dim - 2`` capped at 7 by default).
+    Parameters
+    ----------
+    target : object
+        Must provide ``dim``, ``value_and_grad``, and ``log_prob_batch``.
+    seed : int
+        RNG seed.
+    n_chains : int
+        Number of independent chains.
+    n_steps : int
+        Number of post-burn-in samples per chain.
+    pool_size : int
+        Total candidate pool size K >= 2 (1 current state + K - 1 new draws).
+    burn_in : int
+        Number of initial Suwa-Todo steps discarded per chain.
     """
     rng = np.random.default_rng(seed)
     dim = int(target.dim)
+    k_pool = max(int(pool_size), 2)
+    n_aux = k_pool - 1
 
-    # ---- frozen burn-in preconditioner -----------------------------------
-    mu, gamma, resid = _learn_preconditioner(target, rng)
-    evals, q = np.linalg.eigh(gamma)
-    sigma = (q * (1.0 / evals)) @ q.T
-    chol = np.linalg.cholesky(sigma)
+    # 1. Learn and freeze preconditioner before any chain starts.
+    mu, chol = _fit_preconditioner(target)
+    proposal = _DefensiveProposal(mu, chol)
 
-    # The surrogate is exact for a quadratic log-density.  Otherwise the
-    # Suwa-Todo cell move is replaced by an MH-corrected block proposal.
-    quadratic_exact = resid < 1e-8
+    # 2. Pre-draw all auxiliary candidates for all chains/steps and evaluate
+    #    target.log_prob_batch in one vectorized call (exact i.i.d. from q).
+    total_steps = burn_in + n_steps
+    n_init = n_chains
+    n_cand_total = n_chains * total_steps * n_aux
 
-    # ---- Suwa-Todo cell kernel ------------------------------------------
-    masses = _tent_cell_masses(int(n_cells))
-    cell_edges = np.concatenate([[0.0], np.cumsum(masses)])  # length n_cells+2
-    edges = ndtri(cell_edges[1:-1])                          # interior boundaries
-    st_matrix = suwa_todo_allocation(masses)                 # exact global-balance matrix
+    x_init = proposal.sample(n_init, rng)
+    lp_init = np.asarray(target.log_prob_batch(x_init), dtype=np.float64).ravel()
+    lq_init = proposal.log_prob(x_init)
 
-    k = max(1, min(dim - 2, 7)) if block_dim is None else max(1, min(int(block_dim), dim - 1))
-    k = max(1, min(k, dim - 1))
+    x_cands = proposal.sample(n_cand_total, rng)
+    lp_cands = np.asarray(target.log_prob_batch(x_cands), dtype=np.float64).ravel()
+    lq_cands = proposal.log_prob(x_cands)
 
-    chains = np.zeros((n_chains, n_steps, dim), dtype=np.float64)
+    x_cands = x_cands.reshape(n_chains, total_steps, n_aux, dim)
+    lw_cands = (lp_cands - lq_cands).reshape(n_chains, total_steps, n_aux)
+
+    chains = np.empty((n_chains, n_steps, dim), dtype=np.float64)
     rejects = 0
     proposals = 0
 
     for c in range(n_chains):
-        x = mu + chol @ rng.normal(size=dim)
-        lp = float(target.log_prob(x))
-        for t in range(n_steps):
-            for _ in range(inner):
-                z = np.linalg.solve(chol, x - mu)
-                frame = np.linalg.qr(rng.normal(size=(dim, k)))[0]  # dim x k
-                a_old = frame.T @ z
+        cur_x = x_init[c]
+        cur_lw = float(lp_init[c] - lq_init[c])
 
-                if quadratic_exact:
-                    a_new = np.empty(k, dtype=np.float64)
-                    for l in range(k):
-                        cell = int(np.searchsorted(edges, a_old[l], side="right"))
-                        nxt = int(rng.choice(n_cells + 1, p=st_matrix[cell]))
-                        lo = cell_edges[nxt]
-                        hi = cell_edges[nxt + 1]
-                        u = rng.uniform()
-                        a_new[l] = ndtri(lo + u * (hi - lo))
-                    z_new = z + frame @ (a_new - a_old)
-                    x_new = mu + chol @ z_new
-                    lp_new = float(target.log_prob(x_new))
-                    proposals += 1
-                    # Suwa-Todo global balance makes this an exact draw from
-                    # the surrogate's conditional: no accept/reject step.
-                    x, lp = x_new, lp_new
-                else:
-                    a_new = rng.normal(size=k)
-                    z_new = z + frame @ (a_new - a_old)
-                    x_new = mu + chol @ z_new
-                    lp_new = float(target.log_prob(x_new))
-                    log_alpha = (lp_new - lp) - 0.5 * float(a_new @ a_new - a_old @ a_old)
-                    proposals += 1
-                    if np.log(rng.uniform()) < log_alpha:
-                        x, lp = x_new, lp_new
-                    else:
-                        rejects += 1
-            chains[c, t] = x
+        for t in range(total_steps):
+            # Build K-element pool: slot 0 = current state, slots 1..K-1 = aux draws.
+            pool_lw = np.empty(k_pool, dtype=np.float64)
+            pool_lw[0] = cur_lw
+            pool_lw[1:] = lw_cands[c, t]
+
+            # Random permutation breaks equal-weight ties symmetrically.
+            perm = rng.permutation(k_pool)
+            inv_perm = np.empty(k_pool, dtype=np.int64)
+            inv_perm[perm] = np.arange(k_pool)
+            cur_slot = int(inv_perm[0])
+
+            perm_lw = pool_lw[perm]
+            max_lw = float(np.max(perm_lw))
+            if not math.isfinite(max_lw):
+                w = np.full(k_pool, 1.0 / k_pool)
+            else:
+                w = np.exp(np.clip(perm_lw - max_lw, -700.0, 0.0))
+                w_sum = float(w.sum())
+                w = w / w_sum if w_sum > 0.0 else np.full(k_pool, 1.0 / k_pool)
+
+            P = suwa_todo_allocation(w)
+            nxt_slot = int(rng.choice(k_pool, p=P[cur_slot]))
+            nxt_orig = int(perm[nxt_slot])
+
+            if t >= burn_in:
+                proposals += 1
+                if nxt_orig == 0:
+                    rejects += 1
+
+            if nxt_orig != 0:
+                cur_x = x_cands[c, t, nxt_orig - 1]
+                cur_lw = float(lw_cands[c, t, nxt_orig - 1])
+
+            if t >= burn_in:
+                chains[c, t - burn_in] = cur_x
 
     return {
         "chains": chains,

@@ -38,9 +38,10 @@ PILOT_STEPS = 150
 PILOT_BURN = 50
 PILOT_STEP = 0.7
 
-# Unimodal heavy-tailed proposal: t_nu with scale = cov * K * (nu - 2) / nu.
-UNIMODAL_NU = 2.5
-UNIMODAL_SCALE = 13.0
+# Unimodal heavy-tailed proposal: adaptive nu from pilot kurtosis, scale inflation.
+UNIMODAL_NU_MIN = 2.5
+UNIMODAL_NU_MAX = 12.0
+UNIMODAL_SCALE = 2.0
 UNIMODAL_SHRINK = 0.0  # 0 = full empirical covariance, 1 = diagonal
 
 # Multimodal proposal.
@@ -74,8 +75,9 @@ def _mala_step(target, x, lp, grad, step, metric_chol, metric_inv, rng):
     mean_rev = prop + 0.5 * step * step * (metric_inv @ grad_prop)
     d_fwd = prop - mean_fwd
     d_rev = x - mean_rev
-    log_q_fwd = -0.5 * float(d_fwd @ (metric_inv @ d_fwd))
-    log_q_rev = -0.5 * float(d_rev @ (metric_inv @ d_rev))
+    inv_var = 1.0 / (step * step)
+    log_q_fwd = -0.5 * inv_var * float(d_fwd @ (metric_inv @ d_fwd))
+    log_q_rev = -0.5 * inv_var * float(d_rev @ (metric_inv @ d_rev))
 
     if np.log(rng.uniform()) < (lp_prop + log_q_rev) - (lp + log_q_fwd):
         return prop, lp_prop, grad_prop
@@ -120,7 +122,10 @@ class _StudentTMixture:
 
     def sample(self, rng) -> np.ndarray:
         k = int(rng.choice(len(self.w), p=self.w))
-        z = rng.standard_t(self.nus[k], size=self.dim)
+        nu = self.nus[k]
+        g = rng.standard_normal(self.dim)
+        u = rng.chisquare(nu)
+        z = g / np.sqrt(u / nu)
         return self.mu[k] + self.L[k] @ z
 
 
@@ -182,11 +187,36 @@ def _shrink(cov: np.ndarray, lam: float) -> np.ndarray:
     return (1.0 - lam) * cov + lam * iso + 1e-6 * np.eye(cov.shape[0])
 
 
+def _estimate_tail_nu(pool: np.ndarray, cov: np.ndarray) -> float:
+    """Estimate defensive Student-t degrees of freedom from pilot Mardia kurtosis."""
+    d = pool.shape[1]
+    L = _chol(cov)
+    centered = pool - pool.mean(axis=0)
+    sol = np.linalg.solve(L, centered.T)
+    m2 = np.sum(sol * sol, axis=0)
+    # For elliptical t_nu, E[m^2] / (d(d+2)) = (nu - 2) / (nu - 4) for nu > 4.
+    # Excess kurtosis kappa = E[m^2]/(d*(d+2)) - 1 = 2 / (nu - 4).
+    ratio = float(np.mean(m2 * m2)) / max(d * (d + 2), 1.0)
+    excess = max(ratio - 1.0, 0.0)
+    if excess <= 0.05:
+        nu_hat = UNIMODAL_NU_MAX
+    else:
+        # Defensive factor (slightly heavier tails than point estimate)
+        nu_hat = 4.0 + 2.0 / excess
+        nu_hat = 0.75 * nu_hat
+    return float(np.clip(nu_hat, UNIMODAL_NU_MIN, UNIMODAL_NU_MAX))
+
+
 def _unimodal_proposal(pool: np.ndarray) -> _StudentTMixture:
-    dim = pool.shape[1]
+    """Two-component elliptical Student-t proposal: bulk fit + heavy-tailed (nu=2) Levy defensive tail."""
     cov = _shrink(np.cov(pool, rowvar=False), UNIMODAL_SHRINK)
-    scale = cov * UNIMODAL_SCALE * (UNIMODAL_NU - 2.0) / UNIMODAL_NU
-    return _StudentTMixture([1.0], [pool.mean(axis=0)], [scale], [UNIMODAL_NU])
+    mean = pool.mean(axis=0)
+    nu_bulk = _estimate_tail_nu(pool, cov)
+    scale_bulk = cov * UNIMODAL_SCALE * (nu_bulk - 2.0) / nu_bulk
+    # Defensive heavy-tailed component (nu=2.0, infinite variance) guarantees bounded p/q in heavy tails
+    nu_tail = 2.0
+    scale_tail = cov * (UNIMODAL_SCALE * 1.5)
+    return _StudentTMixture([0.65, 0.35], [mean, mean], [scale_bulk, scale_tail], [nu_bulk, nu_tail])
 
 
 def _multimodal_proposal(pool: np.ndarray, modes: np.ndarray) -> _StudentTMixture:
@@ -226,11 +256,11 @@ def _independence_chains(target, proposal, rng, inits, n_samples):
     chains = np.zeros((len(inits), n_samples, dim), dtype=np.float64)
     for c, x0 in enumerate(inits):
         x = np.asarray(x0, dtype=np.float64).copy()
-        lp, _ = target.log_prob_and_grad(x)
+        lp = float(target.log_prob(x))
         lq = proposal.log_prob(x)
         for t in range(n_samples):
             prop = proposal.sample(rng)
-            lp_prop, _ = target.log_prob_and_grad(prop)
+            lp_prop = float(target.log_prob(prop))
             lq_prop = proposal.log_prob(prop)
             if np.log(rng.uniform()) < (lp_prop + lq) - (lp + lq_prop):
                 x, lp, lq = prop, lp_prop, lq_prop

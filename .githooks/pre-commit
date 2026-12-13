@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Block committing any staged blob larger than 200 KB (204,800 bytes).
+# Inspects staged git index blobs directly (never trusting the working tree)
+# and disables rename detection so rename destinations are checked as added blobs.
+MAX_BYTES=204800
+status=0
+
+while IFS= read -r -d '' file; do
+    # Skip gitlinks/submodules (mode 160000); inspect regular/symlink blobs in index.
+    mode=$(git ls-files -s -- "$file" | awk '{print $1; exit}')
+    if [ -z "$mode" ] || [ "$mode" = "160000" ]; then
+        continue
+    fi
+    blob_size=$(git cat-file -s ":$file")
+    if [ "$blob_size" -gt "$MAX_BYTES" ]; then
+        kb=$(awk "BEGIN { printf \"%.1f\", $blob_size / 1024.0 }")
+        echo "ERROR: '$file' is ${kb} KB (${blob_size} bytes) in the index, exceeding the 200 KB pre-commit limit." >&2
+        echo "       Cache generated fixtures under .cache/ (gitignored) instead of committing binary blobs." >&2
+        status=1
+    fi
+done < <(git diff --cached --no-renames --name-only --diff-filter=ACMT -z)
+
+exit "$status"

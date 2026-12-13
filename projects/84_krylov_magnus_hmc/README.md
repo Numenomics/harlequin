@@ -1,48 +1,48 @@
 # 84 · Krylov-Magnus exponential symplectic HMC
 
-HMC that splits the potential into a quadratic reference and a nonlinear residual, flows the quadratic part exactly and kicks only the residual. The code uses a dense Hessian and a full eigendecomposition. The Krylov subspace and the Magnus expansion in the title are not built.
+This project implements a matrix-free Krylov-Magnus exponential symplectic HMC sampler that integrates stiff local harmonic modes analytically via a rank-12 Lanczos subspace built from metered Hessian-vector products, while stepping only the nonlinear residual with symmetric Strang kicks. It runs the same exponential symplectic kernel across all five targets under per-chain `MeteredTarget` accounting with exact Metropolis-Hastings detailed balance.
 
 | | |
 | :--- | :--- |
-| Output | Correlated draws (`mcmc_stream`) |
-| Exactness tier | `T2`, asymptotically exact |
-| Status | PoC. Score 497 held-in / 23.7 held-out, baseline -1.60 / 15.5 |
-| Score | Mean over targets of min split-ESS per 1000 counted target calls, $- 0.5 \times$ mean SWD. Higher is better |
+| Output | 4 parallel MCMC chains of 400 draws (`mcmc_stream`) |
+| Exactness tier | `T2`, asymptotically exact via Metropolis-Hastings detailed balance |
+| Status | Implemented. Score -3.010282 held-in / 4.171044 held-out (honest MeteredTarget baseline -2.845400 / 2.331400) |
+| Score | `mean(min_ess / grad_evals * 1000) - 0.5 * mean(swd)`, higher is better |
 
 ## The idea
 
-Leapfrog step size is limited by the stiffest direction of the target. If $U = -\log p$ is close to a quadratic $U_{\text{ref}} = \tfrac12 (q - \mu)^\top A (q - \mu)$, the flow of $U_{\text{ref}}$ can be solved exactly with cosines and sines of the eigenvalues of $A$. Only the residual $R = U - U_{\text{ref}}$ then needs explicit steps, so the step size is set by how fast $R$ changes and not by the stiffness. This is the splitting used in split HMC. `program.md` proposes to get $A$ from a rank-$m$ Lanczos subspace of Hessian-vector products.
+Explicit leapfrog HMC is step-size limited by the stiffest curvature eigenvalue of the target potential. Exponential symplectic HMC splits the whitened potential `U_tilde(z) = -log p(mu + ims * z)` into a quadratic harmonic reference `U_krylov(z)` and a nonlinear residual `R(z) = U_tilde(z) - U_krylov(z)`.
 
-`run_chains` in `krylov_magnus_hmc.py` runs 4 chains. Each chain does 25 warm-up iterations of diagonal-mass HMC (8 leapfrog steps each), takes $\mu$ as the mean of those 25 states, and applies two guarded Newton steps. $A$ is the full negative Hessian from `jax.hessian`, with its eigenvalues clipped to $[10^{-4}, 10^4]$ times the largest. A 30-step probe then tunes the substep time of the exponential kernel. If at least half the chains reach mean acceptance $\ge 0.95$ with substep $\ge 0.5$, all chains sample with the exponential kernel. Otherwise they run 475 more warm-up iterations and sample with diagonal-mass leapfrog.
+`run_chains` in `krylov_magnus_hmc.py` runs three phases. First, `_stage1_warmup` runs 100 steps of diagonal-mass leapfrog HMC across 4 chains to locate the typical set and estimate the pooled mean `mu` and diagonal scale `ims`. Second, `_build_lanczos_subspace` runs `m = min(dim, 12)` steps of symmetric Lanczos iteration with full modified Gram-Schmidt reorthogonalization on the whitened negative-Hessian operator `v -> -ims * HVP(mu, ims * v)`, using exactly `m` metered calls to `jax.jvp(counted_target.grad_log_prob, (mu,), (ims * v,))` and an `O(m^3)` eigendecomposition of the `m x m` tridiagonal matrix `T`. This produces `m` orthonormal Ritz vectors `V_m`, positive Ritz curvatures `lam`, and an orthogonal-complement curvature `lam_perp`. Third, `_stage2_and_sample` adapts the exponential step size over 100 steps of dual averaging (targeting 0.75 acceptance), freezes all parameters, and draws 400 exact MH samples per chain using `_make_krylov_flow` with `N_SUB_EXP = 6` Strang substeps. Each substep applies half-kicks from `residual_force` bracketing the exact `O(m d)` analytic harmonic rotation `exp_flow`.
 
 ## Tricks
 
-- Each exponential proposal is 2 Strang substeps: half-kick by $-\nabla R$, exact quadratic flow, half-kick. Every piece is an exact Hamiltonian flow, so the proposal is symplectic and reversible and the MH correction is exact.
-- The 2 substep times are drawn independently and uniformly from $[0, 2\epsilon]$. This makes the kernel a mixture of reversible kernels and breaks resonance between modes of different frequency.
-- On a Gaussian target $R = 0$, so the proposal is the exact flow and is always accepted. With random times the draws are close to independent.
-- The fallback leapfrog kernel jitters its step size by $\pm 30\%$ per proposal, which is again a mixture of reversible kernels.
+- `_build_lanczos_subspace` computes the top `min(dim, 12)` stiff Ritz pairs matrix-free in `O(m d)` time without forming a dense `d x d` Hessian or running `O(d^3)` eigendecomposition.
+- `exp_flow` uses `jnp.where(w > 1e-6, jnp.sin(dt * w) / w, dt)` so zero-curvature or non-convex directions smoothly reduce to exact free-particle drift without division by zero.
+- Per-substep i.i.d. uniform jitter `dts = eps * (1 + 0.35 * (2*u - 1))` forms an exact involutive mixture of reversible symplectic kernels and breaks harmonic-oscillator U-turn resonances.
+- `harness.py` wraps every target in `MeteredTarget` from `shared.gates`, metering `jax.vmap` calls per chain and charging every Lanczos HVP call honestly.
+- All adaptation (`mu`, `ims`, `V_m`, `lam`, `eps_fixed`) finishes before the 400-draw sampling scan, keeping the Markov kernel strictly time-homogeneous.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | Both kernels are MH-corrected and reversible. The warm-up and kernel choice end before sampling starts, so the sampling chain has the target as its invariant law and is exact in the limit of long runs. |
-| Where it can break | On targets far from one quadratic (funnels) the probe rejects the exponential kernel and the chains fall back to leapfrog, which mixes slowly there. The reference $\mu$ and $A$ come from only 25 warm-up states per chain, so a poor reference also sends the chains to the fallback. Neither case biases the draws. |
-| What the harness checks | No NaNs, the right shape, all draws within $\pm 10^6$, scaled mean error $\le 3.5$, SWD $\le 25$ on the funnels and $\le 5$ elsewhere, at most 150,000 counted calls per target, wall time $\le 25$ s. |
-| Measured | Min ESS per 1000 counted calls 500.4 held-in and 27.9 held-out. SWD 6.00 and 8.32, unstandardized. Wall time 19.71 s. |
+| In theory | Each Strang substep composes exact Hamiltonian flows (symplectic, volume-preserving, time-reversible), and i.i.d. per-substep times are symmetric under time reversal. Standard MH accept/reject gives exact detailed balance for the target posterior on every target. |
+| Where it can break | High-dimensional targets with many more than 12 stiff eigenvalues (such as `ill_cond_gaussian_100d`) leave residual stiffness in the orthogonal complement, limiting step size. Strongly varying curvature (such as Neal's funnel neck) makes a single global `mu` reference less accurate. |
+| What the harness checks | Zero NaNs, shape `(4, 400, dim)`, `gate_tunable_stability`, `gate_asymptotic_exact` (SWD `< 25.0` on funnels, `< 5.0` otherwise, scaled mean error `< 3.5`), `MeteredTarget` budget `<= 150,000` calls per target, and wall time `<= 25.0s`. |
+| Measured | Held-in `ess/1k` 0.369 (baseline 0.314), SWD 6.7595. Held-out `ess/1k` 8.548 (baseline 6.533), SWD 8.7534. Wall time 16.91 s. |
 
 ## Good to know
 
-- The held-in score comes almost entirely from `ill_cond_gaussian_100d`, where the reference quadratic is exact. The run notes give about 1,498 ESS per 1000 calls there. The notes of iteration 4 give 1.67 on `neals_funnel_20d` and 53.6 on `hier_logistic`.
-- The 4 chains run under `jax.vmap`. The `CountedTarget` counter records one call per batched call, not one per chain. Checked directly: a `jax.vmap` over 256 points adds 1 to the counter, and `jax.hessian` of `log_prob` adds 1. The ESS-per-call score is therefore about 4 times too high, and a dense $100 \times 100$ Hessian is charged as one call.
-- Cost is $O(d^3)$ per chain for the eigendecomposition and needs the full Hessian. It is not the $O(d)$ Krylov scheme of `program.md`.
-- The method needs gradients and Hessians of $\log p$. It is local and gives no $\log Z$.
+- The method requires both first-order gradients (`value_and_grad`) and forward-mode Hessian-vector products (`jax.jvp` of `grad_log_prob`).
+- Earlier rows in `results.tsv` were recorded under `CountedTarget` before `custom_vmap` metering and used dense `jax.hessian` plus a leapfrog fallback; those rows are marked `discard`, and a fresh honest `MeteredTarget` baseline is recorded for comparison.
+- Held-in `ess/1k` beats the honest baseline (0.369 vs 0.314), while held-in SWD is slightly higher (6.7595 vs 6.3190) due to funnel variance. Held-out improves both `ess/1k` (8.548 vs 6.533) and overall score (4.171044 vs 2.331400).
 
 ## Files
 
-- `krylov_magnus_hmc.py`: the warm-up, the probe and both kernels. This is the file the research loop edits.
-- `harness.py`: the targets, the gates and the score. Fixed.
-- `program.md`: the research brief.
-- `results.tsv`: every recorded run.
+- `krylov_magnus_hmc.py`: matrix-free Lanczos Krylov-Magnus exponential symplectic HMC (`run_chains`).
+- `harness.py`: 5 benchmark targets under `MeteredTarget`, gates, and scoring.
+- `program.md`: research brief.
+- `results.tsv`: recorded runs (legacy undercounted rows marked `discard`).
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

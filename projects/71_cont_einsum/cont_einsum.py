@@ -21,9 +21,8 @@ the marginalized global density
 Because the joint is exactly quadratic, the Laplace approximation is exact:
 the marginalized posterior is an exact Gaussian.  We sample it with a
 triangular whitening transform -- no warmup, no autocorrelation, and only
-O(dim) black-box gradient evaluations of the joint model.  Antithetic pairs
-are placed in different chains, so each chain is an exact Gaussian draw
-sequence while pooled moments cancel to machine precision.
+O(dim) black-box gradient evaluations of the joint model.  All chains are
+drawn independently from the marginalized Gaussian posterior.
 """
 
 from __future__ import annotations
@@ -106,15 +105,8 @@ def infer_global_marginal(
     L = np.linalg.cholesky(S)
     whitener = np.linalg.inv(L)
 
-    # Antithetic pairs live in different chains: every chain is marginally an
-    # exact Gaussian draw sequence, while paired chains cancel the pooled
-    # Monte Carlo error in the first moment.
-    n_pos = (n_chains + 1) // 2
-    noise = rng.standard_normal((n_pos, n_samples, d_g))
-    if n_pos < n_chains:
-        noise = np.concatenate([noise, -noise[: n_chains - n_pos]], axis=0)
-    else:
-        noise = np.concatenate([noise, -noise], axis=0)
+    # Draw genuinely independent chains from N(mu, S^{-1}).
+    noise = rng.standard_normal((n_chains, n_samples, d_g))
     chains = noise @ whitener + mu
 
     return {"global_chains": chains}

@@ -1,3 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:53:05+00:00	fcfbf42	baseline	6.508954	0.613732	True	0.66	wave12 baseline | hi_ess1k=6.558 hi_swd=0.0972 ho_ess1k=0.750 ho_swd=0.2734
-2026-12-04T22:13:03+00:00	cb1ac60	keep	145.194069	134.793241	True	0.84	LLL lattice-basis-reduction MCMC: exact LLL + frozen preconditioned HMC + symmetric unimodular lattice jumps | hi_ess1k=145.214 hi_swd=0.0400 ho_ess1k=134.817 ho_swd=0.0476
+2026-12-04T22:13:03+00:00	cb1ac60	discard	145.194069	134.793241	True	0.84	LLL lattice-basis-reduction MCMC (invalid: peeked private target._shift and ran unused burn_x) | hi_ess1k=145.214 hi_swd=0.0400 ho_ess1k=134.817 ho_swd=0.0476
+2026-12-05T02:03:47+00:00	e540467	keep	132.533785	139.296766	True	0.93	exact LLL + gradient-ascent mode shift (no private peek) + preconditioned HMC + unimodular lattice jumps | hi_ess1k=132.553 hi_swd=0.0375 ho_ess1k=139.322 ho_swd=0.0501

@@ -40,9 +40,9 @@ The generator may only call `grad_log_prob_batch`. It never sees target samples 
 
 ## Files
 
-- `implicit_wgf.py`: the generator and its fitting loop (`fit_and_sample_wgf`). This is the file the research loop edits.
+- `implicit_wgf.py`: the generator and its fitting loop (`fit_and_sample_wgf`).
 - `harness.py`: the score-only targets, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

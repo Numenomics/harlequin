@@ -1,0 +1,5 @@
+timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
+2026-12-09T00:53:56+00:00	d321c5b	baseline	-10.107820	-8.903381	True	43.79	self-normalized IS from q0, 20000 draws | hi_mode_tvd=0.4997 hi_logZ=-9.6082 ho_logZ=-8.4163 ho_mean_x0=0.0134
+2026-12-09T00:53:56+00:00	d321c5b	ok	-0.257872	-0.159740	True	43.79	hi_dlogZ=0.0976 hi_mode_tvd=0.1602 ho_dlogZ=0.0127 ho_t0=0.6476/0.5005 tau=14.5 selected_W=128
+2026-12-09T08:43:55+00:00	unknown	baseline	-2.284691	-0.060391	False	52.43	self-normalized IS from q0 at TCE's eval budget | hi_mode_tvd=0.6892 hi_logZ=1.5955 hi_evals=32384 ho_logZ=-0.0139 ho_tail=0.4535 ho_evals=216704
+2026-12-09T08:43:55+00:00	unknown	gate_fail	-0.569084	-0.584426	False	52.43	fixed MBAR sign, lag-1 coupling, equal-budget IS baseline | hi_dlogZ=0.4017 hi_mode_tvd=0.1674 ho_dlogZ=0.3375 ho_t0=0.7470+/-0.1028/0.5000 tau_mean=13.8 W=128

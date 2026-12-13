@@ -39,9 +39,9 @@ GWG (Grathwohl et al. 2021) treats a binary target as a function on $\mathbb{R}^
 
 ## Files
 
-- `discrete_kernel.py`: the sampler. This is the file the research loop edits.
+- `discrete_kernel.py`: the sampler.
 - `harness.py`: the binary targets, exact enumeration, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

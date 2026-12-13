@@ -22,7 +22,7 @@ from progressive_stream import run_progressive_stream  # noqa: E402
 from shared import get_cache_dir  # noqa: E402
 from shared.gates import (  # noqa: E402
     BudgetExceededError,
-    CountedTarget,
+    MeteredTarget,
     TimeoutError,
     check_no_nans,
     check_normalized_weights,
@@ -108,7 +108,7 @@ def evaluate_split(target_names: list[str]) -> dict[str, float | bool]:
     for idx, name in enumerate(target_names):
         target = get_target(name)
         ref = np.load(get_cache_dir() / "targets" / f"{name}.npz")["samples"]
-        ct = CountedTarget(target, max_evals=MAX_EVALS_PER_TARGET)
+        ct = MeteredTarget(target, max_evals=MAX_EVALS_PER_TARGET)
 
         snapshots = run_progressive_stream(
             ct,
@@ -116,6 +116,10 @@ def evaluate_split(target_names: list[str]) -> dict[str, float | bool]:
             checkpoints=CHECKPOINTS,
             seed=idx,
         )
+        if ct.total_calls > MAX_EVALS_PER_TARGET:
+            raise BudgetExceededError(
+                f"{name}: metered calls {ct.total_calls} > {MAX_EVALS_PER_TARGET}"
+            )
         if len(snapshots) != len(CHECKPOINTS):
             raise ValueError(f"{name}: expected {len(CHECKPOINTS)} snapshots, got {len(snapshots)}")
 

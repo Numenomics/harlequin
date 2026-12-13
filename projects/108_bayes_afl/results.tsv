@@ -1,8 +1,10 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
-2026-12-04T11:51:24+00:00	5968565	baseline	1.097563	1.109995	True	56.919	bayes-afl baseline | hi_e=0.080 ho_e=0.204 hi_br=3 ho_br=3
-2026-12-04T12:05:22+00:00	edcc219	keep	1.358296	1.358698	True	49.647	iter1 lean AFL: adversarial K=1 seeds + pf-IS pref + safe delta-shrink + diverse scheduling | hi_e=0.088 ho_e=0.093 hi_br=3 ho_br=3
+2026-12-04T11:51:24+00:00	5968565	discard	1.097563	1.109995	True	56.919	bayes-afl baseline | hi_e=0.080 ho_e=0.204 hi_br=3 ho_br=3
+2026-12-04T12:05:22+00:00	edcc219	discard	1.358296	1.358698	True	49.647	iter1 lean AFL: adversarial K=1 seeds + pf-IS pref + safe delta-shrink + diverse scheduling | hi_e=0.088 ho_e=0.093 hi_br=3 ho_br=3
 2026-12-04T12:10:23+00:00	ade5c35	discard	1.358296	1.358698	True	48.905	iter2 tie-break lower e_true | hi_e=0.088 ho_e=0.093 hi_br=3 ho_br=3
 2026-12-04T12:11:50+00:00	ade5c35	discard	1.358296	1.358698	True	47.836	iter3 robustness: skip numerically-failing candidates | hi_e=0.088 ho_e=0.093 hi_br=3 ho_br=3
-2026-12-04T13:00:41+00:00	bfcf05e	keep	2.091854	1.495783	True	52.001	Gen2 FC: hidden narrow asymmetric minor-mode K=2 (w>=0.05)+rotation+pinch(+skew)+rotated-skew trap; stage<3 no shrink; oracle-ranked pool | hi_e=1.050 ho_e=0.733 hi_br=3 ho_br=3
-2026-12-04T13:05:44+00:00	9393eff	keep	2.200585	1.506654	True	51.173	Gen2 iter2: strengthen hidden-mode sep/s_minor + rotated-skew skew=0.9 tail=1.15 | hi_e=1.109 ho_e=0.738 hi_br=3 ho_br=3
-2026-12-04T13:12:58+00:00	3697cbd	keep	2.487993	1.506654	True	48.564	Gen2 iter3: K1 rotated-skew trap kind=student_t; hi 2.488 ho 1.507 | hi_e=1.243 ho_e=0.738 hi_br=3 ho_br=3
+2026-12-04T13:00:41+00:00	bfcf05e	discard	2.091854	1.495783	True	52.001	Gen2 FC: hidden narrow asymmetric minor-mode K=2 (w>=0.05)+rotation+pinch(+skew)+rotated-skew trap; stage<3 no shrink; oracle-ranked pool | hi_e=1.050 ho_e=0.733 hi_br=3 ho_br=3
+2026-12-04T13:05:44+00:00	9393eff	discard	2.200585	1.506654	True	51.173	Gen2 iter2: strengthen hidden-mode sep/s_minor + rotated-skew skew=0.9 tail=1.15 | hi_e=1.109 ho_e=0.738 hi_br=3 ho_br=3
+2026-12-04T13:12:58+00:00	3697cbd	discard	2.487993	1.506654	True	48.564	Gen2 iter3: K1 rotated-skew trap kind=student_t; hi 2.488 ho 1.507 | hi_e=1.243 ho_e=0.738 hi_br=3 ho_br=3
+2026-12-05T02:52:10+00:00	e540467	baseline	0.237295	0.293002	True	82.542	honest random-grammar baseline (N_ITERATIONS=8, soft-resp TVD, runtime isometry, vs Gen-2+ExecToken #102) | hi_e=0.225 ho_e=0.165 hi_br=3 ho_br=2
+2026-12-05T03:02:05+00:00	e540467	keep	0.316902	0.334142	True	85.311	active AFL coverage-guided mutations (6/8 iters), branch-hit energy, active delta_shrink, soft-resp TVD, runtime isometry vs Gen-2+ExecToken #102 | hi_e=0.317 ho_e=0.214 hi_br=3 ho_br=3

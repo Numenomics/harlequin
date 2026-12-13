@@ -1,3 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T20:05:15+00:00	ff398e7	baseline	-0.231251	-0.082261	True	0.11	wave14 baseline | hi_mom=0.1851 hi_q=0.0461 ho_mom=0.0550 ho_q=0.0273
-2026-12-04T23:25:25+00:00	4412600	ok	-0.078758	-0.078929	True	0.15	RB-MH recycling + all-or-nothing stationary warmup certificate | hi_mom=0.0633 hi_q=0.0154 ho_mom=0.0522 ho_q=0.0267
+2026-12-04T23:25:25+00:00	4412600	discard	-0.078758	-0.078929	True	0.15	RB-MH recycling + all-or-nothing stationary warmup certificate | hi_mom=0.0633 hi_q=0.0154 ho_mom=0.0522 ho_q=0.0267
+2026-12-05T02:22:29+00:00	e540467	ok	-0.172369	-0.072849	True	0.25	exact RB-MH recycling + block-Geweke/split-Rhat stationary warmup-tail extraction | hi_mom=0.1397 hi_q=0.0327 ho_mom=0.0506 ho_q=0.0223

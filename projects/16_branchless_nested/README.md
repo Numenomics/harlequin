@@ -41,9 +41,9 @@ The harness owns the outer nested sampling loop: 128 live points, 8 deleted per 
 
 ## Files
 
-- `constrained_kernel.py`: the constrained kernel. This is the file the research loop edits.
+- `constrained_kernel.py`: the constrained kernel.
 - `harness.py`: the test problems, the nested sampling loop, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

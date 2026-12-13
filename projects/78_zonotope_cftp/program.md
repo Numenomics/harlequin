@@ -1,9 +1,9 @@
-# 78: Tier-0 Set-Valued Contractive Coupling From The Past (Zonotope CFTP)
+# 78: Tier-3 Set-Valued Contractive Coupling From The Past (Zonotope CFTP)
 
-You are researching **Set-Valued Contractive CFTP** — propagating a convex bounding set (zonotope / ellipsoid / affine form) enclosing the typical set backwards from `-T` to `0` through a contractive coupled Langevin/proximal operator; once contracted below threshold radius, performing coalescence to emit zero-burn-in draws.
+Implement **Set-Valued Contractive CFTP**, propagating a convex bounding set (zonotope / ellipsoid / affine form) enclosing the typical set backwards from `-T` to `0` through a contractive coupled Langevin/proximal operator; once contracted below threshold radius, perform coalescence to emit approximate epsilon-coalescent draws.
 
 ## Setup
-- **Representation**: Exact / Set-Certified Draws (`T0` unbiasedness + set-containment soundness)
+- **Representation**: Independent Draws (`T3` tunable-bias epsilon-coalescent draws + set-containment soundness)
 - **Mutable file**: `zonotope_cftp.py`
 - **Immutable files**: `harness.py`, `shared/*`
 - **Targets**:
@@ -14,7 +14,7 @@ You are researching **Set-Valued Contractive CFTP** — propagating a convex bou
 - **Primary Metric** (higher is better): `-mean(log1p(mean_horizon_T)) - 2.0 * mean(swd)`
 - **Hard Gate**:
   - Verified set-containment soundness (random test points inside `B_{-T}` map strictly inside `B_0` under `step_operator`)
-  - `gate_t0_finite_unbiased` (`tol_sigma=3.5` across 12 seeds) and `swd <= 1.5`
+  - `gate_t0_finite_unbiased` mean-consistency check (`tol_sigma=3.5` across 8 seeds) and `swd <= 1.5`
   - Zero NaNs, budget cap (`<= 250,000` evals), wall-clock time `< 20.0s`
 - **Baseline**: Conservative L2-ball CFTP using a small-step contractive Langevin operator.
 

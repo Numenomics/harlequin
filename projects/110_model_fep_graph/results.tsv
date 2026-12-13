@@ -1,0 +1,3 @@
+timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
+2026-12-05T12:58:10+00:00	84d8210	baseline	-0.675379	-0.354805	True	8.92	M independent Tempered SMC baseline | hi_rmse=0.4271 hi_recall=0.92 hi_evals=200704 ho_rmse=0.2427 ho_recall=1.00 ho_evals=200704
+2026-12-05T12:59:46+00:00	d1e039d	keep	-0.588298	-0.211849	True	30.73	FEP 2-connected perturbation graph with conditional Student-t lift, 3-tier router & GLS Laplacian | hi_rmse=0.0642 hi_recall=1.00 hi_evals=113536 ho_rmse=0.0781 ho_recall=0.92 ho_evals=115200

@@ -99,7 +99,9 @@ def _fit_quadratic_gaussian(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, n
         a[:, col] = x[:, i] * x[:, j]
         col += 1
 
-    coef, _, rank, _ = np.linalg.lstsq(a, y, rcond=None)
+    dy = np.max(y) - y
+    sw = 1.0 / (1.0 + 0.25 * np.maximum(dy, 0.0))
+    coef, _, rank, _ = np.linalg.lstsq(a * sw[:, None], y * sw, rcond=None)
     if rank < a.shape[1]:
         raise np.linalg.LinAlgError("degenerate Hilbert exploration design")
 
@@ -110,12 +112,11 @@ def _fit_quadratic_gaussian(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, n
         else:
             prec[i, j] = prec[j, i] = -value
     prec = 0.5 * (prec + prec.T)
-
-    try:
-        chol = np.linalg.cholesky(prec)
-    except np.linalg.LinAlgError:
-        prec = prec + (1e-6 * np.trace(prec) / d + 1e-8) * np.eye(d)
-        chol = np.linalg.cholesky(prec)
+    eigvals, eigvecs = np.linalg.eigh(prec)
+    eigvals = np.clip(eigvals, 1e-3, 1e6)
+    prec = (eigvecs * eigvals) @ eigvecs.T
+    prec = 0.5 * (prec + prec.T)
+    chol = np.linalg.cholesky(prec)
     mean = np.linalg.solve(prec, coef[1 : 1 + d])
     return mean, chol
 
@@ -161,32 +162,59 @@ def fit_hilbert_qmc(
     x_ad = mean + z_ad @ chol_inv_t.T
     lp_ad = target.log_prob_batch(x_ad)
     lq0_ad = -0.5 * np.einsum("ij,ij->i", z_ad, z_ad) - 0.5 * d * np.log(2.0 * np.pi) + log_sqrt_det
-    ratios = np.exp(np.clip(lp_ad - lq0_ad, -60.0, 60.0))
+    lw_ad = lp_ad - lq0_ad
+    lw_ad = lw_ad - float(np.max(lw_ad))
+    ratios = np.exp(np.clip(lw_ad, -60.0, 0.0))
     n_cells = 1 << _CELL_BITS
     cell_mass = np.array(
         [ratios[bin_ad == k].mean() if np.any(bin_ad == k) else 1.0 for k in range(n_cells)]
     )
-    cell_mass = n_cells * cell_mass / cell_mass.sum()
+    cell_mass = n_cells * cell_mass / max(float(cell_mass.sum()), 1e-300)
     lam = ((1.0 - _SHRINK) + _SHRINK * cell_mass) / n_cells
     use_cells = bool(np.max(np.abs(cell_mass - 1.0)) > _CORRECTION_TOL)
 
     # 3. Final Sobol sample in whitened coordinates.  When the correction is
-    #    active, resample within each Hilbert bin so the empirical bin
-    #    proportions match lam; the conditional distribution inside a bin is
-    #    unchanged, so the reported log_q remains exact.
-    u_out = qmc.Sobol(d=d, scramble=True, seed=(int(seed) + 1000003) & 0xFFFFFFFF).random_base2(m_out)
-    bin_out = _hilbert_bin(u_out, _HILBERT_BITS, _CELL_BITS)
+    #    active, draw distinct QMC points per Hilbert bin from an oversampled
+    #    Sobol pool (no resampling duplicates) so the conditional distribution
+    #    inside each bin remains uniform and log_q remains exact.
+    n_out = 1 << m_out
     if use_cells:
+        n_k = np.floor(n_out * lam).astype(int)
+        n_k[int(np.argmax(lam))] += n_out - int(n_k.sum())
+        max_mult = max(int(np.ceil(np.max(lam) * n_cells)), 1)
+        extra_pow = max(1, int(np.ceil(np.log2(max_mult))) + 1)
+        m_pool = min(m_out + extra_pow, 16)
+        u_pool = qmc.Sobol(d=d, scramble=True, seed=(int(seed) + 1000003) & 0xFFFFFFFF).random_base2(m_pool)
+        bin_pool = _hilbert_bin(u_pool, _HILBERT_BITS, _CELL_BITS)
         rng = np.random.default_rng((int(seed) + 555) & 0xFFFFFFFF)
-        n_k = np.floor((1 << m_out) * lam).astype(int)
-        n_k[int(np.argmax(lam))] += (1 << m_out) - int(n_k.sum())
-        picks = []
+        u_parts = []
+        b_parts = []
         for k in range(n_cells):
-            idx = np.flatnonzero(bin_out == k)
-            if idx.size and n_k[k] > 0:
-                picks.append(rng.choice(idx, size=n_k[k], replace=n_k[k] > idx.size))
-        pick = np.concatenate(picks)
-        u_out, bin_out = u_out[pick], bin_out[pick]
+            need = int(n_k[k])
+            if need <= 0:
+                continue
+            idx = np.flatnonzero(bin_pool == k)
+            if idx.size >= need:
+                chosen = u_pool[idx[:need]]
+            else:
+                # Top up with fresh uniform rejection draws in bin k (zero duplicates).
+                collected = [u_pool[idx]] if idx.size else []
+                got = int(idx.size)
+                while got < need:
+                    batch = rng.uniform(0.0, 1.0, size=(max(256, (need - got) * n_cells * 2), d))
+                    hits = batch[_hilbert_bin(batch, _HILBERT_BITS, _CELL_BITS) == k]
+                    if hits.shape[0] > 0:
+                        take = hits[: need - got]
+                        collected.append(take)
+                        got += take.shape[0]
+                chosen = np.vstack(collected)
+            u_parts.append(chosen)
+            b_parts.append(np.full(need, k, dtype=np.int64))
+        u_out = np.vstack(u_parts)
+        bin_out = np.concatenate(b_parts)
+    else:
+        u_out = qmc.Sobol(d=d, scramble=True, seed=(int(seed) + 1000003) & 0xFFFFFFFF).random_base2(m_out)
+        bin_out = _hilbert_bin(u_out, _HILBERT_BITS, _CELL_BITS)
 
     z_out = ndtri(np.clip(u_out, 1e-12, 1.0 - 1e-12))
     samples = mean + z_out @ chol_inv_t.T

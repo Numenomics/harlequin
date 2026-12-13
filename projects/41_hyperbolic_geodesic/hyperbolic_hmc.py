@@ -142,17 +142,13 @@ def _build_chain(
             a_prob,
         )
 
-    # ---------------- warp learning (single-anchor, lower-triangular) ----------------
-    def learn_warp(buf: jax.Array) -> jax.Array:
-        """Fit w from draws (n_collect, dim); w[i, j] nonzero only for j < i.
-
-        For each coordinate i we fit the univariate log-scale coupling against
-        its single best predecessor anchor j* = argmax_j corr(log x_i^2, x_j):
-        ``Var(x_i | x_j) ~ exp(2 beta x_j)`` -> warp ``u_i = x_i exp(-beta x_j)``.
-        Restricting to one anchor avoids collinear proxy couplings (all
-        ``log |x_i|`` share the funnel's latent scale) and keeps the exponent
-        bounded.  R^2-gated shrinkage zeroes rows without real structure.
+    # ---------------- warp learning (DAG-permuted single-anchor log-scale coupling) ----------------
+    def learn_warp(buf: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
+        """Learn coordinate permutation ``perm`` (scale anchors first) and strictly
+        lower-triangular single-anchor warp ``w`` in permuted order from warmup
+        draws ``(n_collect, dim)``.
         """
+        n_pts = buf.shape[0]
         mean_x = jnp.mean(buf, axis=0)
         sd_x = jnp.std(buf, axis=0) + 1e-8
         zeta = (buf - mean_x) / sd_x                                   # (n, dim)
@@ -160,92 +156,104 @@ def _build_chain(
         y_all = jnp.log(buf**2 + var_x * 1e-6 + 1e-12)                 # log second moment
         mean_y = jnp.mean(y_all, axis=0)
         sd_y = jnp.std(y_all, axis=0) + 1e-8
-        y_hat = (y_all - mean_y) / sd_y                                # standardised
+        y_hat = (y_all - mean_y) / sd_y
 
-        # correlation matrix between standardised predictors and log-moments
-        corr = (zeta.T @ y_hat) / zeta.shape[0]                        # (dim, dim)
-        r2 = corr**2                                                   # univariate R^2
+        # Pairwise R^2 of x_j predicting log(x_i^2), zeroing diagonal
+        corr_raw = (zeta.T @ y_hat) / n_pts                            # (dim, dim)
+        off_diag = 1.0 - jnp.eye(dim, dtype=buf.dtype)
+        r2_raw = (corr_raw**2) * off_diag
+        excess = jnp.maximum(r2_raw - WARP_R2_LO, 0.0)
+        anchor_score = jnp.sum(excess, axis=1) - jnp.sum(excess, axis=0)
+        perm = jnp.argsort(-anchor_score)                              # scale anchors first
+        inv_perm = jnp.argsort(perm)
+
+        sd_x_p = sd_x[perm]
+        sd_y_p = sd_y[perm]
+        corr_p = corr_raw[perm][:, perm]
+        r2_p = corr_p**2
 
         rows = [jnp.zeros((dim,), dtype=buf.dtype)]
         for i in range(1, dim):
-            # best anchor among predecessors
-            r2_row = r2[:i, i]
+            r2_row = r2_p[:i, i]
             j_star = jnp.argmax(r2_row)
             r2_star = r2_row[j_star]
-            slope = corr[j_star, i] * sd_y[i] / sd_x[j_star]           # in x-scale
+            slope = corr_p[j_star, i] * sd_y_p[i] / sd_x_p[j_star]
             shrink = jnp.clip((r2_star - WARP_R2_LO) / (WARP_R2_HI - WARP_R2_LO), 0.0, 1.0)
             beta = jnp.clip(slope, -WARP_BETA_CLIP, WARP_BETA_CLIP) * WARP_SAFETY
-            row = jnp.zeros((dim,), dtype=buf.dtype)
-            rows.append(row.at[j_star].set(jnp.clip(0.5 * shrink * beta, -W_W_MAX, W_W_MAX)))
-        return jnp.stack(rows, axis=0)
+            w1 = jnp.clip(0.5 * shrink * beta, -W_W_MAX, W_W_MAX)
+            rows.append(jnp.zeros((dim,), dtype=buf.dtype).at[j_star].set(w1))
+        return jnp.stack(rows, axis=0), perm, inv_perm
 
-    # ---------------- warp maps (analytic, exact) ----------------
-    def _x_and_s(u, w):
-        """Inverse diffeomorphism: u -> x, plus s(u) = log|det dx/du| (exact)."""
-
-        def body(i, carry):
-            x, s = carry
-            coeff = jnp.dot(w[i], x)               # w[i] is zero for j >= i
-            xi = u[i] * jnp.exp(coeff)
-            s = s + coeff
-            x = x.at[i].set(xi)
-            return x, s
-
-        x0 = jnp.zeros((dim,), dtype=u.dtype)
-        x, s = jax.lax.fori_loop(0, dim, body, (x0, 0.0))
-        return x, s
-
-    def _u_forward(x, w):
-        """Forward diffeomorphism: x -> u (used to enter the warped chart)."""
+    # ---------------- warp maps (analytic, exact, permutation-equivariant) ----------------
+    def _x_and_s(u_ord, w, inv_perm):
+        """Inverse diffeomorphism: u_ord -> x, plus s = log|det dx/du_ord| (exact)."""
 
         def body(i, carry):
-            u, s = carry
-            coeff = jnp.dot(w[i], x)               # w[i] is zero for j >= i
-            ui = x[i] * jnp.exp(-coeff)
+            x_ord, s = carry
+            coeff = jnp.dot(w[i], x_ord)           # w[i] is zero for j >= i
+            xi = u_ord[i] * jnp.exp(coeff)
             s = s + coeff
-            u = u.at[i].set(ui)
-            return u, s
+            x_ord = x_ord.at[i].set(xi)
+            return x_ord, s
+
+        x0 = jnp.zeros((dim,), dtype=u_ord.dtype)
+        x_ord, s = jax.lax.fori_loop(0, dim, body, (x0, 0.0))
+        return x_ord[inv_perm], s
+
+    def _u_forward(x, w, perm):
+        """Forward diffeomorphism: x -> u_ord (used to enter the warped chart)."""
+        x_ord = x[perm]
+
+        def body(i, carry):
+            u_ord, s = carry
+            coeff = jnp.dot(w[i], x_ord)           # w[i] is zero for j >= i
+            ui = x_ord[i] * jnp.exp(-coeff)
+            s = s + coeff
+            u_ord = u_ord.at[i].set(ui)
+            return u_ord, s
 
         u0 = jnp.zeros((dim,), dtype=x.dtype)
-        u, s = jax.lax.fori_loop(0, dim, body, (u0, 0.0))
-        return u, s
+        u_ord, s = jax.lax.fori_loop(0, dim, body, (u0, 0.0))
+        return u_ord, s
 
-    def make_warped_logp(w):
-        jac_fn = jax.jacfwd(lambda uu: _x_and_s(uu, w))
+    def make_warped_logp(w, inv_perm):
+        jac_fn = jax.jacfwd(lambda uu: _x_and_s(uu, w, inv_perm))
 
-        def warped_logp(u):
-            x, s = _x_and_s(u, w)
-            jac_x, grad_s = jac_fn(u)
+        def warped_logp(u_ord):
+            x, s = _x_and_s(u_ord, w, inv_perm)
+            jac_x, grad_s = jac_fn(u_ord)
             lp_x, g_x = lp_grad(x)                 # counted: 1 evaluation
-            lp_u = lp_x + s                        # exact log|det dx/du| correction
+            lp_u = lp_x + s                        # exact log|det dx/du_ord| correction
             g_u = jac_x.T @ g_x + grad_s
             return lp_u, g_u
 
         return warped_logp
 
-    def warp_draws(draws, w):
-        """Map (n, dim) u-draws back to x-space exactly (pure function)."""
-        return jax.vmap(lambda uu: _x_and_s(uu, w)[0])(draws)
+    def warp_draws(draws, w, inv_perm):
+        """Map (n, dim) u_ord-draws back to x-space exactly (pure function)."""
+        return jax.vmap(lambda uu: _x_and_s(uu, w, inv_perm)[0])(draws)
 
-    def forward_draws(draws, w):
+    def forward_draws(draws, w, perm):
         """Map (n, dim) x-draws into the warped chart (pure function)."""
-        return jax.vmap(lambda xx: _u_forward(xx, w)[0])(draws)
+        return jax.vmap(lambda xx: _u_forward(xx, w, perm)[0])(draws)
 
-    # ---------------- warmup stage 1: x-space, learn the warp ----------------
-    def stage1_body(carry, key):
+    # ---------------- warmup stage 1a (x-space) -> 1b (u1-space) -> stage 2 (u2-space) ----------------
+    n_stage1a = 150
+    n_init_a = 50
+    n_collect_a = n_stage1a - n_init_a
+    n_stage1b = n_stage1 - n_stage1a  # 150
+
+    def stage1a_body(carry, key):
         q, lp, g, da, wf, mass, buf, i = carry
         eps = jnp.exp(da[4])
         q1, lp1, g1, a = transition(lp_grad, q, lp, g, eps, mass, key, L_WARMUP)
         da1 = da_update(da, a)
-        wf1 = wf_update(wf, q1, jnp.where(i >= n_init, 1.0, 0.0))
-        # mid-stage-1 metric refresh from the first collection window
-        mass1 = jnp.where(i == N_MID_UPDATE, finalize_mass(wf1), mass)
-        idx = jnp.clip(i - n_init, 0, n_collect - 1).astype(jnp.int32)
+        wf1 = wf_update(wf, q1, jnp.where(i >= n_init_a, 1.0, 0.0))
+        mass1 = jnp.where(i == n_init_a + 40, finalize_mass(wf1), mass)
+        idx = jnp.clip(i - n_init_a, 0, n_collect_a - 1).astype(jnp.int32)
         buf_new = buf.at[idx].set(q1)
-        buf1 = jnp.where(i >= n_init, buf_new, buf)
+        buf1 = jnp.where(i >= n_init_a, buf_new, buf)
         return (q1, lp1, g1, da1, wf1, mass1, buf1, i + 1.0), None
-
-    # ---------------- warmup stage 2 / sampling in u-space ----------------
 
     def chain(key: jax.Array) -> jax.Array:
         k_init, k_run = jax.random.split(key)
@@ -253,15 +261,39 @@ def _build_chain(
         lp0, g0 = lp_grad(q0)
         keys = jax.random.split(k_run, n_warmup + n_samples)
 
-        # Stage 1: x-space warmup (metric refresh mid-window) + warp-learning draws
-        buf0 = jnp.zeros((n_collect, dim), dtype=jnp.float64)
-        c1 = (q0, lp0, g0, da_init(EPS_INIT), wf_init(), init_mass, buf0, 0.0)
-        (q1, lp1, g1, da1, _, _, buf, _), _ = jax.lax.scan(stage1_body, c1, keys[:n_stage1])
+        # Stage 1a: x-space warmup to learn initial DAG permutation and coarse warp
+        buf_a0 = jnp.zeros((n_collect_a, dim), dtype=jnp.float64)
+        c1a = (q0, lp0, g0, da_init(EPS_INIT), wf_init(), init_mass, buf_a0, 0.0)
+        (q1a, lp1a, g1a, da1a, _, _, buf_a, _), _ = jax.lax.scan(stage1a_body, c1a, keys[:n_stage1a])
 
-        # Learn warp; transform draws exactly to u-space; metric there
-        w = learn_warp(buf)
-        warped_logp = make_warped_logp(w)
-        u_buf = forward_draws(buf, w)
+        w1, perm1, inv_perm1 = learn_warp(buf_a)
+        warped_logp1 = make_warped_logp(w1, inv_perm1)
+        u_buf1 = forward_draws(buf_a, w1, perm1)
+        var_u1 = jnp.var(u_buf1, axis=0)
+        m_inv1 = finalize_mass((jnp.asarray(u_buf1.shape[0], dtype=jnp.float64),
+                                jnp.zeros((dim,), dtype=jnp.float64),
+                                var_u1 * (u_buf1.shape[0] - 1)))
+        m_inv1 = jnp.maximum(m_inv1, 1e-8)
+
+        # Stage 1b: explore full neck/mouth in coarse warped chart u1, collect x draws
+        def stage1b_body(carry, key):
+            q, lp, g, da, mass = carry
+            eps = jnp.exp(da[4])
+            q1, lp1, g1, a = transition(warped_logp1, q, lp, g, eps, mass, key, L_WARMUP)
+            da1 = da_update(da, a)
+            return (q1, lp1, g1, da1, mass), q1
+
+        u1_start, _ = _u_forward(q1a, w1, perm1)
+        lp1_start, g1_start = warped_logp1(u1_start)
+        c1b = (u1_start, lp1_start, g1_start, da_init(jnp.exp(da1a[4])), m_inv1)
+        (q1b_u, _, _, da1b, _), u1_draws = jax.lax.scan(stage1b_body, c1b, keys[n_stage1a:n_stage1])
+        x_buf_b = warp_draws(u1_draws, w1, inv_perm1)
+        q1b_x = x_buf_b[-1]
+
+        # Refine warp & DAG permutation on well-mixed Stage-1b draws, then freeze
+        w, perm, inv_perm = learn_warp(x_buf_b)
+        warped_logp = make_warped_logp(w, inv_perm)
+        u_buf = forward_draws(x_buf_b, w, perm)
         var_u = jnp.var(u_buf, axis=0)
         m_inv = finalize_mass((jnp.asarray(u_buf.shape[0], dtype=jnp.float64),
                                jnp.zeros((dim,), dtype=jnp.float64),
@@ -280,21 +312,19 @@ def _build_chain(
             q1, lp1, g1, _ = transition(warped_logp, q, lp, g, eps, mass, key, L_SAMPLE)
             return (q1, lp1, g1, eps, mass), q1
 
-        # Enter the warped chart consistently: map the stage-1 position through
-        # the forward diffeomorphism and evaluate the warped density there.
-        u_start, _ = _u_forward(q1, w)
+        u_start, _ = _u_forward(q1b_x, w, perm)
         lp_start, g_start = warped_logp(u_start)
 
-        # Stage 2: recalibrate step size in u-space at the sampling length
-        eps_reset = jnp.exp(da1[4])
+        # Stage 2: recalibrate step size in final u-space at the sampling length
+        eps_reset = jnp.exp(da1b[4])
         c2 = (u_start, lp_start, g_start, da_init(eps_reset), m_inv)
         (q2, lp2, g2, da3, _), _ = jax.lax.scan(stage2_body, c2, keys[n_stage1:n_warmup])
         eps_final = jnp.exp(da3[2])
 
-        # Sampling in u-space, then exact map back to x-space
+        # Sampling in frozen u-space, then exact map back to x-space
         c3 = (q2, lp2, g2, eps_final, m_inv)
         _, u_draws = jax.lax.scan(sample_body, c3, keys[n_warmup:])
-        return warp_draws(u_draws, w)
+        return warp_draws(u_draws, w, inv_perm)
 
     return chain
 

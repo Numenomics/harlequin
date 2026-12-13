@@ -1,3 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:57:58+00:00	82067ae	baseline	0.615668	0.646922	True	0.10	wave13 baseline | hi_ess=0.660 hi_logz=0.0886 ho_ess=0.670 ho_logz=0.0469
-2026-12-04T22:51:05+00:00	57ec13e	ok	0.993891	0.993791	True	5.00	learned multilinear EB-CTMC bridge + exact Jarzynski RN weights | hi_ess=0.996 hi_logz=0.0048 ho_ess=0.997 ho_logz=0.0067
+2026-12-04T22:51:05+00:00	57ec13e	discard	0.993891	0.993791	True	5.00	learned multilinear EB-CTMC bridge + exact Jarzynski RN weights | hi_ess=0.996 hi_logz=0.0048 ho_ess=0.997 ho_logz=0.0067
+2026-12-05T02:30:07+00:00	e540467	keep	0.926707	0.923172	True	1.14	genuine CTMC discrete-jump flow matching with locally-balanced rates and exact Girsanov RN weights | hi_ess=0.931 hi_logz=0.0085 ho_ess=0.933 ho_logz=0.0194

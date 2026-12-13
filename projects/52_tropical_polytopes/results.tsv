@@ -1,6 +1,7 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:45:17+00:00	9e7e1b6	baseline	-0.063553	0.080724	True	0.24	wave11 baseline
 2026-12-04T21:21:43+00:00	70a663a	baseline	-0.063553	0.080724	True	0.22	initial baseline re-run
-2026-12-04T21:26:20+00:00	70a663a	keep	0.678949	0.330118	True	0.65	K=2 split-Gaussian mixture, pilot-weighted EM
-2026-12-04T21:27:08+00:00	70a663a	keep	0.704892	0.453405	True	0.60	K=2 split-Gaussian mixture + defensive eps=0.05 floor
-2026-12-04T21:27:45+00:00	70a663a	keep	0.704892	0.453405	True	0.62	confirm reproducibility: K=2 split-Gaussian + defensive floor (iter 3)
+2026-12-04T21:26:20+00:00	70a663a	discard	0.678949	0.330118	True	0.65	K=2 split-Gaussian mixture, pilot-weighted EM
+2026-12-04T21:27:08+00:00	70a663a	discard	0.704892	0.453405	True	0.60	K=2 split-Gaussian mixture + defensive eps=0.05 floor
+2026-12-04T21:27:45+00:00	70a663a	discard	0.704892	0.453405	True	0.62	confirm reproducibility: K=2 split-Gaussian + defensive floor (iter 3)
+2026-12-05T01:52:45+00:00	e540467	keep	0.924133	0.860761	True	3.04	two-stage adaptive rotated asymmetric-Laplace tropical polytope mixture + Student-t defensive floor

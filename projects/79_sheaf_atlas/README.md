@@ -1,49 +1,48 @@
-# 79 · Čech-nerve / sheaf-glued local atlas posteriors
+# 79 · Cech-nerve / sheaf-glued local atlas posteriors
 
-A tractable density for curved posteriors (rings, bananas). The code probes the target for radial symmetry or for additive blocks, then builds a normalized density from 1-D Gaussian mixture charts joined by a polar or shear change of variables.
+A tractable density for curved posteriors (rings, bananas, and general curved ridges). The code probes the target for radial symmetry or additive blocks, builds polar or shear-warped chart atlases when those structures hold, and glues overlapping Cech-nerve local tangent-space charts on general manifolds.
 
 | | |
 | :--- | :--- |
 | Output | A density you can sample and evaluate (`tractable_density`) |
 | Exactness tier | `T2`, asymptotically exact |
-| Status | PoC. Score 0.986 held-in / 0.984 held-out, baseline -0.130 / -0.135 |
+| Status | PoC. Score 0.986041 held-in / 0.984432 held-out, baseline -0.130190 / -0.135157 |
 | Score | Mean IS-ESS fraction $- 0.2 \times$ mean SWD, higher is better |
 
 ## The idea
 
-One Gaussian cannot follow a ring or a Rosenbrock banana. A change of variables can straighten them: polar coordinates for a ring, a shear $z = v - g(u)$ for a banana. In the new coordinates the density factorizes into 1-D pieces that a small mixture fits well.
+A single Gaussian cannot cover a thin ring or a curved banana ridge. Local coordinate warps straighten structured manifolds (polar coordinates for a ring, a shear $z = v - g(u)$ for a 2-D banana), while general curved manifolds need overlapping local tangent-space charts glued into a normalized global density.
 
-`fit_and_sample_sheaf_atlas` in `sheaf_atlas.py` chooses one of three branches from target queries alone. If $\log p$ agrees within a small tolerance at 8 random directions at one radius and rises by more than 3 along a radial line, it builds a radial atlas. Otherwise it finds a mode (L-BFGS-B, 3 starts), takes a finite-difference Hessian, groups coordinates whose Hessian coupling exceeds a threshold, and checks on 10 random perturbations that $\log p$ is a sum over the groups. If that holds, it builds a product atlas over the blocks. If not, it falls back to a Gaussian mixture fitted to Laplace draws. On the harness targets the rings take the radial branch and the Rosenbrock targets the product branch, which matches the run notes.
+`fit_and_sample_sheaf_atlas` in `sheaf_atlas.py` picks one of three branches from target queries alone. If `_is_radial` detects constant $\log p$ across 8 random directions at one radius and a radial rise above 3, `_radial_atlas` builds a polar shell atlas. Otherwise `_mode` runs 3-start L-BFGS-B, `_hessian` computes the finite-difference negative Hessian (precision matrix), and `_blocks` groups coupled coordinates and checks additive factorization on 10 perturbations. When additive blocks exist, `_product_atlas` builds 1-D charts on 1-D blocks, `_block_atlas_2d` on 2-D blocks, and `_block_atlas_nd` on blocks of dimension 3 or higher. When no factorization holds, `_cech_tangent_atlas` builds an overlapping Cech-nerve local tangent-space atlas directly in $\mathbb{R}^d$.
 
 ## Tricks
 
-- Radial atlas: the code evaluates $\log p$ along one axis, adds the polar Jacobian $(d-1)\log r$, and fits a 16-component 1-D mixture to the radius by weighted EM on a 192-point grid. Draws are $r \cdot u$ with $u$ uniform on the sphere. $\log q$ subtracts $(d-1)\log r$ and the log surface area of the sphere, and the mixture is truncated to $r > 0$ with the exact Gaussian CDF.
-- Shear warp: on a 2-D block the code traces the ridge $v^*(u) = \arg\max_v \log p$ by Newton steps, fits a quadratic $g(u)$ to it, and tests on a $41 \times 21$ grid whether $\log p(u, g(u) + z) = A(u) + B(z)$. If so, $u$ and $z$ get separate 1-D charts. The shear has unit Jacobian, so $\log q = \log q_u(u) + \log q_z(z)$.
-- A 1-D chart whose log weights fit a quadratic (residual standard deviation below 0.02) becomes a single Gaussian with parameters read off the quadratic. For the Rosenbrock blocks $A$ and $B$ are exactly quadratic, so $q$ reproduces the target up to fitting error.
-- Every branch returns i.i.d. draws, and $\log q$ is the exact normalized log density of the fitted mixture after the change of variables.
+- `_radial_atlas` evaluates $\log p$ along a radial grid, adds the polar Jacobian $(d-1)\log r$, fits 16 overlapping 1-D Gaussian charts by weighted EM, and truncates the mixture to $r > 0$ using the exact Gaussian CDF.
+- `_block_atlas_2d` traces the ridge $v^*(u) = \arg\max_v \log p$ by Newton steps, fits a quadratic $g(u)$, and checks whether $\log p(u, g(u) + z) = A(u) + B(z)$ on a $41 \times 21$ grid. When it decouples, unit-Jacobian shear coordinates split into two 1-D charts (`_fit_1d_chart`). Otherwise `_fit_cech_tangent_charts` glues overlapping 2-D tangent charts.
+- `_cech_tangent_atlas` and `_block_atlas_nd` invert the true precision matrix `h = _hessian(target, mu)` with `std = 1.0 / sqrt(clip(vals, 1e-3, 1e4))`, draw a 50/50 defensive Gaussian and multivariate Student-t ($\nu = 4$) pilot, and weight pilot points by exact importance weights `lp - log_q_prop`.
+- `_fit_cech_tangent_charts` seeds $K$ manifold anchors by whitened k-means++, computes local tangent-aligned covariances within each Cech ball, checks the pairwise Cech-nerve overlap matrix $O_{jk} = \exp(-\frac{1}{2}(c_j - c_k)^\top (\Sigma_j + \Sigma_k)^{-1}(c_j - c_k))$, inflates any chart with max overlap below 0.15, and runs two rounds of importance-weighted EM so the final global `log_q` is exact and normalized.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | With exact $\log q$ and $q > 0$ wherever $p > 0$, self-normalized importance sampling with $q$ is consistent as the number of draws grows. |
-| Where it can break | The structure tests use finite probes: 8 directions for radial symmetry, 10 perturbations for additivity, one grid for the shear. A target that passes them without having the structure gets a $q$ that can miss mass, and the importance weights then degrade. A radial atlas also reads the radial profile along one axis only. |
-| What the harness checks | No NaNs, wall time $\le 10$ s, at most 50,000 target calls. `gate_asymptotic_exact` with SWD $\le 6.0$ and scaled mean error $\le 6.0$, both computed on the unweighted draws from $q$ in raw coordinates. |
-| Measured | IS-ESS fraction 1.000 on both splits (rounded). Mean Pareto $\hat k$ 0.46 held-in and 0.24 held-out. Mean SWD 0.070 and 0.078. Wall time 0.25 s. |
+| In theory | Every branch returns i.i.d. draws and an exact normalized global `log_q`. With $q > 0$ wherever $p > 0$, self-normalized importance sampling is asymptotically exact as sample count grows. |
+| Where it can break | The structure probes use finite samples (8 directions for radial symmetry, 10 perturbations for block additivity). A target that fools a probe or has disconnected modes outside the Laplace/Student-t pilot can lose mass and degrade importance weights. |
+| What the harness checks | Zero NaNs, wall time $\le 10$ s, at most 50,000 target calls per target, and `gate_asymptotic_exact` with SWD $\le 6.0$ and scaled mean error $\le 6.0$ on unweighted draws from $q$. |
+| Measured | IS-ESS fraction 1.000 on both splits. Mean Pareto $\hat k$ 0.46 held-in and 0.24 held-out. Mean SWD 0.070 held-in and 0.078 held-out. Wall time 0.30 s. All gates pass. |
 
 ## Good to know
 
-- The result is near perfect because each harness target has exactly the structure the code tests for. The rings are exactly radial. Each Rosenbrock pair is exactly $-b(v - u^2)^2 - (a - u)^2$, which the quadratic shear turns into two independent Gaussians. On a target without such structure the code falls back to full-covariance mixture charts, with no warp.
-- The ring reference draws omit the $r^{d-1}$ factor of the target density: the harness draws the radius from $\mathcal N(R, \sigma^2)$ with a uniform direction, so its radii are slightly too small. The radial atlas includes the factor, so part of the ring SWD is reference error. The Rosenbrock reference is exact.
-- SWD and mean error use the unweighted draws from $q$. Here $q \approx p$, so this matters little. $\hat k$ is logged but not gated, and the harness does not check that `log_q` is the density of the draws.
-- Nothing in the code is a sheaf or Čech-nerve construction. There are no overlapping charts and no partition of unity. "Charts" are mixture components, and the gluing is a product or polar change of variables.
-- The method needs gradients. The product branch accepts blocks of up to 3 coordinates, but `_block_atlas` writes two values into the block indices and fails on a 3-coordinate block.
+- Requires a first-order oracle (`log_prob_batch` and `value_and_grad`).
+- On the four harness targets, `ring_4d` and `ring_6d` take `_radial_atlas`, and `rosenbrock_10d` and `rosenbrock_6d` take `_product_atlas` with 2-D quadratic shear warps. General coupled targets of dimension 3 or higher exercise `_block_atlas_nd` or `_cech_tangent_atlas`.
+- The ring reference draws in `harness.py` omit the $r^{d-1}$ polar Jacobian when sampling radii, so their radii are slightly smaller than the true target density; `_radial_atlas` includes $r^{d-1}$, which accounts for part of the ring SWD.
+- Exploration scope is local around the discovered modes for `_cech_tangent_atlas` and global along the discovered radial or block-factorized coordinates for the structured branches.
 
 ## Files
 
-- `sheaf_atlas.py`: the structure probes, the chart fits and the sampler. This is the file the research loop edits.
-- `harness.py`: the ring and Rosenbrock targets, the reference draws, the gates and the score. Fixed.
-- `program.md`: the research brief.
-- `results.tsv`: every recorded run.
+- `sheaf_atlas.py`: structure probes, radial and product atlases, Cech-nerve local tangent-space atlas, and `fit_and_sample_sheaf_atlas`.
+- `harness.py`: ring and Rosenbrock targets, reference draws, gates, and scoring.
+- `program.md`: research brief.
+- `results.tsv`: recorded runs, with the superseded run marked `discard`.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

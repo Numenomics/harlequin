@@ -1,0 +1,183 @@
+//! Static HMC: fixed step size ε and fixed number of leapfrog steps L, then a
+//! Metropolis correction on the energy error. One micro-step is one leapfrog step.
+
+use crate::core::{Draws, DrawKind, Metric, Oracle, Phase, Sampler, Tone};
+use crate::rng::Rng;
+use crate::scene::{Ink, Scene};
+
+const MAX_GHOSTS: usize = 3;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Ready,
+    Integrating,
+    Accepted,
+    Rejected,
+    Diverged,
+}
+
+pub struct Hmc {
+    eps: f64,
+    n_steps: usize,
+    q: [f64; 2],
+    draws: Draws,
+    stage: Stage,
+    // Current trajectory.
+    q0: [f64; 2],
+    h0: f64,
+    cur_q: [f64; 2],
+    cur_p: [f64; 2],
+    cur_g: [f64; 2],
+    done_steps: usize,
+    traj: Vec<f64>,
+    ghosts: Vec<Vec<f64>>,
+    last_dh: f64,
+    accepted: u64,
+    proposed: u64,
+}
+
+impl Hmc {
+    pub fn new(o: &Oracle, params: [f64; 2]) -> Self {
+        let q = o.target.init_point();
+        let mut draws = Draws::new(DrawKind::Markov);
+        draws.push(q, 1.0);
+        Self {
+            eps: if params[0].is_finite() { params[0].clamp(0.01, 1.0) } else { 0.16 },
+            n_steps: if params[1].is_finite() { params[1].max(1.0) as usize } else { 12 },
+            q,
+            draws,
+            stage: Stage::Ready,
+            q0: q,
+            h0: 0.0,
+            cur_q: q,
+            cur_p: [0.0; 2],
+            cur_g: [0.0; 2],
+            done_steps: 0,
+            traj: Vec::new(),
+            ghosts: Vec::new(),
+            last_dh: 0.0,
+            accepted: 0,
+            proposed: 0,
+        }
+    }
+
+    fn begin(&mut self, o: &Oracle, rng: &mut Rng) {
+        let p = [rng.normal(), rng.normal()];
+        let (lp, g) = o.lp_grad(self.q);
+        self.q0 = self.q;
+        self.h0 = -lp + 0.5 * (p[0] * p[0] + p[1] * p[1]);
+        self.cur_q = self.q;
+        self.cur_p = p;
+        self.cur_g = g;
+        self.done_steps = 0;
+        self.traj.clear();
+        self.traj.extend_from_slice(&self.q);
+        self.stage = Stage::Integrating;
+    }
+
+    fn finish(&mut self, o: &Oracle, rng: &mut Rng, valid: bool) {
+        let dh = if valid {
+            let lp = o.lp(self.cur_q);
+            -lp + 0.5 * (self.cur_p[0].powi(2) + self.cur_p[1].powi(2)) - self.h0
+        } else {
+            f64::INFINITY
+        };
+        self.last_dh = dh;
+        self.proposed += 1;
+        if dh.is_finite() && rng.uniform().ln() < -dh {
+            self.q = self.cur_q;
+            self.accepted += 1;
+            self.stage = Stage::Accepted;
+        } else {
+            if self.ghosts.len() == MAX_GHOSTS {
+                self.ghosts.remove(0);
+            }
+            self.ghosts.push(self.traj.clone());
+            self.stage = if valid { Stage::Rejected } else { Stage::Diverged };
+        }
+        self.draws.push(self.q, 1.0);
+    }
+}
+
+impl Sampler for Hmc {
+    fn step(&mut self, o: &Oracle, rng: &mut Rng) -> bool {
+        if self.stage != Stage::Integrating {
+            self.begin(o, rng);
+            return false;
+        }
+        let e = self.eps;
+        let p_half = [self.cur_p[0] + 0.5 * e * self.cur_g[0], self.cur_p[1] + 0.5 * e * self.cur_g[1]];
+        let q = [self.cur_q[0] + e * p_half[0], self.cur_q[1] + e * p_half[1]];
+        self.traj.extend_from_slice(&q);
+        self.cur_q = q;
+        self.done_steps += 1;
+        if !(q[0].is_finite() && q[1].is_finite()) || q[0].abs() > 1e3 || q[1].abs() > 1e3 {
+            self.cur_p = p_half;
+            self.finish(o, rng, false);
+            return true;
+        }
+        let g = o.grad(q);
+        self.cur_g = g;
+        self.cur_p = [p_half[0] + 0.5 * e * g[0], p_half[1] + 0.5 * e * g[1]];
+        if self.done_steps >= self.n_steps {
+            self.finish(o, rng, true);
+            return true;
+        }
+        false
+    }
+
+    fn phase(&self) -> Phase {
+        match self.stage {
+            Stage::Ready => Phase::new("Ready", Tone::Idle),
+            Stage::Integrating => {
+                Phase::new(format!("Leapfrog {}/{}", self.done_steps, self.n_steps), Tone::Active)
+            }
+            Stage::Accepted => Phase::new(format!("Accepted, ΔH = {:+.2}", self.last_dh), Tone::Good),
+            Stage::Rejected => Phase::new(
+                format!("Rejected, α = {:.0}%", 100.0 * (-self.last_dh).min(0.0).exp()),
+                Tone::Bad,
+            ),
+            Stage::Diverged => Phase::new("Diverged", Tone::Bad),
+        }
+    }
+
+    fn draws(&self) -> &Draws {
+        &self.draws
+    }
+
+    fn metrics(&self, out: &mut Vec<Metric>) {
+        let rate = if self.proposed > 0 { self.accepted as f64 / self.proposed as f64 } else { 0.0 };
+        out.push(Metric::new("Acceptance", format!("{:.0}%", 100.0 * rate)));
+        out.push(Metric::new("ε × L", format!("{:.2} × {}", self.eps, self.n_steps)));
+    }
+
+    fn scene(&self, s: &mut Scene) {
+        for (i, g) in self.ghosts.iter().enumerate() {
+            let a = 0.18 + 0.12 * i as f64;
+            s.dashed(Ink::Ghost, g, 1.2, a);
+        }
+        match self.stage {
+            Stage::Integrating => {
+                s.path(Ink::Primary, &self.traj, 2.0, 0.95);
+                s.dots(Ink::Primary, &self.traj, 1.8, 0.8);
+                let tip = self.cur_q;
+                let p = self.cur_p;
+                s.arrow(Ink::Focus, tip, [tip[0] + 0.25 * p[0], tip[1] + 0.25 * p[1]], 1.6, 0.9);
+                s.ring(Ink::Secondary, self.q0, 6.0, 0.7);
+            }
+            Stage::Accepted => {
+                s.path(Ink::Accept, &self.traj, 2.0, 0.7);
+                s.ring(Ink::Accept, self.q, 9.0, 0.9);
+            }
+            Stage::Rejected | Stage::Diverged => {
+                s.dashed(Ink::Reject, &self.traj, 1.6, 0.8);
+                if self.traj.len() >= 2 {
+                    let n = self.traj.len();
+                    s.ring(Ink::Reject, [self.traj[n - 2], self.traj[n - 1]], 6.0, 0.9);
+                }
+            }
+            Stage::Ready => {}
+        }
+        s.marker(Ink::Primary, self.q, 5.0);
+    }
+}

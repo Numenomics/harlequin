@@ -1,9 +1,18 @@
-"""Active SBI: adaptive truncated sequential NPE with regression adjustment.
+"""Active SBI: Truncated Sequential Neural Posterior Estimation (TSNPE).
 
-3-round TSNPE (<= 2000 simulator calls) using polynomial-feature conditional
-regression, adaptive truncation, local regression adjustment, and a small
-Gaussian-mixture posterior at x_obs. Round-1 global estimator is kept for
-TARP/SBC calibration.
+3-round TSNPE (<= 2,000 simulator calls) following Deistler et al. (2022):
+1. Round 1 draws from the prior and fits an amortized conditional Gaussian
+   mixture density estimator ``q_1(theta | x)`` via EM (also returned as
+   ``global_estimator`` for TARP/SBC frequentist calibration).
+2. Rounds 2 and 3 draw parameters from the **truncated prior**
+   ``p_r(theta) propto p(theta) * I[theta in S_r]`` via rejection sampling from
+   ``prior_sample_fn`` where ``S_r`` is the high-posterior-density (HPD) region
+   of the previous round's posterior at ``x_obs``.  Because ``p(theta) / p_r(theta)``
+   is constant inside ``S_r``, unweighted density estimation on simulations in
+   ``S_r`` targets the exact posterior without proposal-shift bias.
+3. The final posterior ``q(theta | x_obs)`` is a normalized K-component
+   Gaussian mixture; ``post_samples`` are drawn directly from ``q`` and
+   ``log_q`` is its exact normalized log-density.
 """
 
 from __future__ import annotations
@@ -11,6 +20,7 @@ from __future__ import annotations
 from typing import Callable
 
 import numpy as np
+from scipy.special import logsumexp
 
 
 def _poly_features(x: np.ndarray) -> np.ndarray:
@@ -27,184 +37,218 @@ def _poly_features(x: np.ndarray) -> np.ndarray:
     return np.hstack(feats)
 
 
-def _fit_conditional_gaussian(
+def _logpdf_gauss(pts: np.ndarray, mu: np.ndarray, chol: np.ndarray) -> np.ndarray:
+    """Exact multivariate Gaussian log-density for (N, D) points."""
+    diff = pts - mu[None, :] if mu.ndim == 1 else pts - mu
+    y = np.linalg.solve(chol, diff.T).T
+    log_det = 2.0 * float(np.sum(np.log(np.diag(chol))))
+    d = pts.shape[1]
+    return -0.5 * np.sum(y * y, axis=1) - 0.5 * log_det - 0.5 * d * np.log(2.0 * np.pi)
+
+
+class _GaussianMixture:
+    """Exact normalized K-component multivariate Gaussian mixture."""
+
+    def __init__(
+        self,
+        weights: np.ndarray,
+        means: np.ndarray,
+        covs: np.ndarray,
+    ) -> None:
+        w = np.clip(np.asarray(weights, dtype=np.float64), 1e-12, None)
+        self.weights = w / np.sum(w)
+        self.log_weights = np.log(self.weights)
+        self.means = np.asarray(means, dtype=np.float64)
+        self.covs = np.asarray(covs, dtype=np.float64)
+        self.chols = np.stack([np.linalg.cholesky(c) for c in self.covs], axis=0)
+        self.k, self.dim = self.means.shape
+
+    def sample(self, n: int, rng: np.random.Generator) -> np.ndarray:
+        comp = rng.choice(self.k, size=n, replace=True, p=self.weights)
+        out = np.empty((n, self.dim), dtype=np.float64)
+        for j in range(self.k):
+            mask = comp == j
+            cnt = int(np.sum(mask))
+            if cnt > 0:
+                z = rng.normal(size=(cnt, self.dim))
+                out[mask] = self.means[j][None, :] + z @ self.chols[j].T
+        return out
+
+    def log_prob(self, pts: np.ndarray) -> np.ndarray:
+        pts = np.asarray(pts, dtype=np.float64)
+        comp_lp = np.empty((self.k, len(pts)), dtype=np.float64)
+        for j in range(self.k):
+            comp_lp[j] = self.log_weights[j] + _logpdf_gauss(pts, self.means[j], self.chols[j])
+        return logsumexp(comp_lp, axis=0)
+
+
+class _ConditionalGMM:
+    """Normalized K-component conditional Gaussian mixture q(theta | x).
+
+    Each component k has conditional mean ``Phi(x) @ W_k``, full covariance
+    ``Sigma_k``, and mixing weight ``pi_k``, fitted by weighted EM.
+    """
+
+    def __init__(
+        self,
+        weights: np.ndarray,
+        W_list: list[np.ndarray],
+        cov_list: list[np.ndarray],
+    ) -> None:
+        w = np.clip(np.asarray(weights, dtype=np.float64), 1e-12, None)
+        self.weights = w / np.sum(w)
+        self.W_list = W_list
+        self.cov_list = cov_list
+
+    def at_x(self, x_query: np.ndarray) -> _GaussianMixture:
+        phi = _poly_features(np.asarray(x_query, dtype=np.float64).reshape(1, -1))[0]
+        means = np.stack([phi @ W for W in self.W_list], axis=0)
+        covs = np.stack(self.cov_list, axis=0)
+        return _GaussianMixture(self.weights, means, covs)
+
+
+def _fit_conditional_gmm(
     theta: np.ndarray,
     x: np.ndarray,
-    weights: np.ndarray | None = None,
+    n_components: int,
+    rng: np.random.Generator,
+    sample_weights: np.ndarray | None = None,
     ridge: float = 1e-2,
-) -> tuple[np.ndarray, np.ndarray]:
+    n_em: int = 25,
+) -> _ConditionalGMM:
+    """Fit a conditional K-component Gaussian mixture by weighted EM."""
+    n, d = theta.shape
     Phi = _poly_features(x)
-    if weights is not None:
-        w = np.asarray(weights, dtype=np.float64)
-        s = float(np.sum(w))
-        if s <= 1e-12:
-            w = np.ones(len(theta), dtype=np.float64)
-            s = float(len(theta))
-        wn = w / s
-        sw = np.sqrt(np.clip(wn * len(theta), 1e-12, None))[:, None]
-        Phi_w = Phi * sw
-        th_w = theta * sw
-        denom = float(len(theta))
+    p = Phi.shape[1]
+
+    if sample_weights is None:
+        sw = np.ones(n, dtype=np.float64)
     else:
-        Phi_w = Phi
-        th_w = theta
-        denom = float(len(theta))
+        sw = np.clip(np.asarray(sample_weights, dtype=np.float64), 0.0, None)
+    sw_sum = float(np.sum(sw))
+    if sw_sum <= 1e-12:
+        sw = np.ones(n, dtype=np.float64)
+        sw_sum = float(n)
+    sw_norm = sw / sw_sum
+    n_eff = float(1.0 / np.sum(sw_norm ** 2))
+    k = max(1, min(n_components, int(n_eff // 25)))
 
-    p = Phi_w.shape[1]
-    A = Phi_w.T @ Phi_w + ridge * np.eye(p)
-    B = Phi_w.T @ th_w
-    W = np.linalg.solve(A, B)
-    resid = th_w - Phi_w @ W
-    cov = (resid.T @ resid) / max(denom - 1.0, 1.0) + 1e-4 * np.eye(theta.shape[1])
-    cov = 0.5 * (cov + cov.T)
-    return W, cov
+    # Initial single-component ridge fit to get residuals for K-component split.
+    sqrt_sw = np.sqrt(sw_norm * n)[:, None]
+    Phi_0 = Phi * sqrt_sw
+    th_0 = theta * sqrt_sw
+    W0 = np.linalg.solve(Phi_0.T @ Phi_0 + ridge * np.eye(p), Phi_0.T @ th_0)
+    resid0 = theta - Phi @ W0
+    cov0 = (resid0 * sw_norm[:, None]).T @ resid0 + 1e-3 * np.eye(d)
+    cov0 = 0.5 * (cov0 + cov0.T)
+
+    if k == 1:
+        return _ConditionalGMM(np.array([1.0]), [W0], [cov0])
+
+    # Initialize responsibilities by k-means++ on residuals.
+    probs_init = sw_norm / np.sum(sw_norm)
+    centers = [resid0[int(rng.choice(n, p=probs_init))]]
+    for _ in range(1, k):
+        d2 = np.min(
+            np.stack([np.sum((resid0 - c[None, :]) ** 2, axis=1) for c in centers], axis=0),
+            axis=0,
+        )
+        w_d2 = d2 * probs_init
+        tot = float(np.sum(w_d2))
+        if tot <= 1e-12:
+            centers.append(resid0[int(rng.integers(n))])
+        else:
+            centers.append(resid0[int(rng.choice(n, p=w_d2 / tot))])
+    c_arr = np.stack(centers, axis=0)
+    dists2 = np.sum((resid0[:, None, :] - c_arr[None, :, :]) ** 2, axis=2)
+    scale2 = max(float(np.mean(dists2)), 1e-4)
+    log_resp = -0.5 * dists2 / scale2
+    log_resp -= logsumexp(log_resp, axis=1, keepdims=True)
+    resp = np.exp(log_resp)
+
+    weights = np.full(k, 1.0 / k, dtype=np.float64)
+    W_list = [W0.copy() for _ in range(k)]
+    cov_list = [cov0.copy() for _ in range(k)]
+    eye_p = ridge * np.eye(p)
+    eye_d = 1e-4 * np.eye(d)
+
+    for _ in range(n_em):
+        # M-step
+        eff_w = sw_norm[:, None] * resp  # (N, K), sums to 1 overall
+        nk = np.sum(eff_w, axis=0)
+        weights = np.clip(nk, 1e-6, None)
+        weights /= np.sum(weights)
+        for j in range(k):
+            wj = eff_w[:, j]
+            sj = float(np.sum(wj))
+            if sj < 1e-5:
+                W_list[j] = W0.copy()
+                cov_list[j] = cov0.copy()
+                continue
+            wj_n = wj / sj
+            # Scale ridge relative to component effective weight so small
+            # components stay well-regularized.
+            sq = np.sqrt(wj_n * max(sj * n_eff, 1.0))[:, None]
+            Phi_j = Phi * sq
+            th_j = theta * sq
+            Wj = np.linalg.solve(Phi_j.T @ Phi_j + eye_p, Phi_j.T @ th_j)
+            rj = theta - Phi @ Wj
+            cj = (rj * wj_n[:, None]).T @ rj + eye_d
+            cj = 0.5 * (cj + cj.T)
+            W_list[j] = Wj
+            cov_list[j] = cj
+
+        # E-step
+        log_comp = np.empty((n, k), dtype=np.float64)
+        for j in range(k):
+            chol_j = np.linalg.cholesky(cov_list[j])
+            mu_j = Phi @ W_list[j]
+            log_comp[:, j] = np.log(weights[j]) + _logpdf_gauss(theta, mu_j, chol_j)
+        log_comp -= logsumexp(log_comp, axis=1, keepdims=True)
+        resp = np.exp(log_comp)
+
+    return _ConditionalGMM(weights, W_list, cov_list)
 
 
-def _local_weights(x: np.ndarray, x_obs: np.ndarray, quantile: float, floor: float = 0.2) -> np.ndarray:
+def _local_weights(x: np.ndarray, x_obs: np.ndarray, quantile: float, floor: float = 0.18) -> np.ndarray:
+    """Gaussian kernel weights centered at x_obs (depends only on x, not theta)."""
     dists = np.linalg.norm(x - x_obs[None, :], axis=1)
     bw = max(float(np.percentile(dists, quantile)), floor)
     w = np.exp(-0.5 * (dists / bw) ** 2)
-    if float(np.sum(w)) < 20.0:
-        bw = max(float(np.percentile(dists, min(quantile + 20.0, 90.0))), floor)
+    if float(np.sum(w)) < 30.0:
+        bw = max(float(np.percentile(dists, min(quantile + 20.0, 95.0))), floor)
         w = np.exp(-0.5 * (dists / bw) ** 2)
     return w
 
 
-def _sample_truncated_gaussian(
-    rng: np.random.Generator,
+def _sample_truncated_prior(
+    prior_sample_fn: Callable[[int, np.random.Generator], np.ndarray],
+    accept_fn: Callable[[np.ndarray], np.ndarray],
     n: int,
-    mean: np.ndarray,
-    L: np.ndarray,
-    radius: float,
-) -> np.ndarray:
-    dim = mean.shape[0]
-    # oversample to satisfy truncation
-    out = []
-    need = n
-    for _ in range(20):
-        m = max(need * 2, 64)
-        z = rng.normal(size=(m, dim))
-        norms = np.linalg.norm(z, axis=1)
-        keep = z[norms <= radius]
-        if len(keep) > 0:
-            out.append(keep)
-            need = n - sum(len(a) for a in out)
-            if need <= 0:
-                break
-    if not out:
-        z = rng.normal(size=(n, dim))
-        norms = np.linalg.norm(z, axis=1, keepdims=True)
-        z = np.where(norms > radius, z * (radius / np.maximum(norms, 1e-8)), z)
-        out = [z]
-    z = np.vstack(out)[:n]
-    if len(z) < n:
-        extra = rng.normal(size=(n - len(z), dim))
-        norms = np.linalg.norm(extra, axis=1, keepdims=True)
-        extra = np.where(norms > radius, extra * (radius / np.maximum(norms, 1e-8)), extra)
-        z = np.vstack([z, extra])
-    return mean[None, :] + z @ L.T
-
-
-def _fit_mixture_posterior(
-    theta: np.ndarray,
-    x: np.ndarray,
-    x_obs: np.ndarray,
-    phi_obs: np.ndarray,
-    n_samples: int,
     rng: np.random.Generator,
-) -> tuple[np.ndarray, np.ndarray]:
-    # Tight local fit for final posterior
-    w_loc = _local_weights(x, x_obs, quantile=25.0, floor=0.15)
-    w_sum = float(np.sum(w_loc))
-    w_norm = w_loc / max(w_sum, 1e-12)
-
-    W_loc, cov_loc = _fit_conditional_gaussian(theta, x, weights=w_loc, ridge=1e-3)
-    mu_obs = phi_obs @ W_loc
-    mu_pred = _poly_features(x) @ W_loc
-    resid = theta - mu_pred
-
-    # regression-adjusted covariance
-    cov_ra = (resid * w_norm[:, None]).T @ resid
-    cov_ra = 0.5 * (cov_ra + cov_ra.T) + 1e-4 * np.eye(theta.shape[1])
-    cov_model = 0.5 * (cov_loc + cov_loc.T)
-    cov_blend = 0.6 * cov_ra + 0.4 * cov_model
-    cov_blend = 0.5 * (cov_blend + cov_blend.T) + 1e-5 * np.eye(theta.shape[1])
-
-    # Regression-adjusted weighted resampling (nonparametric local posterior)
-    adj = theta + (mu_obs[None, :] - mu_pred)
-    probs = np.clip(w_norm, 1e-12, None)
-    probs = probs / probs.sum()
-    idx = rng.choice(len(adj), size=n_samples, replace=True, p=probs)
-    post_ra = adj[idx].copy()
-    # jitter scaled to local residual uncertainty to avoid duplicate atoms
-    jitter_scale = 0.05
-    jitter_cov = (jitter_scale ** 2) * cov_blend
-    Lj = np.linalg.cholesky(jitter_cov)
-    post_ra = post_ra + rng.normal(size=post_ra.shape) @ Lj.T
-
-    # Two-component Gaussian mixture as stabilizing model-based complement
-    evals, evecs = np.linalg.eigh(cov_blend)
-    pc1 = evecs[:, -1]
-    proj = resid @ pc1
-    med = float(np.sum(w_norm * proj))
-
-    def _component(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
-        ww = w_loc * mask.astype(np.float64)
-        s = float(np.sum(ww))
-        if s < 12.0:
-            return mu_obs.copy(), cov_blend.copy(), 0.5
-        wn = ww / s
-        delta = (wn[:, None] * resid).sum(axis=0)
-        mu = mu_obs + delta
-        rc = resid - delta[None, :]
-        cov = (rc * wn[:, None]).T @ rc
-        cov = 0.5 * (cov + cov.T) + 1e-4 * np.eye(theta.shape[1])
-        cov = 0.7 * cov + 0.3 * cov_blend
-        cov = 0.5 * (cov + cov.T) + 1e-5 * np.eye(theta.shape[1])
-        return mu, cov, float(s / max(w_sum, 1e-12))
-
-    mask1 = proj >= med
-    mask2 = ~mask1
-    mu1, cov1, p1 = _component(mask1)
-    mu2, cov2, p2 = _component(mask2)
-    p1 = float(np.clip(p1, 0.2, 0.8))
-    p2 = 1.0 - p1
-    L1 = np.linalg.cholesky(cov1)
-    L2 = np.linalg.cholesky(cov2)
-
-    n1 = int(np.round(n_samples * p1))
-    n1 = max(2, min(n_samples - 2, n1))
-    n2 = n_samples - n1
-    z1 = rng.normal(size=(n1, theta.shape[1]))
-    z2 = rng.normal(size=(n2, theta.shape[1]))
-    post_mix = np.vstack([mu1[None, :] + z1 @ L1.T, mu2[None, :] + z2 @ L2.T])
-    rng.shuffle(post_mix)
-
-    # Blend nonparametric RA samples with mixture for robustness
-    alpha = 0.55  # weight on RA-resampled posterior
-    n_ra = int(np.round(alpha * n_samples))
-    n_ra = max(1, min(n_samples - 1, n_ra))
-    post = np.vstack([post_ra[:n_ra], post_mix[: n_samples - n_ra]])
-    rng.shuffle(post)
-
-    # log_q under mixture approximation (for harness nan/log checks)
-    def _logpdf_gauss(x_s: np.ndarray, mu: np.ndarray, L: np.ndarray) -> np.ndarray:
-        d = x_s - mu[None, :]
-        y = np.linalg.solve(L, d.T).T
-        _, log_det = np.linalg.slogdet(L @ L.T)
-        return -0.5 * np.sum(y ** 2, axis=1) - 0.5 * log_det - 0.5 * theta.shape[1] * np.log(2.0 * np.pi)
-
-    lp1 = _logpdf_gauss(post, mu1, L1) + np.log(p1)
-    lp2 = _logpdf_gauss(post, mu2, L2) + np.log(p2)
-    m = np.maximum(lp1, lp2)
-    log_q_mix = m + np.log(np.exp(lp1 - m) + np.exp(lp2 - m))
-    # also include broad RA covariance component for coverage of log_q
-    Lb = np.linalg.cholesky(cov_blend)
-    lpb = _logpdf_gauss(post, mu_obs, Lb)
-    # conservative mixture
-    m2 = np.maximum(log_q_mix, lpb + np.log(0.25))
-    log_q = m2 + np.log(np.exp(log_q_mix - m2) + np.exp(lpb + np.log(0.25) - m2))
-    return post, log_q
+) -> np.ndarray:
+    """Exact rejection sampling from the prior restricted to the HPD support S_r."""
+    collected: list[np.ndarray] = []
+    total = 0
+    batch = max(n * 4, 1024)
+    for _ in range(80):
+        cand = prior_sample_fn(batch, rng)
+        mask = accept_fn(cand)
+        if np.any(mask):
+            kept = cand[mask]
+            collected.append(kept)
+            total += len(kept)
+            if total >= n:
+                return np.vstack(collected)[:n]
+        batch = min(batch * 2, 16384)
+    # Fallback only if support has vanishing prior mass
+    if collected:
+        have = np.vstack(collected)
+        if len(have) >= n:
+            return have[:n]
+        extra = prior_sample_fn(n - len(have), rng)
+        return np.vstack([have, extra])
+    return prior_sample_fn(n, rng)
 
 
 def fit_tsnpe(
@@ -216,69 +260,78 @@ def fit_tsnpe(
     seed: int = 0,
     n_samples: int = 512,
 ) -> tuple[np.ndarray, np.ndarray, Callable[[np.ndarray, int, np.random.Generator], np.ndarray]]:
-    """Run adaptive 3-round TSNPE and return (post_samples, log_q, global_estimator)."""
+    """Run 3-round TSNPE with exact prior truncation and normalized GMM density."""
     rng = np.random.default_rng(seed)
     round_budgets = [700, 650, 650]
-    assert sum(round_budgets) <= max_calls
+    if sum(round_budgets) > max_calls:
+        r1 = max_calls // 3
+        r2 = (max_calls - r1) // 2
+        round_budgets = [r1, r2, max_calls - r1 - r2]
 
     all_theta: list[np.ndarray] = []
     all_x: list[np.ndarray] = []
 
-    # Round 1: broad exploration from prior
+    # Round 1: prior exploration + amortized conditional GMM for TARP/SBC.
     th1 = prior_sample_fn(round_budgets[0], rng)
     x1 = sim_fn(th1, rng)
     all_theta.append(th1)
     all_x.append(x1)
 
-    # Global calibrated estimator from round-1 only (prior-amortized, stable for TARP/SBC)
-    W_global, cov_global = _fit_conditional_gaussian(th1, x1, ridge=5e-3)
-    L_global = np.linalg.cholesky(cov_global)
-    phi_obs = _poly_features(x_obs[None, :])[0]
-    mu_obs = phi_obs @ W_global
-    mu_cur = mu_obs.copy()
-    L_cur = L_global.copy()
+    global_cgmm = _fit_conditional_gmm(th1, x1, n_components=3, rng=rng, ridge=1e-2, n_em=20)
+    q_cur = global_cgmm.at_x(x_obs)
 
+    # Active truncation indicator chain: S_r = {theta : log q_j(theta|x_obs) >= tau_j for all j < r}.
+    # Filtering all prior-drawn simulations to S_r preserves exact truncated-prior
+    # distribution p(theta) * I[theta in S_r] with zero proposal-shift bias.
+    trunc_rules: list[tuple[_GaussianMixture, float]] = []
 
+    def _in_support(th: np.ndarray) -> np.ndarray:
+        mask = np.ones(len(th), dtype=bool)
+        for q_prev, tau in trunc_rules:
+            mask &= q_prev.log_prob(th) >= tau
+        return mask
 
-    # Rounds 2 & 3: adaptive truncation + local regression fit
-    for r_idx, n_r in enumerate(round_budgets[1:], start=2):
-        # exploration -> exploitation schedule
-        radius = 3.0 if r_idx == 2 else 2.4
-        quantile = 45.0 if r_idx == 2 else 30.0
+    # Rounds 2 & 3: genuine truncated-prior rejection sampling (TSNPE).
+    hpd_eps = [0.005, 0.01]  # 99.5% then 99.0% HPD support
+    loc_quantiles = [55.0, 40.0]
 
-        th_r = _sample_truncated_gaussian(rng, n_r, mu_cur, L_cur, radius)
+    for r_idx, (n_r, eps_hpd, loc_q) in enumerate(
+        zip(round_budgets[1:], hpd_eps, loc_quantiles), start=2
+    ):
+        probe = q_cur.sample(2000, rng)
+        tau = float(np.quantile(q_cur.log_prob(probe), eps_hpd))
+        trunc_rules.append((q_cur, tau))
+
+        th_r = _sample_truncated_prior(prior_sample_fn, _in_support, n_r, rng)
         x_r = sim_fn(th_r, rng)
         all_theta.append(th_r)
         all_x.append(x_r)
 
         th_cat = np.vstack(all_theta)
         x_cat = np.vstack(all_x)
+        # Keep only simulations inside the current truncated-prior support S_r
+        # so the pooled dataset is an unbiased sample from p(theta) I[theta in S_r] p(x|theta).
+        in_s = _in_support(th_cat)
+        th_s = th_cat[in_s]
+        x_s = x_cat[in_s]
+        if len(th_s) < 100:
+            th_s, x_s = th_r, x_r
 
-        w_loc = _local_weights(x_cat, x_obs, quantile=quantile, floor=0.2)
-        W_loc, cov_loc = _fit_conditional_gaussian(th_cat, x_cat, weights=w_loc, ridge=2e-3)
-        mu_cur = phi_obs @ W_loc
+        # Local x-kernel weights depend only on x (not theta), so conditional
+        # density estimation of p(theta | x_obs) remains unbiased inside S_r.
+        w_loc = _local_weights(x_s, x_obs, quantile=loc_q, floor=0.18)
+        n_comp = 4 if r_idx == 3 else 3
+        cgmm_r = _fit_conditional_gmm(
+            th_s, x_s, n_components=n_comp, rng=rng, sample_weights=w_loc, ridge=5e-3, n_em=25
+        )
+        q_cur = cgmm_r.at_x(x_obs)
 
-        # regression-adjusted local covariance for proposal
-        mu_pred = _poly_features(x_cat) @ W_loc
-        resid = th_cat - mu_pred
-        w_sum = float(np.sum(w_loc))
-        w_norm = w_loc / max(w_sum, 1e-12)
-        cov_ra = (resid * w_norm[:, None]).T @ resid
-        cov_ra = 0.5 * (cov_ra + cov_ra.T) + 1e-4 * np.eye(theta_dim)
-        cov_loc = 0.5 * (cov_loc + cov_loc.T)
-        cov_blend = 0.5 * cov_loc + 0.5 * cov_ra
-        cov_blend = 0.5 * (cov_blend + cov_blend.T) + 1e-5 * np.eye(theta_dim)
-        L_cur = np.linalg.cholesky(cov_blend)
-
-    # Final posterior samples: local regression-adjusted mixture
-    th_cat = np.vstack(all_theta)
-    x_cat = np.vstack(all_x)
-    post_samples, log_q = _fit_mixture_posterior(th_cat, x_cat, x_obs, phi_obs, n_samples, rng)
+    # Final posterior: draw directly from the exact normalized K-component GMM
+    # and evaluate its exact normalized log-density.
+    post_samples = q_cur.sample(n_samples, rng)
+    log_q = q_cur.log_prob(post_samples)
 
     def global_estimator(x_query: np.ndarray, n_draws: int, q_rng: np.random.Generator) -> np.ndarray:
-        phi_q = _poly_features(np.asarray(x_query, dtype=np.float64).reshape(1, -1))[0]
-        mu_q = phi_q @ W_global
-        z_q = q_rng.normal(size=(n_draws, theta_dim))
-        return mu_q[None, :] + z_q @ L_global.T
+        return global_cgmm.at_x(x_query).sample(n_draws, q_rng)
 
     return post_samples, log_q, global_estimator

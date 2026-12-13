@@ -1,3 +1,4 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:52:50+00:00	fcfbf42	baseline	-0.617543	-0.824813	True	0.03	wave12 baseline | hi_rmse=0.6175 ho_rmse=0.8248
-2026-12-04T22:01:44+00:00	f06eb7a	keep	-0.146528	-0.306322	True	0.22	Warp Bridge Sampling: Meng-Wong + warp + defensive mixture + antithetic QMC | hi_rmse=0.1465 ho_rmse=0.3063
+2026-12-04T22:01:44+00:00	f06eb7a	discard	-0.146528	-0.306322	True	0.22	Warp Bridge Sampling (invalid SIR bridge + 1-99% weight trimming + dead warp) | hi_rmse=0.1465 ho_rmse=0.3063
+2026-12-05T02:04:38+00:00	e540467	keep	-0.048532	-0.167975	True	0.44	Genuine log-space Meng-Wong warp-bridge with IMH p-draws, Laplace weights, and active sinh-arcsinh warp | hi_rmse=0.0485 ho_rmse=0.1680

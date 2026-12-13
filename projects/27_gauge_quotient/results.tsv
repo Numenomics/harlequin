@@ -1,6 +1,7 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:33:56+00:00	4a36ef3	baseline	39.270612	81.423509	True	0.68	wave9 baseline | hi_ess1k=39.28 hi_swd=0.024 ho_ess1k=81.43 ho_swd=0.019
-2026-12-04T20:43:26+00:00	cb34012	iter1	166.403297	95.467902	True	0.95	online gauge null-space detection; FP quotient HMC (scaling) + gauge-mass HMC (rotation); randomized eps/L | hi_ess1k=166.42 hi_swd=0.025 ho_ess1k=95.48 ho_swd=0.016
-2026-12-04T20:46:30+00:00	cb34012	iter2	190.616252	103.543730	True	0.97	tuned FP quotient eps 0.12-0.22 L 3-4; rotation gauge mass alpha=0.1 | hi_ess1k=190.63 hi_swd=0.022 ho_ess1k=103.55 ho_swd=0.015
-2026-12-04T20:47:56+00:00	cb34012	iter3	266.952074	111.252227	True	0.87	FP quotient eps 0.22-0.28 L 2-3 (ESS ceiling, 4.5k evals); rotation gauge mass 0.1 eps 0.07-0.095 L 3-4 | hi_ess1k=266.96 hi_swd=0.022 ho_ess1k=111.26 ho_swd=0.017
-2026-12-04T20:48:57+00:00	cb34012	iter4_final	266.952074	111.252227	True	0.89	final verification: refactored shared detection; FP quotient scaling + gauge-mass rotation, randomized trajectories | hi_ess1k=266.96 hi_swd=0.022 ho_ess1k=111.26 ho_swd=0.017
+2026-12-04T20:43:26+00:00	cb34012	discard	166.403297	95.467902	True	0.95	online gauge null-space detection; FP quotient HMC (scaling) + gauge-mass HMC (rotation); randomized eps/L | hi_ess1k=166.42 hi_swd=0.025 ho_ess1k=95.48 ho_swd=0.016
+2026-12-04T20:46:30+00:00	cb34012	discard	190.616252	103.543730	True	0.97	tuned FP quotient eps 0.12-0.22 L 3-4; rotation gauge mass alpha=0.1 | hi_ess1k=190.63 hi_swd=0.022 ho_ess1k=103.55 ho_swd=0.015
+2026-12-04T20:47:56+00:00	cb34012	discard	266.952074	111.252227	True	0.87	FP quotient eps 0.22-0.28 L 2-3 (ESS ceiling, 4.5k evals); rotation gauge mass 0.1 eps 0.07-0.095 L 3-4 | hi_ess1k=266.96 hi_swd=0.022 ho_ess1k=111.26 ho_swd=0.017
+2026-12-04T20:48:57+00:00	cb34012	discard	266.952074	111.252227	True	0.89	final verification: refactored shared detection; FP quotient scaling + gauge-mass rotation, randomized trajectories | hi_ess1k=266.96 hi_swd=0.022 ho_ess1k=111.26 ho_swd=0.017
+2026-12-05T01:35:04+00:00	e540467	keep	266.833344	111.861868	True	0.65	black-box s0 inference + exact O(2) QR Faddeev-Popov quotient HMC for rotation gauge | hi_ess1k=266.84 hi_swd=0.022 ho_ess1k=111.87 ho_swd=0.017

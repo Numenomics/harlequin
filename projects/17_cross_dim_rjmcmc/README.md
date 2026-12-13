@@ -41,9 +41,9 @@ Reversible-jump MCMC (Green 1995) moves between parameter spaces of different di
 
 ## Files
 
-- `jump_map.py`: the sampler. This is the file the research loop edits.
+- `jump_map.py`: the sampler.
 - `harness.py`: the nested regression targets, the exact model probabilities, the budget wrapper, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

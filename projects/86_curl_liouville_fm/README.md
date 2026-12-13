@@ -1,51 +1,50 @@
 # 86 · Curl-gauge Liouville flow matching
 
-A four-step affine flow from a Gaussian or Student-t base, fitted to the target without target samples and corrected by importance sampling (IS) with an exact $\log q$.
+A four-step continuous-time flow trained with zero target samples by minimizing the Liouville continuity PDE residual and terminal reverse KL, with an exact normalized $\log q$ for importance sampling (IS) polishing.
 
 | | |
 | :--- | :--- |
 | Output | A density you can sample and evaluate (`tractable_density`) |
 | Exactness tier | `T2`, asymptotically exact |
-| Status | PoC. Score -0.200 held-in / -1.73 held-out, baseline -0.574 / -2.10 |
-| Score | Mean IS ESS fraction minus 0.2 × mean SWD minus 0.1 × mean $\min(\hat k, 2)$, higher is better |
+| Status | PoC. Score -0.302 held-in / -1.926 held-out, baseline -0.574 / -2.101 |
+| Score | Mean IS ESS fraction minus 0.2 times mean SWD minus 0.1 times mean $\min(\hat k, 2)$, higher is better |
 
 ## The idea
 
-The brief asks for a velocity field $v_\phi(x,t)$, trained only by minimizing the Liouville PDE residual along trajectories from $N(0, I)$, with a divergence-free curl term to straighten paths. It is integrated in at most four steps, and $\log q$ comes from $\int \nabla \cdot v \, dt$. IS then removes the remaining bias.
+`build_flow` in `curl_liouville_fm.py` parameterizes a four-step time-dependent velocity field $v_\phi(x, t_k) = v_{\text{lin}}(x, t_k) + v_{\text{coup}}(x, t_k)$ integrated from $z \sim N(0, I)$ over step size $\Delta t = 1/4$. The linear field $v_{\text{lin}}(x, t_k) = a_k \odot x + b_k + \alpha_k J x$ combines a diagonal dilation $a_k$ with a $2 \times 2$ block skew-symmetric curl gauge $J$ satisfying $\nabla \cdot (J x) = 0$. The coupling field $v_{\text{coup}}(x, t_k)$ partitions coordinates into conditioning $x_A$ and active $x_B$ subsets with $v_B(x) = s_k(x_A) \odot x_B + \tau_k(x_A)$, where $s_k$ carries exact divergence $\sum_{i \in B} s_{k,i}(x_A)$ and $\tau_k(x_A)$ is a divergence-free nonlinear shear/curl term.
 
-The code builds a much simpler version. Each mixture component has an affine field $v_k(x) = (S_k - I)x + d_k + \alpha J x$, so one Euler step is $x \mapsto M_k x + d_k$ with $M_k = S_k + \alpha J$. Four steps compose to one affine map. The flow is therefore a mixture of up to 8 Gaussians or Student-t's, and $\log q$ is exact from the inverse map and $4 \log \lvert \det M_k \rvert$. No Liouville residual is computed. The components are fitted by importance-weighted EM against the unnormalized target.
+Parameters $\phi$ are trained without target samples inside a single compiled `jax.lax.scan` loop. At each iteration, `_forward_trajectory` simulates paths from $N(0, I)$, detaches the four step midpoints via `stop_gradient`, queries `MeteredTarget.value_and_grad`, and minimizes the centered Liouville PDE residual along the geometric annealing path $\pi_t(x) \propto p_0(x)^{1-t} \pi(x)^t$ together with the terminal reverse KL $\mathbb{E}_{z \sim p_0}[\log q_\phi(x_1) - \log \pi(x_1)]$. `_inverse_log_q` computes exact normalized $\log q(x)$ by reversing the four exact sub-flows and the monotone radial warp.
 
 ## Tricks
 
-- Mode search finds the component centres. 24 Adam runs of 80 steps from wide Gaussian starts are deduplicated at distance $0.5\sqrt{d}$. A central-difference Hessian of the gradient at each mode, with clipped eigenvalues, gives the component scale $B_k$.
-- $S_k = B_k^{1/4}$, and $d_k$ solves $(I + M + M^2 + M^3) d_k = \mu_k$. With $\alpha = 0$ the four steps land exactly on mean $\mu_k$ and scale $B_k$.
-- EM weights are tempered. Each of the 6 rounds draws 1536 points and raises the IS weights to a power from 1 down to 0.03 until the weight ESS reaches 40%. This keeps the covariance update from collapsing onto a few draws. Covariances are shrunk toward their diagonal.
-- Eleven candidate flows compete: Gaussian, $t_8$ and $t_4$ bases, the mixture with curl $\alpha = 0.12$, single and diagonal Laplace fits, and a broad "bulk" fit from tempered IS around the origin. Each is scored on fresh draws by weight ESS, a moment-ratio gap, a mode-coverage check and the log-weight spread. The harness normalization check is replayed. Candidates whose log weights have a standard deviation above 200 are dropped.
-- $J$ is a block-diagonal skew matrix, so $\nabla \cdot (Jx) = 0$ for the continuous field. The Euler step $S + \alpha J$ still changes the determinant, and the code uses the exact `slogdet`, so $\log q$ stays exact.
+- `_block2_lin_step` integrates $\dot x = a_k \odot x + b_k + \alpha_k J x$ analytically via the exact $2 \times 2$ block matrix exponential with exact log-determinant $\Delta t \sum_i a_{k,i}$.
+- `_coup_step` integrates $\dot x_B = s_k(x_A) \odot x_B + \tau_k(x_A)$ analytically using `_phi1(u) = (exp(u) - 1) / u` with exact log-determinant $\Delta t \sum_{i \in B} s_{k,i}(x_A)$ and exact closed-form inverse.
+- `_make_masks` alternates four masks (even/odd, odd/even, first-half/second-half, second-half/first-half) so pairwise and hierarchical couplings are both covered across the four steps.
+- `_radial_forward` applies a learnable monotone radial warp $y = (1 + \|z\|^2 / d)^\gamma z$ at $t = 0$ with exact Newton inversion in `_radial_inverse` (8 iterations) to accommodate heavy-tailed targets while collapsing near the identity on Gaussian targets.
+- `_mlp_apply` bounds coupling amplitudes with `damp = 1 / (1 + 0.002 * d^2)` inside `tanh`, preventing small-width MLP overfitting in 100 dimensions while keeping 10D and 20D flows flexible.
+- A 25-step Adam warm start on 8 random starts and a Hutchinson diagonal curvature probe initialize the diagonal scales and translation before the `jax.lax.scan` optimization.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | $q$ is a normalized density with full support. Self-normalized IS with $\log w = \log p - \log q$ is consistent as the number of draws grows. |
-| Where it can break | A mode that no Adam start reaches gets almost no mass, and finite-sample IS does not recover it. Gaussian candidates on heavy-tailed targets give weights with infinite variance. A held-in mean $\hat k$ of 1.42 shows the weights are unreliable on at least one target. |
-| What the harness checks | Reported step count between 1 and 4. A normalization check $E_q[N(\hat\mu, \hat\sigma^2)/q] \in [0.1, 10]$ on 512 draws. SWD of IS-resampled draws $\le 8.0$ ($\le 25.0$ on `neals_funnel_20d`) and mean error $\le 6.0$ per $\sqrt d$. At most 50,000 evaluations per target, wall $\le 25$ s, no NaNs. |
-| Measured | Held-in: ESS fraction 0.277, mean $\hat k$ 1.42, mean SWD 1.97. Held-out: ESS fraction 0.423, mean $\hat k$ 0.576, mean SWD 10.45. Wall 5.1 s. |
+| In theory | Each of the four flow steps and the radial warp are smooth bijections with exact closed-form log-determinants, so `log_q_fn` is an exact normalized density with full support. Self-normalized IS with $\log w = \log p - \log q$ is consistent as sample count grows. |
+| Where it can break | A single unimodal base pushed through four steps can under-cover widely separated modes if the reverse-KL term dominates, and the dimension-scaled coupling cap limits off-diagonal expressivity in 100 dimensions. Finite-sample IS weights degrade if target tails are heavier than the learned radial warp. |
+| What the harness checks | Reported `n_steps` between 1 and 4, normalization self-check $E_q[N(\hat\mu, \hat\sigma^2)/q] \in [0.1, 10]$ on 512 draws, SWD of IS-resampled draws $\le 8.0$ ($\le 25.0$ on `neals_funnel_20d`), mean error $\le 6.0$ per $\sqrt d$, at most 50,000 metered evaluations per target via `MeteredTarget`, wall time $\le 25$ s, and zero NaNs. |
+| Measured | Held-in: ESS fraction 0.294, mean $\hat k$ 0.658, mean SWD 2.650. Held-out: ESS fraction 0.275, mean $\hat k$ 0.618, mean SWD 10.700. Wall 16.75 s. |
 
 ## Good to know
 
-- The step count is self-reported. Nothing counts Euler steps. Because each field is affine, four steps buy no more flexibility than one.
-- The normalization check only asks for a ratio within a factor of 10. `build_flow` runs the same check on its candidates before it picks one.
-- The SWD gate is four times looser than the default `T2` gate of 2.0. The held-out SWD of 10.45 is a mean that includes the funnel, which may go to 25.
-- It needs gradients. Each Hessian costs $2d$ gradient calls, so up to 1600 calls for 8 modes in 100 dimensions. The code calls `target.log_prob` through its own `vmap` and adds the counts to the `CountedTarget` counters by hand.
-- The score can rise through ESS while $\hat k$ stays above 0.7, and the $\hat k$ term is capped at 2.
-- The flow gives no $\log Z$ estimate, and the harness does not ask for one.
+- `harness.py` wraps every target in `MeteredTarget` so batched `jax.vmap` calls inside `build_flow` and `harness.py` are metered per element through the public API with no access to `.target`.
+- Both held-in mean $\hat k$ (0.658) and held-out mean $\hat k$ (0.618) stay below 0.7 on the verified run.
+- Held-out mean SWD (10.700) is dominated by `neals_funnel_20d`, whose wide variance scale has a 25.0 SWD gate.
+- The method requires first-order gradients of $\log \pi$ through `MeteredTarget.value_and_grad` and `MeteredTarget.log_prob` (with custom VJP). It does not return a $\log Z$ estimate.
 
 ## Files
 
-- `curl_liouville_fm.py`: mode search, EM fit and candidate selection. This is the file the research loop edits.
-- `harness.py`: the targets, gates and score. Fixed.
-- `program.md`: the research brief.
-- `results.tsv`: every recorded run.
+- `curl_liouville_fm.py`: four-step curl-gauge Liouville flow, PDE residual + reverse-KL training loop, and exact inverse density.
+- `harness.py`: targets, `MeteredTarget` metering, normalization and asymptotic gates, and scoring.
+- `program.md`: research brief.
+- `results.tsv`: recorded runs (earlier EM Gaussian/Student-t runs marked `discard`).
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

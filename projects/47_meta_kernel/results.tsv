@@ -1,5 +1,7 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
-2026-12-04T19:40:29+00:00	d7192e5	baseline	19.994625	21.263589	True	1.90	wave10 baseline | hi_ess1k=20.03 hi_swd=0.076 ho_ess1k=21.30 ho_swd=0.065
-2026-12-04T21:23:36+00:00	b45b7a4	iter1	355.759149	157.257626	True	1.85	iter1: adaptive HMC, L=round(sqrt(d)), eps*L=0.5pi | hi_ess1k=355.79 hi_swd=0.057 ho_ess1k=157.29 ho_swd=0.056
-2026-12-04T21:23:45+00:00	b45b7a4	iter2	498.476204	331.922151	True	1.87	iter2: L=floor2, eps*L=0.65pi antithetic | hi_ess1k=498.50 hi_swd=0.057 ho_ess1k=331.95 ho_swd=0.056
-2026-12-04T21:23:55+00:00	b45b7a4	iter3-best	498.473123	496.858531	True	1.84	iter3: L=2 all d, eps=0.39pi, robust antithetic | hi_ess1k=498.50 hi_swd=0.063 ho_ess1k=496.89 ho_swd=0.072
+2026-12-04T19:40:29+00:00	d7192e5	discard	19.994625	21.263589	True	1.90	wave10 baseline (old Gaussian-only harness) | hi_ess1k=20.03 hi_swd=0.076 ho_ess1k=21.30 ho_swd=0.065
+2026-12-04T21:23:36+00:00	b45b7a4	discard	355.759149	157.257626	True	1.85	iter1: adaptive HMC, L=round(sqrt(d)), eps*L=0.5pi | hi_ess1k=355.79 hi_swd=0.057 ho_ess1k=157.29 ho_swd=0.056
+2026-12-04T21:23:45+00:00	b45b7a4	discard	498.476204	331.922151	True	1.87	iter2: L=floor2, eps*L=0.65pi antithetic | hi_ess1k=498.50 hi_swd=0.057 ho_ess1k=331.95 ho_swd=0.056
+2026-12-04T21:23:55+00:00	b45b7a4	discard	498.473123	496.858531	True	1.84	iter3: L=2 all d, eps=0.39pi, robust antithetic | hi_ess1k=498.50 hi_swd=0.063 ho_ess1k=496.89 ho_swd=0.072
+2026-12-05T01:51:29+00:00	e540467	baseline	3.690494	6.137093	True	4.67	fixed-step HMC baseline (eps=0.12, L=8, burn=100) on hardened Gaussian+non-Gaussian harness | hi_ess1k=3.84 hi_swd=0.289 ho_ess1k=6.25 ho_swd=0.223
+2026-12-05T01:53:31+00:00	e540467	keep	97.037957	89.316980	True	6.99	Dimension-agnostic meta-learned coordinate-equivariant reversible L2HMC + frozen warmup dual averaging and shrinkage preconditioning | hi_ess1k=97.18 hi_swd=0.281 ho_ess1k=89.38 ho_swd=0.133

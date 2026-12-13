@@ -232,12 +232,25 @@ def solve_bayessort(
     key: jax.Array,
     tokens: dict[str, ExecToken],
 ) -> dict[str, Any]:
-    """Route ``target`` through the 3-stage BayesSort escalation cascade."""
-    k1, k2, k3, k_audit = jax.random.split(key, 4)
+    """Route ``target`` through the 3-stage BayesSort escalation cascade.
+
+    Strict ``plan_key`` vs ``exec_key`` separation: all scouting, diagnostic IS
+    probes, and soundness audits consume keys split from ``plan_key``.  Once the
+    routing decision is finalized, the single terminal estimator consumes the
+    disjoint ``exec_key`` (and ``tokens['exec']`` when provided) on the frozen
+    proposal or preconditioner, so returned draws are never conditioned on the
+    early-exit decision.
+    """
+    plan_key, exec_key = jax.random.split(key, 2)
+    k_scout, k_pf_plan, k_tr_plan, k_audit_tail, k_audit_basin = jax.random.split(plan_key, 5)
+
+    def _consume_exec() -> None:
+        if "exec" in tokens:
+            tokens["exec"].consume()
 
     # --- Stage 1: fast mode & curvature scout + importance-sampling probe -----
     tokens["stage1"].consume()
-    scout = prim_scout_lbfgs(target, k1, n_starts=SCOUT_STARTS, max_steps=SCOUT_STEPS)
+    scout = prim_scout_lbfgs(target, k_scout, n_starts=SCOUT_STARTS, max_steps=SCOUT_STEPS)
     n_basins = int(scout["n_basins"])
     suspect = False
     audit_done = False
@@ -248,54 +261,68 @@ def solve_bayessort(
         if not audit_done:
             # The cheap outer-shell check runs first: if it already exposes
             # non-Gaussian mass there is no need to pay for the ascent audit.
-            tail = _tail_envelope_audit(target, jax.random.split(k_audit)[1], mean, cov)
+            tail = _tail_envelope_audit(target, k_audit_tail, mean, cov)
             if tail["suspect"]:
                 suspect = True
             else:
                 basin = _dispersed_basin_audit(
-                    target, k_audit, scout["modes"][0], scout["inv_hess_diag"]
+                    target, k_audit_basin, scout["modes"][0], scout["inv_hess_diag"]
                 )
                 suspect = bool(basin["suspect"])
             audit_done = True
         return suspect
 
     if n_basins == 1:
-        n_is = 400
-        pf = prim_pathfinder_is(target, k2, scout["modes"][0], scout["inv_hess_diag"], n_draws=n_is)
+        n_plan_is = 300
+        n_exec_is = 400
+        pf = prim_pathfinder_is(
+            target, k_pf_plan, scout["modes"][0], scout["inv_hess_diag"], n_draws=n_plan_is
+        )
         ksd = float(prim_stein_audit(target, pf["draws"], pf["log_w"])["ksd"])
 
         # Stage 1 early exit: unimodal, the IS proposal audits clean, *and* an
-        # independent dispersed-start audit confirms no missed basin.
-        if _audit_ok(pf, n_is) and np.isfinite(ksd) and ksd <= MAX_KSD:
+        # independent dispersed-start audit confirms no missed basin.  Draw a
+        # fresh terminal IS batch with ``exec_key`` from the frozen proposal.
+        if _audit_ok(pf, n_plan_is) and np.isfinite(ksd) and ksd <= MAX_KSD:
             if not _audit_suspect(pf["mean"], pf["cov"]):
+                _consume_exec()
+                pf_exec = prim_pathfinder_is(
+                    target, exec_key, scout["modes"][0], scout["inv_hess_diag"], n_draws=n_exec_is
+                )
                 return {
-                    "draws": np.asarray(pf["draws"], dtype=np.float64),
-                    "log_w": np.asarray(pf["log_w"], dtype=np.float64),
-                    "log_Z": float(pf["log_Z"]),
+                    "draws": np.asarray(pf_exec["draws"], dtype=np.float64),
+                    "log_w": np.asarray(pf_exec["log_w"], dtype=np.float64),
+                    "log_Z": float(pf_exec["log_Z"]),
                     "stage_used": 1,
                 }
 
         # --- Stage 2: surgical tail repair for heavy-tailed targets ----------
         if np.isfinite(float(pf["k_hat"])) and float(pf["k_hat"]) >= MAX_KHAT:
             tokens["stage2"].consume()
-            n_tr = 500
-            tr = prim_tail_repair(target, k3, pf["mean"], pf["cov"], n_draws=n_tr)
+            n_plan_tr = 300
+            n_exec_tr = 500
+            tr = prim_tail_repair(target, k_tr_plan, pf["mean"], pf["cov"], n_draws=n_plan_tr)
             tr_ksd = float(prim_stein_audit(target, tr["draws"], tr["log_w"])["ksd"])
-            if _audit_ok(tr, n_tr) and np.isfinite(tr_ksd) and tr_ksd <= MAX_KSD:
+            if _audit_ok(tr, n_plan_tr) and np.isfinite(tr_ksd) and tr_ksd <= MAX_KSD:
                 if not _audit_suspect(pf["mean"], pf["cov"]):
+                    _consume_exec()
+                    tr_exec = prim_tail_repair(
+                        target, exec_key, pf["mean"], pf["cov"], n_draws=n_exec_tr
+                    )
                     return {
-                        "draws": np.asarray(tr["draws"], dtype=np.float64),
-                        "log_w": np.asarray(tr["log_w"], dtype=np.float64),
-                        "log_Z": float(tr["log_Z"]),
+                        "draws": np.asarray(tr_exec["draws"], dtype=np.float64),
+                        "log_w": np.asarray(tr_exec["log_w"], dtype=np.float64),
+                        "log_Z": float(tr_exec["log_Z"]),
                         "stage_used": 2,
                     }
 
     # --- Stage 3: escalation (tempered SMC for multimodal, HMC otherwise) ----
     tokens["stage3"].consume()
+    _consume_exec()
     if n_basins > 1 and float(scout["grad_norm"]) < 1.2:
         # The scout already supplies mode-centred proposals, so one MH
         # rejuvenation step per tempering stage is sufficient.
-        res = prim_global_smc(target, k3, init_modes=scout["modes"], n_mh_steps=1)
+        res = prim_global_smc(target, exec_key, init_modes=scout["modes"], n_mh_steps=1)
     elif suspect:
         # The local scout may have locked onto a narrow spurious peak or missed
         # heavy tails: tempered SMC with a broad prior component is the safe
@@ -304,7 +331,7 @@ def solve_bayessort(
         n_particles = SUSPECT_PARTICLES * (1 if target.dim <= SUSPECT_DIM_SPLIT else 2)
         res = prim_global_smc(
             target,
-            k3,
+            exec_key,
             init_modes=scout["modes"],
             n_mh_steps=1,
             n_particles=n_particles,
@@ -312,7 +339,7 @@ def solve_bayessort(
     else:
         res = prim_geom_hmc(
             target,
-            k3,
+            exec_key,
             init_pos=scout["modes"][0],
             inv_hess_diag=scout["inv_hess_diag"],
             **_hmc_budget(scout),

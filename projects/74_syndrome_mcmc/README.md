@@ -1,50 +1,51 @@
 # 74 · Syndrome-decoded combinatorial jumps
 
-A discrete MCMC sampler for binary Ising models with soft parity couplings. It learns the model's pairwise energy from a few gradient probes, then mixes with exact pair-block Gibbs sweeps and a multi-bit locally balanced Metropolis-Hastings (MH) move.
+Exact discrete MCMC on binary vectors in $\{0, 1\}^D$ combining GF(2) parity-check codeword jumps with multi-bit locally-balanced DMALA. Every transition queries the counted target oracle strictly on binary inputs.
 
 | | |
 | :--- | :--- |
 | Output | Correlated draws (`mcmc_stream`) |
 | Exactness tier | `T2`, asymptotically exact |
-| Status | PoC. Score 7,880 held-in / 6,110 held-out, baseline -0.033 / -0.43 |
-| Score | Mean over targets of `min_ess_per_eval + 0.2 * mean_hamming_jump - 2.0 * tvd`, higher is better |
+| Status | Score 0.2509 held-in / 0.0521 held-out (baseline -0.0208 / -0.4930) |
+| Score | Minimum split-ESS per target evaluation plus 0.2 times mean Hamming jump minus 2.0 times TVD. Higher is better |
 
 ## The idea
 
-Single-bit samplers on $\{0,1\}^D$ mix slowly when bits are strongly coupled, because each flip of a correlated pair must pass through a low-probability state. Block moves that redraw coupled bits together avoid that.
+Strongly coupled binary models have parity constraints where single-bit flips cross deep energy barriers. If a parity-check matrix $H \in \mathbb{F}_2^{K \times D}$ captures the dominant spin couplings, any codeword $c \in \ker_{\mathbb{F}_2}(H)$ satisfies $H(x \oplus c) = Hx \pmod 2$. XORing by $c$ flips multiple correlated spins at once while preserving those parity checks.
 
-`sample_syndrome_mcmc` in `syndrome_mcmc.py` first identifies the model. With spins $s = 2x - 1$, the harness target has $\log p = \tfrac12 s^\top K s + h^\top s$, so its gradient is affine in $s$. The code takes $D + 2$ gradient probes (one at $s = 0$, the rest at random spin vectors), solves for $K$ and $h$ by least squares, and checks the fit on 2 random states. It then pairs spins greedily by largest $\lvert K_{ij} \rvert$ and runs 96 chains of 150 burn-in plus 2,500 recorded steps. Each step is a Gibbs sweep that redraws every pair from its exact 4-state conditional, followed by one multi-bit MH move.
+`sample_syndrome_mcmc` in `syndrome_mcmc.py` runs in two phases on 16 parallel chains:
+
+1. Binary warm-up and parity discovery. Chains run 120 steps of multi-bit locally-balanced DMALA (`_dmala_step`), tuning the step penalty `tau` during the first 90 steps toward 0.55 acceptance and freezing it afterward. From the warm-up binary states, `_discover_codebook` selects disjoint high-correlation spin pairs as rows of $H \in \mathbb{F}_2^{K \times D}$ and runs exact GF(2) Gauss-Jordan elimination in `_gf2_nullspace` to obtain a basis for $\ker_{\mathbb{F}_2}(H)$.
+2. Frozen-kernel sampling. For 2950 recorded steps per chain, each transition applies a fixed random-scan mixture: 65% locally-balanced syndrome codeword jumps (`_codeword_jump_step`) and 35% multi-bit DMALA (`_dmala_step`). Both kernels reuse the cached `(log_prob, grad)` of the current state and make one `target.value_and_grad` call per chain per step.
 
 ## Tricks
 
-- After the fit, the sampler uses its own copy of $K$ and $h$. It makes no further target calls. A run costs 14 calls on the 10-bit target and 16 on the 12-bit target.
-- A pair block is redrawn from its exact conditional over 4 states, so a strongly coupled pair (such as the parity pairs $(0,1)$ and $(2,3)$, which get an extra 0.6 coupling) can flip together in one move.
-- The multi-bit move flips each spin independently with probability $\sigma(\eta\, \Delta_i)$, where $\Delta_i = -s_i\, \partial \log p / \partial x_i$ is the exact change in $\log p$ from flipping spin $i$ alone, and $\eta = 0.1$. The MH ratio uses the forward and reverse product-Bernoulli proposal probabilities, so the move is reversible for the surrogate.
-- If the 2-state check fails, the code enumerates all $2^D$ states (1,024 or 4,096 calls) and refits $K$ and $h$ by least squares.
+- `_discover_codebook` builds a fixed codeword set $\mathcal{C}$ from the $\ker_{\mathbb{F}_2}(H)$ basis vectors, their pairwise XORs, and the global spin flip $\mathbf{1}$, keeping all multi-bit codewords of weight $\ge 2$ (and working identically on odd or even dimension $D$).
+- `_codeword_jump_step` scores each codeword $c \in \mathcal{C}$ with the first-order locally-balanced logit $0.5 \sum_{i: c_i = 1} (1 - 2 x_i) g_i(x) - 0.10 \sum_i c_i$, draws $c$ from the resulting softmax, proposes $y = x \oplus c$, and applies the exact forward/reverse Metropolis-Hastings ratio against `target.value_and_grad(y)`.
+- `_dmala_step` flips each bit independently with probability $\sigma(0.5 (1 - 2 x_i) g_i(x) - \tau)$ and Metropolis-corrects with exact forward and reverse flip log probabilities, guaranteeing irreducibility across all $2^D$ states.
+- `tau` and `codebook` are frozen before the first recorded sample, so the production chain is time-homogeneous.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | Both kernels leave the surrogate $\hat p \propto \exp(\tfrac12 s^\top K s + h^\top s)$ invariant, and the Gibbs sweep alone is irreducible. If $\hat p = p$, the chain average converges to $p$. |
-| Where it can break | The method assumes that $\log p$ is exactly pairwise in $s$. The check tests only 2 random states. If the target had higher-order terms, the enumeration fallback would fit a pairwise projection and sample it with no warning, even though it had already computed the exact distribution. |
-| What the harness checks | Valid $\{0,1\}$ states, no NaNs, at most 50,000 target calls per target, wall time $\le 10$ s, and total variation distance (TVD) to the exact $2^D$ enumeration $\le 0.40$ per target. |
-| Measured | TVD 0.011 held-in (10 bits) and 0.032 held-out (12 bits), from 240,000 draws each. Mean Hamming jump per step 2.43 and 4.29. Wall time 3.84 s. |
+| In theory | Both `_codeword_jump_step` and `_dmala_step` satisfy exact discrete Metropolis-Hastings detailed balance against the true target `log_prob`. Their 65/35 frozen mixture is irreducible and leaves arbitrary binary targets invariant (`T2`), including non-quadratic higher-order parity models. |
+| Where it can break | Parity checks are discovered only from pairwise spin correlations during warm-up. A target with pure higher-order parity constraints and zero pairwise correlations would get a weaker codebook and rely more heavily on DMALA. |
+| What the harness checks | Strictly binary `{0, 1}` oracle queries and output states, at least 0.5 oracle calls per recorded draw, at most 50,000 target calls, no NaNs, empirical TVD $\le 0.40$ against exact $2^D$ enumeration, and wall time $\le 10$ s. |
+| Measured | Held-in TVD is 0.038 with mean Hamming jump 1.44 (baseline TVD 0.103, jump 0.78). Held-out TVD is 0.113 with mean Hamming jump 1.24 (baseline TVD 0.338, jump 0.84). Wall time is 2.39 s. |
 
 ## Good to know
 
-- The score is almost all ESS per target call. The sampler makes 14 or 16 calls, then draws as long as it likes, so `min_ess_per_eval` runs into the thousands. The jump term adds under 1 and the TVD term subtracts under 0.1. The score measures that the target is learnable from a few probes. It does not compare per-step mixing with the baseline.
-- The harness targets fit the method's assumption exactly: the "parity" terms are pairwise products $s_0 s_1 + s_2 s_3$. No target has a true multi-bit parity constraint.
-- The code does no syndrome decoding. The "syndrome clusters" are a greedy pairing of spins by $\lvert K_{ij} \rvert$.
-- The probe at $s = 0$ is the point $x = 0.5$, which is not a binary state. The method needs a gradient of $\log p$ with respect to $x$ treated as continuous.
-- `program.md` calls the gate "exact discrete detailed balance". The harness does not test detailed balance. It tests only TVD $\le 0.40$.
-- Singleton clusters crash. `_syndrome_clusters` appends a 1-tuple for an unpaired spin, and the loop `for i, j in blocks` cannot unpack it. Greedy pairing leaves no spin unpaired when $D$ is even, so the harness targets ($D = 10, 12$) never reach this path.
+- The sampler uses first-order gradients via `target.value_and_grad` on binary `{0, 1}` states (about 49,136 calls per target out of 50,000 allowed).
+- `harness.py` tests `ising_parity_10d` (held-in) and `ising_parity_12d` (held-out), each combining a random dense Ising coupling $J$, external field $h$, pairwise parity terms $0.6 (s_0 s_1 + s_2 s_3)$, and a 4-spin higher-order parity term $0.5 s_0 s_1 s_2 s_3$.
+- Earlier `results.tsv` rows from the quadratic-only harness and the non-binary surrogate-bypass solver are marked `discard`.
+- This is an MCMC sampler and returns no $\log Z$ estimate.
 
 ## Files
 
-- `syndrome_mcmc.py`: the energy fit and the sampler. This is the file the research loop edits.
-- `harness.py`: the Ising-plus-parity targets, exact enumeration, the gates and the score. Fixed.
-- `program.md`: the research brief.
-- `results.tsv`: every recorded run.
+- `syndrome_mcmc.py`: GF(2) parity discovery, locally-balanced codeword jumps, and DMALA sampler.
+- `harness.py`: 4-spin parity Ising targets, binary oracle validation, exact $2^D$ TVD gate, and scoring.
+- `program.md`: the idea brief.
+- `results.tsv`: recorded runs.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

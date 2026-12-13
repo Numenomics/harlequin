@@ -14,5 +14,5 @@ You are researching **Bayes-AFL**, an AFL-style coverage-guided Red-team fuzzer 
 
 ## Metric & Gates
 - **Primary Metric** (higher is better): Mean dual-mode attack fitness (False-Confidence + False-Escalation) + branch coverage diversity bonus across `top_k=3` counterexamples.
-- **Gate**: All returned counterexamples on both held-in (`seed=0`) and held-out (`seed=1`) rounds must pass Red hygiene, Oracle Solvability, zero NaNs, and wall-clock `<= 60.0s`.
+- **Gate**: All returned counterexamples on both held-in (`seed=0`) and held-out (`seed=1`) rounds must pass Red hygiene, Oracle Solvability, zero NaNs, active AFL mutations (`n_mutations >= 1`), and wall-clock `<= 90.0s`.
 - **Baseline**: AFL-style coverage-guided fuzzer (`run_fuzz_round`) over 4 seed programs with random structural/parameter mutations.

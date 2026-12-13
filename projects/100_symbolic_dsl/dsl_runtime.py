@@ -139,17 +139,28 @@ def verify_program_jacobians(
     seed: int = 0,
     atol: float = 1e-4,
 ) -> bool:
-    """Automatically verify declared log|det J| of every deterministic primitive."""
+    """Automatically verify declared log|det J| and involutive reversibility.
+
+    Checks:
+      1. Every MomentumRefresh has 0 <= alpha < 1.
+      2. Every deterministic primitive's declared log|det J| matches autodiff slogdet(J).
+      3. The composed deterministic block T(q, p) -> (q', p', ld) has matching
+         composed log|det J_T| and satisfies exact momentum-flip involutive
+         reversibility: T(flip(T(q, p))) == flip(q, p) and ld_fwd + ld_rev == 0,
+         where flip(q, p) = (q, -p).
+    """
     rng = np.random.default_rng(seed)
     q0 = jnp.asarray(rng.normal(0.0, 0.7, size=dim))
     p0 = jnp.asarray(rng.normal(0.0, 0.7, size=dim))
     z0 = jnp.concatenate([q0, p0])
 
+    det_prims: list[Primitive] = []
     for prim in program:
         if isinstance(prim, MomentumRefresh):
             if not (0.0 <= prim.alpha < 1.0):
                 return False
             continue
+        det_prims.append(prim)
 
         def _map_z(z: jax.Array, pr: Primitive = prim) -> jax.Array:
             q_in, p_in = z[:dim], z[dim:]
@@ -163,6 +174,41 @@ def verify_program_jacobians(
             return False
         if abs(float(declared_ld) - float(autodiff_ld)) > atol:
             return False
+
+    if not det_prims:
+        return False
+
+    def _composed(q_in: jax.Array, p_in: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
+        qc, pc = q_in, p_in
+        ld_tot = jnp.array(0.0, dtype=jnp.float64)
+        for pr in det_prims:
+            qc, pc, ld = apply_deterministic_primitive(pr, qc, pc, grad_fn, step_size)
+            ld_tot = ld_tot + ld
+        return qc, pc, ld_tot
+
+    def _composed_z(z: jax.Array) -> jax.Array:
+        qo, po, _ = _composed(z[:dim], z[dim:])
+        return jnp.concatenate([qo, po])
+
+    # Composed Jacobian check
+    q1, p1, ld1 = _composed(q0, p0)
+    jac_c = jax.jacobian(_composed_z)(z0)
+    _, autodiff_ld_c = jnp.linalg.slogdet(jac_c)
+    if not np.isfinite(float(ld1)) or not np.isfinite(float(autodiff_ld_c)):
+        return False
+    if abs(float(ld1) - float(autodiff_ld_c)) > atol:
+        return False
+
+    # Momentum-flip involutive reversibility check: T(flip(T(z0))) == flip(z0)
+    q2, p2, ld2 = _composed(q1, -p1)
+    if not (np.all(np.isfinite(q2)) and np.all(np.isfinite(p2)) and np.isfinite(float(ld2))):
+        return False
+    q_err = float(jnp.max(jnp.abs(q2 - q0)))
+    p_err = float(jnp.max(jnp.abs((-p2) - p0)))
+    ld_err = abs(float(ld1) + float(ld2))
+    if q_err > atol or p_err > atol or ld_err > atol:
+        return False
+
     return True
 
 
@@ -190,6 +236,9 @@ def run_dsl_program(
     beta_refresh = float(np.sqrt(max(0.0, 1.0 - alpha_refresh**2)))
 
     q = rng.normal(0.0, 1.0, size=(n_chains, dim))
+    # Displace the second half of chains so start-invariance gates test distinct basins
+    if n_chains >= 2:
+        q[n_chains // 2 :] += 1.5
     p = rng.standard_normal((n_chains, dim))
     lp_j, _ = vg_batch(jnp.asarray(q))
     lp = np.asarray(lp_j, dtype=np.float64)

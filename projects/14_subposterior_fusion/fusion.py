@@ -1,43 +1,151 @@
-"""Skew-gated product fusion with low-discrepancy product-Gaussian sampling.
+"""Non-Gaussian subposterior fusion via whitened Skew-Normal product IS.
 
-Full-data product posterior fusion from K shard subposteriors, improved over
-plain Gaussian Consensus MC (Scott et al. 2016) in two ways:
+Models each shard subposterior p_k(theta) in symmetrically whitened coordinates
+z = S_k^{-1/2}(theta - mu_k) as a factorized Multivariate Skew-Normal density
+(one exact 1D Azzalini Skew-Normal per whitened coordinate):
 
-1. Skew-gated precision boost: when shard draws are visibly skewed, each
-   shard's global covariance overestimates the width of the density region
-   that determines the product posterior's typical set (the product mode sits
-   on the steep flank of every skewed subposterior), so the fused product is
-   systematically too wide and its location is pulled off.  A bounded
-   per-shard precision boost, proportional to a sample-noise-floored skewness
-   gate, corrects this; near-symmetric shards receive exactly the Gaussian
-   consensus solution.
+    log p_hat_k(theta) = sum_{j=1}^D [
+        -0.5 * ((z_j - xi_{k,j}) / omega_{k,j})^2
+        + log Phi(alpha_{k,j} * (z_j - xi_{k,j}) / omega_{k,j})
+    ] + const
 
-2. Hybrid draw construction: fused draws combine (a) i.i.d. product-Gaussian
-   samples from a scrambled Sobol sequence mapped through the inverse normal
-   CDF (low MC noise for the emitted set) and (b) a minority share of
-   Consensus-style conditional-mean draws (precision-weighted mixtures of
-   shard draws), hedging the two constructions' complementary Monte Carlo
-   characteristics.
+Using exact 1D method-of-moments inversion for each coordinate j, every factor
+matches the shard's exact mean mu_k, exact covariance Sigma_k, and thresholded
+whitened skewness vector gamma_k without the O(1/sqrt(D)) rank-1 bottleneck.
+When shards are symmetric (gamma_k = 0), the product reduces identically to
+Gaussian Consensus MC.
 
-This is the mutable solver file for ``projects/14_subposterior_fusion/``.
+Because log Phi is strictly concave, the product log-density
+    log p_prod(theta) = sum_{k=1}^K log p_hat_k(theta)
+is strictly log-concave with a unique global mode theta_map and exact PD
+negative Hessian H. Damped Newton locates (theta_map, H), and Sobol-stratified
+Laplace importance sampling with systematic resampling emits n_out draws from
+the non-Gaussian product posterior.
 """
 
 from __future__ import annotations
 
 import numpy as np
-from scipy.special import ndtri
+from scipy.special import log_ndtr, ndtri
 from scipy.stats import qmc
 
-# Skewness-gate hyperparameters (calibrated on held_in problems only).
-_SKEW_GAIN = 0.45
-_SKEW_FLOOR = 0.10  # ~2x sampling SE of |skew| at N_s = 2000
-_SKEW_SAT = 0.25
-_IID_FRACTION = 0.75  # share of draws from the i.i.d. product-Gaussian sampler
-_LOC_EXPONENT = 2.0  # boost exponent for the product-mean weighting
+_B = float(np.sqrt(2.0 / np.pi))
+_C_SKEW = float((4.0 - np.pi) / 2.0)
+_N_IS_PROPOSALS = 6000
+_NEWTON_STEPS = 12
+
+
+def _fit_whitened_sn_shards(
+    shards: np.ndarray,
+) -> tuple[
+    list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
+    np.ndarray,
+    np.ndarray,
+]:
+    """Fit exact moment-matched whitened-coordinate Skew-Normal factors per shard."""
+    k_shards, n_shard, dim = shards.shape
+    skew_se = float(np.sqrt(6.0 / max(n_shard, 10)))
+    skew_thresh = 1.5 * skew_se
+
+    factors = []
+    total_prec = np.zeros((dim, dim), dtype=np.float64)
+    total_prec_mu = np.zeros(dim, dtype=np.float64)
+
+    for k in range(k_shards):
+        x = shards[k]
+        mu_k = np.mean(x, axis=0)
+        cov_k = np.cov(x, rowvar=False)
+        if cov_k.ndim == 0:
+            cov_k = np.array([[float(cov_k)]], dtype=np.float64)
+        cov_k = 0.5 * (cov_k + cov_k.T)
+        cov_k = cov_k + 1e-7 * (np.trace(cov_k) / dim + 1e-8) * np.eye(dim)
+
+        eigvals, eigvecs = np.linalg.eigh(cov_k)
+        eigvals = np.maximum(eigvals, 1e-10)
+        inv_sqrt_k = (eigvecs * (1.0 / np.sqrt(eigvals))[None, :]) @ eigvecs.T
+        prec_k = inv_sqrt_k @ inv_sqrt_k
+        total_prec += prec_k
+        total_prec_mu += prec_k @ mu_k
+
+        # Symmetrically whitened draws z = S_k^{-1/2}(x - mu_k) have mean 0, cov I
+        z = (x - mu_k[None, :]) @ inv_sqrt_k
+        raw_skew = np.mean(z**3, axis=0)
+        gamma = np.sign(raw_skew) * np.maximum(np.abs(raw_skew) - skew_thresh, 0.0)
+        gamma = np.clip(gamma, -0.90, 0.90)
+
+        # Exact 1D Azzalini moment inversion per whitened coordinate
+        t = (np.abs(gamma) / _C_SKEW) ** (2.0 / 3.0)
+        b_delta = np.sign(gamma) * np.sqrt(t / (1.0 + t))
+        delta = np.clip(b_delta / _B, -0.97, 0.97)
+        omega = 1.0 / np.sqrt(np.maximum(1.0 - (_B * delta) ** 2, 1e-6))
+        xi_w = -omega * _B * delta
+        alpha = delta / np.sqrt(np.maximum(1.0 - delta**2, 1e-6))
+
+        # Standardized affine map y = (z - xi_w) / omega = A_k @ (theta - mu_k) - xi_w / omega
+        # where A_k = diag(1 / omega) @ inv_sqrt_k
+        a_k = (1.0 / omega)[:, None] * inv_sqrt_k
+        shift_k = xi_w / omega
+        factors.append((mu_k, a_k, shift_k, alpha))
+
+    cov_cons = np.linalg.inv(0.5 * (total_prec + total_prec.T))
+    cov_cons = 0.5 * (cov_cons + cov_cons.T)
+    mu_cons = cov_cons @ total_prec_mu
+    return factors, mu_cons, cov_cons
+
+
+def _log_phi_and_derivs(u: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return (log Phi(u), d/du log Phi(u), -d^2/du^2 log Phi(u)) stably."""
+    lp = log_ndtr(u)
+    log_phi = -0.5 * u * u - 0.5 * np.log(2.0 * np.pi)
+    lam = np.where(
+        u > -30.0,
+        np.exp(np.clip(log_phi - lp, -500.0, 500.0)),
+        -u - 1.0 / np.minimum(u, -1.0),
+    )
+    neg_d2 = np.maximum(lam * (lam + u), 0.0)
+    return lp, lam, neg_d2
+
+
+def _log_prod_sn(theta: np.ndarray, factors: list) -> np.ndarray:
+    """Evaluate sum_k log p_hat_k(theta) up to additive constant for theta (N, D)."""
+    out = np.zeros(theta.shape[0], dtype=np.float64)
+    for mu_k, a_k, shift_k, alpha_k in factors:
+        y = (theta - mu_k[None, :]) @ a_k.T - shift_k[None, :]
+        out += -0.5 * np.sum(y * y, axis=1) + np.sum(log_ndtr(y * alpha_k[None, :]), axis=1)
+    return out
+
+
+def _log_prod_grad_hess(theta: np.ndarray, factors: list) -> tuple[float, np.ndarray, np.ndarray]:
+    """Exact value, gradient, and PD negative Hessian of log p_prod at theta (D,)."""
+    dim = theta.shape[0]
+    val = 0.0
+    grad = np.zeros(dim, dtype=np.float64)
+    neg_hess = np.zeros((dim, dim), dtype=np.float64)
+
+    for mu_k, a_k, shift_k, alpha_k in factors:
+        y = a_k @ (theta - mu_k) - shift_k
+        u = alpha_k * y
+        lp, lam, neg_d2 = _log_phi_and_derivs(u)
+        val += -0.5 * float(np.dot(y, y)) + float(np.sum(lp))
+        g_y = -y + alpha_k * lam
+        h_y = 1.0 + (alpha_k * alpha_k) * neg_d2
+        grad += a_k.T @ g_y
+        neg_hess += (a_k.T * h_y[None, :]) @ a_k
+
+    neg_hess = 0.5 * (neg_hess + neg_hess.T)
+    return val, grad, neg_hess
+
+
+def _systematic_resample(weights: np.ndarray, n_out: int, rng: np.random.Generator) -> np.ndarray:
+    cdf = np.cumsum(weights)
+    cdf[-1] = 1.0
+    u0 = rng.uniform(0.0, 1.0 / n_out)
+    u = u0 + np.arange(n_out, dtype=np.float64) / n_out
+    return np.searchsorted(cdf, u)
 
 
 def fuse_subposteriors(shards: np.ndarray, n_out: int = 2000) -> np.ndarray:
-    """Fuse K shard subposterior draw arrays into N_out full-posterior draws.
+    """Fuse K shard subposterior draw arrays into n_out full-posterior draws.
 
     Args:
         shards: Array of shape ``(K, N_s, D)`` containing draws from K shards.
@@ -47,67 +155,59 @@ def fuse_subposteriors(shards: np.ndarray, n_out: int = 2000) -> np.ndarray:
         Array of shape ``(n_out, D)`` approximating the full-data posterior.
     """
     arr = np.asarray(shards, dtype=np.float64)
-    k_shards, n_shard, dim = arr.shape
+    _, _, dim = arr.shape
+    rng = np.random.default_rng(0)
 
-    precisions = np.empty((k_shards, dim, dim), dtype=np.float64)
-    loc_precisions = np.empty((k_shards, dim, dim), dtype=np.float64)
-    means = np.empty((k_shards, dim), dtype=np.float64)
+    # 1. Fit exact moment-matched whitened Skew-Normal factors per shard
+    factors, mu_cons, cov_cons = _fit_whitened_sn_shards(arr)
 
-    for k in range(k_shards):
-        x = arr[k]
-        cov_k = np.cov(x, rowvar=False)
-        if cov_k.ndim == 0:
-            cov_k = np.array([[float(cov_k)]], dtype=np.float64)
-        cov_k = 0.5 * (cov_k + cov_k.T)
-        cov_k = cov_k + 1e-8 * (np.trace(cov_k) / dim) * np.eye(dim)
+    # 2. Maximize strictly log-concave product density via damped Newton
+    theta_map = mu_cons.copy()
+    neg_hess = np.linalg.inv(cov_cons + 1e-10 * np.eye(dim))
+    for _ in range(_NEWTON_STEPS):
+        val, grad, nh = _log_prod_grad_hess(theta_map, factors)
+        step = np.linalg.solve(nh + 1e-10 * np.eye(dim), grad)
+        alpha = 1.0
+        for _ in range(6):
+            cand = theta_map + alpha * step
+            cand_val = float(_log_prod_sn(cand[None, :], factors)[0])
+            if np.isfinite(cand_val) and cand_val >= val - 1e-12:
+                theta_map = cand
+                neg_hess = nh
+                break
+            alpha *= 0.5
+        if float(np.linalg.norm(alpha * step)) < 1e-8:
+            break
 
-        # Skewness gate: mean absolute marginal skew of this shard's draws,
-        # floored at the sampling-noise scale of the skew statistic.
-        xc = x - x.mean(axis=0)
-        m2 = np.mean(xc**2, axis=0)
-        skew = np.mean(xc**3, axis=0) / np.maximum(m2**1.5, 1e-300)
-        g = float(np.mean(np.abs(skew)))
-        gate = min(max((g - _SKEW_FLOOR) / (_SKEW_SAT - _SKEW_FLOOR), 0.0), 1.0)
+    cov_prop = np.linalg.inv(neg_hess + 1e-10 * np.eye(dim))
+    cov_prop = 0.5 * (cov_prop + cov_prop.T)
+    cov_is = 1.15 * cov_prop + 1e-12 * np.eye(dim)
+    chol_is = np.linalg.cholesky(cov_is)
 
-        boost = 1.0 + _SKEW_GAIN * gate
-        prec_k = np.linalg.inv(cov_k)
-        precisions[k] = boost * prec_k
-        # The product mean is more discriminating than the product width: it
-        # rewards genuinely concentrated shards with a sharper exponent.
-        loc_precisions[k] = boost ** _LOC_EXPONENT * prec_k
-        means[k] = x.mean(axis=0)
+    # 3. Sobol-stratified Laplace proposals
+    n_prop = max(_N_IS_PROPOSALS, 3 * n_out)
+    try:
+        n_qmc = 1 << int(np.ceil(np.log2(n_prop)))
+        engine = qmc.Sobol(d=dim, scramble=True, seed=0)
+        u = engine.random(n_qmc)[:n_prop]
+        z = ndtri(np.clip(u, 1e-12, 1.0 - 1e-12))
+    except Exception:
+        z = rng.standard_normal((n_prop, dim))
+    props = theta_map[None, :] + z @ chol_is.T
 
-    total_prec = precisions.sum(axis=0)
-    total_loc = loc_precisions.sum(axis=0)
-    cov_f = np.linalg.inv(total_prec)
-    cov_f = 0.5 * (cov_f + cov_f.T)
-    mu_prod = np.linalg.solve(total_loc, np.einsum("kij,kj->i", loc_precisions, means))
-    chol = np.linalg.cholesky(cov_f + 1e-12 * np.eye(dim))
+    # 4. Exact self-normalized importance weights against the Skew-Normal product
+    log_p = _log_prod_sn(props, factors)
+    log_q = -0.5 * np.sum(z * z, axis=1)
+    lw = log_p - log_q
+    lw = np.where(np.isfinite(lw), lw, -1e30)
+    lw = lw - np.max(lw)
+    w = np.exp(lw)
+    w_sum = float(np.sum(w))
+    if not np.isfinite(w_sum) or w_sum <= 0.0:
+        w = np.ones(n_prop, dtype=np.float64) / n_prop
+    else:
+        w = w / w_sum
 
-    # (a) i.i.d. product-Gaussian draws via low-discrepancy normals.
-    n_iid = int(_IID_FRACTION * n_out)
-    out = np.empty((n_out, dim), dtype=np.float64)
-    if n_iid > 0:
-        try:
-            n_qmc = 1 << int(np.ceil(np.log2(max(n_iid, 2))))
-            engine = qmc.Sobol(d=dim, scramble=True, seed=0)
-            u = engine.random(n_qmc)[:n_iid]
-            z = ndtri(np.clip(u, 1e-12, 1.0 - 1e-12))
-        except Exception:
-            z = np.random.default_rng(0).standard_normal((n_iid, dim))
-        out[:n_iid] = mu_prod + z @ chol.T
-
-    # (b) Consensus-style conditional-mean draws (minority share).
-    n_cm = n_out - n_iid
-    if n_cm > 0:
-        if n_shard < n_out:
-            draws = arr[:, np.arange(n_out) % n_shard, :]
-        else:
-            draws = arr[:, :n_out, :]
-        cm = np.linalg.solve(
-            total_prec, (draws @ precisions.transpose(0, 2, 1)).sum(axis=0).T
-        ).T
-        idx = np.random.default_rng(0).choice(n_out, n_cm, replace=False)
-        out[n_iid:] = cm[idx]
-
-    return out
+    # 5. Low-variance systematic resampling from the exact non-Gaussian product
+    idx = _systematic_resample(w, n_out, rng)
+    return props[idx]

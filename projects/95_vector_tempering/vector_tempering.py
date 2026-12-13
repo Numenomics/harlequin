@@ -38,15 +38,15 @@ def _ess_from_log_weights(log_w: np.ndarray) -> float:
 
 
 def _cess(log_w: np.ndarray, log_g: np.ndarray) -> float:
-    """Conditional ESS for incremental weights G_i = exp(log_g_i) given log_w.
+    """Conditional ESS (Zhou et al. 2016) for incremental weights G_i = exp(log_g_i).
 
     Uses normalized weights w_i = softmax(log_w). Returns
-    (sum w_i G_i)^2 / sum (w_i G_i)^2 in [1, N].
+    N * (sum w_i G_i)^2 / (sum w_i G_i^2) in [1, N].
     """
     lw = log_w - logsumexp(log_w)
     a = logsumexp(lw + log_g)
-    b = logsumexp(2.0 * lw + 2.0 * log_g)
-    return float(np.exp(2.0 * a - b))
+    b = logsumexp(lw + 2.0 * log_g)
+    return float(len(log_w) * np.exp(2.0 * a - b))
 
 
 def _select_delta(
@@ -65,9 +65,11 @@ def _select_delta(
     if np.max(remaining) <= 1e-12:
         return np.zeros_like(beta)
 
-    # Per-datum variance across particles (unweighted; particles are roughly
-    # representative at the current tempered target after rejuvenation).
-    v = np.var(ll_n, axis=0)
+    # Per-datum weighted variance across particles under current weights.
+    lw = log_w - logsumexp(log_w)
+    w = np.exp(lw)
+    mean_ll = w @ ll_n
+    v = w @ ((ll_n - mean_ll[None, :]) ** 2)
     eps = 1e-6
     direction = 1.0 / np.sqrt(v + eps)
     # Soften extreme ratios so a single outlier coord cannot stall the schedule,

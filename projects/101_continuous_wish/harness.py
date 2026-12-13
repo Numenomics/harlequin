@@ -15,7 +15,8 @@ from typing import Callable
 import jax
 import jax.numpy as jnp
 import numpy as np
-from scipy.special import ndtr
+from scipy.special import gammaln, ndtr
+from scipy.stats import t as scipy_t
 from scipy.stats import truncnorm
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -25,17 +26,21 @@ if str(REPO_ROOT) not in sys.path:
 import shared  # noqa: F401  # Ensures jax_enable_x64=True
 from continuous_wish import solve_evidence_and_posterior  # noqa: E402
 from shared.gates import (  # noqa: E402
+    BudgetExceededError,
+    MeteredTarget,
     TimeoutError,
     check_no_nans,
     gate_asymptotic_exact,
     run_with_timeout,
 )
 from shared.metrics import sliced_wasserstein_distance  # noqa: E402
+from shared.targets import Target  # noqa: E402
 
 RESULTS_FILE = Path(__file__).resolve().parent / "results.tsv"
 DEFAULT_TIMEOUT_SEC = 60.0
 MAX_WALL_SEC = 20.0
 MAX_LOG_Z_ERR = 2.5
+MAX_EVALS = 20_000
 
 FIELDNAMES = [
     "timestamp",
@@ -109,6 +114,45 @@ def _make_cube_gmm(
     )
 
 
+def _make_cube_student_t(
+    name: str,
+    dim: int,
+    split: str,
+    loc_np: np.ndarray,
+    scale_np: np.ndarray,
+    df: float,
+) -> CubeProblem:
+    loc = jnp.asarray(loc_np, dtype=jnp.float64)
+    scale = jnp.asarray(scale_np, dtype=jnp.float64)
+    log_norm = float(
+        dim * (gammaln(0.5 * (df + 1.0)) - gammaln(0.5 * df) - 0.5 * np.log(df * np.pi))
+        - np.sum(np.log(scale_np))
+    )
+
+    def log_lik_fn(theta: jax.Array) -> jax.Array:
+        z = (theta - loc) / scale
+        return -0.5 * (df + 1.0) * jnp.sum(jnp.log1p((z**2) / df)) + log_norm
+
+    cdf_lo = scipy_t.cdf((0.0 - loc_np) / scale_np, df=df)
+    cdf_hi = scipy_t.cdf((1.0 - loc_np) / scale_np, df=df)
+    z_true = float(np.prod(cdf_hi - cdf_lo))
+    log_z_true = float(np.log(z_true))
+
+    def exact_posterior(rng: np.random.Generator, n: int) -> np.ndarray:
+        u = rng.uniform(0.0, 1.0, size=(n, dim))
+        p = cdf_lo[None, :] + u * (cdf_hi - cdf_lo)[None, :]
+        return loc_np[None, :] + scale_np[None, :] * scipy_t.ppf(p, df=df)
+
+    return CubeProblem(
+        name=name,
+        dim=dim,
+        split=split,
+        log_lik_fn=log_lik_fn,
+        log_z_true=log_z_true,
+        exact_posterior=exact_posterior,
+    )
+
+
 def _build_problems() -> list[CubeProblem]:
     # Held-in: 4D 4-mode mixture, 6D Gaussian
     m1 = np.full((4, 4), 0.5)
@@ -152,7 +196,15 @@ def _build_problems() -> list[CubeProblem]:
         aniso_scales,
         np.array([1.0]),
     )
-    return [p1, p2, p3, p4]
+    p5 = _make_cube_student_t(
+        "unit_cube_student_t_4d",
+        4,
+        "held_out",
+        np.array([0.45, 0.55, 0.45, 0.55]),
+        np.array([0.07, 0.08, 0.07, 0.08]),
+        df=3.5,
+    )
+    return [p1, p2, p3, p4, p5]
 
 
 PROBLEMS = _build_problems()
@@ -210,7 +262,11 @@ def evaluate_split(split: str) -> dict[str, float | bool]:
     gates_ok = True
 
     for idx, prob in enumerate(p for p in PROBLEMS if p.split == split):
-        log_z_hat, draws = solve_evidence_and_posterior(prob.log_lik_fn, prob.dim, seed=idx)
+        tgt = Target(name=prob.name, dim=prob.dim, split=prob.split, log_prob=prob.log_lik_fn)  # type: ignore[arg-type]
+        mt = MeteredTarget(tgt, max_evals=MAX_EVALS)
+        log_z_hat, draws = solve_evidence_and_posterior(
+            mt.log_prob, prob.dim, seed=idx, max_evals=MAX_EVALS
+        )
         draws = np.asarray(draws, dtype=np.float64)
         check_no_nans(draws, name=f"{prob.name}_draws")
         if not np.isfinite(log_z_hat):
@@ -266,7 +322,7 @@ def main() -> None:
         print(f"[{tag}] held_in_score={hi['score']:.6f} held_out_score={ho['score']:.6f} wall={wall:.2f}s | {summary}")
         if not gate_pass:
             raise SystemExit(1)
-    except (TimeoutError, ValueError) as exc:
+    except (BudgetExceededError, TimeoutError, ValueError) as exc:
         wall = time.perf_counter() - t0
         if not args.no_log:
             log_result("gate_fail", "nan", "nan", False, wall, str(exc))

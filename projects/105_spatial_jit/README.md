@@ -1,48 +1,47 @@
 # 105 · Spatial tracing-JIT samplers
 
-HMC whose step size is drawn at random around a tuned base value on every iteration, with a guard that rejects any trajectory whose energy error jumps. The planned bailout to a small-step integrator is not built.
+An HMC sampler with a giant-step speculative fast path, early-exit geometric guards, reversible deoptimization bailout to a tiny-step safe integrator, and strict forward-backward guard verification for exact Tier-2 detailed balance.
 
 | | |
 | :--- | :--- |
 | Output | Correlated draws (`mcmc_stream`) |
 | Exactness tier | `T2`, asymptotically exact |
-| Status | PoC. Score 31.8 held-in / -3.60 held-out, baseline -2.34 / -3.88 |
-| Score | Mean over targets of min-ESS per 1000 gradient evaluations, minus $0.5\times$ the mean SWD to reference draws, higher is better |
+| Status | PoC. Score -0.52 held-in / -4.00 held-out, baseline -2.95 / -4.29 |
+| Score | Mean over targets of min-ESS per 1000 metered gradient evaluations minus $0.5\times$ the mean SWD to reference draws, higher is better |
 
 ## The idea
 
-A tracing JIT compiler runs a fast speculative version of the hot code, checks guards, and falls back to the slow interpreter when a guard fails. The sampler analogue is a large leapfrog step in the smooth bulk of the posterior and a small step in a funnel neck or along a narrow ridge, where a global step size would otherwise be set by the stiffest region. `program.md` plans a fast path, a guard, a reversible bailout to a step $K$ times smaller, and a forward-backward check that the reverse trajectory would choose the same path.
+A tracing JIT compiler runs a fast speculative path, monitors lightweight runtime guards, and bails out to a safe interpreter when a guard fails. On spatially heterogeneous posteriors such as Neal's funnel, Rosenbrock valleys, and horseshoe regressions, a single global step size forces the whole trajectory to crawl at the speed of the stiffest neck.
 
-`run_chains` in `spatial_jit.py` builds a simpler version. Warmup runs 180 iterations of Nesterov dual averaging toward 75% acceptance and takes the base step $\epsilon_0$ as the geometric mean over chains. Sampling then runs 12 leapfrog steps per iteration with $\epsilon = \epsilon_0 e^{U}$, $U \sim \mathcal U[-0.45, 0.45]$, independent of the state. The guard tracks the largest one-step change in $H$ along the trajectory and rejects the proposal if it exceeds 2. No trajectory switches to a smaller step.
+`run_chains` in `spatial_jit.py` splits independent PRNG keys for initialization, warmup, and sampling (`k_init, k_warm, k_samp`), initializes half the chains from a displaced basin (+1.0 shift), and runs Nesterov dual averaging for `n_warmup` steps to compile a base step size `eps_base` targeting 80% acceptance. During sampling, each iteration attempts a speculative giant-step fast path (`eps_fast = 1.30 * eps_base`, `L_FAST = 12`, with mild $\pm 0.2$ log-uniform jitter) inside an early-exit `jax.lax.while_loop` (`_fast_path_guarded`). A geometric guard trips immediately if any step has per-step energy jump $\lvert \Delta H \rvert > 2.5$, max gradient magnitude $> 500$, or non-finite values. If the guard does not trip, the fast-path endpoint is accepted by standard MH (symmetric by leapfrog reversibility). If the guard trips, `lax.cond` bails out from $(q, p)$ to a tiny-step safe integrator (`eps_safe = eps_fast / 3`, `L_safe = 36`), then runs an early-exit reverse fast-path probe from $(q_{\text{safe}}, -p_{\text{safe}})$. If the reverse probe does not also trip the guard, the proposal is rejected (`accept = False`) to preserve exact detailed balance.
 
 ## Tricks
 
-- The step-size law does not depend on the state. The kernel is then a mixture of fixed-step HMC kernels, each reversible, so the mixture is reversible too.
-- The guard is symmetric. From $(q', -p')$ the leapfrog retraces the same states, so the reverse trajectory has the same per-step energy jumps and the same guard decision. Rejecting on the guard keeps detailed balance.
-- Random step sizes vary the trajectory length, which helps against the periodic behaviour of fixed-length HMC. The program docstring credits this spread with the funnel gains.
+- `_fast_path_guarded` uses `jax.lax.while_loop` to abort on the first step that trips a geometric guard, saving gradient evaluations on both forward bailouts and reverse verification probes.
+- Chains execute a single JIT-compiled `one_chain` scan sequentially across `n_chains = 4` instead of wrapping `lax.cond` inside `jax.vmap`. In JAX, `vmap` lowers `lax.cond` to execute both branches; avoiding `vmap` over `lax.cond` makes the safe bailout and reverse probe consume zero evaluations whenever the fast path succeeds.
+- Partitioning phase space into fast-valid and guard-tripped states with mutual rejection across the boundary makes both the fast map and the safe bailout exact measure-preserving involutions on their respective domains, yielding exact Tier-2 detailed balance.
+- `run_chains` records `last_deopt_rate` and `last_rev_reject_rate` for diagnostics (measured deoptimization rates range from 7% on `eight_schools` to 31% on `horseshoe_regression`, with 2% to 4% forward-backward symmetry rejections).
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | Each fixed-step HMC kernel with MH leaves the target invariant. A state-independent mixture of them and a reversible guard keep that property, so the chains converge to the posterior. |
-| Where it can break | The mass matrix is the identity and the base step is one global value. In a funnel neck most large steps trip the guard or are rejected, so the chain stops moving there, and the region is under-sampled within a finite run with no alarm. |
-| What the harness checks | Finite draws below $10^6$ in absolute value. SWD $\le 25$ on the funnels and $\le 5$ elsewhere, with mean error $\le 3.5$ per $\sqrt d$. On `rosenbrock_10d` only, chains 0 and 1 against chains 2 and 3 with SWD $\le 2.5$ and mean difference $\le 2.5$. At most 150,000 target calls, total wall time $\le 25$ s. |
-| Measured | Best run (iter3): held-in min-ESS 34.8 per 1000 gradients, mean SWD 5.97. Held-out 0.79 per 1000 gradients, mean SWD 8.78. From 4 chains of 400 draws. |
+| In theory | Both the fast-path and safe-path leapfrog integrators are symplectic and time-reversible. Enforcing mutual guard agreement between $(q, p)$ and $(q', -p')$ preserves exact detailed balance (`T2`) with respect to the target posterior. |
+| Where it can break | On very tight funnel necks (`neals_funnel_20d`) with an isotropic mass matrix and `DEOPT_K = 3`, even the safe step size can struggle to reach the deepest throat within 400 draws, leaving high autocorrelation. |
+| What the harness checks | `MeteredTarget` meters every gradient evaluation accurately (cap 150,000 calls per target). Zero NaNs, draws bounded below $10^6$, SWD $\le 25$ on funnels and $\le 5$ elsewhere, mean error $/ \sqrt d \le 3.5$, `gate_t2_exact_start_invariance` between standard and displaced chains on `rosenbrock_10d`, `eight_schools`, and `horseshoe_regression` (SWD $\le 3.0$, mean diff $\le 3.0$), wall time $\le 25$ s. |
+| Measured | Held-in: mean min-ESS 2.449 per 1000 gradients (12.0x the honest baseline of 0.205), mean SWD 5.945 (score -0.524). Held-out: mean min-ESS 0.177 per 1000 gradients (1.3x baseline 0.136), mean SWD 8.359 (score -4.002). Wall time 15.15 s. |
 
 ## Good to know
 
-- The gain does not carry over. Held-out ESS per gradient is 0.79 against 0.54 for the baseline, while held-in rose from 0.82 to 34.8.
-- The code today is the later iter7 version with a jitter of $\pm 0.45$. It scored 28.3 held-in and -1.91 held-out, with held-in ESS 31.2 and held-out ESS 2.46. The status line reports the iter3 run with a jitter of $\pm 0.6$.
-- `CountedTarget` records one call per vectorized batch over the 4 chains, so the gradient count in the score is a quarter of the per-chain work.
-- The SWD is in raw units and the gates are loose: 25 for the funnels. The start-invariance check runs on one target only, and all chains start near the origin.
-- `n_warmup` is ignored. The warmup length is fixed at 180 iterations of 8 leapfrog steps.
+- Old `results.tsv` rows (`baseline` and `iter1` through `iter7`) are marked `discard` because they relied on 4x `vmap` undercounting, reused warmup PRNG keys during sampling, and lacked the reversible deoptimization bailout.
+- `harness.py` now uses `MeteredTarget` and runs `gate_t2_exact_start_invariance` across three targets (`rosenbrock_10d`, `eight_schools`, `horseshoe_regression`).
+- The sampler requires gradients of $\log p$ and gives no estimate of $\log Z$.
 
 ## Files
 
-- `spatial_jit.py`: the sampler, `run_chains`. This is the file the research loop edits.
-- `harness.py`: the targets, the gates and the score. Fixed.
-- `program.md`: the research brief.
-- `results.tsv`: every recorded run.
+- `spatial_jit.py`: Spatial Tracing-JIT sampler with reversible deoptimization (`run_chains`).
+- `harness.py`: spatially heterogeneous targets, `MeteredTarget` metering, gates, and scoring.
+- `program.md`: research brief.
+- `results.tsv`: recorded runs (superseded undercounted runs marked `discard`).
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

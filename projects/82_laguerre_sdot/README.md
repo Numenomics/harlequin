@@ -1,48 +1,48 @@
-# 82 · Semi-discrete OT Laguerre power-diagram cell samplers
+# 82 · Semi-discrete OT / Laguerre cell samplers
 
-A project to build an importance-sampling proposal from semi-discrete optimal transport: a power diagram whose cells each carry the right share of target mass. The code so far is a baseline: an equal-weight Gaussian mixture on k-means centers. No power diagram and no transport problem is built.
+This project builds a tractable proposal density on non-convex and multimodal 4D to 10D targets using a semi-discrete optimal transport (SDOT) Laguerre power diagram. `fit_and_sample_laguerre_sdot` discovers support sites, solves the Kantorovich dual for Laguerre cell potentials `psi`, fits an anisotropic Gaussian to each balanced cell, and returns i.i.d. draws with their exact normalized `log_q`.
 
 | | |
 | :--- | :--- |
-| Output | A density you can sample and evaluate (`tractable_density`) |
-| Exactness tier | `T2`, asymptotically exact |
-| Status | Baseline only. Score -0.021 held-in / -0.086 held-out |
-| Score | Mean IS-ESS fraction $- 0.2 \times$ mean SWD, higher is better |
+| Output | i.i.d. draws with exact normalized `log_q` (`tractable_density`) |
+| Exactness tier | `T2`, asymptotically exact via importance sampling |
+| Status | Implemented. Score 0.754147 held-in / 0.476837 held-out (baseline -0.020628 / -0.085990) |
+| Score | `mean(ess/M) - 0.2 * mean(swd)`, higher is better |
 
 ## The idea
 
-In semi-discrete optimal transport the target is split into Laguerre (power) cells around a set of sites. Each cell's dual weight is tuned so that the cell holds a given share of the target mass. A proposal that samples within cells in proportion to those shares would put mass where the target has it, even for rings and separated modes. `program.md` proposes this, plus anisotropic cell covariances and piecewise-affine transport maps. None of it is built.
+A single global Gaussian or an equal-weight Voronoi mixture wastes proposal mass on non-convex shells and separated modes. Semi-discrete optimal transport partitions space into Laguerre power cells `L_k(psi) = {x : |x - y_k|^2 - psi_k <= |x - y_j|^2 - psi_j}` whose dual potentials `psi_k` shift cell boundaries until each cell carries a prescribed share `nu_k = 1 / K` of the target mass.
 
-`fit_and_sample_laguerre_sdot` in `laguerre_sdot.py` draws 64 points from $\mathcal N(0, 1.5^2 I)$ and runs 12 unadjusted Langevin steps with step $h = 0.25/\sqrt d$. It clusters the points with 10 rounds of k-means into 8 centers. Each center gets a diagonal Gaussian with the per-coordinate spread of its cluster, clipped to $[0.35, 2.5]$. It returns 512 draws from the equal-weight mixture and the exact mixture $\log q$.
+`fit_and_sample_laguerre_sdot` in `laguerre_sdot.py` runs one unified pipeline across all targets without target-family branching. `_discover_sites` runs 85 steps of multi-start Adam ascent from 200 Gaussian starts and applies farthest-point filtering (`min_dist = 0.35`, up to `n_cells = 112` sites). On compact mixtures this yields one site per mode; on curved shells it distributes sites around the manifold. A defensive two-scale isotropic mixture draws 4,096 importance-weighted particles, `_laguerre_dual` maximizes the concave Kantorovich dual `Phi(psi)`, and `_fit_cell_gaussians` estimates each cell's mass `w_k`, barycenter `m_k`, and full anisotropic covariance Cholesky factor `L_k`. One adaptive refinement round draws 16,384 particles from the cell mixture inflated by `1.08`, moves sites to cell barycenters, re-solves `_laguerre_dual`, and refits cell covariances. Final draws sample components with `rng.choice(k_cells, p=weights)` and evaluate the exact normalized mixture log-density `_log_gauss_full`.
 
 ## Tricks
 
-- The mixture density is a log-sum-exp over components, so $\log q$ is exact and normalized.
-- The Voronoi cells of the k-means step only assign points to centers. The proposal components are full Gaussians and are not restricted to their cells.
-- Nothing further is built. The weights are equal, and the 12 Langevin steps with $h \le 0.125$ move the points little from their starting cloud.
+- Farthest-point filtering after multi-start Adam ascent automatically adapts the number of Laguerre cells to target geometry, using 4 to 6 cells on Gaussian mixtures and up to 112 cells on 6D and 10D rings.
+- `_laguerre_dual` scales its subgradient step by the median pairwise squared cost `0.8 * scale / (1 + 0.04 * it)` and centers `psi` to zero mean at every iteration.
+- `_fit_cell_gaussians` shrinks each cell covariance toward its isotropic trace by `min(shrink_cap, 0.5 * d / ess_k)` plus `1e-4` diagonal jitter, keeping Cholesky factors positive definite when a cell has low effective sample size.
+- Stage 3 inflates Stage 2 Cholesky factors by `1.08` before drawing 16,384 refinement particles so tail regions stay covered during importance reweighting.
+- Component indices are drawn with `rng.choice(k_cells, p=weights)` matching `np.log(weights)` in `log_q`, so the proposal density is strictly normalized.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | With exact $\log q$ and $q > 0$ everywhere, self-normalized importance sampling with $q$ is consistent as the number of draws grows. |
-| Where it can break | Equal weights and axis-aligned components fit neither unequal mode masses nor a ring shell well. The weights become heavy-tailed and a few draws dominate. |
-| What the harness checks | No NaNs, wall time $\le 10$ s, at most 50,000 target calls. `gate_asymptotic_exact` with SWD $\le 6.0$ and scaled mean error $\le 6.0$, both computed on the raw draws from $q$. |
-| Measured | IS-ESS fraction 0.101 held-in and 0.037 held-out. Mean $\hat k$ 0.68 and 1.02. SWD 0.608 and 0.613. Wall time 0.47 s. |
+| In theory | The final proposal is a finite mixture of full-covariance Gaussians, so `log_q` is analytically normalized and importance sampling with `log_w = log_p - log_q` is asymptotically exact. |
+| Where it can break | Very high-dimensional curved manifolds where 112 flat Gaussian caps cannot cover curvature without dropping ESS, or isolated modes missed by the 200 initial Adam starts. |
+| What the harness checks | Exact normalized `log_q` via `|log_z_hat - true_log_z| < 0.75`, zero NaNs, SWD `< 6.0`, scaled mean error `< 6.0`, evaluation budget `<= 50,000` per target, and wall time `<= 10s`. |
+| Measured | ESS/M 0.769 held-in and 0.493 held-out. Pareto k-hat -0.02 held-in and 0.17 held-out. SWD 0.073 held-in and 0.079 held-out. Wall time 2.06 s. |
 
 ## Good to know
 
-- SWD and mean error are computed on the unweighted draws from $q$. They measure the proposal, not the importance-weighted estimate.
-- The gate thresholds of 6.0 are loose. $\hat k$ is logged but not gated. Held-out $\hat k$ above 0.7 means the importance-sampling estimates there are unreliable.
-- The harness does not check that `log_q` is the density of the draws.
-- The ring reference draws the radius from $\mathcal N(R, \sigma^2)$ with a uniform direction and omits the $r^{d-1}$ factor of the target density. It is not exact, and the gap grows with dimension. The Gaussian-mixture references are exact.
-- The method needs gradients (for the Langevin warm-up). It does not estimate $\log Z$.
+- Fitting uses both `value_and_grad_batch` (for site discovery) and `log_prob_batch` (for importance reweighting), consuming about 38,000 of the 50,000 evaluation budget per target.
+- `harness.py` draws ring reference samples from the exact radial marginal proportional to `r^(d-1) exp(-0.5 ((r - R)/sigma)^2)` and checks `log_z_hat` against each target's exact `true_log_z`.
+- On `ring_10d`, curved shell geometry limits flat-cell Gaussian ESS to about 0.25 with 112 cells, though Pareto k-hat stays near 0.2 and `log_z` error stays small.
 
 ## Files
 
-- `laguerre_sdot.py`: the mixture fit and sampler. This is the file the research loop edits.
-- `harness.py`: the mixture and ring targets, the reference draws, the gates and the score. Fixed.
-- `program.md`: the research brief.
-- `results.tsv`: every recorded run.
+- `laguerre_sdot.py`: unified Laguerre-Voronoi SDOT proposal (`fit_and_sample_laguerre_sdot`).
+- `harness.py`: 4D to 10D GMM and ring targets, normalization and accuracy gates, and scoring.
+- `program.md`: research brief.
+- `results.tsv`: recorded runs.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

@@ -40,9 +40,9 @@ When $S$ has an imaginary part, $e^{-S}$ oscillates on the real axis. Importance
 
 ## Files
 
-- `thimble_sampler.py`: saddle search, thimble frame and the weighted estimator. This is the file the research loop edits.
+- `thimble_sampler.py`: saddle search, thimble frame and the weighted estimator.
 - `harness.py`: the four complex Gaussian actions, their exact $Z$, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

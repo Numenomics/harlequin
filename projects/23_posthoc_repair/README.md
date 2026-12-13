@@ -41,9 +41,9 @@ A Gaussian approximation that is too narrow, shifted, or missing correlations gi
 
 ## Files
 
-- `repair.py`: the repair method and the Student-t and mixture proposal classes. This is the file the research loop edits.
+- `repair.py`: the repair method and the Student-t and mixture proposal classes.
 - `harness.py`: loads the broken approximations, counts target calls, checks the proposal, computes $\hat k$, ESS and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

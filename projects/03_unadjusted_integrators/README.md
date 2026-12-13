@@ -41,9 +41,9 @@ The run uses 4 chains of 499 steps with step size $h = 0.011$ and friction $\gam
 
 ## Files
 
-- `integrator.py`: the BAOAB sampler. This is the file the research loop edits.
+- `integrator.py`: the BAOAB sampler.
 - `harness.py`: the targets, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

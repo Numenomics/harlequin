@@ -1,48 +1,49 @@
 # 83 · Compressible Euler-Poisson / SPH fluid samplers
 
-A project to move 128 particles to the posterior as a compressible fluid, with a smoothed particle hydrodynamics (SPH) pressure term in place of a kernel repulsion. The code so far is a baseline: plain Stein variational gradient descent (SVGD). No SPH or Euler flow is built.
+This project transports 128 particles to an ill-conditioned posterior using an anisotropic smoothed particle hydrodynamics (SPH) pressure-gradient flow. `run_sph_euler_flow` preconditions both the target score and a momentum-conserving symmetric SPH pressure force by an exponential moving average of the particle covariance, then integrates the flow with RMSprop-scaled momentum.
 
 | | |
 | :--- | :--- |
 | Output | A set of 128 interacting particles, scored as draws (`mcmc_stream`) |
 | Exactness tier | `T3`, tunable bias |
-| Status | Baseline only. Score -0.678 held-in / -1.51 held-out |
+| Status | Implemented. Score -0.206302 held-in / -0.549747 held-out (baseline -0.677590 / -1.505442) |
 | Score | Minus the mean over targets of SWD + RMSE of the marginal variances, higher is better |
 
 ## The idea
 
-A deterministic particle flow toward the posterior needs a force that pulls particles to high density and a force that keeps them apart. SVGD gets both from one kernel. `program.md` proposes to treat the particles as a compressible fluid instead: an SPH density estimate gives a pressure gradient that spreads particles where they are too dense. It also lists matrix-valued SVGD kernels and underdamped Langevin with SPH repulsion. None of these is built.
+A deterministic particle flow needs an attraction toward high posterior density and a repulsion that spreads particles across the support. Isotropic SVGD uses one scalar bandwidth, so it misestimates spread when target variances differ by two orders of magnitude across rotated axes.
 
-`run_sph_euler_flow` in `sph_euler_flow.py` starts 128 particles from $\mathcal N(0, I)$ and runs 120 SVGD steps. Each step evaluates the gradient at all particles, builds an RBF kernel $k = \exp(-\lVert x - y \rVert^2 / h)$ with the median heuristic $h = \operatorname{median}_{ij} \lVert x_i - x_j \rVert^2 / \log(N + 1)$, and forms the SVGD direction $\phi$ from the kernel-weighted gradients plus the kernel-gradient repulsion.
+`run_sph_euler_flow` in `sph_euler_flow.py` treats the 128 particles as an isothermal compressible fluid in whitened coordinates. At each of 300 steps, `_safe_cov` estimates the regularized particle covariance and blends it into an exponential moving average `H`. Particles are whitened by the Cholesky factor `L` of `H`, and a Gaussian SPH kernel `k` estimates local density `rho_i = sum_j k_ij` with smoothing length `h2` set by a fixed target neighbor count (`n_ngb = 8.0`). The symmetric isothermal pressure force `-sum_j (1/rho_i + 1/rho_j) grad W_H(x_i - x_j)` combines with the target score `grad_lp`, both preconditioned by `H`. An underdamped momentum update advances the particle positions.
 
 ## Tricks
 
-- The step is $0.08\, \phi / \sqrt{v}$, where $v$ is an exponential moving average of $\phi^2$ per coordinate (an RMSprop-style rescaling). A positive per-coordinate scale does not change where $\phi = 0$, so the fixed points stay those of SVGD.
-- The bandwidth is recomputed every step from the current particles.
-- Nothing further is built.
+- `h2` is set to `median(sq_dist) / (2 * log(n_particles / n_ngb))` with `n_ngb = 8.0` and clipped to `[0.25, 12.0]`, keeping the bulk self-term `k_ii = 1` moderate while damping repulsion on isolated tail particles.
+- The symmetric SPH pressure weights `w = k / rho + k / rho.T` conserve total pairwise momentum and introduce zero net drift on the ensemble mean, so the flow is translation-invariant and works on shifted targets.
+- A Gaussian KDE deconvolution factor `1 / (1/(1+h2) + h2/(1+h2+h2^2))` compensates for kernel smoothing attenuation without any dimension-tuned constants.
+- `cov_ema` smooths `_safe_cov(x)` with `ema_beta = 0.2`, mixing 5% scaled identity and `1e-4` diagonal jitter so `L = cholesky(H)` stays conditioned across all 300 steps.
+- Per-coordinate RMSprop scaling (`lr = 0.08`, linear annealing down by 20% over 300 steps) combined with momentum (`mu_mom = 0.6`) damps oscillation along stiff directions.
 
 ## Guarantees
 
 | | |
 | :--- | :--- |
-| In theory | SVGD converges to the posterior only in the limit of many particles, small steps and long time. With 128 particles and 120 steps the result has a bias that depends on the particle count, the kernel and the step count. |
-| Where it can break | Ill-conditioned targets: one isotropic bandwidth cannot fit directions whose scales differ by a factor of up to 200 in variance. The spread along the narrow and wide axes can then be wrong, which shows up as variance error. |
-| What the harness checks | Exactly 128 particles, at most $128 \times 300 = 38{,}400$ gradient evaluations per target, no NaNs, every coordinate within $\pm 10^3$, wall time $\le 10$ s. There is no accuracy gate. |
-| Measured | SWD 0.252 held-in and 0.558 held-out. Variance RMSE 0.426 and 0.948. Wall time 1.52 s. |
+| In theory | The continuous-time Wasserstein gradient flow of KL divergence converges to the target density. With 128 finite particles, a finite Gaussian kernel, and 300 discrete momentum steps, the final empirical measure has finite-particle and kernel bias. |
+| Where it can break | Strongly multimodal targets with separated modes (a single global covariance `H` does not match local mode geometry) or very heavy-tailed targets where sample covariance fluctuates. |
+| What the harness checks | Strictly 128 particles, at most `128 * 300 = 38,400` gradient evaluations per target, no NaNs, every coordinate within `[-1000, 1000]`, and wall time `<= 10s`. There is no accuracy gate. |
+| Measured | SWD 0.135 held-in and 0.279 held-out. Variance RMSE 0.072 held-in and 0.271 held-out. Wall time 2.55 s. |
 
 ## Good to know
 
-- The only hard gates check shape, budget and blowup. A flow that ends anywhere finite passes.
-- SWD and the variance error are in raw target units. Targets with larger eigenvalues give larger errors for the same relative miss.
-- The targets are rotated Gaussians with eigenvalues from 0.03 to 6.0 and a rotated Student-t with 5 degrees of freedom. Their references are exact.
-- The method needs gradients of $\log p$ at all particles each step. It gives no $\log Z$ and no weights, and it has no built-in error signal.
-- The pairwise kernel costs $O(N^2 D)$ per step.
+- The method needs first-order gradients (`value_and_grad_batch`) at all 128 particles on every step. It does not produce importance weights or a normalizing constant estimate.
+- The only hard gates check particle shape, evaluation budget, finite coordinates, and wall time.
+- The harness targets are rotated ill-conditioned Gaussians in 8D, 12D, and 16D (eigenvalues from 0.03 to 6.0) and a rotated 8D Student-t with 5 degrees of freedom.
+- Pairwise distance and kernel evaluation cost `O(N^2 D)` per step, which stays fast at `N = 128`.
 
 ## Files
 
-- `sph_euler_flow.py`: the particle flow. This is the file the research loop edits.
-- `harness.py`: the ill-conditioned targets, the gates and the score. Fixed.
-- `program.md`: the research brief.
-- `results.tsv`: every recorded run.
+- `sph_euler_flow.py`: anisotropic SPH Euler particle flow (`run_sph_euler_flow`).
+- `harness.py`: ill-conditioned targets, gates, and scoring.
+- `program.md`: research brief.
+- `results.tsv`: recorded runs.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

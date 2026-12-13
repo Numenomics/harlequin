@@ -1,4 +1,4 @@
-"""[IMMUTABLE] Benchmark harness for 05_graph_rewriter (T2, MCMC Stream)."""
+"""[IMMUTABLE] Benchmark harness for 05_graph_rewriter (T2, MCMC Stream, Oracle L1)."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ if str(REPO_ROOT) not in sys.path:
 
 import shared  # noqa: F401
 from rewriter import build_bijection  # noqa: E402
+from shared import get_cache_dir  # noqa: E402
 from shared.gates import (  # noqa: E402
     BudgetExceededError,
     TimeoutError,
@@ -27,7 +28,7 @@ from shared.gates import (  # noqa: E402
     gate_t3_tunable_stability,
     run_with_timeout,
 )
-from shared.metrics import min_ess  # noqa: E402
+from shared.metrics import min_ess, sliced_wasserstein_distance  # noqa: E402
 from shared.targets import get_target  # noqa: E402
 
 RESULTS_FILE = Path(__file__).resolve().parent / "results.tsv"
@@ -88,24 +89,43 @@ def log_result(
 
 
 def _verify_change_of_variables(target, forward_fn, inverse_fn, logdet_fn, seed: int) -> bool:
+    """Verify exact invertibility on R^d (bulk + tail points) and exact jacfwd log-det."""
     rng = np.random.default_rng(1000 + seed)
-    test_pts = rng.normal(0.0, 0.8, size=(6, target.dim))
-    jac_fn = jax.jit(jax.jacobian(inverse_fn))
+    bulk_pts = rng.normal(0.0, 0.8, size=(4, target.dim))
+    tail_pts = rng.normal(0.0, 6.0, size=(4, target.dim))
+    extreme_pos = np.full((1, target.dim), 20.0, dtype=np.float64)
+    extreme_neg = np.full((1, target.dim), -20.0, dtype=np.float64)
+    test_pts = np.concatenate([bulk_pts, tail_pts, extreme_pos, extreme_neg], axis=0)
+
+    jac_fn = jax.jit(jax.jacfwd(inverse_fn))
     lp_fn = jax.jit(target.log_prob)
 
-    for pt in test_pts:
+    for idx, pt in enumerate(test_pts):
         theta = jnp.asarray(pt, dtype=jnp.float64)
         z = forward_fn(theta)
+        if not bool(jnp.all(jnp.isfinite(z))):
+            return False
         theta_rec = inverse_fn(z)
-        if not np.allclose(np.asarray(theta_rec), np.asarray(theta), atol=1e-7):
+        if not bool(jnp.all(jnp.isfinite(theta_rec))):
+            return False
+        if not np.allclose(np.asarray(theta_rec), np.asarray(theta), atol=1e-7, rtol=1e-7):
             return False
 
         _, true_logdet = jnp.linalg.slogdet(jac_fn(z))
         rep_logdet = logdet_fn(z)
-        lp_orig = float(lp_fn(theta))
-        lp_new_plus_det = float(lp_fn(theta_rec) + rep_logdet - true_logdet)
-        if abs(lp_orig - lp_new_plus_det) >= 1e-6:
+        if not (bool(jnp.isfinite(true_logdet)) and bool(jnp.isfinite(rep_logdet))):
             return False
+        if abs(float(rep_logdet) - float(true_logdet)) >= 1e-6:
+            return False
+
+        # On bulk points also verify full log-density equivalence
+        if idx < len(bulk_pts):
+            lp_orig = float(lp_fn(theta))
+            lp_new_plus_det = float(lp_fn(theta_rec) + rep_logdet - true_logdet)
+            if not (np.isfinite(lp_orig) and np.isfinite(lp_new_plus_det)):
+                return False
+            if abs(lp_orig - lp_new_plus_det) >= 1e-6:
+                return False
     return True
 
 
@@ -151,15 +171,17 @@ def _fixed_vanilla_hmc(
 
 def evaluate_split(target_names: list[str]) -> dict[str, float | bool]:
     ess_per_sec: list[float] = []
+    swds: list[float] = []
     gates_ok = True
 
     for idx, name in enumerate(target_names):
         target = get_target(name)
-        forward_fn, inverse_fn, logdet_fn = build_bijection(target.dim)
+        ref = np.load(get_cache_dir() / "targets" / f"{name}.npz")["samples"]
+        forward_fn, inverse_fn, logdet_fn = build_bijection(target.log_prob, target.dim)
 
         cov_ok = _verify_change_of_variables(target, forward_fn, inverse_fn, logdet_fn, seed=idx)
         if not cov_ok:
-            raise ValueError(f"{name}: failed exact change-of-variables log-density check (< 1e-6)")
+            raise ValueError(f"{name}: failed exact change-of-variables / surjectivity check (< 1e-6)")
 
         def log_p_z(z: jnp.ndarray, _lp=target.log_prob, _inv=inverse_fn, _ld=logdet_fn) -> jnp.ndarray:
             return _lp(_inv(z)) + _ld(z)
@@ -172,11 +194,13 @@ def evaluate_split(target_names: list[str]) -> dict[str, float | bool]:
         gates_ok = gates_ok and gate_t3_tunable_stability(chains).passed
         ess = min_ess(chains)
         ess_per_sec.append(ess / dt)
+        swds.append(sliced_wasserstein_distance(chains.reshape(-1, target.dim), ref))
 
     score = float(np.mean(ess_per_sec))
     return {
         "score": score,
         "mean_ess_per_sec": score,
+        "mean_swd": float(np.mean(swds)),
         "gate_pass": gates_ok,
     }
 
@@ -201,7 +225,10 @@ def main() -> None:
         wall = time.perf_counter() - t0
         hi, ho = res["held_in"], res["held_out"]
         gate_pass = bool(hi["gate_pass"] and ho["gate_pass"] and wall <= MAX_WALL_SEC)
-        summary = f"hi_ess_s={hi['mean_ess_per_sec']:.2f} ho_ess_s={ho['mean_ess_per_sec']:.2f}"
+        summary = (
+            f"hi_ess_s={hi['mean_ess_per_sec']:.2f} hi_swd={hi['mean_swd']:.3f} "
+            f"ho_ess_s={ho['mean_ess_per_sec']:.2f} ho_swd={ho['mean_swd']:.3f}"
+        )
         notes = f"{args.notes} | {summary}".strip(" |")
         if not args.no_log:
             log_result(args.status if gate_pass else "gate_fail", float(hi["score"]), float(ho["score"]), gate_pass, wall, notes)

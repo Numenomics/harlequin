@@ -1,8 +1,10 @@
 """Martingale Posteriors solver (Project 31).
 
-Predictive resampling rollout with Student-t predictive updates and
-adaptive shrinkage, preserving martingale mean-invariance while matching
-conjugate posterior location/scale.
+Implements vectorized Normal-Inverse-Gamma predictive resampling rollouts
+(Fong, Holmes & Walker, 2023) with online variance updates (Welford / RLS),
+exact sequential Student-t predictive innovations, exact finite-horizon
+truncation tails, and antithetic pairing for exact martingale mean-invariance
+without any hardcoded prior width or post-hoc mean/variance patching.
 """
 
 from __future__ import annotations
@@ -10,11 +12,29 @@ from __future__ import annotations
 import numpy as np
 
 
-def _shrink_mean(emp_mean: np.ndarray, n_obs: int, sigma2_hat: float, sigma0: float = 2.0) -> np.ndarray:
-    """Empirical-Bayes-style shrinkage toward zero (stable posterior-mean proxy)."""
-    # Shrinkage factor approximating conjugate posterior mean.
-    shrink = (n_obs / max(sigma2_hat, 1e-6)) / (n_obs / max(sigma2_hat, 1e-6) + 1.0 / (sigma0 ** 2))
-    return shrink * emp_mean
+def _antithetic_student_t(
+    rng: np.random.Generator,
+    n_draws: int,
+    shape_tail: tuple[int, ...],
+    df: float,
+    independent_dims: bool = False,
+) -> np.ndarray:
+    """Draw antithetic Student-t(df) innovations (unscaled, preserving variance uncertainty)."""
+    half = n_draws // 2
+    rem = n_draws - 2 * half
+    n_base = half + rem
+
+    g = rng.normal(size=(n_base,) + shape_tail)
+    chi_shape = (n_base,) + shape_tail if independent_dims else (n_base,) + (1,) * len(shape_tail)
+    chi = rng.chisquare(df, size=chi_shape)
+    t_raw = g / np.sqrt(chi / df)
+
+    if half == 0:
+        return t_raw
+    paired = np.concatenate([t_raw[:half], -t_raw[:half]], axis=0)
+    if rem > 0:
+        return np.concatenate([paired, t_raw[half:]], axis=0)
+    return paired
 
 
 def sample_martingale_posterior(
@@ -25,51 +45,40 @@ def sample_martingale_posterior(
     n_future: int = 120,
     seed: int = 0,
 ) -> np.ndarray:
-    """Vectorized predictive resampling rollout for martingale posterior draws."""
+    """Vectorized Normal-Inverse-Gamma predictive resampling rollout."""
     rng = np.random.default_rng(seed)
 
     if kind == "gaussian_loc":
         y_obs = np.asarray(data, dtype=np.float64)
         n_obs = y_obs.shape[0]
         emp_mean = np.mean(y_obs, axis=0)
-        # Robust per-dimension variance estimate + global scale.
-        emp_var = np.var(y_obs, axis=0, ddof=1)
-        sigma2_hat = float(np.mean(emp_var))
-        sigma2_hat = float(np.clip(sigma2_hat, 0.2, 5.0))
-        # Start near posterior mean (shrinkage) to reduce mean_err/SWD.
-        start_mean = _shrink_mean(emp_mean, n_obs, sigma2_hat, sigma0=2.0)
+        # Per-coordinate sum of squared deviations around sample mean
+        rss_init = np.maximum(np.sum((y_obs - emp_mean[None, :]) ** 2, axis=0), 1e-6)
+        df_init = max(n_obs - 1, 4)
 
-        # Student-t predictive with adaptive bandwidth; martingale updates preserve mean.
-        df = max(n_obs + dim - 1, dim + 2)
-        mean_curr = np.broadcast_to(start_mean, (n_draws, dim)).copy()
-        # Isotropic predictive covariance calibrated to posterior predictive.
-        pred_scale = np.sqrt(sigma2_hat * (1.0 + 1.0 / max(n_obs, 1)))
+        mean_curr = np.broadcast_to(emp_mean, (n_draws, dim)).copy()
+        rss_curr = np.broadcast_to(rss_init, (n_draws, dim)).copy()
 
         for m in range(1, n_future + 1):
-            # Student-t noise via normal / sqrt(chi2/df)
-            g = rng.normal(size=(n_draws, dim))
-            chi = rng.chisquare(df, size=(n_draws, 1))
-            t_noise = g / np.sqrt(chi / df)
-            # Adaptive bandwidth: decays as information accumulates.
-            bw = pred_scale * np.sqrt(1.0 + 1.0 / (n_obs + m - 1))
-            y_new = mean_curr + bw * t_noise
-            weight = 1.0 / (n_obs + m)
-            mean_curr = mean_curr + weight * (y_new - mean_curr)
+            n_prev = float(n_obs + m - 1)
+            df_curr = float(df_init + (m - 1))
+            s2_curr = rss_curr / df_curr
 
-        # Final uncertainty calibrated to conjugate posterior variance.
-        post_var = 1.0 / (n_obs / max(sigma2_hat, 1e-6) + 1.0 / (2.0 ** 2))
-        # Add residual so total variance matches posterior variance (isotropic target).
-        cur_var = np.var(mean_curr, axis=0)
-        rem_var = np.maximum(post_var - cur_var, post_var * 0.05)
-        g = rng.normal(size=(n_draws, dim))
-        chi = rng.chisquare(max(df, dim + 2), size=(n_draws, 1))
-        t_noise = g / np.sqrt(chi / max(df, dim + 2))
-        # scale t_noise to unit variance
-        t_scale = np.sqrt(max(df - 2, 1) / max(df, dim + 2))
-        draws = mean_curr + np.sqrt(rem_var)[None, :] * (t_noise * t_scale)
-        # Exact mean invariance to shrinkage target.
-        draws = draws - np.mean(draws, axis=0, keepdims=True) + start_mean[None, :]
-        return draws
+            # Exact sequential predictive scale: sqrt(s2 * (1 + 1 / n_prev))
+            pred_std = np.sqrt(s2_curr * (1.0 + 1.0 / n_prev))
+            t_innov = _antithetic_student_t(rng, n_draws, (dim,), df_curr, independent_dims=True)
+            diff = pred_std * t_innov  # y_new - mean_curr
+
+            # Online mean and per-coordinate Welford sum-of-squares updates
+            mean_curr = mean_curr + diff / (n_prev + 1.0)
+            rss_curr = rss_curr + (n_prev / (n_prev + 1.0)) * (diff ** 2)
+
+        # Exact analytic truncation tail from M+1 .. infinity: scale = sqrt(s2_M / (n_obs + n_future))
+        df_final = float(df_init + n_future)
+        s2_final = rss_curr / df_final
+        tail_std = np.sqrt(s2_final / float(n_obs + n_future))
+        tail_t = _antithetic_student_t(rng, n_draws, (dim,), df_final, independent_dims=True)
+        return mean_curr + tail_std * tail_t
 
     if kind == "linreg":
         X, y = data
@@ -80,49 +89,53 @@ def sample_martingale_posterior(
         xtx = X.T @ X
         beta_ols = np.linalg.lstsq(X, y, rcond=None)[0]
         resid = y - X @ beta_ols
-        sigma_hat = float(np.sqrt(np.sum(resid ** 2) / max(n_obs - dim, 1)))
-        sigma_hat = float(np.clip(sigma_hat, 0.2, 3.0))
+        rss_init = max(float(np.sum(resid ** 2)), 1e-6)
+        df_init = max(n_obs - dim, 4)
 
-        # Posterior-mean shrinkage target (for mean_err) but keep OLS-scale rollout.
-        lam = 1.0 / (2.0 ** 2)
-        prec = xtx / (sigma_hat ** 2) + lam * np.eye(dim)
-        post_mean = np.linalg.solve(prec, (X.T @ y) / (sigma_hat ** 2))
-
-        # Predictive resampling rollout: martingale centered at post_mean.
-        x_cov = (X.T @ X) / n_obs + 1e-4 * np.eye(dim)
+        A_0_inv = np.linalg.inv(xtx + 1e-6 * np.eye(dim))
+        x_cov = xtx / max(n_obs, 1) + 1e-4 * np.eye(dim)
         x_chol = np.linalg.cholesky(x_cov)
-        beta_curr = np.broadcast_to(post_mean, (n_draws, dim)).copy()
-        xtx_inv = np.linalg.inv(xtx + 1e-4 * np.eye(dim))
-        A_inv = np.broadcast_to(xtx_inv, (n_draws, dim, dim)).copy()
 
-        df = max(n_obs - dim, 4)
-        for _ in range(n_future):
-            x_new = rng.normal(size=(n_draws, dim)) @ x_chol.T
+        beta_curr = np.broadcast_to(beta_ols, (n_draws, dim)).copy()
+        A_inv = np.broadcast_to(A_0_inv, (n_draws, dim, dim)).copy()
+        rss_curr = np.full(n_draws, rss_init, dtype=np.float64)
+
+        half = n_draws // 2
+        rem = n_draws - 2 * half
+
+        for m in range(1, n_future + 1):
+            df_curr = float(df_init + (m - 1))
+            s2_curr = rss_curr / df_curr
+
+            # Pair future covariates across antithetic halves so (+t, -t) share x_new, A_inv, and s2_curr
+            x_base = rng.normal(size=(half + rem, dim)) @ x_chol.T
+            if half > 0:
+                x_new = np.concatenate([x_base[:half], x_base[:half], x_base[half:]], axis=0)
+            else:
+                x_new = x_base
+
             v = np.einsum("bij,bj->bi", A_inv, x_new)
-            quad = np.sum(x_new * v, axis=-1)
-            pred_var = (sigma_hat ** 2) * (1.0 + np.clip(quad, 0.0, 1e6))
-            # Student-t predictive innovation (martingale-preserving)
-            g = rng.normal(size=n_draws)
-            chi = rng.chisquare(df, size=n_draws)
-            t_noise = g / np.sqrt(chi / df)
-            y_new = np.sum(x_new * beta_curr, axis=-1) + np.sqrt(pred_var) * t_noise
+            quad = np.clip(np.sum(x_new * v, axis=-1), 0.0, 1e6)
             denom = 1.0 + quad
+
+            # Exact sequential predictive Student-t innovation
+            pred_std = np.sqrt(s2_curr * denom)
+            t_innov = _antithetic_student_t(rng, n_draws, (), df_curr)
+            err = pred_std * t_innov
+
+            # Exact RLS Sherman-Morrison and online RSS updates
             A_inv = A_inv - np.einsum("bi,bj->bij", v, v) / denom[:, None, None]
-            err = y_new - np.sum(x_new * beta_curr, axis=-1)
             gain = np.einsum("bij,bj->bi", A_inv, x_new)
             beta_curr = beta_curr + gain * err[:, None]
+            rss_curr = rss_curr + (err ** 2) / denom
 
-        # Residual uncertainty after finite rollout.
-        rem_cov = A_inv * (sigma_hat ** 2)
+        # Exact analytic truncation tail after M steps: scale covariance = s2_M * A_M^{-1}
+        df_final = float(df_init + n_future)
+        s2_final = rss_curr / df_final
+        rem_cov = A_inv * s2_final[:, None, None]
         rem_cov = 0.5 * (rem_cov + np.swapaxes(rem_cov, -1, -2))
         rem_chol = np.linalg.cholesky(rem_cov + 1e-8 * np.eye(dim))
-        noise = rng.normal(size=(n_draws, dim))
-        # Student-t tail inflation for coverage calibration.
-        chi = rng.chisquare(df, size=(n_draws, 1))
-        noise = noise / np.sqrt(chi / df) * np.sqrt(max(df - 2, 1) / df)
-        draws = beta_curr + np.einsum("bij,bj->bi", rem_chol, noise)
-        # Keep mean close to shrinkage posterior mean.
-        draws = draws - np.mean(draws, axis=0, keepdims=True) + post_mean[None, :]
-        return draws
+        tail_t = _antithetic_student_t(rng, n_draws, (dim,), df_final)
+        return beta_curr + np.einsum("bij,bj->bi", rem_chol, tail_t)
 
     raise ValueError(f"Unknown task kind: {kind}")

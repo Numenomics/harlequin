@@ -1,7 +1,8 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T19:48:05+00:00	9e7e1b6	baseline	0.184202	0.271577	True	0.17	wave11 baseline
 2026-12-04T21:42:42+00:00	8fb20e6	baseline	0.184202	0.271577	True	0.04	baseline confirm
-2026-12-04T21:46:20+00:00	8fb20e6	keep	0.981284	0.973721	True	0.06	PP ridge flow run1
-2026-12-04T21:46:22+00:00	8fb20e6	keep	0.981284	0.973721	True	0.05	PP ridge flow run2
-2026-12-04T21:46:23+00:00	8fb20e6	keep	0.981284	0.973721	True	0.05	PP ridge flow run3
-2026-12-04T21:46:45+00:00	8fb20e6	keep	0.981284	0.973721	True	0.05	final verification PP ridge flow
+2026-12-04T21:46:20+00:00	8fb20e6	discard	0.981284	0.973721	True	0.06	PP ridge flow run1 (b0 sign bug + zero-origin)
+2026-12-04T21:46:22+00:00	8fb20e6	discard	0.981284	0.973721	True	0.05	PP ridge flow run2 (b0 sign bug + zero-origin)
+2026-12-04T21:46:23+00:00	8fb20e6	discard	0.981284	0.973721	True	0.05	PP ridge flow run3 (b0 sign bug + zero-origin)
+2026-12-04T21:46:45+00:00	8fb20e6	discard	0.981284	0.973721	True	0.05	final verification PP ridge flow (b0 sign bug + zero-origin)
+2026-12-05T02:01:51+00:00	e540467	keep	0.990361	0.986618	True	0.05	Coordinate-free PP ridge flow with fixed b0 sign and MAP-centered sweeps

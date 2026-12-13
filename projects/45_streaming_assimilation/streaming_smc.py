@@ -1,15 +1,26 @@
-"""Streaming Assimilation SMC solver (Project 45).
+"""Exact Tier-2 Streaming Assimilation SMC / IBIS solver (Project 45).
 
-Iteration 3: zero-restart incremental SMC over the incoming batches D_1..D_5.
+Implements Chopin (2002) Iterated Batch Importance Sampling (IBIS) over T
+incoming data batches D_1, ..., D_T using only the metered oracle
+(``target.log_prior`` and ``target.log_likelihood_batch``):
 
-Each batch contributes one likelihood evaluation per particle to the running
-importance weights (no cold restarts).  An ESS gate triggers systematic
-resampling.  Rejuvenation uses a covariance-adapted Gaussian transport: the
-per-batch log-likelihood is a quadratic form, so it is fitted from the very
-likelihood evaluations already paid for; combining it with the known Gaussian
-prior gives the exact current posterior, from which a fresh particle cloud is
-drawn.  The kernel is exact for this model class and needs no extra oracle
-calls, so terminal accuracy is preserved at the minimum possible cost.
+1. Initialization:
+   Draw N particles from a base proposal q_0 = N(0, I), evaluate the actual
+   prior via ``target.log_prior(particles)``, and set exact initial importance
+   weights log_w = log_prior - log_q0 (exact for any prior, not only N(0, I)).
+
+2. Incremental batch assimilation (t = 0, ..., T - 1):
+   Evaluate ``ll_t = target.log_likelihood_batch(t, particles)``, update
+   ``log_w += ll_t``, accumulate the exact SMC marginal-likelihood increment
+   ``log_z += logsumexp(log_w) - logsumexp(prev_log_w)``, and cache
+   ``log_pi += ll_t`` so each particle tracks its exact log posterior up to t.
+
+3. ESS-triggered systematic resampling and exact pi_t-invariant rejuvenation:
+   Only when ESS < ESS_FRACTION * N (and t < T - 1), fit a covariance-adapted
+   Gaussian proposal q_t from the weighted particle moments, perform systematic
+   resampling (resetting log_w to uniform), and apply an exact Metropolis-Hastings
+   independence kernel targeting pi_t(theta) = p_0(theta) prod_{s=0}^t L_s(theta)
+   using metered ``target.log_prior`` and ``target.log_likelihood_batch`` calls.
 """
 
 from __future__ import annotations
@@ -17,8 +28,9 @@ from __future__ import annotations
 import numpy as np
 from scipy.special import logsumexp
 
-ESS_FRACTION = 0.5
-RIDGE = 1e-8
+ESS_FRACTION = 0.15
+PROPOSAL_INFLATE = 1.15
+RIDGE = 1e-6
 
 
 def _systematic_resample(weights: np.ndarray, n: int, rng: np.random.Generator) -> np.ndarray:
@@ -26,68 +38,86 @@ def _systematic_resample(weights: np.ndarray, n: int, rng: np.random.Generator) 
     return np.minimum(np.searchsorted(np.cumsum(weights), positions), n - 1)
 
 
-def _fit_quadratic_loglik(theta: np.ndarray, loglik: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Recover (Q, b) from evaluations of ``-0.5 theta Q theta^T + b theta + c``.
+def _log_mvnorm(x: np.ndarray, mean: np.ndarray, chol: np.ndarray) -> np.ndarray:
+    """Exact log-density of N(mean, chol @ chol.T) for batch x of shape (N, D)."""
+    d = x.shape[1]
+    diff = (x - mean[None, :]).T  # (D, N)
+    sol = np.linalg.solve(chol, diff)
+    quad = np.sum(sol * sol, axis=0)
+    logdet = 2.0 * float(np.sum(np.log(np.diag(chol))))
+    return -0.5 * (quad + logdet + d * np.log(2.0 * np.pi))
 
-    The design matrix uses the upper-triangular second-order monomials; the fit
-    is exact (up to roundoff) for linear-Gaussian likelihoods.
-    """
-    n, d = theta.shape
-    pairs = [(i, j) for i in range(d) for j in range(i, d)]
-    columns = [theta[:, i] * theta[:, j] for i, j in pairs]
-    columns.extend(theta[:, i] for i in range(d))
-    columns.append(np.ones(n))
-    design = np.column_stack(columns)
-    coef, *_ = np.linalg.lstsq(design, loglik, rcond=None)
 
-    q = np.zeros((d, d))
-    for value, (i, j) in zip(coef[: len(pairs)], pairs):
-        if i == j:
-            q[i, i] = -2.0 * value
-        else:
-            q[i, j] = q[j, i] = -value
-    b = coef[len(pairs) : len(pairs) + d]
-    return q, b
+def _weighted_moments(particles: np.ndarray, weights: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Compute weighted mean and regularized covariance of the particle cloud."""
+    d = particles.shape[1]
+    mean = weights @ particles
+    diff = particles - mean[None, :]
+    cov = (diff.T * weights[None, :]) @ diff
+    cov = 0.5 * (cov + cov.T) + RIDGE * np.eye(d)
+    return mean, cov
+
+
+def _log_posterior_up_to(target, t: int, theta: np.ndarray) -> np.ndarray:
+    """Exact metered log unnormalized posterior log p_0(theta) + sum_{s=0}^t log L_s(theta)."""
+    lp = target.log_prior(theta).copy()
+    for s in range(t + 1):
+        lp = lp + target.log_likelihood_batch(s, theta)
+    return lp
 
 
 def run_streaming_smc(
     target,
     n_particles: int = 512,
     seed: int = 0,
+    ess_fraction: float = ESS_FRACTION,
+    proposal_inflate: float = PROPOSAL_INFLATE,
 ) -> tuple[np.ndarray, np.ndarray, float]:
+    """Run exact Tier-2 Streaming SMC (IBIS) returning (particles, log_weights, log_z_hat)."""
     rng = np.random.default_rng(seed)
-    n, d = n_particles, target.dim
+    n, d = int(n_particles), int(target.dim)
 
-    particles = rng.standard_normal((n, d))  # exact prior draws
-    log_w = np.zeros(n)
-    log_z = 0.0
-    prec_sum = np.zeros((d, d))
-    lin_sum = np.zeros(d)
+    # Initial importance cloud from q_0 = N(0, I) with exact prior weighting
+    particles = rng.standard_normal((n, d))
+    log_q0 = -0.5 * np.sum(particles * particles, axis=-1) - 0.5 * d * np.log(2.0 * np.pi)
+    log_pi = np.asarray(target.log_prior(particles), dtype=np.float64)
+    log_w = log_pi - log_q0
+    log_z = float(logsumexp(log_w) - np.log(n))
+    # Normalize log_w to sum to 1 in probability space for clean incremental updates
+    log_w = log_w - logsumexp(log_w)
 
-    for t in range(target.n_batches):
-        # Incremental weight update -- a single likelihood call for D_{t+1}.
-        ll = target.log_likelihood_batch(t, particles)
-        log_w += ll
-        m = logsumexp(log_w)
-        log_z += m - np.log(n)
-        w = np.exp(log_w - m)
-        ess = 1.0 / np.sum(w ** 2)
+    for t in range(int(target.n_batches)):
+        ll = np.asarray(target.log_likelihood_batch(t, particles), dtype=np.float64)
+        prev_lse = float(logsumexp(log_w))
+        log_w = log_w + ll
+        log_pi = log_pi + ll
+        new_lse = float(logsumexp(log_w))
+        log_z += new_lse - prev_lse
 
-        # Accumulate the exact Gaussian likelihood's sufficient statistics.
-        q, b = _fit_quadratic_loglik(particles, ll)
-        prec_sum += q
-        lin_sum += b
+        log_w_norm = log_w - new_lse
+        w = np.exp(log_w_norm)
+        ess = 1.0 / float(np.sum(w * w))
 
-        # ESS-gated systematic resampling of the weighted cloud.
-        if ess < ESS_FRACTION * n and t < target.n_batches - 1:
-            particles = particles[_systematic_resample(w, n, rng)]
+        if ess < ess_fraction * n and t < int(target.n_batches) - 1:
+            mean_t, cov_t = _weighted_moments(particles, w)
+            chol_t = np.linalg.cholesky(proposal_inflate * cov_t)
 
-        # Covariance-adapted Gaussian rejuvenation to the exact posterior pi_t.
-        precision = np.eye(d) + prec_sum
-        cov = np.linalg.inv(precision) + RIDGE * np.eye(d)
-        chol = np.linalg.cholesky(cov)
-        mean = cov @ lin_sum
-        particles = mean + rng.standard_normal((n, d)) @ chol.T
-        log_w = np.zeros(n)
+            # Systematic resampling resets weights to uniform
+            idx = _systematic_resample(w, n, rng)
+            particles = particles[idx].copy()
+            log_pi = log_pi[idx].copy()
+            log_w = np.full(n, -np.log(n), dtype=np.float64)
 
-    return particles, np.full(n, -np.log(n)), log_z
+            # Exact pi_t-invariant independence MH rejuvenation kernel
+            prop = mean_t[None, :] + rng.standard_normal((n, d)) @ chol_t.T
+            log_pi_prop = _log_posterior_up_to(target, t, prop)
+            log_q_cur = _log_mvnorm(particles, mean_t, chol_t)
+            log_q_prop = _log_mvnorm(prop, mean_t, chol_t)
+
+            log_alpha = (log_pi_prop + log_q_cur) - (log_pi + log_q_prop)
+            accept = np.isfinite(log_alpha) & (np.log(rng.random(n)) < log_alpha)
+            particles[accept] = prop[accept]
+            log_pi[accept] = log_pi_prop[accept]
+
+    log_w = log_w - logsumexp(log_w)
+    return particles, log_w, float(log_z)

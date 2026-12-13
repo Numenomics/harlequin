@@ -1,0 +1,152 @@
+{
+  "atlas": {
+    "targets": [
+      "banana",
+      "funnel",
+      "eight_schools",
+      "two_moons",
+      "four_modes",
+      "ring_of_eight",
+      "spike_slab",
+      "student_t",
+      "donut",
+      "stiff_gaussian",
+      "logistic",
+      "squiggle",
+      "motorcycle",
+      "bod",
+      "mixture",
+      "comb",
+      "fuzzed"
+    ],
+    "methods": [
+      "vnext",
+      "cascade",
+      "nuts",
+      "hmc",
+      "rwm",
+      "coalescence",
+      "speculative",
+      "jet_is",
+      "crown_os",
+      "levy_curl",
+      "psis_is",
+      "krylov_magnus",
+      "reparam_hmc",
+      "inla",
+      "mbar",
+      "mams",
+      "bps",
+      "teleport",
+      "nested",
+      "vnext_eps004"
+    ],
+    "seeds": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10
+    ]
+  },
+  "nuts_hmc": {
+    "targets": {
+      "hg14_mvn_250d": 250,
+      "hg14_logistic_german": 25,
+      "hg14_hier_logistic": 19,
+      "hg14_stochastic_vol": 103
+    },
+    "methods": [
+      "Cascade_vNext",
+      "Plain_NUTS",
+      "Nutpie"
+    ],
+    "seeds": [
+      0,
+      1,
+      2
+    ]
+  },
+  "nutpie": {
+    "targets": {
+      "nutpie_neals_funnel_10d": 10,
+      "nutpie_radon_hier": 45,
+      "nutpie_low_rank_aniso_50d": 50
+    },
+    "methods": [
+      "Cascade_vNext",
+      "Nutpie",
+      "Plain_NUTS"
+    ],
+    "seeds": [
+      0,
+      1,
+      2
+    ]
+  },
+  "pathfinder": {
+    "targets": {
+      "pf_eight_schools_cp": 10,
+      "pf_neals_funnel_10d": 10,
+      "pf_earnings_reg": 5,
+      "pf_glm_binomial": 12
+    },
+    "methods": [
+      "Cascade_vNext",
+      "MultiPathfinder",
+      "Plain_NUTS"
+    ],
+    "seeds": [
+      0,
+      1,
+      2
+    ]
+  },
+  "bayesflow_sbi": {
+    "targets": {
+      "sbibm_two_moons": 2,
+      "sbibm_slcp": 5,
+      "sbibm_gaussian_mixture": 2,
+      "sbibm_bernoulli_glm": 10,
+      "sbibm_sir_epidemic": 2
+    },
+    "methods": [
+      "Cascade_vNext",
+      "Plain_NUTS",
+      "Nutpie",
+      "TailFlow_SBI"
+    ],
+    "seeds": [
+      0,
+      1,
+      2
+    ]
+  },
+  "ood_heldout": {
+    "targets": {
+      "ood_rotated_asymmetric_multimodal": 12,
+      "ood_skewed_t_funnel": 10,
+      "ood_coupled_rosenbrock_banana": 16,
+      "ood_student_t_curved_ridge": 20,
+      "ood_crossed_re_poisson": 24,
+      "ood_heteroskedastic_heavy_tail_hier": 28,
+      "ood_periodic_gp_timeseries": 24,
+      "ood_overfitted_gmm": 15
+    },
+    "methods": [
+      "Cascade_vNext",
+      "Plain_NUTS",
+      "Nutpie"
+    ],
+    "seeds": [
+      0,
+      1,
+      2
+    ]
+  }
+}

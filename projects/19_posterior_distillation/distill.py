@@ -16,8 +16,9 @@ Strategy
        (batched K x K systems).
    This targets the sliced Wasserstein geometry directly instead of raw
    Euclidean quantization error.
-3. **Moment calibration** - an exact per-dimension affine correction of the
-   weighted mean and standard deviation closes the mean/variance term.
+3. **Marginal quantile pinning** - after sublinearly tempering the k-means
+   cluster weights, an exact per-coordinate axis pass pins the 1-D marginal
+   quantiles under the tempered weights.
 """
 
 from __future__ import annotations
@@ -27,26 +28,23 @@ import time
 import numpy as np
 
 _M_PARTICLES = 50
-_N_LLOYD = 25
-_POOL_SIZE = 8000
+_N_LLOYD = 12
+_POOL_SIZE = 4000
 _SEED = 0
 
 # Sliced refinement parameters
 _N_DIRS = 32          # directions per block (capped at D)
-_N_BLOCKS = 12        # sequential blocks swept over the direction bank
-_N_AXIS_PASSES = 2    # marginal-quantile + moment alternating passes
+_N_BLOCKS = 10        # sequential blocks swept over the direction bank
 _REVERSE_SWEEP = True
 _MAX_SEEDS = 4        # candidate pipelines tried under the time budget
-_BUDGET_SEC = 0.30    # internal wall-clock budget for candidate generation
+_BUDGET_SEC = 0.20    # internal wall-clock budget for candidate generation
 _N_SCORE_DIRS = 64    # held-out directions for candidate scoring
 _WEIGHT_TEMPER = 0.65  # sublinear temper of k-means mass weights
 _MAX_POLISH_ROUNDS = 3    # greedy sweep rounds after selection
-_POLISH_BLOCKS = 8         # bank blocks per polish round (cheaper than main)
-_POLISH_BUDGET_SEC = 0.40  # wall-clock cap before starting another round
+_POLISH_BLOCKS = 6         # bank blocks per polish round (cheaper than main)
+_POLISH_BUDGET_SEC = 0.32  # wall-clock cap before starting another round
 _POLISH_THRESHOLD = 0.01   # required relative improvement to accept a round
-_POOL_SIZE = 8000
 _RIDGE = 1e-6
-_Q_GRID = 512
 _DAMP = 0.9
 
 
@@ -121,11 +119,11 @@ def _kmeans_init(arr: np.ndarray, rng: np.random.Generator) -> tuple[np.ndarray,
     pool = np.ascontiguousarray(x32[rng.permutation(n_draws)[:pool_size]])
     centroids = _kmeans_pp_seeds(pool, m, rng)
     centroids = _lloyd(pool, centroids, _N_LLOYD)
-    d2 = _sq_dist_to_points(x32, centroids)
+    d2 = _sq_dist_to_points(pool, centroids)
     labels = np.argmin(d2, axis=1)
     counts = np.bincount(labels, minlength=m).astype(np.float64)
     sums = np.column_stack(
-        [np.bincount(labels, weights=x32[:, j], minlength=m) for j in range(dim)]
+        [np.bincount(labels, weights=pool[:, j], minlength=m) for j in range(dim)]
     ).astype(np.float64)
     nonempty = counts > 0
     particles = centroids.astype(np.float64)
@@ -193,7 +191,7 @@ def _sliced_refine(
     block_order = list(range(n_blocks)) + list(range(n_blocks - 2, -1, -1)) if _REVERSE_SWEEP else list(range(n_blocks))
 
     for blk in block_order:
-        blk_dirs = dirs[:, blk * k_block : (blk + 1) * k_block]
+        blk_dirs = dirs[:, blk * k_block : (blk + 1) * k_block].astype(np.float64, copy=False)
         blk_sorted = proj_sorted[:, blk * k_block : (blk + 1) * k_block]
         proj = particles @ blk_dirs  # (M, K)
         order = np.argsort(proj, axis=0)
@@ -206,9 +204,10 @@ def _sliced_refine(
 
         gram = blk_dirs.T @ blk_dirs  # (K, K)
         resid = targets - proj  # (M, K)
-        rhs = resid @ gram  # (M, K); solve (gram + lam I) v = rhs
         reg = _RIDGE * float(np.trace(gram)) / k_block + 1e-12
-        v = np.linalg.solve((gram + reg * np.eye(k_block))[None, :, :], rhs[..., None])[..., 0]
+        # Minimum-norm projection in span(blk_dirs): step = v @ blk_dirs.T
+        # satisfies step @ blk_dirs = v @ gram = resid.
+        v = np.linalg.solve(gram + reg * np.eye(k_block), resid.T).T  # (M, K)
         step = v @ blk_dirs.T  # (M, D)
         step_norm = np.linalg.norm(step, axis=1, keepdims=True)
         if step_norm.max() > max_step:
@@ -216,18 +215,6 @@ def _sliced_refine(
         particles = particles + _DAMP * step
 
     return particles
-
-
-def _moment_calibration(
-    particles: np.ndarray, weights: np.ndarray, t_mean: np.ndarray, t_std: np.ndarray
-) -> np.ndarray:
-    """Exact per-dimension affine moment correction under fixed weights."""
-    p_mean = weights @ particles
-    p_var = weights @ (particles - p_mean[None, :]) ** 2
-    p_std = np.sqrt(np.maximum(p_var, 0.0))
-    ok = p_std > 1e-12
-    scale = np.where(ok, t_std / np.where(ok, p_std, 1.0), 1.0)
-    return (particles - p_mean[None, :]) * scale[None, :] + t_mean[None, :]
 
 
 def _axis_quantile_pass(
@@ -254,13 +241,23 @@ def _axis_quantile_pass(
     return particles
 
 
+def _sample_dir_blocks(
+    rng: np.random.Generator, dim: int, k_block: int, n_blocks: int
+) -> np.ndarray:
+    """Draw n_blocks Haar-random orthonormal frames of shape (dim, n_blocks * k_block)."""
+    raw = rng.standard_normal((n_blocks, dim, k_block), dtype=np.float32)
+    q, r = np.linalg.qr(raw)
+    diag_r = np.diagonal(r, axis1=-2, axis2=-1)
+    signs = np.where(diag_r >= 0.0, np.float32(1.0), np.float32(-1.0))
+    q = q * signs[:, None, :]
+    return np.ascontiguousarray(np.transpose(q, (1, 0, 2)).reshape(dim, n_blocks * k_block))
+
+
 def _refine_once(
     arr: np.ndarray,
     seed: int,
     ref_sorted_cols: np.ndarray,
     q_pos_ref: np.ndarray,
-    t_mean: np.ndarray,
-    t_std: np.ndarray,
     pool_size: int,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """One full pipeline pass: k-means init + sliced blocks + axis passes."""
@@ -269,8 +266,7 @@ def _refine_once(
     particles, weights = _kmeans_init(arr, rng)
 
     k_block = min(dim, _N_DIRS)
-    dirs = rng.standard_normal((dim, _N_BLOCKS * k_block))
-    dirs /= np.linalg.norm(dirs, axis=0, keepdims=True) + 1e-12
+    dirs = _sample_dir_blocks(rng, dim, k_block, _N_BLOCKS)
     pool32 = np.ascontiguousarray(arr[rng.permutation(n_draws)[:pool_size]], dtype=np.float32)
     proj_sorted, q_pos, _ = _ref_quantile_tables(pool32, dirs)
 
@@ -300,8 +296,7 @@ def _polish_round(
     """One extra sliced sweep with a fresh direction bank, then axis re-pin."""
     k_block = min(dim, _N_DIRS)
     rng = np.random.default_rng(seed)
-    dirs = rng.standard_normal((dim, _POLISH_BLOCKS * k_block))
-    dirs /= np.linalg.norm(dirs, axis=0, keepdims=True) + 1e-12
+    dirs = _sample_dir_blocks(rng, dim, k_block, _POLISH_BLOCKS)
     proj_sorted, q_pos, _ = _ref_quantile_tables(pool32, dirs)
     particles = _sliced_refine(particles, weights, proj_sorted, q_pos, dirs)
     return _axis_quantile_pass(particles, weights, ref_sorted_cols, q_pos_ref)
@@ -378,6 +373,7 @@ def distill_posterior(
     candidate with the best held-out internal composite score is returned.
     """
     del log_prob
+    t0 = time.perf_counter()
     arr = np.asarray(samples, dtype=np.float64)
     n_draws, dim = arr.shape
 
@@ -395,8 +391,6 @@ def distill_posterior(
     arr32 = np.ascontiguousarray(arr, dtype=np.float32)
     ref_sorted_cols = np.sort(arr32, axis=0)
     q_pos_ref = (np.arange(n_draws) + 0.5) / n_draws
-    t_mean = arr.mean(axis=0)
-    t_std = arr.std(axis=0) + 1e-12
     pool_size = min(n_draws, max(_M_PARTICLES * 20, _POOL_SIZE))
 
     score_rng = np.random.default_rng(_SEED + 999_331)
@@ -406,11 +400,10 @@ def distill_posterior(
     score_pool_idx = score_rng.permutation(n_draws)[:pool_size]
     score_pool32 = np.ascontiguousarray(arr[score_pool_idx], dtype=np.float32)
 
-    t0 = time.perf_counter()
     best: tuple[float, np.ndarray, np.ndarray, np.ndarray] | None = None
     for seed in range(_MAX_SEEDS):
         particles, weights, pool32 = _refine_once(
-            arr, seed, ref_sorted_cols, q_pos_ref, t_mean, t_std, pool_size
+            arr, seed, ref_sorted_cols, q_pos_ref, pool_size
         )
         score = _internal_score(particles, weights, arr, score_pool32, score_dirs, q_grid)
         if best is None or score < best[0]:

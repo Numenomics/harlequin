@@ -9,25 +9,25 @@ from shared.gates import BudgetExceededError
 from templates import planar_posterior as bench
 
 PROJECTS = [
-    "109_romanesco",
-    "110_dark_lens",
-    "111_quantum_slits",
-    "112_vinyl_grooves",
-    "113_ant_bridges",
-    "114_ice_fracture",
+    "146_romanesco",
+    "147_dark_lens",
+    "148_quantum_slits",
+    "149_vinyl_grooves",
+    "150_ant_bridges",
+    "151_ice_fracture",
 ]
 
 SECOND_BATCH = [
-    "115_spinning_baryons",
-    "116_pulsar_clocks",
-    "117_maxwell_demon",
-    "118_slime_mold",
-    "119_cuttlefish_skin",
-    "120_origami_universe",
-    "121_fossil_migration",
-    "122_fermi_sea",
-    "123_sandpile",
-    "124_echo_chamber",
+    "152_spinning_baryons",
+    "153_pulsar_clocks",
+    "154_maxwell_demon",
+    "155_slime_mold",
+    "156_cuttlefish_skin",
+    "157_origami_universe",
+    "158_fossil_migration",
+    "159_fermi_sea",
+    "160_sandpile",
+    "161_echo_chamber",
 ]
 
 
@@ -60,7 +60,7 @@ def test_no_repeat_queries_or_spurious_modes_on_a_flat_target(project):
 
 
 def test_vinyl_round_trip():
-    vinyl = import_module("projects.112_vinyl_grooves.vinyl_grooves")
+    vinyl = import_module("projects.149_vinyl_grooves.vinyl_grooves")
     square = np.vstack((2 * bench.grid(32) - 1, [1, 1], [0, 0], [-1, 0]))
     disk = vinyl.square_to_disk(square)
     np.testing.assert_allclose(vinyl.disk_to_square(disk), square, atol=2e-8)
@@ -96,7 +96,7 @@ def test_reference_converges(target):
     assert np.abs(mass - coarse).sum() / 2 < 0.002
 
 
-@pytest.mark.parametrize("project", ["115_spinning_baryons", "124_echo_chamber"])
+@pytest.mark.parametrize("project", ["152_spinning_baryons", "161_echo_chamber"])
 def test_reconstruction_reproduces_probe_values_up_to_a_constant(project):
     fit = import_module(f"projects.{project}.{project[4:]}").fit
     sites = []
@@ -112,7 +112,7 @@ def test_reconstruction_reproduces_probe_values_up_to_a_constant(project):
 
 
 def test_fossil_migration_is_symmetric_under_axis_exchange():
-    fit = import_module("projects.121_fossil_migration.fossil_migration").fit
+    fit = import_module("projects.158_fossil_migration.fossil_migration").fit
     x = bench.grid(12)
     logs = fit(bench.phase_alias, x)
     swapped = fit(lambda p: bench.phase_alias(p[:, ::-1]), x[:, ::-1])

@@ -41,9 +41,9 @@ Stage B is the cross-entropy (CE) method. Three rounds fit a Gaussian proposal $
 
 ## Files
 
-- `tail_splitting.py`: subset simulation, the CE fit and the final IS estimate (`run_tail_splitting`). This is the file the research loop edits.
+- `tail_splitting.py`: subset simulation, the CE fit and the final IS estimate (`run_tail_splitting`).
 - `harness.py`: the rare-event targets, the gates and the score. Fixed.
-- `program.md`: the research brief.
+- `program.md`: the idea brief.
 - `results.tsv`: every recorded run.
 
 Tiers and output types are defined in [`ONTOLOGY.md`](../../ONTOLOGY.md).

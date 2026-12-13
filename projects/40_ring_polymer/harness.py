@@ -147,12 +147,38 @@ def log_result(status: str, held_in_score: float | str, held_out_score: float | 
         })
 
 
+class _MeteredOracle:
+    """Strict oracle wrapper exposing only dim, log_prob, log_prob_and_grad, and budget."""
+
+    def __init__(self, target: DoubleWellTarget) -> None:
+        self._target = target
+
+    @property
+    def dim(self) -> int:
+        return self._target.dim
+
+    @property
+    def eval_count(self) -> int:
+        return self._target.eval_count
+
+    @property
+    def max_evals(self) -> int:
+        return self._target.max_evals
+
+    def log_prob(self, x: np.ndarray) -> float:
+        return self._target.log_prob(x)
+
+    def log_prob_and_grad(self, x: np.ndarray) -> tuple[float, np.ndarray]:
+        return self._target.log_prob_and_grad(x)
+
+
 def evaluate_split(target_names: list[str]) -> dict[str, float | bool]:
     scores, switch_rates, tvds, swds = [], [], [], []
     all_ok = True
     for idx, name in enumerate(target_names):
         target = DoubleWellTarget(name, MAX_EVALS_PER_TARGET)
-        chains = np.asarray(run_ring_polymer_mcmc(target, n_chains=8, n_samples=200, seed=400 + idx), dtype=np.float64)
+        oracle = _MeteredOracle(target)
+        chains = np.asarray(run_ring_polymer_mcmc(oracle, n_chains=8, n_samples=200, seed=400 + idx), dtype=np.float64)
         check_no_nans(chains, name=f"{name}_chains")
         if chains.ndim != 3 or chains.shape[2] != target.dim:
             raise ValueError(f"Expected (C, N, {target.dim}), got {chains.shape}")

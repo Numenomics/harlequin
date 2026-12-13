@@ -1,6 +1,7 @@
 timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
 2026-12-04T12:31:39+00:00	bfcf05e	baseline	-0.573788	-2.100981	True	2.49	wave5 baseline | hi_ess=0.004 hi_k=0.521 hi_swd=2.6292 ho_ess=0.119 ho_k=0.497 ho_swd=10.8503
-2026-12-04T13:03:03+00:00	1da8026	keep	-0.269635	-1.760208	True	4.02	iter1: exact-grad curl-gauge mixture EM + diagonal fallback, robust IS selection | hi_ess=0.217 hi_k=1.661 hi_swd=1.8947 ho_ess=0.415 ho_k=0.118 ho_swd=10.8151
-2026-12-04T13:10:16+00:00	23d6314	keep	-0.675986	-1.725340	True	4.51	iter2: + broad IS bulk proposal, pruning of degenerate curl/coupling variants | hi_ess=0.003 hi_k=4.099 hi_swd=2.7152 ho_ess=0.423 ho_k=0.576 ho_swd=10.4549
-2026-12-04T13:10:53+00:00	23d6314	keep	-0.214440	-1.725340	True	4.94	iter3: ESS-primary candidate selection among gate-valid flows | hi_ess=0.277 hi_k=2.558 hi_swd=2.0483 ho_ess=0.423 ho_k=0.576 ho_swd=10.4549
-2026-12-04T13:11:29+00:00	13dd7b3	keep	-0.200013	-1.725340	True	5.09	iter4: reject pathologically heavy log-weight tails in candidate selection | hi_ess=0.277 hi_k=1.419 hi_swd=1.9686 ho_ess=0.423 ho_k=0.576 ho_swd=10.4549
+2026-12-04T13:03:03+00:00	1da8026	discard	-0.269635	-1.760208	True	4.02	iter1: exact-grad curl-gauge mixture EM + diagonal fallback, robust IS selection | hi_ess=0.217 hi_k=1.661 hi_swd=1.8947 ho_ess=0.415 ho_k=0.118 ho_swd=10.8151
+2026-12-04T13:10:16+00:00	23d6314	discard	-0.675986	-1.725340	True	4.51	iter2: + broad IS bulk proposal, pruning of degenerate curl/coupling variants | hi_ess=0.003 hi_k=4.099 hi_swd=2.7152 ho_ess=0.423 ho_k=0.576 ho_swd=10.4549
+2026-12-04T13:10:53+00:00	23d6314	discard	-0.214440	-1.725340	True	4.94	iter3: ESS-primary candidate selection among gate-valid flows | hi_ess=0.277 hi_k=2.558 hi_swd=2.0483 ho_ess=0.423 ho_k=0.576 ho_swd=10.4549
+2026-12-04T13:11:29+00:00	13dd7b3	discard	-0.200013	-1.725340	True	5.09	iter4: reject pathologically heavy log-weight tails in candidate selection | hi_ess=0.277 hi_k=1.419 hi_swd=1.9686 ho_ess=0.423 ho_k=0.576 ho_swd=10.4549
+2026-12-05T02:30:43+00:00	e540467	keep	-0.302104	-1.926272	True	16.75	genuine 4-step Curl-Gauge Liouville FM with exact PDE residual, divergence-free skew+shear curl, MeteredTarget | hi_ess=0.294 hi_k=0.658 hi_swd=2.6499 ho_ess=0.275 ho_k=0.618 ho_swd=10.6998

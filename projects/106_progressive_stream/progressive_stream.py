@@ -19,7 +19,7 @@ from scipy.linalg import solve_triangular
 from scipy.special import gammaln, logsumexp, ndtri
 from scipy.stats import chi2, qmc
 
-from shared.gates import CountedTarget
+from shared.gates import CountedTarget, MeteredTarget
 from shared.metrics import is_ess, pareto_khat
 
 
@@ -49,7 +49,7 @@ class _Mixture:
                 gammaln(0.5 * (self.df + self.dim))
                 - gammaln(0.5 * self.df)
                 - 0.5 * self.dim * np.log(self.df * np.pi)
-                - logdet
+                - 0.5 * logdet
             )
 
     def sample(self, u: np.ndarray) -> np.ndarray:
@@ -58,9 +58,7 @@ class _Mixture:
         comp = np.searchsorted(np.cumsum(self.pi), u[:, 0], side="right")
         comp = np.clip(comp, 0, self.k - 1)
         z = ndtri(np.clip(u[:, 1 : 1 + self.dim], 1e-9, 1.0 - 1e-9))
-        # Bound the scale-mixing variable: a low-discrepancy point can land
-        # extremely close to 0, producing a pathological scale factor.
-        q = chi2.ppf(np.clip(u[:, 1 + self.dim], 0.005, 0.995), self.df)
+        q = chi2.ppf(np.clip(u[:, 1 + self.dim], 1e-12, 1.0 - 1e-12), self.df)
         scale = np.sqrt(self.df / np.maximum(q, 1e-12))
         out = np.empty((n, self.dim), dtype=np.float64)
         for j in range(self.k):
@@ -126,7 +124,7 @@ def _weighted_em(
 
 
 def _adam_ascent(
-    ct: CountedTarget,
+    ct: CountedTarget | MeteredTarget,
     thetas: np.ndarray,
     n_steps: int,
     lr: float,
@@ -174,7 +172,7 @@ def _cluster(points: np.ndarray, vals: np.ndarray, thresh: float = 2.5):
 
 
 def _curvature_scale(
-    ct: CountedTarget,
+    ct: CountedTarget | MeteredTarget,
     dim: int,
     mu: np.ndarray,
     rng: np.random.Generator,
@@ -195,7 +193,7 @@ def _curvature_scale(
 
 
 def _initial_proposal(
-    ct: CountedTarget, dim: int, rng: np.random.Generator, df: float
+    ct: CountedTarget | MeteredTarget, dim: int, rng: np.random.Generator, df: float
 ) -> _Mixture:
     """Locate modes with a warm Laplace fit plus exploratory restarts."""
     warm = np.zeros((1, dim), dtype=np.float64)
@@ -253,7 +251,7 @@ def _adapt_proposal(
 
 
 def run_progressive_stream(
-    counted_target: CountedTarget,
+    counted_target: CountedTarget | MeteredTarget,
     dim: int,
     checkpoints: tuple[int, ...] = (250, 1000, 3000, 8000),
     seed: int = 0,
@@ -279,6 +277,7 @@ def run_progressive_stream(
     uptr = 0
 
     df = 4.0
+    lp_batch = jax.jit(jax.vmap(counted_target.log_prob))
     particle_blocks: list[np.ndarray] = []
     logp_blocks: list[np.ndarray] = []
     proposals: list[_Mixture] = []
@@ -311,12 +310,7 @@ def run_progressive_stream(
         )
         uptr += block
         fresh = proposal.sample(u)
-        # Batch the same jitted target call, accounting for every evaluation
-        # explicitly so the metered budget remains exact.
-        counted_target._record_eval(len(fresh))
-        fresh_logp = np.asarray(
-            jax.vmap(counted_target._log_prob_fn)(jnp.asarray(fresh)), dtype=np.float64
-        )
+        fresh_logp = np.asarray(lp_batch(jnp.asarray(fresh)), dtype=np.float64)
         particle_blocks.append(fresh)
         logp_blocks.append(fresh_logp)
 

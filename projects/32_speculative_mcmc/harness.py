@@ -1,8 +1,10 @@
 """[IMMUTABLE] Harness for Project 32: Speculative MCMC (T2).
 
 Evaluates block-parallel speculative MCMC samplers paired with a cheap
-surrogate draft likelihood. Enforces exact distributional match to the
-serial target chain (SWD & moment error), zero NaNs, and batch budget.
+surrogate draft likelihood. Scores effective mixing per parallel batch
+(min_ess(chains) / batch_count - 0.5 * swd), enforcing exact distributional
+match to the target (SWD <= 0.5, moment error <= 0.5), zero NaNs, and
+batch budget.
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ from shared.gates import (
     gate_asymptotic_exact,
     run_with_timeout,
 )
-from shared.metrics import sliced_wasserstein_distance
+from shared.metrics import min_ess, sliced_wasserstein_distance
 
 from speculative_mcmc import run_speculative_mcmc
 
@@ -138,11 +140,11 @@ def log_result(status: str, held_in_score: float | str, held_out_score: float | 
 
 
 def evaluate_split(target_names: list[str]) -> dict[str, float | bool]:
-    scores, acc_rates, swds = [], [], []
+    scores, ess_rates, swds = [], [], []
     all_ok = True
     for idx, name in enumerate(target_names):
         target = SpeculativeTarget(name, MAX_BATCHES_PER_TARGET)
-        chains, accepted_transitions = run_speculative_mcmc(target, target.dim, seed=320 + idx)
+        chains, _ = run_speculative_mcmc(target, target.dim, seed=320 + idx)
         chains = np.asarray(chains, dtype=np.float64)
         check_no_nans(chains, name=f"{name}_chains")
         if chains.ndim != 3 or chains.shape[0] < 2 or chains.shape[2] != target.dim:
@@ -157,17 +159,18 @@ def evaluate_split(target_names: list[str]) -> dict[str, float | bool]:
         std_err = float(np.linalg.norm(np.std(flat, axis=0) - np.std(ref, axis=0)) / np.sqrt(target.dim))
         mom_err = max(mean_err, std_err)
 
-        ok = gate_asymptotic_exact(swd, mom_err, max_swd=1.5, max_moment_err=1.5)
+        ok = gate_asymptotic_exact(swd, mom_err, max_swd=0.5, max_moment_err=0.5)
         all_ok = all_ok and ok
 
-        acc_per_batch = float(accepted_transitions) / float(target.batch_count)
-        scores.append(acc_per_batch - 0.5 * swd)
-        acc_rates.append(acc_per_batch)
+        ess = float(min_ess(chains))
+        ess_per_batch = ess / float(target.batch_count)
+        scores.append(ess_per_batch - 0.5 * swd)
+        ess_rates.append(ess_per_batch)
         swds.append(swd)
 
     return {
         "score": float(np.mean(scores)),
-        "mean_acc_batch": float(np.mean(acc_rates)),
+        "mean_ess_batch": float(np.mean(ess_rates)),
         "mean_swd": float(np.mean(swds)),
         "gate_pass": bool(all_ok),
     }
@@ -191,8 +194,8 @@ def main() -> None:
         hi, ho = res["held_in"], res["held_out"]
         gate_pass = bool(hi["gate_pass"] and ho["gate_pass"] and wall <= MAX_WALL_SEC)
         summary = (
-            f"hi_accb={hi['mean_acc_batch']:.3f} hi_swd={hi['mean_swd']:.3f} "
-            f"ho_accb={ho['mean_acc_batch']:.3f} ho_swd={ho['mean_swd']:.3f}"
+            f"hi_essb={hi['mean_ess_batch']:.3f} hi_swd={hi['mean_swd']:.3f} "
+            f"ho_essb={ho['mean_ess_batch']:.3f} ho_swd={ho['mean_swd']:.3f}"
         )
         notes = f"{args.notes} | {summary}".strip(" |")
         if not args.no_log:

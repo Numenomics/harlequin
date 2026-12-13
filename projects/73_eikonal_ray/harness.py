@@ -191,7 +191,7 @@ def evaluate_split(target_names: list[str], seed_offset: int = 0) -> dict[str, f
         swd = sliced_wasserstein_distance(flat, ref)
         mean_err = float(np.linalg.norm(np.mean(flat, axis=0) - np.mean(ref, axis=0)) / np.sqrt(target.dim))
 
-        gates_ok = gates_ok and gate_asymptotic_exact(swd, mean_err, max_swd=5.0, max_moment_err=5.0)
+        gates_ok = gates_ok and gate_asymptotic_exact(swd, mean_err, max_swd=0.5, max_moment_err=0.25)
         calls = max(target.total_calls, 1)
         ess_per_1k.append(ess / calls * 1000.0)
         swds.append(swd)
@@ -210,6 +210,7 @@ def main() -> None:
     parser.add_argument("--status", default="keep", choices=["baseline", "keep", "discard", "crash"])
     parser.add_argument("--desc", default="")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SEC)
+    parser.add_argument("--no-log", action="store_true")
     args = parser.parse_args()
 
     t0 = time.perf_counter()
@@ -226,14 +227,16 @@ def main() -> None:
             f"{args.desc} | hi_ess1k={hi['mean_ess_per_1k']:.3f} hi_swd={hi['mean_swd']:.4f} "
             f"ho_ess1k={ho['mean_ess_per_1k']:.3f} ho_swd={ho['mean_swd']:.4f}"
         ).strip(" |")
-        log_result(args.status if gate_pass else "crash", float(hi["score"]), float(ho["score"]), gate_pass, wall, notes)
+        if not args.no_log:
+            log_result(args.status if gate_pass else "crash", float(hi["score"]), float(ho["score"]), gate_pass, wall, notes)
         tag = "PASS" if gate_pass else "GATE FAIL"
         print(f"[{tag}] held_in={hi['score']:.6f} held_out={ho['score']:.6f} wall={wall:.2f}s | {notes}")
         if not gate_pass:
             raise SystemExit(1)
     except (BudgetExceededError, TimeoutError, ValueError) as exc:
         wall = time.perf_counter() - t0
-        log_result("crash", "nan", "nan", False, wall, str(exc))
+        if not args.no_log:
+            log_result("crash", "nan", "nan", False, wall, str(exc))
         print(f"[GATE FAIL] {exc} ({wall:.2f}s)")
         raise SystemExit(1) from exc
 

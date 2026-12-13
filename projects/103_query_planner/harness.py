@@ -26,7 +26,7 @@ import shared  # noqa: F401  # Ensures jax_enable_x64=True
 from query_planner import estimate_query  # noqa: E402
 from shared.gates import (  # noqa: E402
     BudgetExceededError,
-    CountedTarget,
+    MeteredTarget,
     TimeoutError,
     check_no_nans,
     gate_t0_finite_unbiased,
@@ -233,9 +233,9 @@ def evaluate_split(split: str) -> dict[str, float | bool]:
     for t_idx, task in enumerate(tasks):
         estimates: list[float] = []
         for rep in range(N_REPLICATES):
-            ct = CountedTarget(task.target, max_evals=MAX_EVALS_PER_QUERY)
+            mt = MeteredTarget(task.target, max_evals=MAX_EVALS_PER_QUERY)
             est = estimate_query(
-                ct,
+                mt,
                 task.target.dim,
                 task.query_fn,
                 max_evals=MAX_EVALS_PER_QUERY,

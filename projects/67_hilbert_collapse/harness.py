@@ -58,13 +58,13 @@ class GradientFreeTarget:
         self.grad_count = 0
 
         if name == "corr_4d":
-            self.dim, cond, seed_t = 4, 8.0, 6701
+            self.dim, cond, seed_t, self._df = 4, 8.0, 6701, None
         elif name == "student_like_6d":
-            self.dim, cond, seed_t = 6, 10.0, 6702
+            self.dim, cond, seed_t, self._df = 6, 10.0, 6702, 8.0
         elif name == "aniso_8d":
-            self.dim, cond, seed_t = 8, 12.0, 6703
+            self.dim, cond, seed_t, self._df = 8, 12.0, 6703, None
         elif name == "corr_10d":
-            self.dim, cond, seed_t = 10, 15.0, 6704
+            self.dim, cond, seed_t, self._df = 10, 15.0, 6704, None
         else:
             raise ValueError(f"Unknown target: {name}")
 
@@ -73,6 +73,7 @@ class GradientFreeTarget:
         eigs = np.geomspace(1.0 / np.sqrt(cond), np.sqrt(cond), self.dim)
         self._cov = q_mat @ np.diag(eigs) @ q_mat.T
         self._prec = q_mat @ np.diag(1.0 / eigs) @ q_mat.T
+        self._chol = np.linalg.cholesky(self._cov)
         self._mean = rng.uniform(-0.5, 0.5, size=self.dim)
 
     @property
@@ -89,7 +90,10 @@ class GradientFreeTarget:
 
     def _raw_log_prob_batch(self, arr: np.ndarray) -> np.ndarray:
         diff = arr - self._mean[None, :]
-        return -0.5 * np.sum((diff @ self._prec) * diff, axis=-1)
+        quad = np.sum((diff @ self._prec) * diff, axis=-1)
+        if self._df is not None:
+            return -0.5 * (self._df + self.dim) * np.log1p(quad / self._df)
+        return -0.5 * quad
 
     def log_prob_batch(self, x: np.ndarray) -> np.ndarray:
         arr = np.atleast_2d(np.asarray(x, dtype=np.float64))
@@ -103,6 +107,11 @@ class GradientFreeTarget:
 
     def sample_reference(self, n_samples: int = 1024, seed: int = 6700) -> np.ndarray:
         rng = np.random.default_rng(seed)
+        if self._df is not None:
+            z = rng.standard_normal(size=(n_samples, self.dim))
+            g = rng.chisquare(self._df, size=n_samples)
+            scale = np.sqrt(self._df / g)[:, None]
+            return self._mean[None, :] + (z @ self._chol.T) * scale
         return rng.multivariate_normal(self._mean, self._cov, size=n_samples)
 
 
@@ -144,6 +153,32 @@ def log_result(
         )
 
 
+def _check_log_q_normalized(samples: np.ndarray, log_q: np.ndarray) -> bool:
+    """Verify log_q normalization via E_{x~q}[g(x) / q(x)] = int g(x) dx = 1."""
+    if samples.ndim != 2 or log_q.shape != (samples.shape[0],) or samples.shape[0] < 64:
+        return False
+    d = samples.shape[1]
+    mu_hat = np.mean(samples, axis=0)
+    cov_hat = np.cov(samples, rowvar=False)
+    if cov_hat.ndim == 0:
+        cov_hat = np.array([[float(cov_hat)]])
+    cov_hat = 0.5 * (cov_hat + cov_hat.T) + 1e-4 * np.eye(d)
+    # Slightly narrower reference Gaussian keeps g(x)/q(x) well-behaved in tails.
+    cov_ref = 0.85 * cov_hat
+    try:
+        chol = np.linalg.cholesky(cov_ref)
+    except np.linalg.LinAlgError:
+        return False
+    diff = samples - mu_hat[None, :]
+    whitened = np.linalg.solve(chol, diff.T).T
+    log_det = 2.0 * float(np.sum(np.log(np.diag(chol))))
+    log_g = -0.5 * np.sum(whitened * whitened, axis=-1) - 0.5 * (d * np.log(2.0 * np.pi) + log_det)
+    lw = log_g - log_q
+    m = float(np.max(lw))
+    est = float(np.exp(m) * np.mean(np.exp(lw - m)))
+    return bool(0.75 <= est <= 1.25)
+
+
 def evaluate_split(target_names: list[str], seed_offset: int = 0) -> dict[str, float | bool]:
     ess_ratios: list[float] = []
     swds: list[float] = []
@@ -163,6 +198,7 @@ def evaluate_split(target_names: list[str], seed_offset: int = 0) -> dict[str, f
         log_q = np.asarray(log_q, dtype=np.float64).ravel()
         check_no_nans(samples, name=f"{name}_samples")
         check_no_nans(log_q, name=f"{name}_log_q")
+        gates_ok = gates_ok and _check_log_q_normalized(samples, log_q)
 
         log_p = target._raw_log_prob_batch(samples)
         log_w = log_p - log_q
