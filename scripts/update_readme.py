@@ -60,7 +60,7 @@ class ProjectEntry:
 def load_manifest_routing(manifest_path: Path) -> tuple[int, dict[int, tuple[str, str]]]:
     """Return (total_projects, {pid: (representation_key, tier)})."""
     data = json.loads(manifest_path.read_text(encoding="utf-8"))
-    total = int(data.get("total_projects", 125))
+    total = int(data["total_projects"])
     routing: dict[int, tuple[str, str]] = {}
     for harness_file, tiers in data.get("harnesses", {}).items():
         rep = re.sub(r"^harness_", "", harness_file)
@@ -145,25 +145,22 @@ def build_readme(total_manifest: int, projects: list[ProjectEntry]) -> str:
     lines: list[str] = [
         "# Harlequin",
         "",
-        f"A {total_manifest}-idea Bayesian inference showroom and taxonomy ([`ONTOLOGY.md`](ONTOLOGY.md)), built in JAX, BlackJAX, and `uv`. Each folder under `projects/` holds one self-contained prototype, a verification harness, and a README describing the math, guarantees, and failure modes.",
+        "Harlequin contains three ways to explore Bayesian inference.",
         "",
-        "**Live sampler showroom: [Inference Atlas](https://atlas.numenomics.com)**. Every Numenomics paper sampler and the Cascade flagship, running in your browser on 12 posteriors, each beside NUTS.",
-        "",
-        "> **Scope:** `shared/` is frozen as a lightweight prototype verification harness for this catalog. Real-posterior benchmarks, Frontier cases, GPU workloads, and leaderboard evaluation live in [`Numenomics/apin`](https://github.com/Numenomics/apin).",
-        "",
-        "## Inference Atlas",
-        "",
-        "[`atlas/`](atlas/README.md) is the interactive showroom: samplers from the Numenomics papers and the Numenomics Cascade flagship, running the real `numenomics` engine compiled to WebAssembly on twelve 2D posteriors, each beside NUTS. Live at [atlas.numenomics.com](https://atlas.numenomics.com).",
+        "- [Inference Atlas](https://atlas.numenomics.com) runs samplers beside NUTS in the browser. See the [WebAssembly implementation](atlas/README.md).",
+        "- [Cascade benchmarks](https://eval.numenomics.com) compares completed runs, diagnostics, accuracy and cost. The [evaluation guide](eval/README.md) explains the datasets and reproduction limits.",
+        f"- The [catalog](ONTOLOGY.md) organizes {total_manifest} prototypes. Each project has a mathematical description and a Python verification harness. The shared harness targets small synthetic examples. The [apin arena](https://github.com/Numenomics/apin) scores independent submissions.",
         "",
         "## Catalog overview",
         "",
         f"- Total ideas cataloged: `{len(projects)} / {total_manifest}`",
         f"- Exactness tiers: {tier_summary}",
         "- Every project includes an executable `harness.py` that checks mathematical invariants, evaluation budgets, and synthetic target accuracy.",
+        "- [Sixteen ways to spend 256 posterior queries](projects/planar_posterior.md) compares the planar experiments and links to the Fermi Sea demo in Atlas.",
         "",
         "## Graduation to `apin`",
         "",
-        "Harlequin explores breadth across inference ideas on fast synthetic targets. Promising methods graduate from this showroom into [`Numenomics/apin`](https://github.com/Numenomics/apin), where they are tested under the `(Output, Access, Workload)` evaluation model on real Stan posteriors, exact-truth Frontier cases, and GPU workloads. As ideas graduate, entries here will link to their `apin` records.",
+        "Harlequin explores breadth across inference ideas on fast synthetic targets. Promising methods graduate from this showroom into [`Numenomics/apin`](https://github.com/Numenomics/apin), where they are tested in unpooled `(arena, hardware_profile, suite)` views under `apin`'s zero-family-leakage split registry (`dev` / `val` / `holdout`) on real Stan posteriors, exact-truth Frontier cases, and GPU workloads. As ideas graduate, entries here will link to their `apin` records.",
         "",
         "## Repository layout",
         "",
