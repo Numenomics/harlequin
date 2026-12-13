@@ -2,8 +2,8 @@
 
 Harlequin contains three ways to explore Bayesian inference.
 
-- [Inference Atlas](https://numenomics-mcmc-viz.m0hawk.workers.dev) runs samplers beside NUTS in the browser. See the [WebAssembly implementation](atlas/README.md).
-- [Cascade benchmarks](https://numenomics-eval.m0hawk.workers.dev) compares completed runs, diagnostics, accuracy and cost. The [evaluation guide](eval/README.md) explains the datasets and reproduction limits.
+- [Inference Atlas](https://atlas.numenomics.com) runs samplers beside NUTS in the browser. See the [WebAssembly implementation](atlas/README.md).
+- [Cascade benchmarks](https://eval.numenomics.com) compares completed runs, diagnostics, accuracy and cost. The [evaluation guide](eval/README.md) explains the datasets and reproduction limits.
 - The [catalog](ONTOLOGY.md) organizes 125 prototypes. Each project has a mathematical description and a Python verification harness. The shared harness targets small synthetic examples. The [apin arena](https://github.com/Numenomics/apin) scores independent submissions.
 
 ## Catalog overview

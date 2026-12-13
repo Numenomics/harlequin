@@ -2,6 +2,7 @@
 # Same worker name as the earlier planning prototype, so this replaces it at the same URL.
 name = "numenomics-mcmc-viz"
 compatibility_date = "2026-12-01"
+routes = [{ pattern = "atlas.numenomics.com", custom_domain = true }]
 
 [assets]
 directory = "./web"

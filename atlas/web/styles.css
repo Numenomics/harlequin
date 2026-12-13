@@ -192,6 +192,58 @@ a:hover {
   padding: 0 var(--gutter);
 }
 
+/* ---------- Crosslink utility bar ---------- */
+
+.num-bar {
+  background: var(--paper);
+  border-bottom: 1px solid var(--rule);
+  font: 400 13.5px/1.25 var(--sc);
+  letter-spacing: 0.04em;
+}
+
+.num-bar-inner {
+  max-width: 1360px;
+  margin: 0 auto;
+  padding: 6px var(--gutter);
+  min-height: 34px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 18px;
+}
+
+.num-bar a {
+  color: var(--muted);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.num-bar a:hover {
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--rule);
+  text-underline-offset: 0.24em;
+}
+
+.num-bar a[aria-current="page"] {
+  color: var(--ink);
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-color: var(--ink);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 0.24em;
+}
+
+.num-bar .num-bar-gh {
+  margin-left: auto;
+}
+
+@media (max-width: 480px) {
+  .num-bar .num-bar-gh {
+    margin-left: 0;
+  }
+}
+
 /* ---------- Masthead and posteriors ---------- */
 
 .title-block {

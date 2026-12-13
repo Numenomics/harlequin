@@ -2,9 +2,9 @@
 
 An interactive page that runs Bayesian samplers on 2D posteriors, each beside NUTS, entirely in the browser. The samplers come from the [Numenomics papers](https://github.com/Numenomics/papers), from the Cascade flagship in [`Numenomics/numenomics`](https://github.com/Numenomics/numenomics) (engine vNext, the Thermodynamic Continuation Engine), and from the ideas in this repository. For the engine and paper methods the page compiles the real engine to WebAssembly and calls it; it does not re-implement them.
 
-> **Teaching & illustration only — never a benchmark.** The Inference Atlas is an interactive 2D visual illustration and teaching tool for inspecting sampler geometry and micro-steps. It makes no benchmark claims of any kind. All quantitative benchmarks, high-dimensional evaluations and leaderboards live in **[apin](https://apin-flywheel.m0hawk.workers.dev)** ([`Numenomics/apin`](https://github.com/Numenomics/apin)).
+> **Teaching & illustration only — never a benchmark.** The Inference Atlas is an interactive 2D visual illustration and teaching tool for inspecting sampler geometry and micro-steps. It makes no benchmark claims of any kind. All quantitative benchmarks, high-dimensional evaluations and leaderboards live in **[apin](https://apin.numenomics.com)** ([`Numenomics/apin`](https://github.com/Numenomics/apin)).
 
-Live: <https://numenomics-mcmc-viz.m0hawk.workers.dev>
+Live: <https://atlas.numenomics.com>
 
 ## Methods
 

@@ -116,6 +116,50 @@ button, select, input { font: inherit; color: inherit; }
 .wrap { max-width: 1216px; margin: 0 auto; padding: 0 16px; }
 @media (min-width: 900px) { .wrap { padding: 0 28px; } }
 
+/* ------------------------------------------------------------ crosslink bar */
+
+.num-bar {
+  background: var(--ground);
+  border-bottom: 1px solid var(--line);
+  font-family: var(--font);
+  font-size: 13px;
+  line-height: 1.25;
+}
+.num-bar-inner {
+  min-height: 34px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 18px;
+}
+.num-bar a {
+  color: var(--ink-2);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.num-bar a:hover {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.num-bar a[aria-current="page"] {
+  color: var(--ink);
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 4px;
+}
+.num-bar .num-bar-gh {
+  margin-left: auto;
+}
+@media (max-width: 480px) {
+  .num-bar .num-bar-gh {
+    margin-left: 0;
+  }
+}
+
 /* ------------------------------------------------------------ top bar */
 
 .top { background: var(--surface); border-bottom: 1px solid var(--line); }
