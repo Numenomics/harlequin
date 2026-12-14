@@ -527,6 +527,33 @@ class V05ExportTests(unittest.TestCase):
             self.assertEqual(t["methods"]["prism"]["status"], "ok")
             self.assertGreater(t["methods"]["prism"]["energy_score"], 0.0)
 
+    @unittest.skipUnless(
+        (bakeoff.DEFAULT_APIN_DIR / bakeoff.PFN_PPD_FILE).is_file(),
+        "pfn ppd sota artifact is not checked out",
+    )
+    def test_pfn_ppd_sota_export_integrity(self):
+        release = json.loads(bakeoff.DEFAULT_OUT.read_text(encoding="utf-8"))
+        self.assertEqual(release["pfn_ppd_file"], bakeoff.PFN_PPD_OUT_NAME)
+        expected_bytes = bakeoff.serialize(
+            bakeoff.build_pfn_ppd(bakeoff.DEFAULT_APIN_DIR),
+            max_bytes=bakeoff.MAX_PFN_BYTES,
+            label=bakeoff.PFN_PPD_OUT_NAME,
+        )
+        self.assertEqual(bakeoff.DEFAULT_PFN_OUT.read_bytes(), expected_bytes)
+        pfn = json.loads(expected_bytes.decode("utf-8"))
+        self.assertEqual(pfn["provenance"]["file"], bakeoff.PFN_PPD_FILE)
+        self.assertEqual(len(pfn["declared_methods"]), 9)
+        self.assertEqual(len(pfn["blind_methods"]), 7)
+        self.assertEqual(len(pfn["targets"]), 14)
+        splits = Counter(t["split"] for t in pfn["targets"])
+        self.assertEqual(dict(splits), {"dev": 7, "val": 1, "holdout": 2, "blind": 4})
+        for t in pfn["targets"]:
+            expected = pfn["blind_methods"] if t["track"] == "blind" else pfn["declared_methods"]
+            self.assertEqual(list(t["methods"]), expected)
+            hero = "NumenomicsPFNAuto" if t["track"] == "blind" else "NumenomicsPFN"
+            self.assertEqual(t["methods"][hero]["status"], "ok")
+            self.assertGreater(t["methods"][hero]["energy_score"], 0.0)
+
 
 class ReleaseIndexTests(unittest.TestCase):
     def test_bakeoff_is_the_default_and_the_v03_releases_are_archived_intact(self):

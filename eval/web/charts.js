@@ -202,9 +202,16 @@ function EvalCharts({ esc, label, fmt }) {
     }
     ranked.forEach((a, i) => {
       const y = top + (i + 0.5) * step,
-        isHero = a.id === "prism" || a.id === "prism_raw",
+        isHero =
+          a.id === "prism" ||
+          a.id === "prism_raw" ||
+          a.id === "NumenomicsPFN" ||
+          a.id === "NumenomicsPFNAuto" ||
+          a.id === "NumenomicsPFNDyadic",
         color = isHero ? green : ink;
-      const missing = a.cells.every((m) => measure(m, key) == null);
+      const isPfnInf = (m) =>
+        Boolean(m?.pfn && ((key === "joint_nll" && m.joint_nll_infinite) || (key === "excess_nll" && m.excess_nll_infinite)));
+      const missing = a.cells.every((m) => measure(m, key) == null && !isPfnInf(m));
       const name = engineName(a.id);
       const q = (v) => fmt(v, key);
       out += `<g class="plot-row"><title>${esc(name)} · ${missing ? "No density" : "IQR " + q(a.q1) + " to " + q(a.q3)} · ${a.abstain} skipped</title>`;
@@ -234,19 +241,22 @@ function EvalCharts({ esc, label, fmt }) {
       }
       let failed = 0;
       a.cells.forEach((m, j) => {
-        const value = measure(m, key),
+        const isInf = isPfnInf(m);
+        const value = isInf ? Infinity : measure(m, key),
           pass = certified(m),
           abstain = m?.reliability === "abstain";
         const title =
           label(rows[j]) +
           " · " +
-          (pass ? (value == null ? "No density" : q(value)) : abstain ? "Skipped (>40 nodes)" : "Timed out");
+          (pass ? (value == null ? "No density" : q(value)) : abstain ? "Skipped" : "Failed / timed out");
         out += "<g><title>" + esc(title) + "</title>";
         if (!pass) {
           const px = gutter + 5 + failed++ * Math.min(4.5, 49 / Math.max(1, a.fail + a.abstain - 1));
           out += abstain
             ? `<circle cx="${px}" cy="${y}" r="2" fill="none" stroke="${rust}"/>`
             : line(px, y - 3.5, px, y + 3.5, rust, 1.4);
+        } else if (isInf) {
+          out += line(right + 12, y - 4.5, right + 12, y + 4.5, rust, 1.35);
         } else if (value != null && (!logScale || value > 0)) {
           const px = Math.max(left, Math.min(right, x(value)));
           out += line(px, y - 4.5, px, y + 4.5, color, 1.35);

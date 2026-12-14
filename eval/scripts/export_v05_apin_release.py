@@ -39,17 +39,22 @@ SOURCE_FORMAT = "apin_sota_bakeoff"
 SCHEMA = 3
 MAX_BYTES = 190_000
 MAX_SBI_BYTES = 80_000
+MAX_PFN_BYTES = 80_000
 
 EVAL_ROOT = pathlib.Path(__file__).resolve().parents[1]
 DEFAULT_APIN_DIR = pathlib.Path(__file__).resolve().parents[3] / "apin" / "data" / "colab_runs"
 DEFAULT_OUT = EVAL_ROOT / "web" / "data" / "releases" / f"{REV}.json"
 PRISM_SBI_OUT_NAME = "v05_prism_sbi.json"
 DEFAULT_SBI_OUT = EVAL_ROOT / "web" / "data" / "releases" / PRISM_SBI_OUT_NAME
+PFN_PPD_OUT_NAME = "v05_pfn_ppd.json"
+DEFAULT_PFN_OUT = EVAL_ROOT / "web" / "data" / "releases" / PFN_PPD_OUT_NAME
 
 RUN_SCHEMA = "apin.run.v1"
 GPU_SCHEMA = "v3.2-colab-gpu-t4"
 PRISM_SBI_SCHEMA = "prism.lighthouse.v1"
 PRISM_SBI_FILE = "prism_lighthouse_sbi_results.json"
+PFN_PPD_SCHEMA = "pfn_ppd.sota.v1"
+PFN_PPD_FILE = "pfn_ppd_sota_results.json"
 CELLS_COLUMNS = ("cell_id", "status", "rung", "n_rel", "wall_s", "evals", "quarantined")
 SEEDS = 2  # replicates per (case, method) in every bake-off document
 
@@ -615,6 +620,179 @@ def prism_sbi_block(doc: dict[str, Any], name: str) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Epistemic PFN & Joint PPD
+# ---------------------------------------------------------------------------
+
+PFN_DECLARED_METHODS = (
+    "NumenomicsPFN",
+    "NumenomicsPFNDyadic",
+    "PriorLabsTabPFNV2",
+    "PriorLabsTabPFNBalanced",
+    "EpICL",
+    "NGBoost",
+    "NumPyHMC",
+    "ConjugateRidge",
+    "ExactBayesOracle",
+)
+PFN_BLIND_METHODS = (
+    "NumenomicsPFNAuto",
+    "EpICL",
+    "EpiCopula",
+    "PriorLabsTabPFNV2",
+    "PriorLabsTabPFNBalanced",
+    "NGBoost",
+    "ConjugateRidge",
+)
+
+
+def _pfn_cell(raw: dict[str, Any], name: str) -> dict[str, Any]:
+    failures = int(raw.get("failures") or 0)
+    kind = "ok" if failures == 0 else "error"
+    es = finite(raw.get("energy"))
+    if kind == "ok" and es is None:
+        raise ValueError(f"{name}: ok cell {raw.get('family')}/{raw.get('method')} lacks energy")
+    out: dict[str, Any] = {
+        "status": kind,
+        "k": int(raw["k"]),
+        "provenance": str(raw.get("provenance") or "stateless"),
+    }
+    inf_fields = raw.get("infinite_fields") or {}
+    if raw.get("joint_nll_infinite") or inf_fields.get("joint_nll"):
+        out["joint_nll_infinite"] = True
+    if raw.get("excess_nll_infinite") or inf_fields.get("excess_nll"):
+        out["excess_nll_infinite"] = True
+    for src, dst in (
+        ("energy", "energy_score"),
+        ("joint_nll", "joint_nll"),
+        ("marginal_crps", "marginal_crps"),
+        ("marginal_nll", "marginal_nll"),
+        ("decision_crps", "decision_crps"),
+        ("excess_nll", "excess_nll"),
+        ("cov90", "coverage_90"),
+        ("warm_ms", "infer_ms"),
+        ("train_seconds", "train_s"),
+    ):
+        val = r6(raw.get(src))
+        if val is not None and (dst != "train_s" or val > 0):
+            out[dst] = val
+    if raw.get("contrast_mode"):
+        out["contrast_mode"] = str(raw["contrast_mode"])
+    return out
+
+
+def pfn_ppd_block(doc: dict[str, Any], name: str) -> dict[str, Any]:
+    """Export the paired Track 1 (10 declared) and Track 2 (4 blind) PFN & PPD matrices."""
+    if doc.get("schema_version") != PFN_PPD_SCHEMA:
+        raise ValueError(f"{name}: schema_version {doc.get('schema_version')!r}, expected {PFN_PPD_SCHEMA!r}")
+    fmeta = doc.get("family_meta") or {}
+    declared_fams = [f for f, m in fmeta.items() if m.get("track") == "declared"]
+    blind_fams = [f for f, m in fmeta.items() if m.get("track") == "blind"]
+    if len(declared_fams) != 10 or len(blind_fams) != 4:
+        raise ValueError(
+            f"{name}: expected 10 declared and 4 blind families, got {len(declared_fams)} and {len(blind_fams)}"
+        )
+    sota_rows = {(r["family"], r["method"]): r for r in doc.get("sota_k10_rows") or []}
+    blind_rows = {(r["family"], r["method"]): r for r in doc.get("blind_rows") or []}
+
+    targets: list[dict[str, Any]] = []
+    for fam in declared_fams:
+        meta = fmeta[fam]
+        digests_ref: list[str] | None = None
+        k_ref: int | None = None
+        methods_out: dict[str, Any] = {}
+        for m in PFN_DECLARED_METHODS:
+            row = sota_rows.get((fam, m))
+            if row is None:
+                if m == "ExactBayesOracle" and meta["grade"] != "A":
+                    methods_out[m] = {"status": "skipped", "skip_reason": "grade_a_only"}
+                    continue
+                if m == "EpICL" and meta["binary"]:
+                    methods_out[m] = {"status": "skipped", "skip_reason": "continuous_only"}
+                    continue
+                raise ValueError(f"{name}: missing declared row {fam}/{m}")
+            digests = list(row.get("task_digests") or [])
+            if not digests:
+                raise ValueError(f"{name}: {fam}/{m} lacks task_digests")
+            if digests_ref is None:
+                digests_ref = digests
+                k_ref = int(row["k"])
+            elif digests != digests_ref or int(row["k"]) != k_ref:
+                raise ValueError(f"{name}: task pairing mismatch on {fam}/{m}")
+            methods_out[m] = _pfn_cell(row, name)
+        targets.append({
+            "target": fam,
+            "track": "declared",
+            "split": str(meta["split"]),
+            "grade": str(meta["grade"]),
+            "dim": int(meta["n_queries"]),
+            "n_context": int(meta["n_context"]),
+            "feature_dim": int(meta["feature_dim"]),
+            "binary": bool(meta["binary"]),
+            "latent": bool(meta["latent"]),
+            "has_decision": bool(meta.get("has_decision"))
+            or any(c.get("decision_crps") is not None for c in methods_out.values()),
+            "k": int(k_ref or 10),
+            "methods": methods_out,
+        })
+
+    for fam in blind_fams:
+        meta = fmeta[fam]
+        digests_ref = None
+        k_ref = None
+        methods_out = {}
+        for m in PFN_BLIND_METHODS:
+            row = blind_rows.get((fam, m))
+            if row is None:
+                raise ValueError(f"{name}: missing blind row {fam}/{m}")
+            digests = list(row.get("task_digests") or [])
+            if not digests:
+                raise ValueError(f"{name}: {fam}/{m} lacks task_digests")
+            if digests_ref is None:
+                digests_ref = digests
+                k_ref = int(row["k"])
+            elif digests != digests_ref or int(row["k"]) != k_ref:
+                raise ValueError(f"{name}: blind task pairing mismatch on {fam}/{m}")
+            methods_out[m] = _pfn_cell(row, name)
+        targets.append({
+            "target": fam,
+            "track": "blind",
+            "split": "blind",
+            "grade": "blind",
+            "dim": int(meta["n_queries"]),
+            "n_context": int(meta["n_context"]),
+            "feature_dim": int(meta["feature_dim"]),
+            "binary": bool(meta["binary"]),
+            "latent": bool(meta["latent"]),
+            "has_decision": bool(meta.get("has_decision"))
+            or any(c.get("decision_crps") is not None for c in methods_out.values()),
+            "k": int(k_ref or 15),
+            "methods": methods_out,
+        })
+
+    env = doc.get("environment") or {}
+    return {
+        "provenance": {
+            "file": name,
+            "schema_version": PFN_PPD_SCHEMA,
+            "suite_id": doc.get("suite_id"),
+            "paired_seed": doc.get("paired_seed"),
+            "blind_seed": doc.get("blind_seed"),
+            "k_paired": doc.get("k_paired"),
+            "k_blind": doc.get("k_blind"),
+            "train_tasks": doc.get("train_tasks"),
+            "blind_train_tasks": doc.get("blind_train_tasks"),
+            "draws": doc.get("draws"),
+            "worker_sha256": env.get("worker_sha256"),
+            "worker_protocol": env.get("worker_protocol"),
+            "packages": env.get("packages"),
+        },
+        "declared_methods": list(PFN_DECLARED_METHODS),
+        "blind_methods": list(PFN_BLIND_METHODS),
+        "targets": targets,
+    }
+
+
+# ---------------------------------------------------------------------------
 # excluded documents
 # ---------------------------------------------------------------------------
 
@@ -816,6 +994,10 @@ def build_release(apin_dir: pathlib.Path) -> dict[str, Any]:
         # Validate companion SBI payload during build_release too.
         prism_sbi_block(_read(apin_dir / PRISM_SBI_FILE), PRISM_SBI_FILE)
 
+    has_pfn_ppd = (apin_dir / PFN_PPD_FILE).is_file()
+    if has_pfn_ppd:
+        pfn_ppd_block(_read(apin_dir / PFN_PPD_FILE), PFN_PPD_FILE)
+
     present = {m: sum(1 for t in targets if m in t["methods"]) for m in methods}
     rel_summary: dict[str, Any] = {}
     for comparator in dict.fromkeys(k for t in targets for k in t["rel"]):
@@ -856,6 +1038,7 @@ def build_release(apin_dir: pathlib.Path) -> dict[str, Any]:
         "highd": HIGHD_STUB,
         "friends": friends,
         **({"prism_sbi_file": PRISM_SBI_OUT_NAME} if has_prism_sbi else {}),
+        **({"pfn_ppd_file": PFN_PPD_OUT_NAME} if has_pfn_ppd else {}),
         "paper_evals": {
             "present": present,
             "rel_summary": rel_summary,
@@ -878,6 +1061,13 @@ def build_prism_sbi(apin_dir: pathlib.Path) -> dict[str, Any] | None:
     return prism_sbi_block(_read(prism_path), PRISM_SBI_FILE)
 
 
+def build_pfn_ppd(apin_dir: pathlib.Path) -> dict[str, Any] | None:
+    pfn_path = pathlib.Path(apin_dir) / PFN_PPD_FILE
+    if not pfn_path.is_file():
+        return None
+    return pfn_ppd_block(_read(pfn_path), PFN_PPD_FILE)
+
+
 def serialize(payload: dict[str, Any], max_bytes: int = MAX_BYTES, label: str = f"{REV}.json") -> bytes:
     """Canonical bytes of a release: compact, UTF-8, no NaN or Infinity, under budget."""
     text = json.dumps(payload, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
@@ -895,18 +1085,27 @@ def main(argv: list[str] | None = None) -> int:
                         help=f"release file to write (default: {DEFAULT_OUT})")
     parser.add_argument("--sbi-out", type=pathlib.Path, default=None,
                         help=f"companion Prism SBI file (default: <out.parent>/{PRISM_SBI_OUT_NAME})")
+    parser.add_argument("--pfn-out", type=pathlib.Path, default=None,
+                        help=f"companion PFN PPD file (default: <out.parent>/{PFN_PPD_OUT_NAME})")
     parser.add_argument("--check", action="store_true",
                         help="build in memory and require --out to match byte for byte; write nothing")
     args = parser.parse_args(argv)
     if not args.apin_dir.is_dir():
         parser.error(f"--apin-dir {args.apin_dir} is not a directory")
     sbi_out = args.sbi_out or (args.out.parent / PRISM_SBI_OUT_NAME)
+    pfn_out = args.pfn_out or (args.out.parent / PFN_PPD_OUT_NAME)
     try:
         data = serialize(build_release(args.apin_dir))
         sbi_payload = build_prism_sbi(args.apin_dir)
         sbi_data = (
             serialize(sbi_payload, max_bytes=MAX_SBI_BYTES, label=PRISM_SBI_OUT_NAME)
             if sbi_payload is not None
+            else None
+        )
+        pfn_payload = build_pfn_ppd(args.apin_dir)
+        pfn_data = (
+            serialize(pfn_payload, max_bytes=MAX_PFN_BYTES, label=PFN_PPD_OUT_NAME)
+            if pfn_payload is not None
             else None
         )
     except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
@@ -926,6 +1125,10 @@ def main(argv: list[str] | None = None) -> int:
             if not sbi_out.is_file() or sbi_out.read_bytes() != sbi_data:
                 print(f"{REV}: {sbi_out} does not match the companion SBI export", file=sys.stderr)
                 return 1
+        if pfn_data is not None:
+            if not pfn_out.is_file() or pfn_out.read_bytes() != pfn_data:
+                print(f"{REV}: {pfn_out} does not match the companion PFN export", file=sys.stderr)
+                return 1
         print(f"OK {args.out} matches the export ({size})")
         return 0
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -933,6 +1136,9 @@ def main(argv: list[str] | None = None) -> int:
     if sbi_data is not None:
         sbi_out.parent.mkdir(parents=True, exist_ok=True)
         sbi_out.write_bytes(sbi_data)
+    if pfn_data is not None:
+        pfn_out.parent.mkdir(parents=True, exist_ok=True)
+        pfn_out.write_bytes(pfn_data)
     print(f"Wrote {args.out} ({size}) from {args.apin_dir}")
     return 0
 

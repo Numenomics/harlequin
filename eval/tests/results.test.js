@@ -29,6 +29,7 @@ function readArchive(rev) {
 const release = JSON.parse(readArchive("9ed045a"));
 const v05 = require("../web/data/releases/v05_sota.json");
 const v05PrismSbi = require("../web/data/releases/v05_prism_sbi.json");
+const v05PfnPpd = require("../web/data/releases/v05_pfn_ppd.json");
 const manifest = require("../web/data/releases.json");
 const { targets, n_seeds } = release.paper_evals;
 
@@ -664,4 +665,157 @@ test("Prism SBI & Amortized suite retains all 16 tasks, penalizes timeouts uncon
   assert.equal(uploaded[0].methods.prism.n_seeds, 2);
   assert.ok(Math.abs(uploaded[0].methods.prism.energy_score - 0.3) < 1e-12);
   assert.equal(uploaded[1].methods.prism.energy_score, 0.21);
+});
+
+test("PFN & PPD suite retains all 14 paired families, distinguishes ∞ from missing densities, and supports uploads", () => {
+  assert.equal(v05.pfn_ppd_file, "v05_pfn_ppd.json");
+  const pfnAll = benchmarkRows({ ...v05, prism_sbi: v05PrismSbi, pfn_ppd: v05PfnPpd }).filter((r) => r.suite === 4);
+  assert.equal(pfnAll.length, 14);
+  const declared = pfnAll.filter((r) => r.track !== "blind");
+  const blind = pfnAll.filter((r) => r.track === "blind");
+  assert.equal(declared.length, 10);
+  assert.equal(blind.length, 4);
+  assert.equal(engineName("NumenomicsPFN"), "PFN v2");
+  assert.equal(engineName("NumenomicsPFNAuto"), "PFN Auto");
+  assert.equal(engineName("PriorLabsTabPFNV2"), "TabPFN v2");
+
+  const declIds = Object.keys(declared[0].methods);
+  assert.equal(declIds.length, 9);
+  const order = standing(declared, declIds, "energy_score");
+  assert.deepEqual(
+    new Set(order.slice(0, 2).map((a) => a.id)),
+    new Set(["NumenomicsPFN", "NumenomicsPFNDyadic"]),
+  );
+  assert.equal(order[0].pass15, 10);
+  assert.equal(order[1].pass15, 10);
+
+  // Analytical Grade-A Bayes Oracle is a reference column and never claims contender winner badges
+  const gradeARow = declared.find((r) => r.grade === "A");
+  assert.equal(gradeARow.methods.ExactBayesOracle.oracle_ref, true);
+  assert.equal(winners(gradeARow, "joint_nll").has("ExactBayesOracle"), false);
+
+  // Sample-only particle methods report null joint_nll median rather than +Infinity
+  const hmcJnll = distribution(
+    declared.map((r) => r.methods.NumPyHMC),
+    "joint_nll",
+  );
+  assert.equal(hmcJnll.median, null);
+
+  // Duplicate-site latent targets omit ambient densities without turning blind medians infinite
+  const autoBlindJnll = distribution(
+    blind.map((r) => r.methods.NumenomicsPFNAuto),
+    "joint_nll",
+  );
+  assert.ok(Number.isFinite(autoBlindJnll.median));
+
+  // Direct upload of pfn_ppd.sota.v1 creates suite-4 rows
+  const uploadedPfn = benchmarkRows({
+    schema_version: "pfn_ppd.sota.v1",
+    family_meta: {
+      pfn_nig_v1: {
+        track: "declared",
+        split: "dev",
+        grade: "A",
+        binary: false,
+        latent: false,
+        has_decision: false,
+        n_context: 48,
+        n_queries: 8,
+        feature_dim: 4,
+      },
+    },
+    sota_k10_rows: [
+      {
+        family: "pfn_nig_v1",
+        split: "dev",
+        grade: "A",
+        method: "NumenomicsPFN",
+        k: 10,
+        failures: 0,
+        energy: 0.91,
+        joint_nll: 1.42,
+        marginal_crps: 0.58,
+        cov90: 0.9,
+        warm_ms: 0.45,
+      },
+    ],
+    blind_rows: [],
+  });
+  assert.equal(uploadedPfn.length, 1);
+  assert.equal(uploadedPfn[0].suite, 4);
+  assert.equal(uploadedPfn[0].methods.NumenomicsPFN.energy_score, 0.91);
+
+  // Both MMM families expose counterfactual decision scores, and infinite excess_nll is preserved
+  for (const mmmId of ["pfn_mmm_grid_v1", "pfn_mmm_v1"]) {
+    const mmmRow = declared.find((r) => r.target === mmmId);
+    assert.equal(mmmRow.has_decision, true);
+    assert.equal(mmmRow.methods.NumenomicsPFN.no_decision, false);
+    assert.ok(Number.isFinite(mmmRow.methods.NumenomicsPFN.decision_crps));
+  }
+  const bmaRow = declared.find((r) => r.target === "pfn_bma_v1");
+  assert.equal(bmaRow.methods.PriorLabsTabPFNBalanced.joint_nll_infinite, true);
+  assert.equal(bmaRow.methods.PriorLabsTabPFNBalanced.excess_nll_infinite, true);
+
+  // Direct upload of apin.pfn_ppd.v1 summaries/rows creates suite-4 rows and infers has_decision
+  const uploadedApinPfn = benchmarkRows({
+    schema_version: "apin.pfn_ppd.v1",
+    reports: [
+      {
+        method_id: "NumenomicsPFN",
+        suite: ["pfn_mmm_v1"],
+        grade: "C",
+        k: 10,
+        failures: 0,
+        energy: 0.97,
+        joint_nll_per_response: 0.51,
+        marginal_crps: 0.24,
+        decision_crps: 0.059,
+        coverage: { "0.9": 0.9 },
+        warm_seconds: 0.02,
+      },
+      {
+        method_id: "DiagonalPFN",
+        suite: ["pfn_mmm_v1"],
+        grade: "C",
+        k: 10,
+        failures: 0,
+        energy: 0.98,
+        joint_nll_per_response: 0.53,
+        marginal_crps: 0.25,
+        coverage: { "0.9": 0.89 },
+        warm_seconds: 0.002,
+      },
+      {
+        method_id: "BalancedCoupling",
+        suite: ["pfn_robust_v1"],
+        grade: "C",
+        k: 10,
+        failures: 0,
+        energy: 0.85,
+        joint_nll_per_response: 1.01,
+        marginal_crps: 0.31,
+        coverage: { "0.9": 0.91 },
+        warm_seconds: 0.003,
+      },
+      {
+        method_id: "PriorLabsTabPFNBalanced",
+        suite: ["pfn_bma_v1"],
+        grade: "A",
+        k: 10,
+        failures: 0,
+        energy: 5.42,
+        infinite_fields: { joint_nll: "+inf", excess_nll: "+inf" },
+        marginal_crps: 2.47,
+        coverage: { "0.9": 0.275 },
+        warm_ms: 307.7,
+      },
+    ],
+  });
+  assert.equal(uploadedApinPfn.length, 3);
+  assert.equal(uploadedApinPfn[0].has_decision, true);
+  assert.deepEqual(Object.keys(uploadedApinPfn[0].methods), ["NumenomicsPFN", "DiagonalPFN"]);
+  assert.ok(Math.abs(uploadedApinPfn[0].methods.NumenomicsPFN.infer_ms - 20) < 1e-9);
+  assert.deepEqual(Object.keys(uploadedApinPfn[1].methods), ["BalancedCoupling"]);
+  assert.equal(uploadedApinPfn[1].methods.BalancedCoupling.energy_score, 0.85);
+  assert.equal(uploadedApinPfn[2].methods.PriorLabsTabPFNBalanced.excess_nll_infinite, true);
 });

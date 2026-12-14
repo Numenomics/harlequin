@@ -12,6 +12,8 @@ The matrix and strip include every scored target. Failed runs and abstentions co
 
 The **SBI & Amortized** suite compares `Prism` (`numenomics-sbi`) against native-default BayesFlow 2.1.1 and `sbi` 0.28.0 estimators across 13 simulator-only SBI tasks (8 development and 5 sealed holdouts) and 3 likelihood-equipped amortized tasks on paired `N = 2,000` frozen simulation banks (`prism_lighthouse_sbi_results.json`), scored by Energy Score, Energy Skill, exact held-out `log q`, reference C2ST, 90% coverage and per-observation inference latency.
 
+The **PFN & PPD** suite compares `NumenomicsPFN`, `NumenomicsPFNDyadic` and `NumenomicsPFNAuto` (`numenomics-sbi`) against `TabPFN v2`, `TabPFN Balanced`, `EpICL`, `EpiCopula`, `NGBoost`, `NumPyHMC` and the analytical Grade-A `ExactBayesOracle` across 10 declared structural predictive families (`K = 10` paired tasks spanning `dev`, `val` and `holdout`) and 4 raw-tabular blind discovery stress families (`K = 15` paired tasks, `pfn_ppd_sota_results.json`), scored by joint Energy Score, Joint NLL per response, Marginal CRPS, Marginal NLL, counterfactual Decision CRPS, 90% coverage and warm per-task latency.
+
 Verify that `web/data/releases/v05_sota.json` matches the sibling `apin` bake-off artifacts byte-for-byte:
 
 ```bash
