@@ -500,6 +500,33 @@ class V05ExportTests(unittest.TestCase):
         self.assertIsNone(neg_cell["apin"]["evals"])
         self.assertIsNone(neg_cell["apin"]["bias_ess_per_1k_evals"])
 
+    @unittest.skipUnless(
+        (bakeoff.DEFAULT_APIN_DIR / bakeoff.PRISM_SBI_FILE).is_file(),
+        "prism lighthouse artifact is not checked out",
+    )
+    def test_prism_sbi_lighthouse_export_integrity(self):
+        release = json.loads(bakeoff.DEFAULT_OUT.read_text(encoding="utf-8"))
+        self.assertEqual(release["prism_sbi_file"], bakeoff.PRISM_SBI_OUT_NAME)
+        expected_bytes = bakeoff.serialize(
+            bakeoff.build_prism_sbi(bakeoff.DEFAULT_APIN_DIR),
+            max_bytes=bakeoff.MAX_SBI_BYTES,
+            label=bakeoff.PRISM_SBI_OUT_NAME,
+        )
+        self.assertEqual(bakeoff.DEFAULT_SBI_OUT.read_bytes(), expected_bytes)
+        sbi = json.loads(expected_bytes.decode("utf-8"))
+        self.assertEqual(sbi["provenance"]["file"], bakeoff.PRISM_SBI_FILE)
+        self.assertEqual(sbi["provenance"]["n_sim"], 2000)
+        self.assertEqual(len(sbi["sbi_methods"]), 15)
+        self.assertEqual(len(sbi["amortized_methods"]), 21)
+        self.assertEqual(len(sbi["targets"]), 16)
+        splits = Counter(t["split"] for t in sbi["targets"])
+        self.assertEqual(dict(splits), {"dev": 8, "holdout": 5, "amortized": 3})
+        for t in sbi["targets"]:
+            expected = sbi["amortized_methods"] if t["split"] == "amortized" else sbi["sbi_methods"]
+            self.assertEqual(list(t["methods"]), expected)
+            self.assertEqual(t["methods"]["prism"]["status"], "ok")
+            self.assertGreater(t["methods"]["prism"]["energy_score"], 0.0)
+
 
 class ReleaseIndexTests(unittest.TestCase):
     def test_bakeoff_is_the_default_and_the_v03_releases_are_archived_intact(self):

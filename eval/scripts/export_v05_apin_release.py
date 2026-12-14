@@ -38,13 +38,18 @@ HARDWARE_BADGE = "apin bake-off · cpu-1/cpu-8/GPU"
 SOURCE_FORMAT = "apin_sota_bakeoff"
 SCHEMA = 3
 MAX_BYTES = 190_000
+MAX_SBI_BYTES = 80_000
 
 EVAL_ROOT = pathlib.Path(__file__).resolve().parents[1]
 DEFAULT_APIN_DIR = pathlib.Path(__file__).resolve().parents[3] / "apin" / "data" / "colab_runs"
 DEFAULT_OUT = EVAL_ROOT / "web" / "data" / "releases" / f"{REV}.json"
+PRISM_SBI_OUT_NAME = "v05_prism_sbi.json"
+DEFAULT_SBI_OUT = EVAL_ROOT / "web" / "data" / "releases" / PRISM_SBI_OUT_NAME
 
 RUN_SCHEMA = "apin.run.v1"
 GPU_SCHEMA = "v3.2-colab-gpu-t4"
+PRISM_SBI_SCHEMA = "prism.lighthouse.v1"
+PRISM_SBI_FILE = "prism_lighthouse_sbi_results.json"
 CELLS_COLUMNS = ("cell_id", "status", "rung", "n_rel", "wall_s", "evals", "quarantined")
 SEEDS = 2  # replicates per (case, method) in every bake-off document
 
@@ -521,6 +526,95 @@ def friends_block(doc: dict[str, Any], name: str) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Prism Lighthouse SBI & Amortized
+# ---------------------------------------------------------------------------
+
+def _sbi_cell(raw: dict[str, Any], name: str) -> dict[str, Any]:
+    kind = str(raw.get("status_kind") or ("ok" if raw.get("status") == "ok" else "error"))
+    if kind not in {"ok", "timeout", "skipped", "error"}:
+        raise ValueError(f"{name}: invalid status_kind {kind!r}")
+    es = finite(raw.get("mean_energy_score"))
+    if kind == "ok" and es is None:
+        raise ValueError(f"{name}: ok cell {raw.get('family_id')}/{raw.get('method_id')} lacks mean_energy_score")
+    out: dict[str, Any] = {"status": kind}
+    for src, dst in (
+        ("mean_energy_score", "energy_score"),
+        ("es_skill", "es_skill"),
+        ("mean_heldout_log_q", "heldout_log_q"),
+        ("coverage_90", "coverage_90"),
+        ("sbc_ks_stat", "sbc_ks_stat"),
+        ("ref_c2st_mean", "ref_c2st"),
+        ("ref_sw1_mean", "ref_sw1"),
+        ("train_wall_s", "train_s"),
+        ("batch_infer_ms_per_obs", "infer_ms"),
+        ("worst_stratum_es", "worst_es"),
+    ):
+        val = r6(raw.get(src))
+        if val is not None:
+            out[dst] = val
+    return out
+
+
+def prism_sbi_block(doc: dict[str, Any], name: str) -> dict[str, Any]:
+    """Export the paired Prism vs BayesFlow 2.1 / sbi 0.28 Lighthouse SBI and Amortized matrices."""
+    if doc.get("schema_version") != PRISM_SBI_SCHEMA:
+        raise ValueError(f"{name}: schema_version {doc.get('schema_version')!r}, expected {PRISM_SBI_SCHEMA!r}")
+    lh = doc.get("lighthouse") or {}
+    sbi_fams = list(lh.get("sbi_families") or [])
+    amort_fams = list(lh.get("amortized_families") or [])
+    sbi_methods = list(lh.get("sbi_methods") or [])
+    amort_methods = list(lh.get("amortized_methods") or [])
+    fmeta = lh.get("family_meta") or {}
+    if len(sbi_fams) != 13 or len(amort_fams) != 3:
+        raise ValueError(f"{name}: expected 13 SBI and 3 amortized families, got {len(sbi_fams)} and {len(amort_fams)}")
+    track_a = {(r["family_id"], r["method_id"]): r for r in lh.get("track_a_sbi") or []}
+    track_c = {(r["family_id"], r["method_id"]): r for r in lh.get("track_c_amortized") or []}
+    if len(track_a) != len(sbi_fams) * len(sbi_methods):
+        raise ValueError(f"{name}: incomplete track_a_sbi matrix ({len(track_a)} cells)")
+    if len(track_c) != len(amort_fams) * len(amort_methods):
+        raise ValueError(f"{name}: incomplete track_c_amortized matrix ({len(track_c)} cells)")
+
+    targets: list[dict[str, Any]] = []
+    for fam in sbi_fams:
+        meta = fmeta[fam]
+        targets.append({
+            "target": fam,
+            "split": str(meta["split"]),
+            "dim": int(meta["theta_dim"]),
+            "obs_dim": int(meta["obs_dim"]),
+            "obs_kind": str(meta["obs_kind"]),
+            "bounded": bool(meta.get("has_bounded_support")),
+            "methods": {m: _sbi_cell(track_a[(fam, m)], name) for m in sbi_methods},
+        })
+    for fam in amort_fams:
+        meta = fmeta[fam]
+        targets.append({
+            "target": fam,
+            "split": "amortized",
+            "dim": int(meta["theta_dim"]),
+            "obs_dim": int(meta["obs_dim"]),
+            "obs_kind": str(meta["obs_kind"]),
+            "bounded": bool(meta.get("has_bounded_support")),
+            "methods": {m: _sbi_cell(track_c[(fam, m)], name) for m in amort_methods},
+        })
+    return {
+        "provenance": {
+            "file": name,
+            "schema_version": PRISM_SBI_SCHEMA,
+            "seed": doc.get("seed"),
+            "n_sim": doc.get("n_sim"),
+            "n_eval": doc.get("n_eval"),
+            "n_draws": doc.get("n_draws"),
+            "n_ref_cases": doc.get("n_ref_cases"),
+            "hardware": doc.get("hardware"),
+        },
+        "sbi_methods": sbi_methods,
+        "amortized_methods": amort_methods,
+        "targets": targets,
+    }
+
+
+# ---------------------------------------------------------------------------
 # excluded documents
 # ---------------------------------------------------------------------------
 
@@ -717,6 +811,11 @@ def build_release(apin_dir: pathlib.Path) -> dict[str, Any]:
         "n_cells": len(friends_doc["cells"]), "max_drift": _max_drift(friends_doc),
     })
 
+    has_prism_sbi = (apin_dir / PRISM_SBI_FILE).is_file()
+    if has_prism_sbi:
+        # Validate companion SBI payload during build_release too.
+        prism_sbi_block(_read(apin_dir / PRISM_SBI_FILE), PRISM_SBI_FILE)
+
     present = {m: sum(1 for t in targets if m in t["methods"]) for m in methods}
     rel_summary: dict[str, Any] = {}
     for comparator in dict.fromkeys(k for t in targets for k in t["rel"]):
@@ -756,6 +855,7 @@ def build_release(apin_dir: pathlib.Path) -> dict[str, Any]:
         "atlas": ATLAS_STUB,
         "highd": HIGHD_STUB,
         "friends": friends,
+        **({"prism_sbi_file": PRISM_SBI_OUT_NAME} if has_prism_sbi else {}),
         "paper_evals": {
             "present": present,
             "rel_summary": rel_summary,
@@ -771,12 +871,19 @@ def build_release(apin_dir: pathlib.Path) -> dict[str, Any]:
     }
 
 
-def serialize(payload: dict[str, Any]) -> bytes:
+def build_prism_sbi(apin_dir: pathlib.Path) -> dict[str, Any] | None:
+    prism_path = pathlib.Path(apin_dir) / PRISM_SBI_FILE
+    if not prism_path.is_file():
+        return None
+    return prism_sbi_block(_read(prism_path), PRISM_SBI_FILE)
+
+
+def serialize(payload: dict[str, Any], max_bytes: int = MAX_BYTES, label: str = f"{REV}.json") -> bytes:
     """Canonical bytes of a release: compact, UTF-8, no NaN or Infinity, under budget."""
     text = json.dumps(payload, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
     data = (text + "\n").encode("utf-8")
-    if len(data) >= MAX_BYTES:
-        raise ValueError(f"{REV}.json is {len(data):,} bytes; it must stay below {MAX_BYTES:,}")
+    if len(data) >= max_bytes:
+        raise ValueError(f"{label} is {len(data):,} bytes; it must stay below {max_bytes:,}")
     return data
 
 
@@ -786,13 +893,22 @@ def main(argv: list[str] | None = None) -> int:
                         help=f"directory holding the sota_bakeoff_*.json documents (default: {DEFAULT_APIN_DIR})")
     parser.add_argument("--out", type=pathlib.Path, default=DEFAULT_OUT,
                         help=f"release file to write (default: {DEFAULT_OUT})")
+    parser.add_argument("--sbi-out", type=pathlib.Path, default=None,
+                        help=f"companion Prism SBI file (default: <out.parent>/{PRISM_SBI_OUT_NAME})")
     parser.add_argument("--check", action="store_true",
                         help="build in memory and require --out to match byte for byte; write nothing")
     args = parser.parse_args(argv)
     if not args.apin_dir.is_dir():
         parser.error(f"--apin-dir {args.apin_dir} is not a directory")
+    sbi_out = args.sbi_out or (args.out.parent / PRISM_SBI_OUT_NAME)
     try:
         data = serialize(build_release(args.apin_dir))
+        sbi_payload = build_prism_sbi(args.apin_dir)
+        sbi_data = (
+            serialize(sbi_payload, max_bytes=MAX_SBI_BYTES, label=PRISM_SBI_OUT_NAME)
+            if sbi_payload is not None
+            else None
+        )
     except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
         print(f"{REV}: export failed: {exc}", file=sys.stderr)
         return 1
@@ -806,10 +922,17 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{REV}: {args.out} does not match the export "
                   f"(on disk {len(current):,} bytes, rebuilt {len(data):,} bytes)", file=sys.stderr)
             return 1
+        if sbi_data is not None:
+            if not sbi_out.is_file() or sbi_out.read_bytes() != sbi_data:
+                print(f"{REV}: {sbi_out} does not match the companion SBI export", file=sys.stderr)
+                return 1
         print(f"OK {args.out} matches the export ({size})")
         return 0
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_bytes(data)
+    if sbi_data is not None:
+        sbi_out.parent.mkdir(parents=True, exist_ok=True)
+        sbi_out.write_bytes(sbi_data)
     print(f"Wrote {args.out} ({size}) from {args.apin_dir}")
     return 0
 

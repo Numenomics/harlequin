@@ -417,6 +417,27 @@ const EvalResults = (() => {
       blackjax_nuts: "BlackJAX NUTS",
       blackjax_smc: "BlackJAX SMC",
       blackjax_nuts_t4: "BlackJAX NUTS",
+      prism: "Prism",
+      prism_raw: "Prism raw",
+      bf_flow_matching: "BF Flow",
+      bf_coupling_spline: "BF Spline",
+      bf_coupling_spline_oracle_polished: "BF Spline+",
+      bf_coupling_affine: "BF Affine",
+      bf_coupling_affine_oracle_polished: "BF Affine+",
+      bf_diffusion: "BF Diff",
+      bf_consistency: "BF Consist",
+      sbi_npe_nsf: "sbi NPE",
+      sbi_npe_nsf_oracle_polished: "sbi NPE+",
+      sbi_fmpe: "sbi FMPE",
+      sbi_npse: "sbi NPSE",
+      sbi_simformer: "Simformer",
+      aegis_repaired_static_mask: "Aegis JAX",
+      aegis_repaired_static_mask_oracle_polished: "Aegis+",
+      amortized_npe: "MDN",
+      amortized_npe_oracle_polished: "MDN+",
+      cascade_repeated: "Cascade",
+      frozen_bank_abc: "kNN ABC",
+      prior_only_control: "Prior only",
     }),
   );
   const canonical = (id) => (id.startsWith("numenomics:") ? "numenomics" : id);
@@ -445,7 +466,8 @@ const EvalResults = (() => {
     );
   }
   const weakest = (cell) => equivalents(cell).at(-1)?.[0] ?? 0;
-  const certified = (cell) => cell?.reliability === "ok" && cell.bias_ess > 2 && weakest(cell) >= 15;
+  const certified = (cell) =>
+    cell?.sbi ? cell.status === "ok" : cell?.reliability === "ok" && cell.bias_ess > 2 && weakest(cell) >= 15;
   const lower = [
     "wall_s",
     "mean_nll",
@@ -456,13 +478,25 @@ const EvalResults = (() => {
     "tail_err",
     "asinh_mmd",
     "max_split_rhat",
+    "energy_score",
+    "infer_ms",
+    "train_s",
+    "ref_c2st",
+    "sbc_ks_stat",
   ];
   const measure = (cell, key) =>
     key === "iid" ? weakest(cell) : finiteNum(cell?.predictive?.[key] ?? cell?.[key]);
   function winners(row, key) {
     const candidates = Object.entries(row.methods).filter(
-      ([, m]) => certified(m) && (key !== "wall_s" || weakest(m) >= 62) && measure(m, key) != null,
+      ([, m]) => certified(m) && (key !== "wall_s" || m?.sbi || weakest(m) >= 62) && measure(m, key) != null,
     );
+    if (!candidates.length) return new Set();
+    if (key === "coverage_90") {
+      const bestErr = Math.min(...candidates.map(([, m]) => Math.abs(measure(m, key) - 0.9)));
+      return new Set(
+        candidates.filter(([, m]) => Math.abs(measure(m, key) - 0.9) <= bestErr + 1e-12).map(([id]) => id),
+      );
+    }
     const optimum = (lower.includes(key) ? Math.min : Math.max)(
       ...candidates.map(([, m]) => measure(m, key)),
     );
@@ -472,10 +506,13 @@ const EvalResults = (() => {
   // Interpolate on the original scale before plotting. An infinite endpoint
   // with positive weight makes the result infinite, even for an even sample.
   function distribution(cells, key) {
-    const penalty = key === "elpd" ? -Infinity : lower.includes(key) ? Infinity : 0;
-    const values = cells
-      .map((m) => (certified(m) ? (measure(m, key) ?? penalty) : penalty))
-      .sort((a, b) => a - b);
+    const penalty =
+      ["elpd", "heldout_log_q", "es_skill"].includes(key) ? -Infinity : lower.includes(key) ? Infinity : 0;
+    const sbiMissingDensity =
+      key === "heldout_log_q" && cells.some((m) => m?.sbi) && cells.every((m) => measure(m, key) == null);
+    const values = sbiMissingDensity
+      ? []
+      : cells.map((m) => (certified(m) ? (measure(m, key) ?? penalty) : penalty)).sort((a, b) => a - b);
     function quantile(p) {
       if (!values.length) return null;
       const i = p * (values.length - 1),
@@ -488,13 +525,27 @@ const EvalResults = (() => {
       q1: quantile(0.25),
       median: quantile(0.5),
       q3: quantile(0.75),
-      pass250: cells.filter((m) => certified(m) && weakest(m) >= 250).length,
+      pass250: cells.filter((m) => certified(m) && (m?.sbi || weakest(m) >= 250)).length,
       pass15: cells.filter(certified).length,
       fail: cells.filter((m) => !certified(m) && m?.reliability !== "abstain").length,
       abstain: cells.filter((m) => m?.reliability === "abstain").length,
     };
   }
   function standing(rows, engines, key) {
+    if (rows[0]?.suite === 3) {
+      return engines
+        .map((id) => {
+          const cells = rows.map((r) => r.methods[id]);
+          return {
+            id,
+            cells,
+            ...distribution(cells, key),
+            skill: distribution(cells, "es_skill").median ?? -Infinity,
+            es: distribution(cells, "energy_score").median ?? Infinity,
+          };
+        })
+        .sort((a, b) => b.pass15 - a.pass15 || b.skill - a.skill || a.es - b.es);
+    }
     return engines
       .map((id) => {
         const cells = rows.map((r) => r.methods[id]);
@@ -551,6 +602,147 @@ const EvalResults = (() => {
     };
   }
 
+  function sbiCellFromRaw(raw) {
+    const rawStatus = String(raw.status ?? "ok");
+    const status =
+      rawStatus === "ok"
+        ? "ok"
+        : rawStatus === "timeout" || rawStatus.includes("Timeout") || rawStatus.includes("exceeded")
+          ? "timeout"
+          : rawStatus === "skipped" || rawStatus.toLowerCase().includes("skipped")
+            ? "skipped"
+            : "error";
+    return {
+      sbi: true,
+      status,
+      reliability: status === "skipped" ? "abstain" : status,
+      energy_score: finiteNum(raw.energy_score ?? raw.mean_energy_score),
+      es_skill: finiteNum(raw.es_skill),
+      heldout_log_q: finiteNum(raw.heldout_log_q ?? raw.mean_heldout_log_q),
+      coverage_90: finiteNum(raw.coverage_90),
+      sbc_ks_stat: finiteNum(raw.sbc_ks_stat),
+      ref_c2st: finiteNum(raw.ref_c2st ?? raw.ref_c2st_mean),
+      ref_sw1: finiteNum(raw.ref_sw1 ?? raw.ref_sw1_mean),
+      train_s: finiteNum(raw.train_s ?? raw.train_wall_s),
+      infer_ms: finiteNum(raw.infer_ms ?? raw.batch_infer_ms_per_obs ?? raw.infer_wall_ms),
+      worst_es: finiteNum(raw.worst_es ?? raw.worst_stratum_es),
+    };
+  }
+  function mergeSbiCells(list) {
+    if (list.length === 1) return sbiCellFromRaw(list[0]);
+    const cells = list.map(sbiCellFromRaw);
+    const statuses = cells.map((c) => c.status);
+    const status = statuses.every((s) => s === "ok")
+      ? "ok"
+      : statuses.every((s) => s === "skipped")
+        ? "skipped"
+        : statuses.includes("timeout")
+          ? "timeout"
+          : "incomplete";
+    const out = {
+      sbi: true,
+      status,
+      reliability: status === "skipped" ? "abstain" : status,
+      n_seeds: cells.length,
+    };
+    for (const k of [
+      "energy_score",
+      "es_skill",
+      "heldout_log_q",
+      "coverage_90",
+      "sbc_ks_stat",
+      "ref_c2st",
+      "ref_sw1",
+      "train_s",
+      "infer_ms",
+      "worst_es",
+    ]) {
+      out[k] = median(cells.map((c) => c[k]));
+    }
+    return out;
+  }
+  function sbiLaneLabel(hw, nSim) {
+    const gpuStr = String(hw?.gpu ?? "");
+    const match = /RTX \d+\w*|Tesla T4/.exec(gpuStr);
+    const dev = match ? match[0] : "GPU/CPU";
+    return nSim ? `${dev} · N = ${Number(nSim).toLocaleString("en-US")}` : dev;
+  }
+  function sbiRowsFromBlock(block) {
+    if (!block?.targets?.length) return [];
+    const defaultLane = sbiLaneLabel(block.provenance?.hardware, block.provenance?.n_sim);
+    return block.targets.map((t) => ({
+      target: t.target,
+      lane: t.n_sim != null ? sbiLaneLabel(block.provenance?.hardware, t.n_sim) : defaultLane,
+      split: t.split,
+      suite: 3,
+      dim: finiteNum(t.dim),
+      obs_dim: finiteNum(t.obs_dim),
+      obs_kind: t.obs_kind ?? "dense",
+      bounded: Boolean(t.bounded),
+      methods: Object.fromEntries(
+        Object.entries(t.methods).map(([id, c]) => [id, Array.isArray(c) ? mergeSbiCells(c) : sbiCellFromRaw(c)]),
+      ),
+    }));
+  }
+  function collectUploadedSbiTargets(tracks, fmeta, fallbackNSim) {
+    const groups = new Map();
+    for (const [track, splitOverride] of tracks) {
+      for (const r of track) {
+        if (r.scenario && r.scenario !== "in_distribution") continue;
+        const fam = r.family_id;
+        const meta = fmeta?.[fam] ?? {};
+        const split = splitOverride ?? meta.split ?? r.split ?? "dev";
+        const nSim = finiteNum(r.n_sim) ?? finiteNum(fallbackNSim);
+        const key = `${nSim ?? ""}\0${split}\0${fam}`;
+        if (!groups.has(key)) {
+          groups.set(key, {
+            target: fam,
+            split,
+            n_sim: nSim,
+            dim: meta.theta_dim ?? (Number(/_(\d+)d$/.exec(fam)?.[1]) || null),
+            obs_dim: meta.obs_dim ?? null,
+            obs_kind: meta.obs_kind ?? "dense",
+            bounded: Boolean(meta.has_bounded_support),
+            methods: Object.create(null),
+          });
+        }
+        const bucket = groups.get(key).methods;
+        if (!bucket[r.method_id]) bucket[r.method_id] = [];
+        bucket[r.method_id].push(r);
+      }
+    }
+    return [...groups.values()].sort((a, b) => (a.n_sim ?? 0) - (b.n_sim ?? 0));
+  }
+  function sbiRowsFromBenchUpload(data) {
+    if (data?.schema_version === "prism.lighthouse.v1" && data.lighthouse) {
+      const lh = data.lighthouse;
+      return sbiRowsFromBlock({
+        provenance: { hardware: data.hardware, n_sim: data.n_sim },
+        targets: collectUploadedSbiTargets(
+          [
+            [lh.track_a_sbi ?? [], null],
+            [lh.track_c_amortized ?? [], "amortized"],
+          ],
+          lh.family_meta,
+          data.n_sim,
+        ),
+      });
+    }
+    if (data?.schema_version === "prism.sbi_bench.v2") {
+      return sbiRowsFromBlock({
+        provenance: { hardware: data.hardware, n_sim: null },
+        targets: collectUploadedSbiTargets(
+          [
+            [data.track_a_sbi ?? [], null],
+            [data.track_c_amortized ?? [], "amortized"],
+          ],
+          null,
+          null,
+        ),
+      });
+    }
+    return null;
+  }
   // Dimensions without a suffix come from apin_eval/{friends,gpu}_targets.py.
   const dimensions = new Map(
     Object.entries({
@@ -565,6 +757,8 @@ const EvalResults = (() => {
     }),
   );
   function benchmarkRows(data) {
+    const uploadedSbi = sbiRowsFromBenchUpload(data);
+    if (uploadedSbi) return uploadedSbi;
     const rows = [];
     function add(target, suite, methods, dim) {
       const [lane, split] = suite.split("/");
@@ -622,6 +816,9 @@ const EvalResults = (() => {
         );
         add(model, "cpu-8/applied", methods);
       }
+    }
+    if (release.prism_sbi?.targets) {
+      rows.push(...sbiRowsFromBlock(release.prism_sbi));
     }
     return rows;
   }
