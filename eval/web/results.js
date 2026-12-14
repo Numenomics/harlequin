@@ -438,6 +438,21 @@ const EvalResults = (() => {
       cascade_repeated: "Cascade",
       frozen_bank_abc: "kNN ABC",
       prior_only_control: "Prior only",
+      NumenomicsPFN: "PFN v2",
+      NumenomicsPFNAuto: "PFN Auto",
+      NumenomicsPFNDyadic: "PFN Dyadic",
+      PriorLabsTabPFNV2: "TabPFN v2",
+      PriorLabsTabPFNBalanced: "TabPFN Bal",
+      EpICL: "EpICL",
+      EpiCopula: "EpICL Cop",
+      NGBoost: "NGBoost",
+      NumPyHMC: "NumPy HMC",
+      ConjugateRidge: "Conj Ridge",
+      ExactBayesOracle: "Bayes Oracle",
+      EmpiricalBayes: "Emp Bayes",
+      Laplace: "Laplace",
+      DiagonalPFN: "Diag PFN",
+      BalancedCoupling: "Bal PFN",
     }),
   );
   const canonical = (id) => (id.startsWith("numenomics:") ? "numenomics" : id);
@@ -467,7 +482,7 @@ const EvalResults = (() => {
   }
   const weakest = (cell) => equivalents(cell).at(-1)?.[0] ?? 0;
   const certified = (cell) =>
-    cell?.sbi ? cell.status === "ok" : cell?.reliability === "ok" && cell.bias_ess > 2 && weakest(cell) >= 15;
+    cell?.sbi || cell?.pfn ? cell.status === "ok" : cell?.reliability === "ok" && cell.bias_ess > 2 && weakest(cell) >= 15;
   const lower = [
     "wall_s",
     "mean_nll",
@@ -483,12 +498,21 @@ const EvalResults = (() => {
     "train_s",
     "ref_c2st",
     "sbc_ks_stat",
+    "joint_nll",
+    "marginal_crps",
+    "marginal_nll",
+    "decision_crps",
+    "excess_nll",
   ];
   const measure = (cell, key) =>
     key === "iid" ? weakest(cell) : finiteNum(cell?.predictive?.[key] ?? cell?.[key]);
   function winners(row, key) {
     const candidates = Object.entries(row.methods).filter(
-      ([, m]) => certified(m) && (key !== "wall_s" || m?.sbi || weakest(m) >= 62) && measure(m, key) != null,
+      ([, m]) =>
+        certified(m) &&
+        !m?.oracle_ref &&
+        (key !== "wall_s" || m?.sbi || m?.pfn || weakest(m) >= 62) &&
+        measure(m, key) != null,
     );
     if (!candidates.length) return new Set();
     if (key === "coverage_90") {
@@ -508,11 +532,27 @@ const EvalResults = (() => {
   function distribution(cells, key) {
     const penalty =
       ["elpd", "heldout_log_q", "es_skill"].includes(key) ? -Infinity : lower.includes(key) ? Infinity : 0;
+    const densityKey = key === "joint_nll" || key === "marginal_nll" || key === "excess_nll";
+    const isPfnInf = (m) =>
+      Boolean(m?.pfn && ((key === "joint_nll" && m.joint_nll_infinite) || (key === "excess_nll" && m.excess_nll_infinite)));
+    const pool =
+      key === "excess_nll" && cells.some((m) => m?.no_oracle)
+        ? cells.filter((m) => !m?.no_oracle)
+        : densityKey && cells.some((m) => m?.no_ambient_density)
+          ? cells.filter((m) => !m?.no_ambient_density)
+          : key === "decision_crps" && cells.some((m) => m?.no_decision)
+            ? cells.filter((m) => !m?.no_decision)
+            : cells;
     const sbiMissingDensity =
       key === "heldout_log_q" && cells.some((m) => m?.sbi) && cells.every((m) => measure(m, key) == null);
-    const values = sbiMissingDensity
-      ? []
-      : cells.map((m) => (certified(m) ? (measure(m, key) ?? penalty) : penalty)).sort((a, b) => a - b);
+    const pfnMissingDensity =
+      densityKey &&
+      pool.some((m) => m?.pfn) &&
+      pool.every((m) => measure(m, key) == null && !isPfnInf(m));
+    const values =
+      sbiMissingDensity || pfnMissingDensity || !pool.length
+        ? []
+        : pool.map((m) => (certified(m) ? (measure(m, key) ?? penalty) : penalty)).sort((a, b) => a - b);
     function quantile(p) {
       if (!values.length) return null;
       const i = p * (values.length - 1),
@@ -525,13 +565,27 @@ const EvalResults = (() => {
       q1: quantile(0.25),
       median: quantile(0.5),
       q3: quantile(0.75),
-      pass250: cells.filter((m) => certified(m) && (m?.sbi || weakest(m) >= 250)).length,
+      pass250: cells.filter((m) => certified(m) && (m?.sbi || m?.pfn || weakest(m) >= 250)).length,
       pass15: cells.filter(certified).length,
       fail: cells.filter((m) => !certified(m) && m?.reliability !== "abstain").length,
       abstain: cells.filter((m) => m?.reliability === "abstain").length,
     };
   }
   function standing(rows, engines, key) {
+    if (rows[0]?.suite === 4) {
+      return engines
+        .map((id) => {
+          const cells = rows.map((r) => r.methods[id]);
+          return {
+            id,
+            cells,
+            ...distribution(cells, key),
+            es: distribution(cells, "energy_score").median ?? Infinity,
+            crps: distribution(cells, "marginal_crps").median ?? Infinity,
+          };
+        })
+        .sort((a, b) => b.pass15 - a.pass15 || a.es - b.es || a.crps - b.crps);
+    }
     if (rows[0]?.suite === 3) {
       return engines
         .map((id) => {
@@ -743,6 +797,212 @@ const EvalResults = (() => {
     }
     return null;
   }
+  function pfnCellFromRaw(raw, methodId, targetMeta) {
+    const rawStatus = String(raw?.status ?? (Number(raw?.failures ?? 0) === 0 ? "ok" : "error"));
+    const status =
+      rawStatus === "ok"
+        ? "ok"
+        : rawStatus === "skipped" || rawStatus === "unavailable"
+          ? "skipped"
+          : rawStatus === "timeout"
+            ? "timeout"
+            : "error";
+    const infFields = raw?.infinite_fields ?? {};
+    const rawJnll = raw?.joint_nll ?? raw?.joint_nll_per_response;
+    const rawExcess = raw?.excess_nll;
+    const jnllInf = Boolean(raw?.joint_nll_infinite || infFields.joint_nll || rawJnll === Infinity);
+    const excessInf = Boolean(
+      raw?.excess_nll_infinite || infFields.excess_nll || rawExcess === Infinity || (jnllInf && targetMeta?.grade === "A"),
+    );
+    return {
+      pfn: true,
+      oracle_ref: methodId === "ExactBayesOracle",
+      no_ambient_density: Boolean(targetMeta?.latent),
+      no_oracle: Boolean(targetMeta?.grade && targetMeta.grade !== "A"),
+      no_decision: !targetMeta?.has_decision,
+      status,
+      reliability: status === "skipped" ? "abstain" : status,
+      skip_reason: raw?.skip_reason ?? null,
+      provenance: raw?.provenance ?? null,
+      contrast_mode: raw?.contrast_mode ?? null,
+      k: finiteNum(raw?.k ?? targetMeta?.k),
+      energy_score: finiteNum(raw?.energy_score ?? raw?.energy),
+      joint_nll: jnllInf ? null : finiteNum(rawJnll),
+      joint_nll_infinite: jnllInf,
+      marginal_crps: finiteNum(raw?.marginal_crps),
+      marginal_nll: finiteNum(raw?.marginal_nll),
+      decision_crps: finiteNum(raw?.decision_crps),
+      excess_nll: excessInf ? null : finiteNum(rawExcess),
+      excess_nll_infinite: excessInf,
+      coverage_90: finiteNum(raw?.coverage_90 ?? raw?.cov90 ?? raw?.coverage?.["0.9"] ?? raw?.coverage?.[0.9]),
+      infer_ms: finiteNum(
+        raw?.infer_ms ?? raw?.warm_ms ?? (Number.isFinite(raw?.warm_seconds) ? 1000 * raw.warm_seconds : null),
+      ),
+      train_s: finiteNum(raw?.train_s ?? raw?.train_seconds),
+    };
+  }
+  function pfnRowsFromBlock(block) {
+    if (!block?.targets?.length) return [];
+    return block.targets.map((t) => {
+      const rawMethods = t.methods ?? {};
+      const hasDecision =
+        Boolean(t.has_decision) ||
+        Object.values(rawMethods).some((c) => finiteNum(c?.decision_crps) !== null);
+      const targetMeta = { ...t, has_decision: hasDecision };
+      return {
+        target: t.target,
+        track: t.track ?? (t.split === "blind" ? "blind" : "declared"),
+        lane: "CPU · paired SOTA",
+        split: t.split,
+        grade: t.grade ?? null,
+        suite: 4,
+        dim: finiteNum(t.dim ?? t.n_queries),
+        n_context: finiteNum(t.n_context),
+        feature_dim: finiteNum(t.feature_dim),
+        binary: Boolean(t.binary),
+        latent: Boolean(t.latent),
+        has_decision: hasDecision,
+        k: finiteNum(t.k),
+        methods: Object.fromEntries(
+          Object.entries(rawMethods).map(([id, c]) => [id, pfnCellFromRaw(c, id, targetMeta)]),
+        ),
+      };
+    });
+  }
+  function pfnRowsFromUpload(data) {
+    if (Array.isArray(data?.targets) && (Array.isArray(data.declared_methods) || Array.isArray(data.blind_methods))) {
+      return pfnRowsFromBlock(data);
+    }
+    const isSotaSchema = data?.schema_version === "pfn_ppd.sota.v1";
+    const isApinPfnSchema =
+      data?.schema_version === "apin.pfn_ppd.v1" ||
+      (!data?.schema_version &&
+        data?.suite_id === "apin.pfn_ppd.v1" &&
+        (Array.isArray(data?.rows) ||
+          Array.isArray(data?.sota_k10_rows) ||
+          Array.isArray(data?.blind_rows) ||
+          Array.isArray(data?.reports) ||
+          Array.isArray(data?.summaries)));
+    if (!isSotaSchema && !isApinPfnSchema) return null;
+    const fmeta = data.family_meta ?? {};
+    const normalizeRecord = (r) => {
+      const family =
+        r?.family ??
+        (Array.isArray(r?.suite) && r.suite.length === 1
+          ? r.suite[0]
+          : typeof r?.suite === "string"
+            ? r.suite
+            : Array.isArray(r?.suite) && r.suite.length > 1
+              ? r.suite.join("+")
+              : "pfn_suite");
+      return { ...r, family, method: r?.method ?? r?.method_id };
+    };
+    const fallbackList = (data.rows ?? data.reports ?? data.summaries ?? []).map(normalizeRecord);
+    const hasExplicitSplit = Boolean(data.sota_k10_rows?.length || data.blind_rows?.length);
+    const isBlindRecord = (r) =>
+      r.track === "blind" ||
+      r.split === "blind" ||
+      fmeta[r.family]?.track === "blind" ||
+      String(r.family).startsWith("blind_");
+    const declaredRows = hasExplicitSplit
+      ? (data.sota_k10_rows?.length ? data.sota_k10_rows : fallbackList.filter((r) => !isBlindRecord(r))).map(
+          normalizeRecord,
+        )
+      : fallbackList.filter((r) => !isBlindRecord(r));
+    const blindRows = hasExplicitSplit
+      ? (data.blind_rows ?? []).map(normalizeRecord)
+      : fallbackList.filter(isBlindRecord);
+    const declaredOrder = [
+      "NumenomicsPFN",
+      "NumenomicsPFNDyadic",
+      "PriorLabsTabPFNV2",
+      "PriorLabsTabPFNBalanced",
+      "EpICL",
+      "NGBoost",
+      "NumPyHMC",
+      "ConjugateRidge",
+      "ExactBayesOracle",
+    ];
+    const blindOrder = [
+      "NumenomicsPFNAuto",
+      "EpICL",
+      "EpiCopula",
+      "PriorLabsTabPFNV2",
+      "PriorLabsTabPFNBalanced",
+      "NGBoost",
+      "ConjugateRidge",
+    ];
+    const targets = [];
+    const byDeclared = new Map();
+    for (const r of declaredRows) {
+      if (!byDeclared.has(r.family)) byDeclared.set(r.family, Object.create(null));
+      byDeclared.get(r.family)[r.method] = r;
+    }
+    for (const [fam, group] of byDeclared) {
+      const meta = fmeta[fam] ?? {};
+      const extraIds = Object.keys(group).filter((id) => !declaredOrder.includes(id));
+      const orderedIds = [
+        ...declaredOrder.filter(
+          (id) =>
+            group[id] ||
+            (isSotaSchema && ((id === "ExactBayesOracle" && meta.grade !== "A") || (id === "EpICL" && meta.binary))),
+        ),
+        ...extraIds,
+      ];
+      const methods = Object.create(null);
+      for (const id of orderedIds) {
+        methods[id] =
+          group[id] ??
+          (id === "ExactBayesOracle"
+            ? { status: "skipped", skip_reason: "grade_a_only" }
+            : { status: "skipped", skip_reason: "continuous_only" });
+      }
+      const firstRow = Object.values(group)[0];
+      targets.push({
+        target: fam,
+        track: "declared",
+        split: meta.split ?? firstRow?.split ?? "dev",
+        grade: meta.grade ?? firstRow?.grade ?? null,
+        dim: meta.n_queries ?? null,
+        n_context: meta.n_context ?? null,
+        feature_dim: meta.feature_dim ?? null,
+        binary: Boolean(meta.binary),
+        latent: Boolean(meta.latent),
+        has_decision:
+          Boolean(meta.has_decision) || Object.values(group).some((r) => finiteNum(r?.decision_crps) !== null),
+        k: firstRow?.k ?? null,
+        methods,
+      });
+    }
+    const byBlind = new Map();
+    for (const r of blindRows) {
+      if (!byBlind.has(r.family)) byBlind.set(r.family, Object.create(null));
+      byBlind.get(r.family)[r.method] = r;
+    }
+    for (const [fam, group] of byBlind) {
+      const meta = fmeta[fam] ?? {};
+      const extraIds = Object.keys(group).filter((id) => !blindOrder.includes(id));
+      const ids = [...blindOrder.filter((id) => group[id]), ...extraIds];
+      const methods = Object.fromEntries(ids.map((id) => [id, group[id]]));
+      const firstRow = Object.values(group)[0];
+      targets.push({
+        target: fam,
+        track: "blind",
+        split: "blind",
+        grade: "blind",
+        dim: meta.n_queries ?? null,
+        n_context: meta.n_context ?? null,
+        feature_dim: meta.feature_dim ?? null,
+        binary: Boolean(meta.binary),
+        latent: Boolean(meta.latent),
+        has_decision:
+          Boolean(meta.has_decision) || Object.values(group).some((r) => finiteNum(r?.decision_crps) !== null),
+        k: firstRow?.k ?? null,
+        methods,
+      });
+    }
+    return pfnRowsFromBlock({ targets });
+  }
   // Dimensions without a suffix come from apin_eval/{friends,gpu}_targets.py.
   const dimensions = new Map(
     Object.entries({
@@ -759,6 +1019,8 @@ const EvalResults = (() => {
   function benchmarkRows(data) {
     const uploadedSbi = sbiRowsFromBenchUpload(data);
     if (uploadedSbi) return uploadedSbi;
+    const uploadedPfn = pfnRowsFromUpload(data);
+    if (uploadedPfn) return uploadedPfn;
     const rows = [];
     function add(target, suite, methods, dim) {
       const [lane, split] = suite.split("/");
@@ -819,6 +1081,9 @@ const EvalResults = (() => {
     }
     if (release.prism_sbi?.targets) {
       rows.push(...sbiRowsFromBlock(release.prism_sbi));
+    }
+    if (release.pfn_ppd?.targets) {
+      rows.push(...pfnRowsFromBlock(release.pfn_ppd));
     }
     return rows;
   }

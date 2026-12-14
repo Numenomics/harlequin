@@ -112,7 +112,7 @@ def exercise(browser, url, width):
     page.locator("[data-gpu]").first.click()
     capture(page, f"gpu{width}")
     page.click('[data-suite="3"]')
-    assert page.locator(".suites button").count() == 4
+    assert page.locator(".suites button").count() == 5
     assert page.locator("#spine-svg .plot-row").count() == 15
     assert "Prism" in page.inner_text(".matrix") and "BF" in page.inner_text(".matrix")
     measures(page, 6, "sbi")
@@ -123,6 +123,17 @@ def exercise(browser, url, width):
     measures(page, 6, "amortized")
     capture(page, f"sbi{width}")
     page.click("[data-sbi=sbi]")
+    page.click('[data-suite="4"]')
+    assert page.locator("#spine-svg .plot-row").count() == 9
+    assert "PFN" in page.inner_text(".matrix") and "TabPFN" in page.inner_text(".matrix")
+    measures(page, 6, "pfn_declared")
+    page.click("[data-sort=energy_score]")
+    assert "De Finetti" in page.inner_text("details")
+    page.click("[data-pfn=blind]")
+    assert page.locator("#spine-svg .plot-row").count() == 7
+    measures(page, 6, "pfn_blind")
+    capture(page, f"pfn{width}")
+    page.click("[data-pfn=declared]")
     for rev in ["9ed045a", "3c665b32", "bcddd967", "4527f33"]:
         page.select_option("#release", rev)
         page.wait_for_selector(".archived")
@@ -172,6 +183,15 @@ def exercise(browser, url, width):
             )
             assert "Prism" in page.inner_text(".matrix")
             check(page, "uploaded prism_sbi")
+        pfn_path = INPUTS / "pfn_ppd_sota_results.json"
+        if pfn_path.is_file():
+            page.set_input_files("#file", pfn_path)
+            page.wait_for_function(
+                "name => document.querySelector('#source').textContent.includes(name)",
+                arg=pfn_path.name,
+            )
+            assert "PFN" in page.inner_text(".matrix")
+            check(page, "uploaded pfn_ppd")
     sample = {
         "method": "numenomics",
         "arena": "posterior",
