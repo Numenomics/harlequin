@@ -52,7 +52,7 @@ jobs:
 
       - name: Syntax-check atlas web scripts
         working-directory: atlas
-        run: node --check web/app.js && node --check web/methods.js
+        run: node --check web/app.js && node --check web/marginals.js && node --check web/methods.js
 
       - name: Run eval site tests
         run: node --test eval/tests/results.test.js

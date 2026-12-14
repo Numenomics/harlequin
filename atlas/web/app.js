@@ -1,4 +1,5 @@
 import init, { Engine, target_keys, target_info, density_grid } from "./pkg/atlas_core.js";
+import { empiricalDensity, exactDensity, stripScale } from "./marginals.js";
 import { METHODS as methods } from "./methods.js";
 const $ = (id) => document.getElementById(id);
 const systemTheme = matchMedia("(prefers-color-scheme: dark)");
@@ -189,7 +190,7 @@ function grid(id, small = false) {
   const target = targets[id],
     key = target.key + ":" + small;
   if (cache.has(key)) return cache.get(key);
-  const n = small ? (id === 18 ? 23 : 48) : [18, 24].includes(id) ? 92 : id === 22 || id === 25 ? 135 : 236,
+  const n = small ? (id === 18 ? 23 : 48) : [18, 24].includes(id) ? 92 : id === 25 ? 135 : 236,
     k = n + 1;
   const bounds = target.bounds,
     raw = density_grid(target.key, targetSeed, k, k),
@@ -787,7 +788,24 @@ function resize() {
   base.height = canvas.height;
   const g = base.getContext("2d");
   g.scale(scale, scale);
-  view = { W, H, scale, small, L, R, B, T, width, height, strip, X, Y, xy, base };
+  view = {
+    W,
+    H,
+    scale,
+    small,
+    L,
+    R,
+    B,
+    T,
+    width,
+    height,
+    strip,
+    X,
+    Y,
+    xy,
+    base,
+    exact: [exactDensity(field.mx, field.total), exactDensity(field.my, field.total)],
+  };
   g.fillStyle = paper;
   g.fillRect(0, 0, W, H);
   if (layers.hpd) terrain(g, field, L, T, width, height);
@@ -852,25 +870,6 @@ function resize() {
   g.rotate(-pi / 2);
   label(g, target.yl, 0, 0, "center", font);
   g.restore();
-  if (layers.strips) {
-    for (const a of [0, 1]) {
-      const m = a ? field.my : field.mx,
-        mx = Math.max(...m);
-      const p = seq(m.length, (i) =>
-        a
-          ? [R + 5 + ((strip - 10) * m[i]) / mx, T + (height * i) / field.n]
-          : [L + (width * i) / field.n, T - 5 - ((strip - 10) * m[i]) / mx],
-      );
-      g.beginPath();
-      g.moveTo(...(a ? [R + 5, T] : [L, T - 5]));
-      for (const q of p) g.lineTo(...q);
-      g.lineTo(...(a ? [R + 5, B] : [R, T - 5]));
-      g.closePath();
-      g.fillStyle = fills[0.8];
-      g.fill();
-      line(g, p, pine, 1.25);
-    }
-  }
 
   if (layers.hpd && !small) {
     // Pick a point on the right edge of each actual level set. Stagger
@@ -914,28 +913,40 @@ function resize() {
   }
   render();
 }
-function empirical(c) {
+// Both curves use densities per unit viewport and a shared linear pixel scale
+// accommodating both curves without clamping. Extend the first and last half-cells
+// horizontally to preserve their area.
+function stripPoints(axis, density, scale) {
   const { L, R, T, width, height, strip } = view;
-  const n = 88,
-    h = engine.marginals(n);
+  const point = (t, d) => {
+    const size = (strip - 6) * (d / scale);
+    return axis ? [R + 5 + size, T + height * t] : [L + width * t, T - 5 - size];
+  };
+  const n = density.length;
+  return [point(0, density[0]), ...seq(n, (i) => point((i + 0.5) / n, density[i])), point(1, density[n - 1])];
+}
+
+function strips(c) {
+  const { L, R, T, B } = view,
+    hasDraws = engine.sample_count() > 0,
+    n = field.k,
+    h = hasDraws ? engine.marginals(n) : null,
+    // Importance weights are relative, so their sum need not be a draw count.
+    count = hasDraws && engine.draw_kind() === 1 ? engine.ess() : undefined;
   for (const a of [0, 1]) {
-    const values = seq(n, (i) => {
-      let v = 0;
-      for (let j = Math.max(0, i - 5); j <= Math.min(n - 1, i + 5); j++)
-        v += h[a ? 2 * n - 1 - j : j] * exp(-0.5 * ((i - j) / 1.45) ** 2);
-      return v;
-    });
-    const max = Math.max(...values) || 1;
-    line(
-      c,
-      seq(n, (i) =>
-        a
-          ? [R + 5 + ((strip - 10) * values[i]) / max, T + ((i + 0.5) / n) * height]
-          : [L + ((i + 0.5) / n) * width, T - 5 - ((strip - 10) * values[i]) / max],
-      ),
-      pen,
-      1.7,
-    );
+    const exact = view.exact[a],
+      emp = h ? empiricalDensity(a ? h.subarray(n).reverse() : h.subarray(0, n), count) : undefined,
+      scale = stripScale(exact, emp),
+      p = stripPoints(a, exact, scale);
+    c.beginPath();
+    c.moveTo(...(a ? [R + 5, T] : [L, T - 5]));
+    for (const q of p) c.lineTo(...q);
+    c.lineTo(...(a ? [R + 5, B] : [R, T - 5]));
+    c.closePath();
+    c.fillStyle = fills[0.8];
+    c.fill();
+    line(c, p, pine, 1.25);
+    if (emp) line(c, stripPoints(a, emp, scale), pen, 1.7);
   }
 }
 function machinery(c) {
@@ -1039,7 +1050,7 @@ function render() {
   if (layers.path || layers.frame) machinery(c);
   c.restore();
   if (layers.strips) {
-    if (engine.sample_count()) empirical(c);
+    strips(c);
     if (!small) {
       const x = L > 100 ? L - 97 : L;
       c.fillStyle = paper + "ed";
