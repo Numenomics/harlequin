@@ -93,14 +93,14 @@ def exercise(browser, url, width):
         measures(page, 5, lane)
         assert "iid@" in page.inner_text(".matrix tbody")
     capture(page, f"dark{width}")
-    page.click("#sealed")
+    page.click(".target [data-target=holdout_crossed_hierarchy_20d]")
     assert "Sealed" in page.inner_text("#inspect")
     page.click("#theme")
     page.click('[data-suite="1"]')
     measures(page, 5, "Friends")
     page.click("[data-view=predictive]")
     measures(page, 5, "predictions")
-    for i, count in enumerate([7, 7, 6]):
+    for i, count in enumerate([9, 9, 3]):
         page.locator(".matrix .target button").nth(i).click()
         assert page.locator("#bnn-svg .point").count() == count
         check(page, i)

@@ -56,6 +56,12 @@ const esc = (v) =>
 const label = (r) => (Object.hasOwn(names, r.target) ? names[r.target] : r.target);
 const charts = EvalCharts({ esc, label, fmt });
 const group = (r) => (Object.hasOwn(splits, r.split) ? splits[r.split] : r.split);
+function laneName(lane) {
+  if (lane !== "gpu-T4") return lane;
+  const smi = current?.data?.gpu?.nvidia_smi || current?.data?.provenance?.gpu?.nvidia_smi || current?.data?.hardware || "";
+  const match = /NVIDIA GeForce (RTX \d+\w*)|Tesla T4/.exec(smi);
+  return match ? match[1] || match[0] : "GPU";
+}
 const engines = (rows) => [...new Set(rows.flatMap((r) => Object.keys(r.methods)))];
 const predictive = () => Object.hasOwn(pred, s.metric);
 const byEval = "bias_ess_per_1k_evals";
@@ -147,9 +153,9 @@ function toolbar() {
   const hardware =
     lanes.length > 1
       ? '<div class="lanes" role="group" aria-label="Hardware lane">' +
-        lanes.map((l) => button("lane", l, esc(l), s.lane === l)).join("") +
+        lanes.map((l) => button("lane", l, esc(laneName(l)), s.lane === l)).join("") +
         "</div>"
-      : '<span class="lane">' + esc(lanes[0]) + "</span>";
+      : '<span class="lane">' + esc(laneName(lanes[0])) + "</span>";
   const options = Object.entries(choices)
     .map(([k, v]) => `<option value="${k}" ${k === s.metric ? "selected" : ""}>${v}</option>`)
     .join("");
@@ -305,9 +311,20 @@ function inspect(r, ids) {
         .map((key) => {
           if (predictive() && !m?.predictive && key in pred)
             return key === "elpd" ? '<td colspan="5" class="missing">No prediction</td>' : "";
-          if (!m?.evals && [byEval, "evals"].includes(key))
+          if (!(m?.evals > 0) && [byEval, "evals"].includes(key))
             return key === byEval ? '<td colspan="2" class="missing">No count</td>' : "";
-          return `<td class="${key === k ? (best.has(id) ? "val" : "active") : ""}">${number(m, key)}</td>`;
+          const evalNote =
+            key === "evals" && m?.evals_source
+              ? ' title="' +
+                esc(
+                  m.evals_source +
+                    (m.median_density_evals > 0
+                      ? ` · grad ${fmt(m.median_grad_evals, "evals")} + density ${fmt(m.median_density_evals, "evals")}`
+                      : ""),
+                ) +
+                '"'
+              : "";
+          return `<td class="${key === k ? (best.has(id) ? "val" : "active") : ""}"${evalNote}>${number(m, key)}</td>`;
         })
         .join("");
       return `<tr class="${s.engine === id ? "selected" : ""}"><th scope="row">${esc(engineName(id))}${status(m)}</th>
@@ -318,7 +335,7 @@ function inspect(r, ids) {
   const route = kernel(r.methods.numenomics);
   return `<section id="inspect" aria-live="polite"><div class="heading">
     <h2 title="${esc(r.target)}">${esc(label(r))} ${r.dim ? "<i>(d = " + esc(r.dim) + ")</i>" : ""}
-      <span class="meta">${esc(r.lane)} · ${esc(group(r))}</span></h2>
+      <span class="meta">${esc(laneName(r.lane))} · ${esc(group(r))}</span></h2>
     ${route ? '<span class="caption">Cascade kernel &nbsp; <strong>' + esc(route) + "</strong></span>" : ""}</div>
     <div class="scroll"><table class="detail"><thead><tr><th class="left">Engine</th>
     <th class="axis"><div class="scale"><span>${fmt(lo, axis)}</span><b>${columns[axis]}</b><span>${fmt(hi, axis)}</span></div></th>
