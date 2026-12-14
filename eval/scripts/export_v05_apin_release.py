@@ -32,12 +32,12 @@ from collections.abc import Callable
 from typing import Any
 
 REV = "v05_sota"
-DATE = "2026-12-12"
+DATE = "2026-12-14"
 LABEL = "Numenomics v0.5 — apin SOTA bake-off (Referee v2)"
-HARDWARE_BADGE = "apin bake-off · cpu-1/cpu-8/GPU-T4"
+HARDWARE_BADGE = "apin bake-off · cpu-1/cpu-8/GPU"
 SOURCE_FORMAT = "apin_sota_bakeoff"
 SCHEMA = 3
-MAX_BYTES = 150_000
+MAX_BYTES = 190_000
 
 EVAL_ROOT = pathlib.Path(__file__).resolve().parents[1]
 DEFAULT_APIN_DIR = pathlib.Path(__file__).resolve().parents[3] / "apin" / "data" / "colab_runs"
@@ -57,6 +57,7 @@ CPU_FILES = (
     ("cpu-1/holdout", "sota_bakeoff_cpu1_holdout.json"),
     ("cpu-8/dev", "sota_bakeoff_cpun_dev.json"),
     ("cpu-8/val", "sota_bakeoff_cpun_val.json"),
+    ("cpu-8/holdout", "sota_bakeoff_cpun_holdout.json"),
 )
 GPU_FILES = (
     ("gpu-T4/dev", "sota_bakeoff_gput4_dev.json"),
@@ -107,6 +108,12 @@ def finite(val: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return f if math.isfinite(f) else None
+
+
+def pos_finite(val: Any) -> float | None:
+    """A strictly positive finite float, or None (0 and negative sentinels mean unrecorded)."""
+    f = finite(val)
+    return f if f is not None and f > 0 else None
 
 
 def r6(val: Any) -> float | None:
@@ -262,8 +269,14 @@ def cross_check(doc: dict[str, Any], cells: dict[tuple[str, str], list[dict[str,
             ):
                 if any(r[field] is None for r in usable) or finite(agg.get(key)) is None:
                     raise ValueError(f"{where}: the cells or per_case lack {field}")
-                got = statistics.median(r[field] for r in usable)
-                if abs(got - float(agg[key])) > tol:
+                if field == "evals":
+                    vals = [r[field] for r in usable if r[field] > 0]
+                    got = statistics.median(vals) if vals else 0.0
+                    expected_val = float(agg[key]) if float(agg[key]) > 0 else 0.0
+                else:
+                    got = statistics.median(r[field] for r in usable)
+                    expected_val = float(agg[key])
+                if abs(got - expected_val) > tol:
                     raise ValueError(
                         f"{where}: median {field} over the cells is {got:.6g}, "
                         f"per_case reports {float(agg[key]):.6g} (tolerance {tol})"
@@ -279,9 +292,11 @@ def apin_context(agg: dict[str, Any]) -> dict[str, Any]:
     bias = agg.get("bias_ess") or {}
     raw = finite(bias.get("bias_ess"))
     wall = finite(agg.get("median_wall_s"))
-    evals = finite(agg.get("median_evals")) or None
+    evals = pos_finite(agg.get("median_evals"))
+    grad_evals = pos_finite(agg.get("median_grad_evals"))
+    density_evals = pos_finite(agg.get("median_density_evals"))
     kernel = (agg.get("routing") or {}).get("kernel")
-    out = {
+    out: dict[str, Any] = {
         "bias_ess": raw,
         "bias_ess_median": bias.get("bias_ess_median"),
         "wall_s": wall,
@@ -295,6 +310,12 @@ def apin_context(agg: dict[str, Any]) -> dict[str, Any]:
         "compile_s": agg.get("median_compile_s"),
         "rmst_s": agg.get("rmst_s"),
     }
+    if agg.get("evals_source"):
+        out["evals_source"] = str(agg["evals_source"])
+    if grad_evals is not None:
+        out["median_grad_evals"] = grad_evals
+    if density_evals is not None:
+        out["median_density_evals"] = density_evals
     if kernel:
         out["routing_kernel"] = compact_counts(kernel)
     return out
@@ -320,7 +341,7 @@ def cpu_cell(agg: dict[str, Any], rows: list[dict[str, Any]]) -> tuple[dict[str,
         "status": [str(r["status"]) for r in rows],
         "time_s": [r6(r["wall_s"]) for r in rows],
     }
-    evals = [r6(r["evals"]) if r["evals"] else None for r in rows]  # 0 = not recorded
+    evals = [r6(v) for r in rows for v in (pos_finite(r["evals"]),)]  # <=0 = not recorded
     if any(v is not None for v in evals):
         seeds["evals"] = evals
     # A shorter run can pass iid@n while recording n_rel < n.
@@ -404,6 +425,8 @@ def gpu_cell(rec: dict[str, Any], case: str) -> tuple[dict[str, Any], float | No
             "asinh_mmd", "min_ess_bulk", "min_ess_tail", "max_split_rhat", "ok",
         )},
     }
+    if rec["metrics"].get("protocol"):
+        cell["apin"]["protocol"] = rec["metrics"]["protocol"]
     return cell, raw
 
 
@@ -440,7 +463,7 @@ def gpu_target(doc: dict[str, Any], suite: str, name: str) -> dict[str, Any]:
 
 def nn_row(case: str, method: str, cell: dict[str, Any], agg: dict[str, Any], summary: dict[str, Any]) -> dict[str, Any]:
     accuracy = finite(summary.get("accuracy"))
-    evals = finite(agg.get("median_evals"))
+    evals = pos_finite(agg.get("median_evals"))
     row: dict[str, Any] = {
         "dataset": case, "dim": None, "model": case, "method": method,
         "time_s": agg.get("median_wall_s"),
@@ -450,7 +473,7 @@ def nn_row(case: str, method: str, cell: dict[str, Any], agg: dict[str, Any], su
         "timeout": int((agg.get("status") or {}).get("timeout") or 0) > 0,
         "status": list(cell["seeds"]["status"]),
     }
-    if evals:  # 0 = not recorded
+    if evals is not None:  # <=0 = not recorded
         row["evals"] = r6(evals)
     return row
 
@@ -501,35 +524,6 @@ def friends_block(doc: dict[str, Any], name: str) -> dict[str, Any]:
 # excluded documents
 # ---------------------------------------------------------------------------
 
-def _quarantine_evidence(path: pathlib.Path, apin_dir: pathlib.Path) -> dict[str, Any] | None:
-    """Confirm the cpu-8 holdout document is still rightly left out."""
-    if not path.exists():
-        return None
-    doc = _read(path)
-    if doc.get("per_case"):
-        raise ValueError(
-            f"{path.name} now carries scored aggregates, so it no longer matches its documented "
-            "exclusion. Add it to CPU_FILES and remove the exclusion, or record why it stays out."
-        )
-    shards = doc.get("shards") or []
-    limit = float(doc.get("drift_limit", 0.0))
-    quarantined = sorted(int(s) for s in doc.get("quarantined_shards") or [])
-    drifted = sorted(int(s["shard"]) for s in shards if float(s["calibration"]["drift"]) > limit)
-    if not quarantined or quarantined != drifted:
-        raise ValueError(
-            f"{path.name}: quarantined shards {quarantined} do not match the shards whose calibration "
-            f"drift exceeded {limit}: {drifted}. The documented exclusion no longer holds."
-        )
-    return {
-        "quarantined_shards": quarantined,
-        "max_drift": max(float(s["calibration"]["drift"]) for s in shards),
-        "case_ids": doc["case_ids"],
-        "drift_limit": r6(limit),
-        "scored_cases": 0,
-        "n_cells": len(doc.get("cells") or []),
-    }
-
-
 def _supersede_evidence(path: pathlib.Path, apin_dir: pathlib.Path) -> dict[str, Any] | None:
     """Record what the superseded first GPU holdout attempt measured."""
     kept = next(name for _, name in GPU_FILES if name == "sota_bakeoff_gput4_holdout.json")
@@ -555,12 +549,6 @@ def _supersede_evidence(path: pathlib.Path, apin_dir: pathlib.Path) -> dict[str,
 
 # Documents that sit next to the inputs but are not exported.
 EXCLUDED_FILES: tuple[dict[str, Any], ...] = (
-    {
-        "file": "sota_bakeoff_cpun_holdout.json",
-        "suite": "cpu-8/holdout",
-        "reason": "shard 0 is drift-quarantined and per_case is empty, so it has no scored aggregates",
-        "evidence": _quarantine_evidence,
-    },
     {
         "file": "sota_bakeoff_gput4_holdout_v1_pre_highd_fix.json",
         "suite": "gpu-T4/holdout",
@@ -597,7 +585,7 @@ def _xfmt(value: float | None) -> str:
 def build_summary(targets: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Scoreboard in the legacy five-column shape. Nothing is pooled across estimators."""
     lanes = []
-    for lane, hero in (("CPU", CPU_HERO), ("GPU-T4", GPU_HERO)):
+    for lane, hero in (("CPU", CPU_HERO), ("GPU", GPU_HERO)):
         cells = [t["methods"][hero] for t in targets if hero in t["methods"]]
         if cells:
             lanes.append((
@@ -659,7 +647,7 @@ def _hardware(budgets: dict[str, dict[str, Any]], gpu: dict[str, Any] | None) ->
         parts.append(f"{smi[0]} ({int(smi[1].split()[0]):,} {smi[1].split()[1]})")
     elif smi[0]:
         parts.append(smi[0])
-    return "apin Colab bake-off · " + " · ".join(parts)
+    return "apin bake-off · " + " · ".join(parts)
 
 
 def build_release(apin_dir: pathlib.Path) -> dict[str, Any]:
@@ -697,6 +685,8 @@ def build_release(apin_dir: pathlib.Path) -> dict[str, Any]:
             "max_evaluations": doc["budget"]["max_evaluations"],
             "n_chains": doc["budget"]["n_chains"],
             "n_draws": doc["n_draws"],
+            **{k: doc["budget"][k] for k in ("warmup", "peer_max_evals", "peer_timeout_seconds")
+               if k in doc["budget"]},
         })
         sources.append({
             "file": name, "suite": suite, "schema": RUN_SCHEMA, "plan_id": doc.get("plan_id"),
@@ -705,9 +695,14 @@ def build_release(apin_dir: pathlib.Path) -> dict[str, Any]:
         add(cpu_targets(doc, suite, name))
 
     gpu: dict[str, Any] | None = None
+    gpu_protocols: dict[str, Any] = {}
     for suite, name in GPU_FILES:
         doc = _read(apin_dir / name)
         gpu = gpu if gpu is not None else doc.get("gpu")
+        for rec in doc.get("runs") or []:
+            proto = (rec.get("metrics") or {}).get("protocol")
+            if rec.get("method") and isinstance(proto, dict):
+                gpu_protocols.setdefault(str(rec["method"]), proto)
         sources.append({
             "file": name, "suite": suite, "schema": GPU_SCHEMA,
             "generated_at": doc.get("generated_at"), "n_runs": len(doc.get("runs") or []),
@@ -749,6 +744,8 @@ def build_release(apin_dir: pathlib.Path) -> dict[str, Any]:
             "excluded": excluded_entries(apin_dir),
             "method_canonical": dict(METHOD_ALIASES),
             "budget": budgets,
+            **({"gpu": gpu} if gpu else {}),
+            **({"gpu_protocol": gpu_protocols} if gpu_protocols else {}),
             "dim": "parsed from the _<n>d suffix of a case id; null when the id carries none",
             "cell": "observed values plus explicit nulls for the unmeasured diagnostics (seeds.divs, "
                     "seeds.max_rhat, gate: unmeasured, not failed); results.js normalizeRelease() completes "

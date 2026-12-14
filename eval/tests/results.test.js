@@ -13,6 +13,7 @@ const {
   restoreArchive,
   benchmarkRows,
   distribution,
+  measure,
   standing,
   winners,
   engineName,
@@ -139,12 +140,12 @@ test("apin run.json adapter ingests single and multi-record payloads alongside s
 
 test("v0.5 bake-off completion counts every run, with crashes and invalid draws in the last slot", () => {
   const { targets: bakeoff } = normalizeRelease(v05).paper_evals;
-  assert.deepEqual(completion(bakeoff, "numenomics"), { totals: [42, 0, 0, 0], n: 42 });
+  assert.deepEqual(completion(bakeoff, "numenomics"), { totals: [48, 0, 0, 0], n: 48 });
   assert.deepEqual(completion(bakeoff, "numenomics_gpu_t4"), { totals: [6, 0, 0, 0], n: 6 });
-  assert.deepEqual(completion(bakeoff, "nutpie"), { totals: [36, 0, 0, 6], n: 42 });
-  assert.deepEqual(completion(bakeoff, "numpyro"), { totals: [40, 0, 0, 2], n: 42 });
-  assert.deepEqual(completion(bakeoff, "walnutpie"), { totals: [42, 0, 0, 0], n: 42 });
-  assert.equal(bakeoff.length, 24);
+  assert.deepEqual(completion(bakeoff, "nutpie"), { totals: [48, 0, 0, 0], n: 48 });
+  assert.deepEqual(completion(bakeoff, "numpyro"), { totals: [48, 0, 0, 0], n: 48 });
+  assert.deepEqual(completion(bakeoff, "walnutpie"), { totals: [48, 0, 0, 0], n: 48 });
+  assert.equal(bakeoff.length, 27);
   assert.deepEqual(
     bakeoff.filter((t) => t.suite.startsWith("gpu-")).map((t) => t.suite),
     ["gpu-T4/dev", "gpu-T4/val", "gpu-T4/holdout"],
@@ -154,8 +155,9 @@ test("v0.5 bake-off completion counts every run, with crashes and invalid draws 
 test("v0.5 cells complete to schema 3 with unmeasured diagnostics null, never passing or failing", () => {
   assert.equal(v05.source_format, "apin_sota_bakeoff");
   assert.equal(v05.schema, 3);
-  assert.equal(v05.date, "2026-12-12");
-  const { targets: bakeoff } = normalizeRelease(v05).paper_evals;
+  assert.equal(v05.date, "2026-12-14");
+  const norm = normalizeRelease(v05);
+  const { targets: bakeoff } = norm.paper_evals;
   const cpu = bakeoff[0].methods.numenomics;
   assert.equal(cpu.n, 2);
   assert.equal(cpu.ok_count, 2);
@@ -174,34 +176,107 @@ test("v0.5 cells complete to schema 3 with unmeasured diagnostics null, never pa
   assert.equal(cpu.div_free, 0);
   assert.equal(cpu.ran, 2);
   assert.equal(cpu.gate, null);
-  assert.equal(cpu.min_ess, 433.68795909317714);
-  assert.equal(cpu.apin.bias_ess, 433.68795909317714);
+  assert.equal(cpu.min_ess, 380.31017596469854);
+  assert.equal(cpu.apin.bias_ess, 380.31017596469854);
   // per_case has the exact median. The two seed times are rounded.
-  assert.equal(cpu.time_s, 0.8666311285005577);
+  assert.equal(cpu.time_s, 0.2884349914966151);
   assert.equal(cpu.apin.bias_ess_per_s, cpu.apin.bias_ess / cpu.time_s);
-  assert.equal(cpu.evals, 146860.5);
+  assert.equal(cpu.evals, 159408);
   assert.equal(cpu.apin.rungs, "Precision×2");
   assert.equal(cpu.apin.routing_kernel, "MultiChartBridge×2");
 
   // evals == 0 is the "not recorded" sentinel, so those cells carry no per-seed evaluations
-  const unrecorded = bakeoff[0].methods.cmdstan_diag_e;
+  const unrecorded = bakeoff[0].methods.pathfinder;
   assert.equal(unrecorded.evals, null);
   assert.equal("evals" in unrecorded.seeds, false);
+  assert.equal(bakeoff[0].methods.cmdstan_diag_e.evals, 19866);
+  assert.equal("evals" in bakeoff[0].methods.cmdstan_diag_e.seeds, true);
 
-  // a crashed seed is counted, not dropped
-  const partial = bakeoff.find(
-    (t) => t.suite === "cpu-1/val" && t.target === "val_rotated_multidriver_funnel_16d",
-  ).methods.numpyro;
-  assert.deepEqual(partial.seeds.status, ["crash", "ok"]);
+  // a timed-out seed is counted, not dropped, and its 0 sentinel never halves the measured seed's count
+  const partial = norm.friends.bnn_posterior.find(
+    (r) => r.model === "friends_breast_cancer_bnn" && r.method === "cmdstan_dense_e",
+  );
+  assert.deepEqual(partial.seeds.status, ["timeout", "ok"]);
   assert.equal(partial.status, "incomplete");
   assert.equal(partial.ok_count, 1);
+  assert.deepEqual(partial.seeds.evals, [null, 4909870]);
+  assert.equal(partial.evals, 4909873);
+  assert.equal(partial.apin.evals, 4909873);
+  assert.equal(partial.apin.median_grad_evals, 4909873);
+  assert.equal(partial.apin.evals_source, "cmdstan_leapfrog_csv");
+
+  // SMC preserves separate gradient and density counts alongside total evaluations
+  const smc = bakeoff[0].methods.blackjax_smc;
+  assert.equal(smc.apin.evals_source, "sampler_steps");
+  assert.ok(smc.apin.median_grad_evals > 0 && smc.apin.median_density_evals > 0);
+  assert.equal(smc.apin.evals, smc.apin.median_grad_evals + smc.apin.median_density_evals);
+
+  // negative evaluation sentinels normalize to null and never yield a negative rate
+  const negAdapted = normalizeRelease({
+    schema: "apin.run.v1",
+    hardware_profile: "cpu-1",
+    split: "dev",
+    case_ids: ["toy_2d"],
+    methods: ["nutpie"],
+    per_case: {
+      toy_2d: {
+        nutpie: {
+          bias_ess: { bias_ess: 120, worst_group: "mean" },
+          median_wall_s: 1.5,
+          median_evals: -1,
+          median_grad_evals: -1,
+          rungs: { Standard: 2 },
+          median_n_rel: 250,
+          reliability: "ok",
+        },
+      },
+    },
+  });
+  const negCell = negAdapted.paper_evals.targets[0].methods.nutpie;
+  assert.equal(negCell.evals, null);
+  assert.equal(negCell.apin.evals, null);
+  assert.equal(negCell.apin.bias_ess_per_1k_evals, null);
+
+  // benchmarkRows() also normalizes schema-3 bake-off releases before extracting dashboard cells
+  const negRows = benchmarkRows({
+    schema: 3,
+    source_format: "apin_sota_bakeoff",
+    paper_evals: {
+      targets: [
+        {
+          suite: "cpu-1/dev",
+          target: "toy_2d",
+          dim: 2,
+          methods: {
+            nutpie: {
+              seeds: { status: ["ok", "ok"], time_s: [1, 1], evals: [-1, -1], divs: [null, null], max_rhat: [null, null] },
+              min_ess: 120,
+              apin: {
+                bias_ess: 120,
+                wall_s: 1,
+                evals: -1,
+                bias_ess_per_s: 120,
+                bias_ess_per_1k_evals: -120000,
+                rungs: "Standard×2",
+                reliability: "ok",
+              },
+            },
+          },
+        },
+      ],
+    },
+  });
+  assert.equal(negRows[0].methods.nutpie.evals, null);
+  assert.equal(negRows[0].methods.nutpie.bias_ess_per_1k_evals, null);
+  assert.equal(measure(negRows[0].methods.nutpie, "bias_ess_per_1k_evals"), null);
+  assert.equal(distribution([negRows[0].methods.nutpie], "bias_ess_per_1k_evals").median, 0);
 
   // the GPU lane records case-level medians only
   const gpu = bakeoff.at(-1).methods.numenomics_gpu_t4;
   assert.equal(bakeoff.at(-1).dim, null);
   assert.deepEqual(gpu.seeds.status, ["ok", "ok"]);
   assert.deepEqual(gpu.seeds.time_s, [null, null]);
-  assert.equal(gpu.time_s, 14.2454);
+  assert.equal(gpu.time_s, 24.4985);
   assert.equal(gpu.max_rhat, 1.1362);
   assert.equal(gpu.gate, null);
   assert.equal(gpu.apin.arena, "posterior");
@@ -220,27 +295,23 @@ test("v0.5 ratios compare like with like on Bias-ESS and skip zero denominators"
       .filter((t) => t.suite.startsWith("gpu-"))
       .every((t) => Object.keys(t.rel).every((k) => k === "blackjax_nuts_t4")),
   );
-  // nutpie produced no usable draw set on these models, so there is nothing to divide by
+  // passive metering allows nutpie to complete all 24 CPU models
   const skipped = cpu.filter((t) => !t.rel.nutpie).map((t) => `${t.suite} ${t.target}`);
-  assert.deepEqual(skipped, [
-    "cpu-1/dev ill_cond_gaussian_100d",
-    "cpu-1/holdout holdout_skew_anisotropic_64d",
-    "cpu-8/dev ill_cond_gaussian_100d",
-  ]);
+  assert.deepEqual(skipped, []);
   const first = cpu[0];
   // the ratio is taken from the unrounded Bias-ESS values, then rounded
   const fromRounded = first.methods.numenomics.min_ess / first.methods.nutpie.min_ess;
   assert.ok(Math.abs(first.rel.nutpie.min_ess / fromRounded - 1) < 1e-4);
-  assert.equal(rel_summary.nutpie.min_ess.n, 18);
+  assert.equal(rel_summary.nutpie.min_ess.n, 24);
   assert.equal(rel_summary.blackjax_nuts_t4.min_ess.n, 3);
 });
 
-test("v0.5 friends split into 36 classical rows and 20 BNN predictions", () => {
+test("v0.5 friends split into 36 classical rows and 21 BNN predictions", () => {
   const f = normalizeRelease(v05).friends;
   assert.equal(f.n_classical, 4);
   assert.equal(f.n_nn, 3);
   assert.equal(f.classical.length, 36);
-  assert.equal(f.nn_bnn.length, 20);
+  assert.equal(f.nn_bnn.length, 21);
   // rows follow the plan's case order
   assert.deepEqual(f.classical_models, [
     "friends_few_group_j4",
@@ -255,26 +326,26 @@ test("v0.5 friends split into 36 classical rows and 20 BNN predictions", () => {
   ]);
   for (const model of f.classical_models)
     assert.equal(f.classical.filter((r) => r.model === model).length, 9);
-  // a ratio against nutpie only where nutpie produced a usable draw set
+  // a ratio against nutpie on every classical model where both produced usable draw sets
   assert.deepEqual(
     f.classical.filter((r) => r.rel).map((r) => r.model),
-    ["friends_few_group_j4", "friends_ordinal_j5_k4", "friends_hmetad_sdt"],
+    ["friends_few_group_j4", "friends_ordinal_j5_k4", "friends_hmetad_sdt", "friends_gp_lengthscale_funnel"],
   );
   assert.ok(
     f.classical.filter((r) => r.rel).every((r) => r.method === "numenomics" && r.rel.nutpie.min_ess > 0),
   );
-  const abstained = f.classical.find(
+  const gpFunnel = f.classical.find(
     (r) => r.model === "friends_gp_lengthscale_funnel" && r.method === "numenomics",
   );
-  assert.deepEqual(abstained.seeds.status, ["abstain", "abstain"]);
-  assert.equal(abstained.status, "incomplete");
+  assert.deepEqual(gpFunnel.seeds.status, ["ok", "ok"]);
+  assert.equal(gpFunnel.status, "ok");
   const perDataset = Object.fromEntries(
     f.nn_datasets.map((d) => [d, f.nn_bnn.filter((r) => r.dataset === d).length]),
   );
   assert.deepEqual(perDataset, {
-    friends_bnn_xor_moons: 7,
-    friends_breast_cancer_bnn: 7,
-    friends_digits_bnn: 6,
+    friends_bnn_xor_moons: 9,
+    friends_breast_cancer_bnn: 9,
+    friends_digits_bnn: 3,
   });
   for (const r of f.nn_bnn) {
     assert.equal(r.dim, null);
@@ -293,11 +364,11 @@ test("release index defaults to the bake-off and archives the v0.3 releases inta
     ["v05_sota", "9ed045a", "3c665b32", "bcddd967", "4527f33"],
   );
   const [current, ...archived] = manifest.releases;
-  assert.equal(current.date, "2026-12-12");
+  assert.equal(current.date, "2026-12-14");
   assert.equal(current.label, "Numenomics v0.5 — apin SOTA bake-off (Referee v2)");
-  assert.equal(current.hardware_badge, "apin bake-off · cpu-1/cpu-8/GPU-T4");
-  assert.equal(current.summary[0].headline, "48/48");
-  assert.equal(current.summary[0].sub, "CPU 42/42 · GPU-T4 6/6");
+  assert.equal(current.hardware_badge, "apin bake-off · cpu-1/cpu-8/GPU");
+  assert.equal(current.summary[0].headline, "54/54");
+  assert.equal(current.summary[0].sub, "CPU 48/48 · GPU 6/6");
   assert.deepEqual(current.summary, v05.summary);
   for (const r of archived) {
     assert.equal(r.archived, true);
@@ -382,8 +453,8 @@ test("real release retains all posterior cells and ranks engines independently o
   const ids = Object.keys(cpu[0].methods);
   const order = standing(cpu, ids, "bias_ess");
   assert.equal(order[0].id, "numenomics");
-  assert.equal(order[0].pass250, 8);
-  assert.equal(order[0].median, 113.61659445990125);
+  assert.equal(order[0].pass250, 9);
+  assert.equal(order[0].median, 139.35388832820715);
   assert.deepEqual(
     order.map((a) => a.id),
     standing(cpu, ids, "wall_s").map((a) => a.id),
@@ -391,12 +462,12 @@ test("real release retains all posterior cells and ranks engines independently o
   const bnn = all.filter((t) => t.split === "bnn");
   assert.equal(bnn.length, 3);
   assert.equal(bnn.flatMap((t) => Object.values(t.methods)).length, 27);
-  assert.equal(bnn.flatMap((t) => Object.values(t.methods)).filter((m) => m.predictive).length, 20);
-  assert.equal(bnn[0].methods.numenomics.reliability, "abstain");
+  assert.equal(bnn.flatMap((t) => Object.values(t.methods)).filter((m) => m.predictive).length, 21);
+  assert.equal(bnn[0].methods.numenomics.reliability, "ok");
   assert.equal(all.filter((t) => t.suite === 2).length, 3);
   assert.equal(
     all.some((t) => t.lane === "cpu-8" && t.split === "holdout"),
-    false,
+    true,
   );
 });
 

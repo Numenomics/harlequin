@@ -6,6 +6,10 @@
  * fail. */
 const EvalResults = (() => {
   const finiteNum = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  const posNum = (v) => {
+    const n = finiteNum(v);
+    return n !== null && n > 0 ? n : null;
+  };
 
   const median = (vals) => {
     const clean = vals
@@ -59,7 +63,7 @@ const EvalResults = (() => {
       seed: Array.from({ length: n }, (_, i) => (Number.isInteger(s.seed?.[i]) ? s.seed[i] : i)),
       status: s.status.map((st) => (typeof st === "string" ? st : "ok")),
       time_s: numArr("time_s"),
-      evals: numArr("evals"),
+      evals: Array.from({ length: n }, (_, i) => posNum(s.evals?.[i])),
       divs: numArr("divs"),
       max_rhat: numArr("max_rhat"),
       min_ess: numArr("min_ess"),
@@ -74,7 +78,7 @@ const EvalResults = (() => {
   // One recorded run: the same arrays, of length one.
   function seedsFromRecord(rec, metrics) {
     const timeS = finiteNum(rec.wall_s_median ?? rec.claimed_wall_s ?? metrics.time_s ?? metrics.wall_s);
-    const evals = finiteNum(rec.evals_median ?? metrics.evals ?? metrics.evals_median);
+    const evals = posNum(rec.evals_median ?? metrics.evals ?? metrics.evals_median);
     const minEss = finiteNum(metrics.min_ess ?? metrics.bulk_min_ess);
     const essPerS =
       finiteNum(metrics.ess_per_s) ??
@@ -350,17 +354,23 @@ const EvalResults = (() => {
   // it: counts and medians from the seeds, R-hat and divergences null where the
   // lanes did not record them, and the headline Bias-ESS first in its context.
   function completeBakeoffCell(cell) {
-    const { seeds, apin, ...rest } = cell;
+    const { seeds = { status: [] }, apin, ...rest } = cell;
     const out = { ...rest, ...summarizeSeeds(seedsFromArrays(seeds)) };
     if (out.seeds.evals.every((v) => v === null)) delete out.seeds.evals;
     // A reported case-level value is kept even when its seeds are not on record.
     for (const key of ["time_s", "evals", "max_rhat", "min_ess"]) {
-      if (key in cell) out[key] = finiteNum(cell[key]);
+      if (key in cell) out[key] = key === "evals" ? posNum(cell[key]) : finiteNum(cell[key]);
     }
     if (seeds.n_rel) out.seeds.n_rel = seeds.n_rel;
     if (apin?.wall_s != null) out.time_s = apin.wall_s;
-    if (apin && "evals" in apin) out.evals = apin.evals;
-    out.apin = { bias_ess: out.min_ess, ...apin };
+    if (apin && "evals" in apin) out.evals = posNum(apin.evals);
+    const nextApin = { bias_ess: out.min_ess, ...apin };
+    if ("evals" in nextApin) {
+      nextApin.evals = posNum(nextApin.evals);
+      nextApin.bias_ess_per_1k_evals =
+        nextApin.evals !== null && nextApin.bias_ess !== null ? (nextApin.bias_ess * 1000) / nextApin.evals : null;
+    }
+    out.apin = nextApin;
     return out;
   }
 
@@ -504,7 +514,9 @@ const EvalResults = (() => {
           const a = group[id];
           const bias = a.bias_ess?.bias_ess ?? finiteNum(a.bias_ess);
           const wall = a.median_wall_s,
-            evals = a.median_evals || null;
+            evals = posNum(a.median_evals),
+            gradEvals = posNum(a.median_grad_evals),
+            densityEvals = posNum(a.median_density_evals);
           const apin = {
             bias_ess: bias,
             wall_s: wall,
@@ -517,6 +529,9 @@ const EvalResults = (() => {
             reliability: a.reliability,
             compile_s: a.median_compile_s,
             rmst_s: a.rmst_s,
+            ...(a.evals_source ? { evals_source: a.evals_source } : {}),
+            ...(gradEvals !== null ? { median_grad_evals: gradEvals } : {}),
+            ...(densityEvals !== null ? { median_density_evals: densityEvals } : {}),
             routing_kernel: Object.entries(a.routing?.kernel ?? {})
               .map(([k, n]) => k + "×" + n)
               .join("+"),
@@ -580,7 +595,7 @@ const EvalResults = (() => {
       for (const [name, methods] of cases) add(name, "gpu-T4/" + (data.split ?? "gpu"), methods);
       return rows;
     }
-    const release = data.schema === 3 ? data : normalizeRelease(data);
+    const release = normalizeRelease(data);
     if (!["apin_case_summary", BAKEOFF_FORMAT].includes(release.source_format)) return [];
     for (const t of release.paper_evals.targets) {
       add(

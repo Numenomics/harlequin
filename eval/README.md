@@ -1,16 +1,16 @@
 # Cascade benchmarks
 
-[eval.numenomics.com](https://eval.numenomics.com) serves `web/` without a build step. The browser fetches the [release index](web/data/releases.json) and then the selected release. **Load apin run.json** reads local files in the browser. It accepts CPU and Friends `apin.run.v1` files, T4 bake-offs, and individual or grouped apin submissions. **Download JSON** returns the selected release or the original local file.
+[eval.numenomics.com](https://eval.numenomics.com) serves `web/` without a build step. The browser fetches the [release index](web/data/releases.json) and then the selected release. **Load apin run.json** reads local files in the browser. It accepts CPU and Friends `apin.run.v1` files, GPU lane bake-offs, and individual or grouped apin submissions. **Download JSON** returns the selected release or the original local file.
 
 ## Cascade v0.5
 
-The [default release](web/data/releases/v05_sota.json) contains the [apin](https://github.com/Numenomics/apin) Colab runs from 2026-12-12. Its engine identifiers remain `numenomics` and `numenomics_gpu_t4`.
+The [default release](web/data/releases/v05_sota.json) contains the [apin](https://github.com/Numenomics/apin) bake-off runs from 2026-12-14. Its engine identifiers remain `numenomics` and `numenomics_gpu_t4` (wire lane ID `gpu-T4`; actual device metadata is recorded in `hardware` and `provenance`).
 
-Referee v2 tests each CPU run against empirical nulls at 15, 62, 250 and 1,000 exact draws. The displayed pass size can exceed the number of draws returned. In that case the referee caps `n_rel` at the actual count. Bias-ESS measures performance across replicates on 64 hidden functionals. Rates use the unrounded medians in `per_case`. The T4 runs use a separate moment test.
+Referee v2 tests each CPU run against empirical nulls at 15, 62, 250 and 1,000 exact draws. The displayed pass size can exceed the number of draws returned. In that case the referee caps `n_rel` at the actual count. Bias-ESS measures performance across replicates on 64 hidden functionals. Rates use the unrounded medians in `per_case`. The GPU runs use a separate moment test alongside Bias-ESS.
 
-The matrix and strip include every scored target. Failed runs and abstentions contribute zero to Bias-ESS and both rates, and infinity to elapsed time. The cpu-8 holdout exceeded the clock drift limit. Its exclusion and the superseded GPU run appear in `provenance.excluded`.
+The matrix and strip include every scored target. Failed runs and abstentions contribute zero to Bias-ESS and both rates, and infinity to elapsed time. All six CPU splits (`cpu-1` and `cpu-8` across `dev`, `val`, and `holdout`) pass the clock drift limit; the superseded initial GPU holdout run appears in `provenance.excluded`.
 
-Verify that `web/data/releases/v05_sota.json` matches the sibling `apin` Colab artifacts byte-for-byte:
+Verify that `web/data/releases/v05_sota.json` matches the sibling `apin` bake-off artifacts byte-for-byte:
 
 ```bash
 python3 eval/scripts/export_v05_apin_release.py --check
