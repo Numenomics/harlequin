@@ -3,7 +3,8 @@
 # numenomics checkout.
 #
 # Usage:
-#   NUMENOMICS_PATH=/path/to/numenomics ./check-wasm-against-local-numenomics.sh
+#   NUMENOMICS_PATH=/path/to/numenomics ./check-wasm-against-local-numenomics.sh [--bindgen]
+# Add --bindgen to refresh the ignored web/pkg bindings for a local preview.
 #
 # Every `numenomics-*` / `cascade-next` git dependency is bound to the matching
 # crate under $NUMENOMICS_PATH, and the Cargo `--config patch."https://github.com/Numenomics/numenomics"...`
@@ -82,5 +83,10 @@ cargo test --release "${PATCHES[@]}"
 
 echo "== cargo build --release --target wasm32-unknown-unknown (against $NUMENOMICS_PATH) =="
 cargo build --release --target wasm32-unknown-unknown "${PATCHES[@]}"
+
+if [[ "${1:-}" == "--bindgen" ]]; then
+  wasm-bindgen --target web --no-typescript --out-dir "$ROOT/web/pkg" \
+    "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/atlas_core.wasm"
+fi
 
 echo "OK: contract tests passed and the wasm32-unknown-unknown build succeeded against $NUMENOMICS_PATH"

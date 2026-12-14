@@ -8,7 +8,7 @@ use numenomics_core::rng::PhaseDomain;
 use numenomics_vnext::{
     sampling::{stream, StreamTag},
     sota::{
-        fit_sota_plan, BridgeChart, CgttTarget, EvalBudget, LatentGeometry, MultiChartResidualBridge, PlanKernel,
+        fit_sota_plan, BridgeChart, EvalBudget, LatentGeometry, MultiChartResidualBridge, PlanKernel,
         RowIntegrator, RowMhmcSampler, RowState, SotaKernel, SotaPlan, SotaRunConfig, Stopwatch,
     },
     target::{Target as VNextTarget, TargetEvaluator},
@@ -71,41 +71,6 @@ impl VNextTarget for AtlasTarget<'_> {
     }
 }
 
-/// The public geometry maps y to θ. For gradients, apply Lᵀ to the
-/// CGTT pullback, including the derivative of its log Jacobian.
-struct Latent<'a> {
-    geo: &'a LatentGeometry,
-    pull: CgttTarget<'a>,
-}
-
-impl Latent<'_> {
-    fn xi(&self, y: &[f64]) -> [f64; 2] {
-        let c = self.geo.center();
-        let l = self.geo.chol();
-        [c[0] + l[0] * y[0], c[1] + l[2] * y[0] + l[3] * y[1]]
-    }
-}
-
-impl VNextTarget for Latent<'_> {
-    fn dim(&self) -> usize {
-        2
-    }
-    fn log_density(&self, y: &[f64]) -> f64 {
-        self.pull.log_density(&self.xi(y))
-    }
-    fn log_density_grad(&self, y: &[f64], grad: &mut [f64]) -> f64 {
-        let mut g = [0.0; 2];
-        let lp = self.pull.log_density_grad(&self.xi(y), &mut g);
-        let l = self.geo.chol();
-        grad[0] = l[0] * g[0] + l[2] * g[1];
-        grad[1] = l[3] * g[1];
-        if !lp.is_finite() {
-            grad.fill(0.0);
-        }
-        lp
-    }
-}
-
 fn kernel_name(k: Option<SotaKernel>) -> &'static str {
     match k {
         Some(SotaKernel::WalnutsNuts) => "WALNUTS-NUTS",
@@ -142,7 +107,6 @@ pub struct Sota {
     draws: Draws,
     bounds: [f64; 4],
     error: Option<String>,
-    divergences: usize,
 }
 
 impl Sota {
@@ -171,7 +135,6 @@ impl Sota {
             draws: Draws::new(DrawKind::Markov),
             bounds: o.target.bounds(),
             error: None,
-            divergences: 0,
         }
     }
 
@@ -228,10 +191,7 @@ impl Sota {
         let t = AtlasTarget::tracing(o);
         let plan = self.plan.as_mut().unwrap();
         let geo = &plan.geometry;
-        let latent = Latent {
-            geo,
-            pull: CgttTarget::new(&t, geo.map()).map_err(|e| e.to_string())?,
-        };
+        let latent = geo.pullback(&t);
         let x = match &mut plan.kernel {
             PlanKernel::Row { config, model } => {
                 let sampler = RowMhmcSampler::new(&latent, config.clone(), RowIntegrator::SplitHarmonic(model.clone()))
@@ -264,13 +224,12 @@ impl Sota {
                     config,
                     rng.next_u64(),
                     i as u32,
-                    |prod, div| {
-                        if prod && div {
-                            self.divergences += 1;
-                        }
-                    },
+                    |_, _| {},
                 )
                 .map_err(|e| e.to_string())?;
+                plan.diagnostics.n_divergent += out.n_divergent;
+                plan.diagnostics.n_walnuts_reversibility_rejects +=
+                    out.n_walnuts_reversibility_rejects;
                 plan.inits[i] = out.draws;
                 geo.to_theta(&plan.inits[i])
             }
@@ -456,8 +415,14 @@ impl Sampler for Sota {
                     _ => "Whitened axes",
                 },
             ));
-            if self.divergences > 0 {
-                out.push(Metric::new("Divergences", self.divergences.to_string()));
+            if d.n_divergent > 0 {
+                out.push(Metric::new("Divergences", d.n_divergent.to_string()));
+            }
+            if d.n_walnuts_reversibility_rejects > 0 {
+                out.push(Metric::new(
+                    "Reversibility rejects",
+                    d.n_walnuts_reversibility_rejects.to_string(),
+                ));
             }
         } else {
             out.push(Metric::new(
@@ -525,18 +490,62 @@ mod tests {
     }
 
     #[test]
-    fn live_chains_cover_each_posterior() {
-        for id in crate::targets::ALL_TARGETS {
-            let mut e = Engine::new(id.key(), 1, "sota", 42, f64::NAN, f64::NAN);
-            assert_eq!(e.step_draws(1000), 1000, "{} {}", id.key(), e.phase_label());
-            let tv = e.tv_to_truth();
-            println!(
-                "TV {} {:.3} {}",
-                id.key(),
-                tv,
-                e.metrics().replace('\u{1f}', " ").replace('\u{1e}', " · ")
+    fn multi_seed_routing_and_coverage() {
+        for (target, route) in [
+            ("two_moons", "Multi-Chart Bridge"),
+            ("four_modes", "Multi-Chart Bridge"),
+            ("ring_of_eight", "Multi-Chart Bridge"),
+            ("spike_slab", "Multi-Chart Bridge"),
+            ("student_t", "Multi-Chart Bridge"),
+            ("phase_aliases", "Multi-Chart Bridge"),
+            ("rosensweig_crown", "Multi-Chart Bridge"),
+            ("induced_fit", "Multi-Chart Bridge"),
+            ("miura_accordion", "Multi-Chart Bridge"),
+            ("mixture", "Multi-Chart Bridge"),
+            ("comb", "Multi-Chart Bridge"),
+            ("squiggle", "Multi-Chart Bridge"),
+            ("crossing_traces", "Multi-Chart Bridge"),
+            ("moire_lattice", "Multi-Chart Bridge"),
+            ("gp_periodic", "Multi-Chart Bridge"),
+            ("banana", "WALNUTS-NUTS"),
+            ("funnel", "WALNUTS-NUTS"),
+            ("donut", "WALNUTS-NUTS"),
+            ("motorcycle", "WALNUTS-NUTS"),
+            ("fuzzed", "WALNUTS-NUTS"),
+            ("eight_schools", "WALNUTS-NUTS"),
+            ("logistic", "WALNUTS-NUTS"),
+            ("stiff_gaussian", "Split-Harmonic ROW-MHMC"),
+            ("bod", "WALNUTS-NUTS"),
+            ("meta_d", "WALNUTS-NUTS"),
+            ("ordinal", "WALNUTS-NUTS"),
+            ("neural_net", "WALNUTS-NUTS"),
+        ] {
+            for seed in [42, 1, 7, 123, 2026] {
+                let (route_arg, cgtt_arg) = if seed == 42 { (f64::NAN, f64::NAN) } else { (0.0, 1.0) };
+                let mut e = Engine::new(target, 1, "sota", seed, route_arg, cgtt_arg);
+                assert_eq!(e.step_draws(1000), 1000, "{target} seed {seed}");
+                let metrics = e.metrics();
+                assert!(metrics.contains(route), "{target} seed {seed}: {metrics}");
+                assert!(
+                    !metrics.contains("Divergences") && !metrics.contains("Reversibility rejects"),
+                    "{target} seed {seed}: {metrics}"
+                );
+                let tv = e.tv_to_truth();
+                assert!(tv.is_finite() && tv < 0.30, "{target} seed {seed}: TV {tv:.3}");
+            }
+        }
+    }
+
+    #[test]
+    fn periodic_gp_does_not_drop_the_secondary_modes() {
+        for seed in 1..=64 {
+            let mut e = Engine::new("gp_periodic", 1, "sota", seed, 0.0, 1.0);
+            assert!(e.advance_to_stage(2));
+            assert!(
+                e.metrics().contains("Multi-Chart Bridge"),
+                "seed {seed}: {}",
+                e.metrics()
             );
-            assert!(tv.is_finite() && tv < 0.30, "{}: TV {tv:.3}", id.key());
         }
     }
 

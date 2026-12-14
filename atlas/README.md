@@ -58,11 +58,12 @@ A micro-step can finish a library operation that needs several evaluations. Lév
 
 ## Build and preview
 
-Install Rust with the `wasm32-unknown-unknown` target and `wasm-bindgen-cli` 0.2.130. [Cargo.toml](rust/Cargo.toml) pins [Numenomics v0.5.2](https://github.com/Numenomics/numenomics/tree/e6938b279cf1455a7ef9b634029ce37ff55f0e20).
+Install Rust with the `wasm32-unknown-unknown` target and `wasm-bindgen-cli` 0.2.130. [Cargo.toml](rust/Cargo.toml) pins [Numenomics `0956d8e`](https://github.com/Numenomics/numenomics/tree/0956d8e933e5934c400986fa9cced76ab0f34f61).
 
 ```bash
 ./build.sh
 node --check web/app.js
+node --check web/marginals.js
 node --check web/methods.js
 python3 -m http.server 8787 --directory web
 ```
