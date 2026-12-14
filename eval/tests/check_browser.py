@@ -111,6 +111,18 @@ def exercise(browser, url, width):
     measures(page, 10, "gpu")
     page.locator("[data-gpu]").first.click()
     capture(page, f"gpu{width}")
+    page.click('[data-suite="3"]')
+    assert page.locator(".suites button").count() == 4
+    assert page.locator("#spine-svg .plot-row").count() == 15
+    assert "Prism" in page.inner_text(".matrix") and "BF" in page.inner_text(".matrix")
+    measures(page, 6, "sbi")
+    page.click("[data-sort=es_skill]")
+    assert "N = 2,000" in page.inner_text("details")
+    page.click("[data-sbi=amortized]")
+    assert page.locator("#spine-svg .plot-row").count() == 21
+    measures(page, 6, "amortized")
+    capture(page, f"sbi{width}")
+    page.click("[data-sbi=sbi]")
     for rev in ["9ed045a", "3c665b32", "bcddd967", "4527f33"]:
         page.select_option("#release", rev)
         page.wait_for_selector(".archived")
@@ -151,6 +163,15 @@ def exercise(browser, url, width):
                 page.click("[data-view=predictive]")
                 assert page.is_visible("#return")
                 check(page, "uploaded BNN")
+        prism_path = INPUTS / "prism_lighthouse_sbi_results.json"
+        if prism_path.is_file():
+            page.set_input_files("#file", prism_path)
+            page.wait_for_function(
+                "name => document.querySelector('#source').textContent.includes(name)",
+                arg=prism_path.name,
+            )
+            assert "Prism" in page.inner_text(".matrix")
+            check(page, "uploaded prism_sbi")
     sample = {
         "method": "numenomics",
         "arena": "posterior",

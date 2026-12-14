@@ -28,6 +28,7 @@ function readArchive(rev) {
 }
 const release = JSON.parse(readArchive("9ed045a"));
 const v05 = require("../web/data/releases/v05_sota.json");
+const v05PrismSbi = require("../web/data/releases/v05_prism_sbi.json");
 const manifest = require("../web/data/releases.json");
 const { targets, n_seeds } = release.paper_evals;
 
@@ -572,4 +573,95 @@ test("adaptApinRunRecords aggregates repeated seeds and separates hardware profi
   assert.equal(gpuCell.n, 1);
   assert.equal(gpuCell.time_s, 0.2);
   assert.deepEqual(gpuCell.seeds.seed, [15]);
+});
+
+test("Prism SBI & Amortized suite retains all 16 tasks, penalizes timeouts unconditionally, and supports raw uploads", () => {
+  assert.equal(v05.prism_sbi_file, "v05_prism_sbi.json");
+  const sbiAll = benchmarkRows({ ...v05, prism_sbi: v05PrismSbi }).filter((r) => r.suite === 3);
+  assert.equal(sbiAll.length, 16);
+  const sbiOnly = sbiAll.filter((r) => r.split !== "amortized");
+  const amortOnly = sbiAll.filter((r) => r.split === "amortized");
+  assert.equal(sbiOnly.length, 13);
+  assert.equal(amortOnly.length, 3);
+  assert.equal(sbiOnly.filter((r) => r.split === "dev").length, 8);
+  assert.equal(sbiOnly.filter((r) => r.split === "holdout").length, 5);
+  assert.equal(engineName("prism"), "Prism");
+  assert.equal(engineName("bf_flow_matching"), "BF Flow");
+  assert.equal(engineName("sbi_npe_nsf"), "sbi NPE");
+
+  const ids = Object.keys(sbiOnly[0].methods);
+  assert.equal(ids.length, 15);
+  const order = standing(sbiOnly, ids, "energy_score");
+  assert.equal(order[0].id, "prism");
+  assert.equal(order[0].pass15, 13);
+  assert.equal(order[0].fail, 0);
+  // Standing order stays invariant across selected SBI measures
+  assert.deepEqual(
+    order.map((a) => a.id),
+    standing(sbiOnly, ids, "infer_ms").map((a) => a.id),
+  );
+  // Sample-only methods report null log q rather than -Infinity when every cell lacks a closed-form density
+  const fmpeLogQ = distribution(
+    sbiOnly.map((r) => r.methods.sbi_fmpe),
+    "heldout_log_q",
+  );
+  assert.equal(fmpeLogQ.median, null);
+  // Coverage winners choose the completed engine closest to nominal 0.90
+  const covWin = winners(
+    {
+      methods: {
+        over: { sbi: true, status: "ok", coverage_90: 0.99 },
+        exact: { sbi: true, status: "ok", coverage_90: 0.902 },
+        timed_out: { sbi: true, status: "timeout", coverage_90: 0.9 },
+      },
+    },
+    "coverage_90",
+  );
+  assert.deepEqual([...covWin], ["exact"]);
+
+  // Direct upload of multi-budget and multi-seed prism.sbi_bench.v2 preserves each budget lane and aggregates seeds
+  const uploaded = benchmarkRows({
+    schema_version: "prism.sbi_bench.v2",
+    hardware: { gpu: "NVIDIA GeForce RTX 5090" },
+    track_a_sbi: [
+      {
+        family_id: "two_moons",
+        split: "dev",
+        method_id: "prism",
+        status: "ok",
+        seed: 0,
+        n_sim: 1000,
+        mean_energy_score: 0.31,
+        es_skill: 0.45,
+      },
+      {
+        family_id: "two_moons",
+        split: "dev",
+        method_id: "prism",
+        status: "ok",
+        seed: 1,
+        n_sim: 1000,
+        mean_energy_score: 0.29,
+        es_skill: 0.49,
+      },
+      {
+        family_id: "two_moons",
+        split: "dev",
+        method_id: "prism",
+        status: "ok",
+        seed: 0,
+        n_sim: 5000,
+        mean_energy_score: 0.21,
+        es_skill: 0.62,
+      },
+    ],
+  });
+  assert.equal(uploaded.length, 2);
+  assert.deepEqual(
+    uploaded.map((r) => r.lane),
+    ["RTX 5090 · N = 1,000", "RTX 5090 · N = 5,000"],
+  );
+  assert.equal(uploaded[0].methods.prism.n_seeds, 2);
+  assert.ok(Math.abs(uploaded[0].methods.prism.energy_score - 0.3) < 1e-12);
+  assert.equal(uploaded[1].methods.prism.energy_score, 0.21);
 });

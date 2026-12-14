@@ -23,10 +23,34 @@ const names = {
   gpu_highd_bimodal_64d: "Bimodal",
   gpu_blr_50k_64d: "BLR, N = 50k",
   gpu_hier_500g_20k: "Hierarchy, N = 20k",
+  two_moons: "Two moons",
+  slcp: "SLCP",
+  slcp_distractors: "SLCP + distractors",
+  gaussian_linear_10d: "Gaussian linear",
+  bernoulli_glm_raw: "Bernoulli GLM",
+  inverse_kinematics_4d: "Inverse kinematics",
+  ddm_varn: "Drift diffusion",
+  lotka_volterra_ts: "Lotka–Volterra",
+  holdout_gaussian_mixture_2d: "Gaussian mixture",
+  holdout_stochastic_sir: "Stochastic SIR",
+  holdout_ricker_chaotic_ts: "Chaotic Ricker",
+  holdout_simformer_tree_7d: "Simformer tree",
+  holdout_hierarchical_funnel_16d: "Hierarchical funnel",
+  amortized_linear_4d: "Conjugate linear",
+  amortized_harmonic_3d: "Nonlinear harmonic",
+  amortized_slcp_5d: "Amortized SLCP",
 };
 const { engineName, iidLabel, certified, winners, distribution, lower, measure, benchmarkRows } = EvalResults;
-const suites = ["Diagnostic Spine", "Applied & Predictive", "Accelerator Scaling"];
-const splits = { dev: "Dev", val: "Val", holdout: "Sealed", classical: "Classical", bnn: "BNN", gpu: "GPU" };
+const suites = ["Diagnostic Spine", "Applied & Predictive", "Accelerator Scaling", "SBI & Amortized"];
+const splits = {
+  dev: "Dev",
+  val: "Val",
+  holdout: "Sealed",
+  classical: "Classical",
+  bnn: "BNN",
+  gpu: "GPU",
+  amortized: "Oracle",
+};
 const metrics = {
   bias_ess: "Bias-ESS",
   bias_ess_per_s: "Bias-ESS/s",
@@ -47,6 +71,36 @@ const gpu = {
   min_ess_tail: "Min tail ESS",
   max_split_rhat: "Max split R̂",
 };
+const sbiMetrics = {
+  energy_score: "Energy score",
+  es_skill: "Energy skill",
+  heldout_log_q: "Held-out log q",
+  ref_c2st: "Reference C2ST",
+  coverage_90: "90% coverage",
+  infer_ms: "Infer (ms/obs)",
+};
+const sbiPrimary = [
+  "prism",
+  "bf_flow_matching",
+  "bf_coupling_spline",
+  "bf_diffusion",
+  "sbi_npe_nsf",
+  "sbi_fmpe",
+  "sbi_simformer",
+  "aegis_repaired_static_mask",
+  "cascade_repeated",
+];
+const amortPrimary = [
+  "prism",
+  "prism_raw",
+  "bf_coupling_spline_oracle_polished",
+  "sbi_npe_nsf_oracle_polished",
+  "bf_flow_matching",
+  "bf_coupling_spline",
+  "sbi_npe_nsf",
+  "aegis_repaired_static_mask",
+  "cascade_repeated",
+];
 const esc = (v) =>
   String(v ?? "")
     .replaceAll("&", "&amp;")
@@ -105,16 +159,19 @@ function fmt(v, k) {
   if (k === "iid") return v ? String(v) : "Fail";
   if (v === 0) return "0";
   const digits =
-    k === "wall_s" || k === byEval
+    ["energy_score", "es_skill", "ref_c2st", "coverage_90", "sbc_ks_stat", "wall_s", byEval].includes(k)
       ? 3
-      : ["elpd", "bias_ess", "bias_ess_per_s", "min_ess_bulk", "min_ess_tail"].includes(k)
-        ? 2
+      : ["heldout_log_q", "train_s", "infer_ms", "elpd", "bias_ess", "bias_ess_per_s", "min_ess_bulk", "min_ess_tail"].includes(k)
+        ? Math.abs(v) >= 100 && ["infer_ms", "train_s"].includes(k)
+          ? 1
+          : 2
         : 4;
   return Math.abs(v) < 10 ** -digits ? v.toPrecision(2) : v.toFixed(digits);
 }
 function number(m, k) {
   const value = measure(m, k);
   if (value != null) return fmt(value, k);
+  if (m?.sbi) return '<span class="flag">–</span>';
   const text = Object.hasOwn(pred, k)
     ? m?.reliability === "abstain"
       ? "Abstain"
@@ -126,6 +183,11 @@ function number(m, k) {
 }
 function status(m) {
   if (!m || certified(m)) return "";
+  if (m.sbi) {
+    return m.reliability === "abstain"
+      ? '<sup title="Skipped (>40 observation nodes)">‡</sup>'
+      : '<sup title="Timed out (>120s wall budget)">†</sup>';
+  }
   return m.reliability === "abstain"
     ? '<sup title="Abstained">‡</sup>'
     : '<sup title="Failed iid@15, returned invalid draws or scored Bias-ESS ≤ 2">†</sup>';
@@ -142,18 +204,24 @@ function kernel(m) {
 const button = (key, id, text, active) =>
   `<button data-${key}="${esc(id)}" aria-pressed="${active}">${text}</button>`;
 function toolbar() {
-  const choices = s.suite === 2 ? gpu : predictive() ? pred : metrics;
+  const choices = s.suite === 3 ? sbiMetrics : s.suite === 2 ? gpu : predictive() ? pred : metrics;
+  const cpuLane = rows.some((r) => r.suite === 0 && r.lane === s.lane) ? s.lane : "cpu-1";
+  const sbiLanes = [...new Set(rows.filter((r) => r.suite === 3).map((r) => r.lane))];
+  const curSbiLane = sbiLanes.includes(s.sbiLane) ? s.sbiLane : sbiLanes[0];
   const tabs = suites
     .map((title, i) => {
-      const n = rows.filter((r) => r.suite === i && (i || r.lane === s.lane)).length;
+      const n = rows.filter(
+        (r) => r.suite === i && (i === 0 ? r.lane === cpuLane : i === 3 ? r.lane === curSbiLane : true),
+      ).length;
       return n ? button("suite", i, title + "<small>" + n + "</small>", s.suite === i) : "";
     })
     .join("");
   const lanes = [...new Set(rows.filter((r) => r.suite === s.suite).map((r) => r.lane))];
+  const activeLane = s.suite === 3 ? curSbiLane : s.lane;
   const hardware =
     lanes.length > 1
       ? '<div class="lanes" role="group" aria-label="Hardware lane">' +
-        lanes.map((l) => button("lane", l, esc(laneName(l)), s.lane === l)).join("") +
+        lanes.map((l) => button("lane", l, esc(laneName(l)), activeLane === l)).join("") +
         "</div>"
       : '<span class="lane">' + esc(laneName(lanes[0])) + "</span>";
   const options = Object.entries(choices)
@@ -161,13 +229,21 @@ function toolbar() {
     .join("");
   const applied = rows.filter((r) => r.suite === 1),
     n = applied.filter((r) => r.split === "bnn").length;
+  const sbiRows = rows.filter((r) => r.suite === 3 && r.lane === curSbiLane),
+    nSbi = sbiRows.filter((r) => r.split !== "amortized").length,
+    nAmort = sbiRows.filter((r) => r.split === "amortized").length;
   const views =
     s.suite === 1 && n
       ? `<div class="views"><div class="lanes" role="group" aria-label="Applied benchmark">
     ${button("view", "posterior", "Posterior (" + applied.length + ")", !predictive())}
     ${button("view", "predictive", "Held-out BNN predictions (" + n + ")", predictive())}</div>
     <span class="caption">${predictive() ? "Higher ELPD and accuracy are better. Lower loss and ECE are better." : "Classical models and Bayesian neural networks"}</span></div>`
-      : "";
+      : s.suite === 3 && nSbi && nAmort
+        ? `<div class="views"><div class="lanes" role="group" aria-label="SBI track">
+    ${button("sbi", "sbi", "Simulator-only SBI (" + nSbi + ")", s.sbiView !== "amortized")}
+    ${button("sbi", "amortized", "Amortized + oracle (" + nAmort + ")", s.sbiView === "amortized")}</div>
+    <span class="caption">Lower energy score, C2ST and latency are better. Higher skill and log q are better.</span></div>`
+        : "";
   return `<div class="toolbar"><div class="suites" role="group" aria-label="Evaluation suite">${tabs}</div>
     <div class="controls">${hardware}<label><span>Measure &nbsp;</span><select id="metric" aria-label="Matrix measure">${options}</select></label></div></div>${views}`;
 }
@@ -185,16 +261,26 @@ function matrixRow(r, first, count, ids) {
       const m = r.methods[id],
         v = measure(m, k),
         focus = selected && id === s.engine;
-      const hint = [
-        label(r),
-        engineName(id),
-        iidLabel(m),
-        m?.median_n_rel != null ? "Median n_rel " + m.median_n_rel : "",
-        m?.worst_group,
-        kernel(m),
-      ]
-        .filter(Boolean)
-        .join(" · ");
+      const hint = m?.sbi
+        ? [
+            label(r),
+            engineName(id),
+            m.status === "ok" ? "Completed" : m.status === "skipped" ? "Skipped (>40 nodes)" : "Timed out (>120s)",
+            m.train_s != null ? "Train " + fmt(m.train_s, "train_s") + "s" : "",
+            r.obs_kind && r.obs_kind !== "dense" ? r.obs_kind.replace("_", " ") : "",
+          ]
+            .filter(Boolean)
+            .join(" · ")
+        : [
+            label(r),
+            engineName(id),
+            iidLabel(m),
+            m?.median_n_rel != null ? "Median n_rel " + m.median_n_rel : "",
+            m?.worst_group,
+            kernel(m),
+          ]
+            .filter(Boolean)
+            .join(" · ");
       const route = kernel(m)
         .replaceAll("MultiChartBridge", "MCB")
         .replaceAll("ROW-MHMC", "ROW")
@@ -251,22 +337,27 @@ function matrix(rs, ids) {
       k,
     ),
   );
-  const penalty = k === "elpd" ? "−∞" : lower.includes(k) ? "∞" : "0";
+  const penalty =
+    ["elpd", "heldout_log_q", "es_skill"].includes(k) ? "−∞" : lower.includes(k) ? "∞" : "0";
   const criterion =
     k === "wall_s"
       ? "Fastest with both seeds at ≥iid@62"
-      : (lower.includes(k) ? "Lowest" : "Highest") + " among passing engines";
+      : k === "coverage_90"
+        ? "Closest to nominal 0.900 among completed engines"
+        : (lower.includes(k) ? "Lowest" : "Highest") + " among passing engines";
+  const sbiMode = s.suite === 3;
   return `<div class="scroll"><table class="matrix ${k === "iid" ? "rungView" : ""}" aria-label="${suites[s.suite]} by target and engine">
     <colgroup><col><col><col><col span="${ids.length}"></colgroup>
     <thead><tr><th>Split</th><th>Target</th><th><i>d</i></th>${head}</tr></thead>${body}${quarantine(ids.length)}
     <tfoot><tr><th scope="row" colspan="3">${k === "iid" ? "Median n (weaker seed)" : "Median · " + n + " targets"}</th>
       ${stats.map((a) => "<td>" + fmt(a.median, k) + "</td>").join("")}</tr>
-    <tr class="counts"><th scope="row" colspan="3">≥iid@250 · † fail${s.suite === 1 ? " ‡ abstain" : ""}</th>
-      ${stats.map((a) => `<td>${a.pass250}/${n} · ${a.fail}†${a.abstain ? " " + a.abstain + "‡" : ""}</td>`).join("")}</tr></tfoot>
+    <tr class="counts"><th scope="row" colspan="3">${sbiMode ? "Completed · † timeout ‡ skip" : "≥iid@250 · † fail" + (s.suite === 1 ? " ‡ abstain" : "")}</th>
+      ${stats.map((a) => `<td>${(sbiMode ? a.pass15 : a.pass250)}/${n} · ${a.fail}†${a.abstain ? " " + a.abstain + "‡" : ""}</td>`).join("")}</tr></tfoot>
     </table></div>
-    <div class="key"><b>${criterion}</b><span class="alert">† Silent failure &nbsp; ‡ Abstention</span>
-      <span>Failures and abstentions count as ${penalty} in medians.</span><span>Select a cell for details.</span></div>
+    <div class="key"><b>${criterion}</b><span class="alert">${sbiMode ? "† Timeout (&gt;120s) &nbsp; ‡ Domain skip" : "† Silent failure &nbsp; ‡ Abstention"}</span>
+      <span>${sbiMode ? "Timeouts and skips count as " + penalty + " in medians." : "Failures and abstentions count as " + penalty + " in medians."}</span><span>Select a cell for details.</span></div>
     ${k === byEval ? '<p class="caption">Only engines that report evaluation counts appear in the matrix.</p>' : ""}
+    ${k === "heldout_log_q" ? '<p class="caption">Sample-only diffusion, flow-matching and ABC engines have no closed-form density (–).</p>' : ""}
     ${k === "iid" ? '<p class="caption">Equivalent i.i.d. size per seed. ×2 means both seeds passed at the same size. Fail means &lt; 15.</p>' : ""}`;
 }
 
@@ -424,6 +515,91 @@ function protocol() {
     <p>Each target contributes once. Failures, abstentions and missing scores count as zero for Bias-ESS, rates, equivalent size and accuracy, as −∞ for ELPD and as ∞ for wall time and prediction losses.</p>
     </details>`;
 }
+function sbiInspect(r, ids) {
+  const k = s.metric,
+    best = winners(r, k);
+  const columns = {
+    energy_score: "Energy ↓",
+    es_skill: "Skill ↑",
+    heldout_log_q: "Log q ↑",
+    ref_c2st: "C2ST ↓",
+    coverage_90: "90% cov",
+    sbc_ks_stat: "SBC KS",
+    train_s: "Train s",
+    infer_ms: "ms/obs",
+  };
+  const data = ids.map((id) => ({ id, m: r.methods[id] }));
+  if (s.sort)
+    data.sort((a, b) => {
+      const x = measure(a.m, s.sort),
+        y = measure(b.m, s.sort);
+      return x == null || y == null ? Number(x == null) - Number(y == null) : s.dir * (x - y);
+    });
+  const vs = data.map(({ m }) => measure(m, k)).filter(Number.isFinite);
+  const lo = Math.min(...(vs.length ? vs : [0])),
+    hi = Math.max(...(vs.length ? vs : [1]));
+  const head = Object.entries(columns)
+    .map(([key, title]) => {
+      const sorted = s.sort === key;
+      return `<th ${sorted ? 'aria-sort="' + (s.dir === 1 ? "ascending" : "descending") + '"' : ""}>
+      <button data-sort="${key}">${title}${sorted ? (s.dir === 1 ? " ↑" : " ↓") : ""}</button></th>`;
+    })
+    .join("");
+  const body = data
+    .map(({ id, m }) => {
+      const v = measure(m, k);
+      const dot =
+        v == null
+          ? ""
+          : `<div class="dots ${certified(m) ? "" : "bad"}" style="--value:${(100 * (v - lo)) / (hi - lo || 1)}%"></div>`;
+      const scores = Object.keys(columns)
+        .map((key) => `<td class="${key === k ? (best.has(id) ? "val" : "active") : ""}">${number(m, key)}</td>`)
+        .join("");
+      const stLabel =
+        m?.status === "ok" ? "ok" : m?.status === "skipped" ? "Skipped" : "Timeout";
+      return `<tr class="${s.engine === id ? "selected" : ""}"><th scope="row">${esc(engineName(id))}${status(m)}</th>
+      <td class="axis">${dot}</td>${scores}<td class="${certified(m) ? "" : "alert"}">${stLabel}</td></tr>`;
+    })
+    .join("");
+  const schemaText = [
+    r.obs_dim ? "y ∈ ℝ^" + r.obs_dim : "",
+    r.obs_kind === "exchangeable_set" ? "exchangeable set" : r.obs_kind === "sequence_1d" ? "1D series" : "dense vector",
+    r.bounded ? "bounded support" : "unbounded ℝ^d",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return `<section id="inspect" aria-live="polite"><div class="heading">
+    <h2 title="${esc(r.target)}">${esc(label(r))} ${r.dim ? "<i>(d = " + esc(r.dim) + ")</i>" : ""}
+      <span class="meta">${esc(r.lane)} · ${esc(group(r))}</span></h2>
+    <span class="caption">${esc(schemaText)} · All ${ids.length} engines</span></div>
+    <div class="scroll"><table class="detail"><thead><tr><th class="left">Engine</th>
+    <th class="axis"><div class="scale"><span>${fmt(lo, k)}</span><b>${columns[k]}</b><span>${fmt(hi, k)}</span></div></th>
+    ${head}<th>Status</th></tr></thead><tbody>${body}</tbody></table></div></section>`;
+}
+function sbiProtocol() {
+  return `<p class="caption method">Matrix columns show 9 primary contenders; the summary plot and target detail table include every contender.</p>
+    <details><summary>Paired frozen simulation banks and proper scoring</summary>
+    <p>Every estimator trains on the same frozen simulation bank of <i>N</i> = 2,000 prior-predictive pairs (θ, <i>y</i>) and predicts 256 posterior draws across 32 held-out observations per task. Simulator-only SBI tasks expose only the bank, parameter support bounds and observation schema (dense vector, exchangeable set or 1D time series).</p>
+    <p>BayesFlow 2.1.1 (FlowMatching, spline and affine CouplingFlow, DiffusionModel, ConsistencyModel) and sbi 0.28.0 (NPE-C NSF, FMPE, NPSE, Simformer) run at their native library defaults with native SetTransformer and TimeSeriesNetwork summary adapters on structured observations. Prism runs in compiled Rust (<code>numenomics-sbi</code>) with exact support bijections, permutation-invariant DeepSets / multi-scale 1D summaries, chart-mixture conditional normalizing flows and split-conformal calibration.</p>
+    <p>Energy score is a strictly proper scoring rule in parameter space (lower is better); energy skill 1 − ES / ES<sub>prior</sub> normalizes against the prior-only negative control across tasks of different scales. Held-out log <i>q</i> evaluates exact normalized posterior log-density on true parameters where the model defines a tractable density; sample-only diffusion, flow-matching and ABC methods show –. Reference C2ST trains a classifier against exact or long-run HMC reference posteriors on 8 test observations (0.500 is indistinguishable).</p>
+    <p>On the three Amortized + oracle tasks, models with suffix + (and Prism) additionally receive a queryable joint log-density oracle at test time for Pareto-smoothed importance resampling or Fisher-preconditioned MALA polishing, while Prism raw and unpolished peers perform zero-oracle amortized inference.</p>
+    </details>`;
+}
+function sbi(rs) {
+  const ids = engines(rs);
+  const preferred = s.sbiView === "amortized" ? amortPrimary : sbiPrimary;
+  const cols = preferred.filter((id) => ids.includes(id));
+  const shown = cols.length >= 4 ? cols : ids.slice(0, 9);
+  const r = rs.find((row) => row.target === s.target) ?? rs[0];
+  s.target = r.target;
+  const logScale = s.metric === "energy_score" || s.metric === "infer_ms";
+  const summary = `<div class="summary">
+    <div class="plot-title"><span>${sbiMetrics[s.metric]} · ${rs.length} targets · ${ids.length} engines</span>
+      <span class="legend">${logScale ? "Log scale" : "Linear scale"} &nbsp; │ Target &nbsp; ━ Interquartile range &nbsp; ◆ Median</span>
+      <button id="summary" aria-expanded="${s.summary}" aria-controls="spine-svg">${s.summary ? "Hide" : "Show"} summary plot</button></div>
+    <svg id="spine-svg" role="img" aria-label="Distribution across SBI targets by engine" ${s.summary ? "" : "hidden"}></svg></div>`;
+  return summary + matrix(rs, shown) + sbiInspect(r, ids) + sbiProtocol();
+}
 function cpu(rs) {
   const ids = engines(rs);
   const shown =
@@ -452,11 +628,25 @@ function cpu(rs) {
 }
 const back = '<div class="heading"><button id="return"><u>Return to Cascade v0.5</u></button></div>';
 function render() {
+  const sbiLanes = [...new Set(rows.filter((r) => r.suite === 3).map((r) => r.lane))];
+  const curSbiLane = sbiLanes.includes(s.sbiLane) ? s.sbiLane : sbiLanes[0];
   const rs = rows.filter(
-    (r) => r.suite === s.suite && (s.suite || r.lane === s.lane) && (!predictive() || r.split === "bnn"),
+    (r) =>
+      r.suite === s.suite &&
+      (s.suite === 0 ? r.lane === s.lane : s.suite === 3 ? r.lane === curSbiLane : true) &&
+      (!predictive() || r.split === "bnn") &&
+      (s.suite !== 3 ||
+        (s.sbiView === "amortized" ? r.split === "amortized" : r.split !== "amortized") ||
+        !rows.some(
+          (x) =>
+            x.suite === 3 &&
+            x.lane === curSbiLane &&
+            (s.sbiView === "amortized" ? x.split === "amortized" : x.split !== "amortized"),
+        )),
   );
   const open = document.querySelector("details")?.open;
-  $("main").innerHTML = toolbar() + (s.suite === 2 ? accelerator(rs) : cpu(rs)) + (current.file ? back : "");
+  $("main").innerHTML =
+    toolbar() + (s.suite === 3 ? sbi(rs) : s.suite === 2 ? accelerator(rs) : cpu(rs)) + (current.file ? back : "");
   if (open) document.querySelector("details").open = true;
   if (predictive())
     charts.scatter(
@@ -464,6 +654,7 @@ function render() {
       rs.find((r) => r.target === s.target),
       s.engine,
     );
+  else if (s.suite === 3 && s.summary) charts.sbiStrip($("spine-svg"), rs, engines(rs), s.metric);
   else if (s.suite !== 2 && s.summary) charts.strip($("spine-svg"), rs, engines(rs), s.metric);
 }
 $("main").onchange = (ev) => {
@@ -479,9 +670,26 @@ $("main").onclick = (ev) => {
   const d = b.dataset;
   if (b.id === "return") return loadRelease(manifest.default_rev);
   if ("suite" in d) {
-    if (+d.suite === s.suite) return;
-    s = { ...state(), suite: +d.suite, lane: s.lane, summary: s.summary };
-  } else if (d.lane) s.lane = d.lane;
+    const nextSuite = +d.suite;
+    if (nextSuite === s.suite) return;
+    const cpuLane = rows.some((r) => r.suite === 0 && r.lane === s.lane) ? s.lane : "cpu-1";
+    s = {
+      ...state(),
+      suite: nextSuite,
+      lane: cpuLane,
+      metric: nextSuite === 3 ? "energy_score" : "bias_ess",
+      sbiView: "sbi",
+      summary: s.summary,
+    };
+  } else if (d.sbi) {
+    if (b.getAttribute("aria-pressed") === "true") return;
+    s.sbiView = d.sbi;
+    s.target = null;
+    s.sort = null;
+  } else if (d.lane) {
+    if (s.suite === 3) s.sbiLane = d.lane;
+    else s.lane = d.lane;
+  }
   else if (b.id === "sealed") {
     s.lane = "cpu-1";
     s.target = rows.find((r) => r.lane === s.lane && r.split === "holdout").target;
@@ -571,6 +779,11 @@ async function loadRelease(rev, file) {
     if (request !== version) return;
     const data = JSON.parse(text),
       archived = data.schema === 3 && !data.source_format && Array.isArray(data.summary);
+    if (!file && data.prism_sbi_file && !data.prism_sbi) {
+      const sbiText = await fetchText("releases/" + data.prism_sbi_file);
+      if (request !== version) return;
+      data.prism_sbi = JSON.parse(sbiText);
+    }
     const dataset = archived ? [] : benchmarkRows(data);
     if (
       dataset.some(
@@ -588,6 +801,11 @@ async function loadRelease(rev, file) {
     if (rows.length) {
       s.suite = rows[0].suite;
       s.lane = rows[0].lane;
+      if (s.suite === 3) {
+        s.sbiLane = rows[0].lane;
+        s.metric = "energy_score";
+        s.sbiView = rows.some((r) => r.lane === s.sbiLane && r.split !== "amortized") ? "sbi" : "amortized";
+      }
       render();
     } else $("main").innerHTML = table + back;
     $("source").textContent = file

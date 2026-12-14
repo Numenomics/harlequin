@@ -146,5 +146,117 @@ function EvalCharts({ esc, label, fmt }) {
     });
     svg.innerHTML = out;
   }
-  return { strip, scatter };
+
+  function sbiStrip(svg, rows, ids, key) {
+    const ranked = standing(rows, ids, key);
+    const logScale = key === "energy_score" || key === "infer_ms";
+    const step = 14,
+      height = step * ids.length + 21,
+      w = size(svg, height);
+    const gutter = 113,
+      left = 190,
+      right = w - 198,
+      top = 18;
+    const rawVals = ranked
+      .flatMap((a) => a.cells.filter(certified).map((m) => measure(m, key)))
+      .filter((v) => Number.isFinite(v) && (!logScale || v > 0));
+    let x, ticks;
+    if (logScale) {
+      const start = Math.floor(Math.log10(Math.min(0.1, ...(rawVals.length ? rawVals : [0.1]))));
+      const end = Math.ceil(Math.log10(Math.max(10, ...(rawVals.length ? rawVals : [10]))));
+      x = (v) => left + ((Math.log10(v) - start) / (end - start || 1)) * (right - left);
+      ticks = [];
+      for (let d = start; d <= end; d++) ticks.push({ v: 10 ** d, label: String(10 ** d), major: true, d, end });
+    } else {
+      const minV = rawVals.length ? Math.min(...rawVals) : 0;
+      const maxV = rawVals.length ? Math.max(...rawVals) : 1;
+      const lo = key === "coverage_90" ? 0 : key === "ref_c2st" ? 0.5 : minV - Math.max(0.05, (maxV - minV) * 0.06);
+      const hi = key === "coverage_90" || key === "ref_c2st" ? 1 : maxV + Math.max(0.05, (maxV - minV) * 0.06);
+      x = (v) => left + ((v - lo) / (hi - lo || 1)) * (right - left);
+      ticks = Array.from({ length: 5 }, (_, i) => {
+        const v = lo + ((hi - lo) * i) / 4;
+        return { v, label: fmt(v, key), major: true };
+      });
+    }
+    const cols = [w - 127, w - 47, w - 8];
+    const numbers = (y, entries, color) => entries.map((v, i) => text(cols[i], y, v, "end", color)).join("");
+    let out =
+      `<rect x="${gutter}" y="${top}" width="59" height="${height - top}" fill="var(--wash)"/>` +
+      text(4, 13, "Engine") +
+      text(gutter + 26, 13, "† / ‡", "middle", rust) +
+      text(left - 13, 13, "//", "middle") +
+      numbers(13, ["Median", "Done", "Fail"]);
+    for (const t of ticks) {
+      const px = x(t.v);
+      out += line(px, top, px, height, "var(--rule)") + text(px, 13, t.label, "middle");
+      if (logScale && t.d < t.end) {
+        for (let j = 2; j < 10; j++) {
+          const mx = x(j * 10 ** t.d);
+          out += line(mx, top, mx, height, "var(--fine)", 0.65);
+        }
+      }
+    }
+    if (key === "coverage_90") {
+      const nom = x(0.9);
+      out += line(nom, top, nom, height, green, 1.2);
+    }
+    ranked.forEach((a, i) => {
+      const y = top + (i + 0.5) * step,
+        isHero = a.id === "prism" || a.id === "prism_raw",
+        color = isHero ? green : ink;
+      const missing = a.cells.every((m) => measure(m, key) == null);
+      const name = engineName(a.id);
+      const q = (v) => fmt(v, key);
+      out += `<g class="plot-row"><title>${esc(name)} · ${missing ? "No density" : "IQR " + q(a.q1) + " to " + q(a.q3)} · ${a.abstain} skipped</title>`;
+      if (isHero)
+        out += `<rect x="0" y="${y - 7}" width="${w}" height="14" fill="var(--best)" opacity=".55"/>`;
+      out +=
+        text(4, y + 4, name, "start", color) +
+        numbers(y + 4, [missing ? "–" : q(a.median), a.pass15 + "/" + rows.length, a.fail + a.abstain], color) +
+        line(left, y, right, y);
+      const edge = (v) =>
+        v == null
+          ? left - 13
+          : !Number.isFinite(v)
+            ? v > 0
+              ? right + 12
+              : left - 13
+            : logScale && v <= 0
+              ? left - 13
+              : Math.max(left - 13, Math.min(right + 12, x(v)));
+      if (missing) out += text(left + 6, y + 4, "No closed-form log q");
+      else if (a.q1 != null && a.q3 != null) {
+        const lo = edge(a.q1),
+          hi = edge(a.q3);
+        if (hi >= left && lo <= right)
+          out += line(Math.max(left, lo), y, Math.min(right, hi), y, "var(--line)", 3);
+        out += line(lo, y - 3, lo, y + 3, sub) + line(hi, y - 3, hi, y + 3, sub);
+      }
+      let failed = 0;
+      a.cells.forEach((m, j) => {
+        const value = measure(m, key),
+          pass = certified(m),
+          abstain = m?.reliability === "abstain";
+        const title =
+          label(rows[j]) +
+          " · " +
+          (pass ? (value == null ? "No density" : q(value)) : abstain ? "Skipped (>40 nodes)" : "Timed out");
+        out += "<g><title>" + esc(title) + "</title>";
+        if (!pass) {
+          const px = gutter + 5 + failed++ * Math.min(4.5, 49 / Math.max(1, a.fail + a.abstain - 1));
+          out += abstain
+            ? `<circle cx="${px}" cy="${y}" r="2" fill="none" stroke="${rust}"/>`
+            : line(px, y - 3.5, px, y + 3.5, rust, 1.4);
+        } else if (value != null && (!logScale || value > 0)) {
+          const px = Math.max(left, Math.min(right, x(value)));
+          out += line(px, y - 4.5, px, y + 4.5, color, 1.35);
+        }
+        out += "</g>";
+      });
+      if (!missing && a.median != null) out += mark(edge(a.median), y, 5, isHero ? green : ink);
+      out += "</g>";
+    });
+    svg.innerHTML = out;
+  }
+  return { strip, scatter, sbiStrip };
 }

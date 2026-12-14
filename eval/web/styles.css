@@ -769,8 +769,13 @@ footer a {
   }
 }
 @media (max-width: 965px) {
+  .toolbar {
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    padding-block: 6px;
+  }
   .suites {
-    gap: 16px;
+    gap: 14px;
   }
   .suites button {
     font-size: 16px;
