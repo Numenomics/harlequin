@@ -518,11 +518,15 @@ class V05ExportTests(unittest.TestCase):
         self.assertEqual(sbi["provenance"]["n_sim"], 2000)
         self.assertEqual(len(sbi["sbi_methods"]), 15)
         self.assertEqual(len(sbi["amortized_methods"]), 21)
-        self.assertEqual(len(sbi["targets"]), 16)
+        self.assertEqual(len(sbi["targets"]), 20)
         splits = Counter(t["split"] for t in sbi["targets"])
-        self.assertEqual(dict(splits), {"dev": 8, "holdout": 5, "amortized": 3})
+        self.assertEqual(dict(splits), {"dev": 8, "holdout": 5, "amortized": 3, "frontier": 4})
         for t in sbi["targets"]:
-            expected = sbi["amortized_methods"] if t["split"] == "amortized" else sbi["sbi_methods"]
+            expected = (
+                sbi["amortized_methods"]
+                if (t["split"] == "amortized" or t.get("track") == "amortized")
+                else sbi["sbi_methods"]
+            )
             self.assertEqual(list(t["methods"]), expected)
             self.assertEqual(t["methods"]["prism"]["status"], "ok")
             self.assertGreater(t["methods"]["prism"]["energy_score"], 0.0)

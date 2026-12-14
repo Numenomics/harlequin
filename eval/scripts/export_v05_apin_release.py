@@ -38,7 +38,7 @@ HARDWARE_BADGE = "apin bake-off · cpu-1/cpu-8/GPU"
 SOURCE_FORMAT = "apin_sota_bakeoff"
 SCHEMA = 3
 MAX_BYTES = 190_000
-MAX_SBI_BYTES = 80_000
+MAX_SBI_BYTES = 160_000
 MAX_PFN_BYTES = 80_000
 
 EVAL_ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -535,8 +535,10 @@ def friends_block(doc: dict[str, Any], name: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 def _sbi_cell(raw: dict[str, Any], name: str) -> dict[str, Any]:
-    kind = str(raw.get("status_kind") or ("ok" if raw.get("status") == "ok" else "error"))
-    if kind not in {"ok", "timeout", "skipped", "error"}:
+    valid = {"ok", "timeout", "skipped", "error", "unavailable"}
+    status = raw.get("status")
+    kind = str(raw.get("status_kind") or (status if status in valid else "error"))
+    if kind not in valid:
         raise ValueError(f"{name}: invalid status_kind {kind!r}")
     es = finite(raw.get("mean_energy_score"))
     if kind == "ok" and es is None:
@@ -561,62 +563,57 @@ def _sbi_cell(raw: dict[str, Any], name: str) -> dict[str, Any]:
 
 
 def prism_sbi_block(doc: dict[str, Any], name: str) -> dict[str, Any]:
-    """Export the paired Prism vs BayesFlow 2.1 / sbi 0.28 Lighthouse SBI and Amortized matrices."""
+    """Export paired Lighthouse matrices, keeping declared order followed by new families."""
     if doc.get("schema_version") != PRISM_SBI_SCHEMA:
         raise ValueError(f"{name}: schema_version {doc.get('schema_version')!r}, expected {PRISM_SBI_SCHEMA!r}")
     lh = doc.get("lighthouse") or {}
-    sbi_fams = list(lh.get("sbi_families") or [])
-    amort_fams = list(lh.get("amortized_families") or [])
-    sbi_methods = list(lh.get("sbi_methods") or [])
-    amort_methods = list(lh.get("amortized_methods") or [])
-    fmeta = lh.get("family_meta") or {}
-    if len(sbi_fams) != 13 or len(amort_fams) != 3:
-        raise ValueError(f"{name}: expected 13 SBI and 3 amortized families, got {len(sbi_fams)} and {len(amort_fams)}")
-    track_a = {(r["family_id"], r["method_id"]): r for r in lh.get("track_a_sbi") or []}
-    track_c = {(r["family_id"], r["method_id"]): r for r in lh.get("track_c_amortized") or []}
-    if len(track_a) != len(sbi_fams) * len(sbi_methods):
-        raise ValueError(f"{name}: incomplete track_a_sbi matrix ({len(track_a)} cells)")
-    if len(track_c) != len(amort_fams) * len(amort_methods):
-        raise ValueError(f"{name}: incomplete track_c_amortized matrix ({len(track_c)} cells)")
+    protocol = {**(lh.get("protocol") or {}), **(doc.get("protocol") or {})}
+    provenance = {"file": name, "schema_version": PRISM_SBI_SCHEMA}
+    for key in ("seed", "n_sim", "n_eval", "n_draws", "n_ref_cases", "hardware"):
+        provenance[key] = doc.get(key, lh.get(key, protocol.get(key)))
+    for key in ("timeout_policy", "oracle_polisher", "tiers"):
+        value = doc.get(key, lh.get(key, protocol.get(key)))
+        if value is not None:
+            provenance[key] = value
 
     targets: list[dict[str, Any]] = []
-    for fam in sbi_fams:
-        meta = fmeta[fam]
-        targets.append({
-            "target": fam,
-            "split": str(meta["split"]),
-            "dim": int(meta["theta_dim"]),
-            "obs_dim": int(meta["obs_dim"]),
-            "obs_kind": str(meta["obs_kind"]),
-            "bounded": bool(meta.get("has_bounded_support")),
-            "methods": {m: _sbi_cell(track_a[(fam, m)], name) for m in sbi_methods},
-        })
-    for fam in amort_fams:
-        meta = fmeta[fam]
-        targets.append({
-            "target": fam,
-            "split": "amortized",
-            "dim": int(meta["theta_dim"]),
-            "obs_dim": int(meta["obs_dim"]),
-            "obs_kind": str(meta["obs_kind"]),
-            "bounded": bool(meta.get("has_bounded_support")),
-            "methods": {m: _sbi_cell(track_c[(fam, m)], name) for m in amort_methods},
-        })
-    return {
-        "provenance": {
-            "file": name,
-            "schema_version": PRISM_SBI_SCHEMA,
-            "seed": doc.get("seed"),
-            "n_sim": doc.get("n_sim"),
-            "n_eval": doc.get("n_eval"),
-            "n_draws": doc.get("n_draws"),
-            "n_ref_cases": doc.get("n_ref_cases"),
-            "hardware": doc.get("hardware"),
-        },
-        "sbi_methods": sbi_methods,
-        "amortized_methods": amort_methods,
-        "targets": targets,
-    }
+    block = {"provenance": provenance}
+    for track, kind in (("track_a_sbi", "sbi"), ("track_c_amortized", "amortized")):
+        records = lh.get(track) or []
+        families = dict.fromkeys(lh.get(f"{kind}_families") or [])
+        methods = dict.fromkeys(lh.get(f"{kind}_methods") or [])
+        cells = {}
+        for record in records:
+            family, method = record["family_id"], record["method_id"]
+            if (family, method) in cells:
+                raise ValueError(f"{name}: duplicate {track} cell {family}/{method}")
+            families[family] = methods[method] = None
+            cells[family, method] = record
+        if (families and not methods) or len(cells) != len(families) * len(methods):
+            raise ValueError(f"{name}: incomplete {track} matrix ({len(cells)} cells)")
+        block[f"{kind}_methods"] = list(methods)
+        for family in families:
+            first = cells[family, next(iter(methods))]
+            meta = (lh.get("family_meta") or {}).get(family, {})
+            split = meta.get("split") or first.get("split") or "dev"
+            if kind == "amortized" and split != "frontier":
+                split = "amortized"
+            n_sim = meta.get("n_sim", first.get("n_sim"))
+            targets.append({
+                "target": family,
+                "split": split,
+                **({"track": kind} if kind == "amortized" and split == "frontier" else {}),
+                **({"n_sim": n_sim} if n_sim is not None and n_sim != provenance["n_sim"] else {}),
+                "dim": meta.get("theta_dim", first.get("theta_dim")),
+                "obs_dim": meta.get("obs_dim", first.get("obs_dim")),
+                "obs_kind": meta.get("obs_kind", first.get("obs_kind", "dense")),
+                "bounded": bool(meta.get("has_bounded_support", first.get("has_bounded_support"))),
+                "methods": {m: _sbi_cell(cells[family, m], name) for m in methods},
+            })
+    if not targets:
+        raise ValueError(f"{name}: missing Lighthouse targets")
+    block["targets"] = targets
+    return block
 
 
 # ---------------------------------------------------------------------------

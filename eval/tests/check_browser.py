@@ -13,7 +13,7 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
-INPUTS = ROOT.parents[1] / "apin/data/colab_runs"
+INPUTS = Path(os.getenv("EVAL_INPUTS", ROOT.parents[1] / "apin/data/colab_runs"))
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -62,6 +62,136 @@ def measures(page, count, where):
     for key in choices:
         page.select_option("#metric", key)
         check(page, (where, key))
+
+
+def check_contenders(page, view, width):
+    block = json.loads((WEB / "data/releases/v05_prism_sbi.json").read_text())
+    roster = block[f"{view}_methods"]
+    assert len(roster) == (15 if view == "sbi" else 21)
+    assert page.locator("#spine-svg .plot-row").count() == len(roster)
+    for selector in ("#spine-svg .plot-row", "#inspect tr"):
+        assert "control" in page.locator(f"{selector}[data-engine=prior_only_control]").text_content().lower()
+    metrics = page.locator("#metric option").evaluate_all("els => els.map(el => el.value)")
+    assert len(metrics) == 6
+    size = 7 if width >= 1100 else 4
+    seen = []
+    for start in range(0, len(roster), size):
+        if start:
+            page.locator("[data-page=next]").press("Enter")
+            assert page.locator("[data-page=next]:focus").count()
+        ids = page.locator(".matrix thead [data-engine]").evaluate_all("els => els.map(el => el.dataset.engine)")
+        end = min(start + size, len(roster))
+        assert len(ids) == end - start
+        assert f"{start + 1}–{end} of {len(roster)}" in page.inner_text(".pager")
+        if "prior_only_control" in ids:
+            assert "control" in page.inner_text(".matrix thead [data-engine=prior_only_control]").lower()
+        seen.extend(ids)
+        for key in metrics:
+            page.select_option("#metric", key)
+            check(page, (width, view, start, key))
+            page.evaluate("""([view, key]) => {
+                const expected = EvalResults.benchmarkRows(current.data).filter(r => r.track === view);
+                const trs = document.querySelectorAll(".matrix tbody tr");
+                const probe = document.createElement("span");
+                probe.style.color = "var(--best)";
+                document.body.append(probe);
+                const green = getComputedStyle(probe).color;
+                probe.remove();
+                if (trs.length !== expected.length) throw Error("missing rows");
+                for (const tr of trs) {
+                    const target = tr.querySelector(".target button").dataset.target;
+                    const row = expected.find(r => r.target === target);
+                    const wins = EvalResults.winners(row, key);
+                    const cell = tr.querySelector(".winner");
+                    const buttons = cell.querySelectorAll("button");
+                    const fail = msg => { throw Error([target, key, msg].join(" ")); };
+                    if (!cell.checkVisibility() || !cell.offsetWidth) fail("hidden Best");
+                    if (!wins.size) {
+                        if (tr.querySelector(".best") || buttons.length ||
+                            !["No ref", "Unavailable"].includes(cell.innerText)) fail("invented winner");
+                        continue;
+                    }
+                    if (!cell.matches(".best") || buttons.length !== wins.size) fail("winner count");
+                    for (const td of tr.querySelectorAll("td.best"))
+                        if (getComputedStyle(td).backgroundColor !== green) fail("winner background");
+                    if (new Set([...buttons].map(b => b.dataset.engine)).size !== wins.size) fail("duplicate tie");
+                    for (const b of buttons) {
+                        const id = b.dataset.engine;
+                        if (!wins.has(id) || b.dataset.target !== target || !b.checkVisibility() ||
+                            !b.textContent.includes(EvalResults.engineName(id))) fail("incorrect Best");
+                    }
+                    const values = EvalResults.candidatesFor(row, key).map(([, m]) => EvalResults.measure(m, key));
+                    const lo = Math.min(0, ...values), hi = Math.max(0, ...values);
+                    for (const b of tr.querySelectorAll(".cell")) {
+                        const id = b.dataset.engine;
+                        if (b.parentElement.matches(".best") !== wins.has(id)) fail("contender highlight");
+                        const track = b.querySelector(".track");
+                        if (track) {
+                            const value = EvalResults.measure(row.methods[id], key);
+                            const pct = parseFloat(track.style.getPropertyValue("--value"));
+                            if (Math.abs(pct - 100 * (value - lo) / (hi - lo || 1)) > 1e-6) fail("page scale");
+                        }
+                    }
+                }
+            }""", [view, key])
+    assert sorted(seen) == sorted(roster)
+    assert page.locator("[data-page=next]").is_disabled()
+    page.click("[data-page=prev]")
+    assert page.locator("[data-page=prev]:focus").count()
+    page.select_option("#metric", "energy_score")
+    page.click("#spine-svg [data-engine=prior_only_control]")
+    assert page.locator(".matrix .cell[data-engine=prior_only_control]:focus").count()
+    page.locator("#spine-svg [data-engine=prism]").press("Space")
+    assert page.locator(".matrix .cell[data-engine=prism]:focus").count()
+    if view == "sbi":
+        page.locator(".target [data-target=slcp]").click()
+        assert "SLCP" in page.inner_text("#inspect h2")
+        page.locator(".winner [data-target=slcp_distractors]").press("Enter")
+        assert page.locator(".matrix .cell[data-engine=sbi_simformer]:focus").count()
+        assert "SLCP + distractors" in page.inner_text("#inspect h2")
+        for resized in [728 if width == 1280 else 1280, width]:
+            page.set_viewport_size({"width": resized, "height": 970})
+            page.wait_for_function(
+                "size => document.querySelectorAll('.matrix thead [data-engine]').length === size",
+                arg=7 if resized == 1280 else 4,
+            )
+            assert page.locator(".matrix .cell[data-engine=sbi_simformer]:focus").count()
+            check(page, ("resize", resized))
+        page.click("[data-page=prev]")
+        capture(page, f"sbi_track{width}")
+    else:
+        assert "0.1551" in page.inner_text(".winner [data-target=amortized_linear_4d]")
+        assert "0.1568" in page.inner_text(".cell[data-target=amortized_linear_4d][data-engine=prism]")
+
+
+def check_frontier_upload(page):
+    sample = {
+        "schema_version": "prism.sbi_bench.v2",
+        "n_sim": 1234,
+        "timeout_policy": "unconstrained",
+        "oracle_polisher": "test-polisher",
+        "tiers": ["frontier"],
+        "track_a_sbi": [
+            {"family_id": "frontier_new_family", "method_id": method, "split": "frontier", "status": status}
+            for method, status in [("prism", "timeout"), ("second", "skipped"), ("third", "error")]
+        ],
+    }
+    page.set_input_files("#file", {
+        "name": "frontier.json", "mimeType": "application/json", "buffer": json.dumps(sample).encode(),
+    })
+    page.wait_for_selector(".target [data-target=frontier_new_family]")
+    assert "Frontier" in page.inner_text(".matrix")
+    assert page.inner_text(".winner") == "Unavailable"
+    for status in ("Timeout", "Skipped", "Error"):
+        assert status in page.inner_text("#inspect")
+    for value in ("N = 1,234", "unconstrained", "test-polisher", "frontier"):
+        assert value in page.text_content("details")
+    check(page, "frontier upload")
+    page.set_input_files("#file", WEB / "data/releases/v05_prism_sbi.json")
+    page.wait_for_selector(".target [data-target=two_moons]")
+    check(page, "companion upload")
+    page.click("#return")
+    page.wait_for_selector("[data-suite='0']")
 
 
 def exercise(browser, url, width):
@@ -115,12 +245,12 @@ def exercise(browser, url, width):
     assert page.locator(".suites button").count() == 5
     assert page.locator("#spine-svg .plot-row").count() == 15
     assert "Prism" in page.inner_text(".matrix") and "BF" in page.inner_text(".matrix")
-    measures(page, 6, "sbi")
+    check_contenders(page, "sbi", width)
     page.click("[data-sort=es_skill]")
     assert "N = 2,000" in page.inner_text("details")
     page.click("[data-sbi=amortized]")
     assert page.locator("#spine-svg .plot-row").count() == 21
-    measures(page, 6, "amortized")
+    check_contenders(page, "amortized", width)
     capture(page, f"sbi{width}")
     page.click("[data-sbi=sbi]")
     page.click('[data-suite="4"]')
@@ -134,6 +264,7 @@ def exercise(browser, url, width):
     measures(page, 6, "pfn_blind")
     capture(page, f"pfn{width}")
     page.click("[data-pfn=declared]")
+    check_frontier_upload(page)
     for rev in ["9ed045a", "3c665b32", "bcddd967", "4527f33"]:
         page.select_option("#release", rev)
         page.wait_for_selector(".archived")

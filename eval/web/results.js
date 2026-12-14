@@ -433,11 +433,11 @@ const EvalResults = (() => {
       sbi_simformer: "Simformer",
       aegis_repaired_static_mask: "Aegis JAX",
       aegis_repaired_static_mask_oracle_polished: "Aegis+",
-      amortized_npe: "MDN",
-      amortized_npe_oracle_polished: "MDN+",
+      amortized_npe: "Ridge Gaussian",
+      amortized_npe_oracle_polished: "Ridge Gaussian+",
       cascade_repeated: "Cascade",
       frozen_bank_abc: "kNN ABC",
-      prior_only_control: "Prior only",
+      prior_only_control: "Prior control",
       NumenomicsPFN: "PFN v2",
       NumenomicsPFNAuto: "PFN Auto",
       NumenomicsPFNDyadic: "PFN Dyadic",
@@ -506,14 +506,18 @@ const EvalResults = (() => {
   ];
   const measure = (cell, key) =>
     key === "iid" ? weakest(cell) : finiteNum(cell?.predictive?.[key] ?? cell?.[key]);
-  function winners(row, key) {
-    const candidates = Object.entries(row.methods).filter(
-      ([, m]) =>
-        certified(m) &&
+  function candidatesFor(row, key) {
+    return Object.entries(row.methods).filter(
+      ([id, m]) =>
+        id !== "prior_only_control" &&
         !m?.oracle_ref &&
+        certified(m) &&
         (key !== "wall_s" || m?.sbi || m?.pfn || weakest(m) >= 62) &&
         measure(m, key) != null,
     );
+  }
+  function winners(row, key) {
+    const candidates = candidatesFor(row, key);
     if (!candidates.length) return new Set();
     if (key === "coverage_90") {
       const bestErr = Math.min(...candidates.map(([, m]) => Math.abs(measure(m, key) - 0.9)));
@@ -532,27 +536,30 @@ const EvalResults = (() => {
   function distribution(cells, key) {
     const penalty =
       ["elpd", "heldout_log_q", "es_skill"].includes(key) ? -Infinity : lower.includes(key) ? Infinity : 0;
+    // Keep completion counts over the full track. Only score targets that offer this metric.
+    const sbi = cells.some((m) => m?.sbi);
     const densityKey = key === "joint_nll" || key === "marginal_nll" || key === "excess_nll";
     const isPfnInf = (m) =>
       Boolean(m?.pfn && ((key === "joint_nll" && m.joint_nll_infinite) || (key === "excess_nll" && m.excess_nll_infinite)));
-    const pool =
-      key === "excess_nll" && cells.some((m) => m?.no_oracle)
-        ? cells.filter((m) => !m?.no_oracle)
-        : densityKey && cells.some((m) => m?.no_ambient_density)
-          ? cells.filter((m) => !m?.no_ambient_density)
-          : key === "decision_crps" && cells.some((m) => m?.no_decision)
-            ? cells.filter((m) => !m?.no_decision)
-            : cells;
-    const sbiMissingDensity =
-      key === "heldout_log_q" && cells.some((m) => m?.sbi) && cells.every((m) => measure(m, key) == null);
+    const runs = sbi ? cells.filter((m) => m && m.status !== "unavailable") : cells;
+    const scored =
+      key === "excess_nll" && runs.some((m) => m?.no_oracle)
+        ? runs.filter((m) => !m?.no_oracle)
+        : densityKey && runs.some((m) => m?.no_ambient_density)
+          ? runs.filter((m) => !m?.no_ambient_density)
+          : key === "decision_crps" && runs.some((m) => m?.no_decision)
+            ? runs.filter((m) => !m?.no_decision)
+            : runs.filter((m) => !m?.unavailable?.includes(key));
+    const sampleOnly =
+      sbi && key === "heldout_log_q" && scored.some(certified) && scored.every((m) => measure(m, key) == null);
     const pfnMissingDensity =
       densityKey &&
-      pool.some((m) => m?.pfn) &&
-      pool.every((m) => measure(m, key) == null && !isPfnInf(m));
+      scored.some((m) => m?.pfn) &&
+      scored.every((m) => measure(m, key) == null && !isPfnInf(m));
     const values =
-      sbiMissingDensity || pfnMissingDensity || !pool.length
+      sampleOnly || pfnMissingDensity || !scored.length
         ? []
-        : pool.map((m) => (certified(m) ? (measure(m, key) ?? penalty) : penalty)).sort((a, b) => a - b);
+        : scored.map((m) => (certified(m) ? (measure(m, key) ?? penalty) : penalty)).sort((a, b) => a - b);
     function quantile(p) {
       if (!values.length) return null;
       const i = p * (values.length - 1),
@@ -567,7 +574,8 @@ const EvalResults = (() => {
       q3: quantile(0.75),
       pass250: cells.filter((m) => certified(m) && (m?.sbi || m?.pfn || weakest(m) >= 250)).length,
       pass15: cells.filter(certified).length,
-      fail: cells.filter((m) => !certified(m) && m?.reliability !== "abstain").length,
+      fail: runs.filter((m) => !certified(m) && m?.reliability !== "abstain").length,
+      ...(sbi ? { timeout: runs.filter((m) => m.status === "timeout").length } : {}),
       abstain: cells.filter((m) => m?.reliability === "abstain").length,
     };
   }
@@ -656,14 +664,23 @@ const EvalResults = (() => {
     };
   }
 
+  function sbiStatus(m, key) {
+    if (!m || m.status === "unavailable") return "Unavailable";
+    if (m.status === "timeout") return "Timeout";
+    if (m.status === "skipped") return "Skipped";
+    if (m.status !== "ok") return m.status === "incomplete" ? "Incomplete" : "Error";
+    if (key && measure(m, key) == null)
+      return key === "ref_c2st" && m.unavailable?.includes(key) ? "No ref" : "Unavailable";
+    return "Completed";
+  }
   function sbiCellFromRaw(raw) {
-    const rawStatus = String(raw.status ?? "ok");
+    const rawStatus = String(raw.status_kind ?? raw.status ?? "ok").toLowerCase();
     const status =
-      rawStatus === "ok"
-        ? "ok"
-        : rawStatus === "timeout" || rawStatus.includes("Timeout") || rawStatus.includes("exceeded")
+      ["ok", "unavailable", "incomplete"].includes(rawStatus)
+        ? rawStatus
+        : rawStatus.includes("timeout") || rawStatus.includes("exceeded")
           ? "timeout"
-          : rawStatus === "skipped" || rawStatus.toLowerCase().includes("skipped")
+          : rawStatus.includes("skipped") || rawStatus.includes("unsupported token budget")
             ? "skipped"
             : "error";
     return {
@@ -723,20 +740,31 @@ const EvalResults = (() => {
   }
   function sbiRowsFromBlock(block) {
     if (!block?.targets?.length) return [];
-    const defaultLane = sbiLaneLabel(block.provenance?.hardware, block.provenance?.n_sim);
-    return block.targets.map((t) => ({
-      target: t.target,
-      lane: t.n_sim != null ? sbiLaneLabel(block.provenance?.hardware, t.n_sim) : defaultLane,
-      split: t.split,
-      suite: 3,
-      dim: finiteNum(t.dim),
-      obs_dim: finiteNum(t.obs_dim),
-      obs_kind: t.obs_kind ?? "dense",
-      bounded: Boolean(t.bounded),
-      methods: Object.fromEntries(
+    const protocol = { ...block.provenance, ...block.protocol };
+    return block.targets.map((t) => {
+      const nSim = finiteNum(t.n_sim) ?? finiteNum(protocol.n_sim);
+      const methods = Object.fromEntries(
         Object.entries(t.methods).map(([id, c]) => [id, Array.isArray(c) ? mergeSbiCells(c) : sbiCellFromRaw(c)]),
-      ),
-    }));
+      );
+      // A column alone cannot distinguish a missing reference from a failed run.
+      const cells = Object.values(methods);
+      const unavailable = ["ref_c2st", "heldout_log_q"].filter((key) => cells.every((m) => measure(m, key) == null));
+      for (const cell of cells) cell.unavailable = unavailable;
+      return {
+        target: t.target,
+        lane: sbiLaneLabel(protocol.hardware, nSim),
+        protocol: { ...protocol, n_sim: nSim },
+        split: t.split,
+        unavailable,
+        track: t.track ?? (t.split === "amortized" ? "amortized" : "sbi"),
+        suite: 3,
+        dim: finiteNum(t.dim),
+        obs_dim: finiteNum(t.obs_dim),
+        obs_kind: t.obs_kind ?? "dense",
+        bounded: Boolean(t.bounded),
+        methods,
+      };
+    });
   }
   function collectUploadedSbiTargets(tracks, fmeta, fallbackNSim) {
     const groups = new Map();
@@ -745,12 +773,14 @@ const EvalResults = (() => {
         if (r.scenario && r.scenario !== "in_distribution") continue;
         const fam = r.family_id;
         const meta = fmeta?.[fam] ?? {};
-        const split = splitOverride ?? meta.split ?? r.split ?? "dev";
-        const nSim = finiteNum(r.n_sim) ?? finiteNum(fallbackNSim);
-        const key = `${nSim ?? ""}\0${split}\0${fam}`;
+        const tier = meta.split ?? r.split;
+        const split = tier === "frontier" ? tier : splitOverride ?? tier ?? "dev";
+        const nSim = finiteNum(r.n_sim) ?? finiteNum(meta.n_sim) ?? finiteNum(fallbackNSim);
+        const key = `${nSim ?? ""}\0${splitOverride}\0${split}\0${fam}`;
         if (!groups.has(key)) {
           groups.set(key, {
             target: fam,
+            track: splitOverride ?? "sbi",
             split,
             n_sim: nSim,
             dim: meta.theta_dim ?? (Number(/_(\d+)d$/.exec(fam)?.[1]) || null),
@@ -768,34 +798,25 @@ const EvalResults = (() => {
     return [...groups.values()].sort((a, b) => (a.n_sim ?? 0) - (b.n_sim ?? 0));
   }
   function sbiRowsFromBenchUpload(data) {
-    if (data?.schema_version === "prism.lighthouse.v1" && data.lighthouse) {
-      const lh = data.lighthouse;
-      return sbiRowsFromBlock({
-        provenance: { hardware: data.hardware, n_sim: data.n_sim },
-        targets: collectUploadedSbiTargets(
-          [
-            [lh.track_a_sbi ?? [], null],
-            [lh.track_c_amortized ?? [], "amortized"],
-          ],
-          lh.family_meta,
-          data.n_sim,
-        ),
-      });
-    }
-    if (data?.schema_version === "prism.sbi_bench.v2") {
-      return sbiRowsFromBlock({
-        provenance: { hardware: data.hardware, n_sim: null },
-        targets: collectUploadedSbiTargets(
-          [
-            [data.track_a_sbi ?? [], null],
-            [data.track_c_amortized ?? [], "amortized"],
-          ],
-          null,
-          null,
-        ),
-      });
-    }
-    return null;
+    if (data?.provenance?.schema_version === "prism.lighthouse.v1" && data.targets) return sbiRowsFromBlock(data);
+    const source =
+      data?.schema_version === "prism.lighthouse.v1" ? data.lighthouse
+        : data?.schema_version === "prism.sbi_bench.v2" ? data : null;
+    if (!source) return null;
+    const protocol = { ...source.protocol, ...data.protocol };
+    for (const key of ["hardware", "n_sim", "n_eval", "n_draws", "n_ref_cases", "timeout_policy", "oracle_polisher", "tiers"])
+      protocol[key] = data[key] ?? source[key] ?? protocol[key];
+    return sbiRowsFromBlock({
+      protocol,
+      targets: collectUploadedSbiTargets(
+        [
+          [source.track_a_sbi ?? [], null],
+          [source.track_c_amortized ?? [], "amortized"],
+        ],
+        source.family_meta,
+        protocol.n_sim,
+      ),
+    });
   }
   function pfnCellFromRaw(raw, methodId, targetMeta) {
     const rawStatus = String(raw?.status ?? (Number(raw?.failures ?? 0) === 0 ? "ok" : "error"));
@@ -1133,7 +1154,9 @@ const EvalResults = (() => {
     iidSize,
     iidLabel,
     certified,
+    candidatesFor,
     winners,
+    sbiStatus,
     distribution,
     standing,
     lower,

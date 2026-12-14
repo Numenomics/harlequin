@@ -576,16 +576,18 @@ test("adaptApinRunRecords aggregates repeated seeds and separates hardware profi
   assert.deepEqual(gpuCell.seeds.seed, [15]);
 });
 
-test("Prism SBI & Amortized suite retains all 16 tasks, penalizes timeouts unconditionally, and supports raw uploads", () => {
+test("Prism SBI & Amortized suite retains all 20 tasks, penalizes timeouts unconditionally, and supports raw uploads", () => {
   assert.equal(v05.prism_sbi_file, "v05_prism_sbi.json");
   const sbiAll = benchmarkRows({ ...v05, prism_sbi: v05PrismSbi }).filter((r) => r.suite === 3);
-  assert.equal(sbiAll.length, 16);
-  const sbiOnly = sbiAll.filter((r) => r.split !== "amortized");
-  const amortOnly = sbiAll.filter((r) => r.split === "amortized");
-  assert.equal(sbiOnly.length, 13);
-  assert.equal(amortOnly.length, 3);
+  assert.equal(sbiAll.length, 20);
+  const sbiOnly = sbiAll.filter((r) => r.track === "sbi");
+  const amortOnly = sbiAll.filter((r) => r.track === "amortized");
+  assert.equal(sbiOnly.length, 15);
+  assert.equal(amortOnly.length, 5);
   assert.equal(sbiOnly.filter((r) => r.split === "dev").length, 8);
   assert.equal(sbiOnly.filter((r) => r.split === "holdout").length, 5);
+  assert.equal(sbiOnly.filter((r) => r.split === "frontier").length, 2);
+  assert.equal(amortOnly.filter((r) => r.split === "frontier").length, 2);
   assert.equal(engineName("prism"), "Prism");
   assert.equal(engineName("bf_flow_matching"), "BF Flow");
   assert.equal(engineName("sbi_npe_nsf"), "sbi NPE");
@@ -594,8 +596,15 @@ test("Prism SBI & Amortized suite retains all 16 tasks, penalizes timeouts uncon
   assert.equal(ids.length, 15);
   const order = standing(sbiOnly, ids, "energy_score");
   assert.equal(order[0].id, "prism");
-  assert.equal(order[0].pass15, 13);
+  assert.equal(order[0].pass15, 15);
   assert.equal(order[0].fail, 0);
+  const amortOrder = standing(amortOnly, Object.keys(amortOnly[0].methods), "energy_score");
+  assert.deepEqual(
+    amortOrder.slice(0, 2).map((r) => r.id).sort(),
+    ["bf_coupling_spline_oracle_polished", "prism"],
+  );
+  assert.equal(amortOrder.find((r) => r.id === "prism").pass15, 5);
+  assert.equal(amortOrder.find((r) => r.id === "prism").fail, 0);
   // Standing order stays invariant across selected SBI measures
   assert.deepEqual(
     order.map((a) => a.id),
@@ -818,4 +827,77 @@ test("PFN & PPD suite retains all 14 paired families, distinguishes ∞ from mis
   assert.deepEqual(Object.keys(uploadedApinPfn[1].methods), ["BalancedCoupling"]);
   assert.equal(uploadedApinPfn[1].methods.BalancedCoupling.energy_score, 0.85);
   assert.equal(uploadedApinPfn[2].methods.PriorLabsTabPFNBalanced.excess_nll_infinite, true);
+});
+
+test("Suite 3 optimizes all six measures across both rosters without awarding the control", () => {
+  const rows = benchmarkRows({ ...v05, prism_sbi: v05PrismSbi }).filter((r) => r.suite === 3);
+  assert.match(engineName("prior_only_control"), /control/i);
+  assert.equal(engineName("amortized_npe"), "Ridge Gaussian");
+  assert.equal(engineName("amortized_npe_oracle_polished"), "Ridge Gaussian+");
+  const loss = {
+    energy_score: (v) => v,
+    es_skill: (v) => -v,
+    heldout_log_q: (v) => -v,
+    ref_c2st: (v) => v,
+    coverage_90: (v) => Math.abs(v - 0.9),
+    infer_ms: (v) => v,
+  };
+  let noRef = 0;
+  for (const row of rows) {
+    assert.equal(Object.keys(row.methods).length, row.track === "sbi" ? 15 : 21);
+    for (const [key, score] of Object.entries(loss)) {
+      const entries = Object.entries(row.methods)
+        .filter(([id, m]) => id !== "prior_only_control" && m.status === "ok" && Number.isFinite(m[key]))
+        .map(([id, m]) => [id, score(m[key])]);
+      const optimum = Math.min(...entries.map(([, v]) => v));
+      const expected = new Set(entries.filter(([, v]) => v <= optimum + 1e-12).map(([id]) => id));
+      assert.deepEqual(winners(row, key), expected, row.target + " " + key);
+      if (!expected.size) {
+        assert.equal(key, "ref_c2st");
+        noRef++;
+      }
+    }
+  }
+  assert.equal(noRef, 9);
+  assert.deepEqual(winners({ methods: { prior_only_control: rows[0].methods.prior_only_control } }, "infer_ms"), new Set());
+});
+
+test("C2ST medians omit no-reference targets but penalize failures on measured targets", () => {
+  const rows = benchmarkRows({ ...v05, prism_sbi: v05PrismSbi }).filter((r) => r.suite === 3);
+  const cell = (target, id) => rows.find((r) => r.target === target).methods[id];
+  const missing = cell("ddm_varn", "prism");
+  const skipped = cell("frontier_ill_posed_inverse_64d", "sbi_simformer");
+  const valid = cell("two_moons", "prism");
+  const timeout = { ...valid, status: "timeout" };
+  assert.equal(skipped.status, "skipped");
+  assert.equal(distribution([missing], "ref_c2st").median, null);
+  assert.equal(distribution([valid, missing], "ref_c2st").median, valid.ref_c2st);
+  assert.equal(distribution([skipped], "ref_c2st").median, Infinity);
+  assert.equal(distribution([timeout], "ref_c2st").median, Infinity);
+  assert.equal(distribution([valid, missing, timeout], "ref_c2st").median, Infinity);
+  assert.equal(distribution([timeout], "heldout_log_q").median, -Infinity);
+  assert.equal(distribution([cell("amortized_slcp_5d", "prism")], "heldout_log_q").median, null);
+});
+
+test("Lighthouse Frontier preserves track, budgets and protocol metadata through upload", () => {
+  const task = { family_id: "new", method_id: "prism", status_kind: "timeout", split: "frontier" };
+  const upload = {
+    schema_version: "prism.lighthouse.v1",
+    n_sim: 12000,
+    timeout_policy: { mode: "unconstrained" },
+    oracle_polisher: "adaptive",
+    tiers: ["frontier"],
+    lighthouse: {
+      track_a_sbi: [task],
+      track_c_amortized: [{ ...task, family_id: "oracle", n_sim: 24000 }],
+    },
+  };
+  const rows = benchmarkRows(upload);
+  assert.deepEqual(rows.map(({ split, track, protocol }) => [split, track, protocol.n_sim]), [
+    ["frontier", "sbi", 12000],
+    ["frontier", "amortized", 24000],
+  ]);
+  assert.equal(rows[0].methods.prism.status, "timeout");
+  for (const k of ["timeout_policy", "oracle_polisher", "tiers"])
+    assert.deepEqual(rows[1].protocol[k], upload[k]);
 });
