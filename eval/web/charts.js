@@ -1,7 +1,7 @@
 "use strict";
 
 function EvalCharts({ esc, label, fmt }) {
-  const { certified, engineName, measure, standing } = EvalResults;
+  const { certified, engineName, measure, standing, sbiStatus } = EvalResults;
   const ink = "var(--ink)",
     green = "var(--green)",
     sub = "var(--sub)",
@@ -198,7 +198,7 @@ function EvalCharts({ esc, label, fmt }) {
     }
     if (key === "coverage_90") {
       const nom = x(0.9);
-      out += line(nom, top, nom, height, green, 1.2);
+      out += line(nom, top, nom, height, "var(--num-blue)", 1.2);
     }
     ranked.forEach((a, i) => {
       const y = top + (i + 0.5) * step,
@@ -208,15 +208,16 @@ function EvalCharts({ esc, label, fmt }) {
           a.id === "NumenomicsPFN" ||
           a.id === "NumenomicsPFNAuto" ||
           a.id === "NumenomicsPFNDyadic",
-        color = isHero ? green : ink;
+        color = a.id.startsWith("prism") ? "var(--num-blue)" : isHero ? green : ink;
       const isPfnInf = (m) =>
         Boolean(m?.pfn && ((key === "joint_nll" && m.joint_nll_infinite) || (key === "excess_nll" && m.excess_nll_infinite)));
-      const missing = a.cells.every((m) => measure(m, key) == null && !isPfnInf(m));
+      const missing = a.median == null;
       const name = engineName(a.id);
       const q = (v) => fmt(v, key);
-      out += `<g class="plot-row"><title>${esc(name)} · ${missing ? "No density" : "IQR " + q(a.q1) + " to " + q(a.q3)} · ${a.abstain} skipped</title>`;
-      if (isHero)
-        out += `<rect x="0" y="${y - 7}" width="${w}" height="14" fill="var(--best)" opacity=".55"/>`;
+      const absent = key === "ref_c2st" && !rawVals.length ? "No ref" : key === "heldout_log_q" ? "No density" : "Unavailable";
+      out += `<g class="plot-row" role="button" tabindex="0" data-engine="${esc(a.id)}" aria-label="Show ${esc(name)}">
+        <title>${esc(name)} · ${missing ? absent : "IQR " + q(a.q1) + " to " + q(a.q3)} · ${a.abstain} skipped</title>
+        <rect x="0" y="${y - 7}" width="${w}" height="14" fill="${isHero ? "var(--sel)" : "transparent"}"/>`;
       out +=
         text(4, y + 4, name, "start", color) +
         numbers(y + 4, [missing ? "–" : q(a.median), a.pass15 + "/" + rows.length, a.fail + a.abstain], color) +
@@ -231,7 +232,7 @@ function EvalCharts({ esc, label, fmt }) {
             : logScale && v <= 0
               ? left - 13
               : Math.max(left - 13, Math.min(right + 12, x(v)));
-      if (missing) out += text(left + 6, y + 4, "No closed-form log q");
+      if (missing) out += text(left + 6, y + 4, absent);
       else if (a.q1 != null && a.q3 != null) {
         const lo = edge(a.q1),
           hi = edge(a.q3);
@@ -245,10 +246,19 @@ function EvalCharts({ esc, label, fmt }) {
         const value = isInf ? Infinity : measure(m, key),
           pass = certified(m),
           abstain = m?.reliability === "abstain";
-        const title =
-          label(rows[j]) +
-          " · " +
-          (pass ? (value == null ? "No density" : q(value)) : abstain ? "Skipped" : "Failed / timed out");
+        if (!m || m.status === "unavailable") return;
+        const statusText = m.pfn
+          ? pass
+            ? value == null
+              ? "No density"
+              : q(value)
+            : abstain
+              ? "Skipped"
+              : "Failed / timed out"
+          : pass && value != null
+            ? q(value)
+            : sbiStatus(m, key);
+        const title = label(rows[j]) + " · " + statusText;
         out += "<g><title>" + esc(title) + "</title>";
         if (!pass) {
           const px = gutter + 5 + failed++ * Math.min(4.5, 49 / Math.max(1, a.fail + a.abstain - 1));
@@ -263,7 +273,7 @@ function EvalCharts({ esc, label, fmt }) {
         }
         out += "</g>";
       });
-      if (!missing && a.median != null) out += mark(edge(a.median), y, 5, isHero ? green : ink);
+      if (!missing) out += mark(edge(a.median), y, 5, color);
       out += "</g>";
     });
     svg.innerHTML = out;

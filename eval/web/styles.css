@@ -452,11 +452,11 @@ tbody + tbody tr:first-child > * {
 .matrix td {
   position: relative;
 }
-.matrix tbody tr:hover > :not(.group),
+.matrix tbody tr:hover > :not(.group, .best),
 .detail tbody tr:hover > * {
   background-color: var(--wash);
 }
-.matrix tr.chosen > :not(.group) {
+.matrix tr.chosen > :not(.group, .best) {
   background-color: var(--sel);
 }
 .chosen .target button {
@@ -1419,5 +1419,77 @@ tr:is(:hover, :focus-within) .kernel {
   }
   .matrix .target {
     box-shadow: 1px 0 var(--rule);
+  }
+}
+
+/* SBI contender pages always include the global winner. */
+.pager {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 12px;
+  margin: 6px 0;
+  font-weight: 500;
+}
+.pager button {
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 3px 12px;
+}
+.pager button[aria-disabled="true"] {
+  cursor: default;
+  color: var(--sub);
+  opacity: .6;
+}
+.pager button[aria-disabled="false"]:hover {
+  background: var(--wash);
+}
+.plot-row[role="button"] {
+  cursor: pointer;
+}
+.plot-row[role="button"]:focus-visible {
+  outline: 2px solid var(--num-blue);
+  outline-offset: -1px;
+}
+.matrix .best-col {
+  width: 15%;
+}
+.matrix.sbi .target button,
+.matrix.sbi .group,
+.matrix .winner {
+  overflow-wrap: anywhere;
+}
+.matrix .winner {
+  border-right: 1px solid var(--rule);
+  font-size: 15px;
+  white-space: normal;
+}
+.winner button {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  width: 100%;
+  min-height: 34px;
+  text-align: left;
+  font-weight: 700;
+  line-height: 1.05;
+}
+.winner button:hover {
+  box-shadow: inset 0 0 0 1px var(--green);
+}
+.winner button + button {
+  border-top: 1px solid var(--rule);
+}
+@media (width < 1100px) {
+  .matrix .best-col {
+    width: 20%;
+  }
+  .matrix .winner {
+    font-size: 13px;
+  }
+  .winner button {
+    padding-inline: 5px;
   }
 }

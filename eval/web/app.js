@@ -53,8 +53,13 @@ const names = {
   blind_duplicate_latent: "Duplicate latent sites",
   blind_hetero_heavy: "Heteroscedastic t₄",
   blind_ar_shift: "AR(1) + covariate shift",
+  frontier_porous_darcy_32d: "Porous Darcy PDE",
+  frontier_hierarchical_ddm_24d: "Hierarchical DDM",
+  frontier_ill_posed_inverse_64d: "Ill-posed inverse",
+  frontier_damped_spectral_24d: "Damped spectroscopy",
 };
-const { engineName, iidLabel, certified, winners, distribution, lower, measure, benchmarkRows } = EvalResults;
+const { engineName, iidLabel, certified, candidatesFor, winners, distribution, lower, measure, benchmarkRows, sbiStatus } =
+  EvalResults;
 const suites = ["Diagnostic Spine", "Applied & Predictive", "Accelerator Scaling", "SBI & Amortized", "PFN & PPD"];
 const splits = {
   dev: "Dev",
@@ -65,6 +70,7 @@ const splits = {
   gpu: "GPU",
   amortized: "Oracle",
   blind: "Blind",
+  frontier: "Frontier",
 };
 const metrics = {
   bias_ess: "Bias-ESS",
@@ -102,27 +108,27 @@ const pfnMetrics = {
   coverage_90: "90% coverage",
   infer_ms: "Infer (ms/task)",
 };
-const sbiPrimary = [
+const sbiPreferred = [
   "prism",
   "bf_flow_matching",
   "bf_coupling_spline",
+  "bf_coupling_affine",
   "bf_diffusion",
   "sbi_npe_nsf",
   "sbi_fmpe",
-  "sbi_simformer",
+  "sbi_npse",
   "aegis_repaired_static_mask",
   "cascade_repeated",
 ];
-const amortPrimary = [
+const amortPreferred = [
   "prism",
   "prism_raw",
+  "amortized_npe_oracle_polished",
   "bf_coupling_spline_oracle_polished",
+  "bf_coupling_affine_oracle_polished",
   "sbi_npe_nsf_oracle_polished",
-  "bf_flow_matching",
-  "bf_coupling_spline",
-  "sbi_npe_nsf",
-  "aegis_repaired_static_mask",
-  "cascade_repeated",
+  "aegis_repaired_static_mask_oracle_polished",
+  ...sbiPreferred.slice(1),
 ];
 const esc = (v) =>
   String(v ?? "")
@@ -150,12 +156,17 @@ const state = () => ({
   engine: null,
   sort: null,
   summary: true,
+  sbiView: "sbi",
+  pfnView: "declared",
+  offset: 0,
 });
 let s = state(),
   rows = [],
   manifest,
   current,
   version = 0;
+const compactSbi = matchMedia("(width < 1100px)");
+const pageSize = () => (compactSbi.matches ? 4 : 7);
 const narrowGPU = matchMedia("(max-width:1220px)");
 const preference = matchMedia("(prefers-color-scheme: dark)");
 function theme(dark) {
@@ -191,11 +202,11 @@ function fmt(v, k) {
         : 4;
   return Math.abs(v) < 10 ** -digits ? v.toPrecision(2) : v.toFixed(digits);
 }
-function number(m, k) {
+function number(m, k, format = fmt) {
   if (m?.pfn && ((k === "joint_nll" && m.joint_nll_infinite) || (k === "excess_nll" && m.excess_nll_infinite)))
     return "∞";
   const value = measure(m, k);
-  if (value != null) return fmt(value, k);
+  if (value != null) return format(value, k);
   if (m?.sbi || m?.pfn) return '<span class="flag">–</span>';
   const text = Object.hasOwn(pred, k)
     ? m?.reliability === "abstain"
@@ -220,9 +231,9 @@ function status(m) {
       : '<sup title="Failed or timed out">†</sup>';
   }
   if (m.sbi) {
-    return m.reliability === "abstain"
-      ? '<sup title="Skipped (>40 observation nodes)">‡</sup>'
-      : '<sup title="Timed out (>120s wall budget)">†</sup>';
+    if (m.status === "unavailable") return "";
+    const symbol = m.status === "skipped" ? "‡" : m.status === "timeout" ? "†" : "!";
+    return `<sup title="${sbiStatus(m)}">${symbol}</sup>`;
   }
   return m.reliability === "abstain"
     ? '<sup title="Abstained">‡</sup>'
@@ -266,8 +277,8 @@ function toolbar() {
   const applied = rows.filter((r) => r.suite === 1),
     n = applied.filter((r) => r.split === "bnn").length;
   const sbiRows = rows.filter((r) => r.suite === 3 && r.lane === curSbiLane),
-    nSbi = sbiRows.filter((r) => r.split !== "amortized").length,
-    nAmort = sbiRows.filter((r) => r.split === "amortized").length;
+    nSbi = sbiRows.filter((r) => r.track === "sbi").length,
+    nAmort = sbiRows.filter((r) => r.track === "amortized").length;
   const pfnRows = rows.filter((r) => r.suite === 4),
     nDecl = pfnRows.filter((r) => r.track !== "blind").length,
     nBlind = pfnRows.filter((r) => r.track === "blind").length;
@@ -292,13 +303,42 @@ function toolbar() {
     <div class="controls">${hardware}<label><span>Measure &nbsp;</span><select id="metric" aria-label="Matrix measure">${options}</select></label></div></div>${views}`;
 }
 
+// Increase precision only when rounding would conceal a lead.
+function scoreFormat(row, key, best, values) {
+  const leaders = [...best].map((id) => measure(row.methods[id], key));
+  const collision = (format) => leaders.some((w) => values.some((v) => v !== w && format(v, key) === format(w, key)));
+  if (!collision(fmt)) return fmt;
+  for (let digits = 4; digits <= 6; digits++) {
+    const format = (v) => (Math.abs(v) < 10 ** -digits ? v.toPrecision(digits) : v.toFixed(digits));
+    if (!collision(format)) return format;
+  }
+  return (v) => String(v);
+}
+function bestCell(row, best, format) {
+  const k = s.metric;
+  if (!best.size) {
+    const noRef = k === "ref_c2st" && row.unavailable.includes(k);
+    return `<td class="winner">${noRef ? "No ref" : "Unavailable"}</td>`;
+  }
+  const buttons = [...best].map((id) => {
+    const name = esc(engineName(id)), value = format(measure(row.methods[id], k), k);
+    return `<button data-target="${esc(row.target)}" data-engine="${esc(id)}"
+      title="Show ${name} for ${esc(label(row))}"><span>${name}</span> ${value}</button>`;
+  });
+  return `<td class="winner best">${buttons.join("")}</td>`;
+}
 function matrixRow(r, first, count, ids) {
   const k = s.metric,
     selected = r.target === s.target,
     best = winners(r, k);
-  const values = ids.map((e) => measure(r.methods[e], k)).filter(Number.isFinite);
+  const sbiMode = r.suite === 3;
+  const eligible = sbiMode ? new Map(candidatesFor(r, k)) : null;
+  const values = eligible
+    ? [...eligible.values()].map((m) => measure(m, k))
+    : ids.map((e) => measure(r.methods[e], k)).filter(Number.isFinite);
   const min = Math.min(0, ...values),
     max = Math.max(0, ...values);
+  const format = sbiMode ? scoreFormat(r, k, best, values) : fmt;
   const target = esc(r.target);
   const cells = ids
     .map((id) => {
@@ -323,12 +363,12 @@ function matrixRow(r, first, count, ids) {
           ]
             .filter(Boolean)
             .join(" · ")
-        : m?.sbi
+        : sbiMode
           ? [
-            label(r),
-            engineName(id),
-            m.status === "ok" ? "Completed" : m.status === "skipped" ? "Skipped (>40 nodes)" : "Timed out (>120s)",
-            m.train_s != null ? "Train " + fmt(m.train_s, "train_s") + "s" : "",
+              label(r),
+              engineName(id),
+              sbiStatus(m, k),
+              m?.train_s != null ? "Train " + fmt(m.train_s, "train_s") + "s" : "",
             r.obs_kind && r.obs_kind !== "dense" ? r.obs_kind.replace("_", " ") : "",
           ]
             .filter(Boolean)
@@ -349,11 +389,11 @@ function matrixRow(r, first, count, ids) {
         .replaceAll("WALNUTS", "WN")
         .replaceAll(" ×2", "");
       const track =
-        Number.isFinite(v) && k !== "iid"
+        Number.isFinite(v) && k !== "iid" && (!eligible || eligible.has(id))
           ? `<span class="track" style="--value:${(100 * (v - min)) / (max - min || 1)}%"></span>`
           : "";
       const display =
-        k === "iid" ? iidLabel(m).replace(" · ", '<span class="second"> · </span>') : number(m, k);
+        k === "iid" ? iidLabel(m).replace(" · ", '<span class="second"> · </span>') : number(m, k, format);
       const size = k !== "iid" && v != null && display.length >= 7 ? " long" : "";
       const routed = route && k !== "iid";
       return `<td class="${best.has(id) ? "best" : certified(m) ? "" : "flagged"} ${focus ? "focused" : ""}">
@@ -364,7 +404,7 @@ function matrixRow(r, first, count, ids) {
   return `<tr class="${selected ? "chosen" : ""}">
     ${first ? `<th class="group" scope="rowgroup" rowspan="${count}"><span>${esc(group(r))}</span></th>` : ""}
     <th class="target" scope="row"><button title="${target}" data-target="${target}" aria-pressed="${selected}">${esc(label(r))}</button></th>
-    <td class="dim">${esc(r.dim ?? "–")}</td>${cells}</tr>`;
+    <td class="dim">${esc(r.dim ?? "–")}</td>${sbiMode ? bestCell(r, best, format) : ""}${cells}</tr>`;
 }
 function quarantine(cols) {
   const e = current.data.provenance?.excluded?.find((item) => item.suite === "cpu-8/holdout")?.evidence;
@@ -380,7 +420,7 @@ function matrix(rs, ids) {
     .map((id) => {
       const [main, ...rest] = engineName(id).split(" ");
       return (
-        '<th scope="col">' +
+        `<th scope="col" data-engine="${esc(id)}">` +
         (id === "pathfinder" ? "Path<wbr>finder" : esc(main)) +
         (rest.length ? "<small>" + esc(rest.join(" ")) + "</small>" : "") +
         "</th>"
@@ -407,22 +447,41 @@ function matrix(rs, ids) {
       : k === "coverage_90"
         ? "Closest to nominal 0.900 among completed engines"
         : (lower.includes(k) ? "Lowest" : "Highest") + " among passing engines";
-  const sbiMode = s.suite === 3 || s.suite === 4;
-  const skipLegend =
-    s.suite === 4 ? "† Failure / timeout &nbsp; ‡ Domain or Grade-A skip" : "† Timeout (&gt;120s) &nbsp; ‡ Domain skip";
-  return `<div class="scroll"><table class="matrix ${k === "iid" ? "rungView" : ""}" aria-label="${suites[s.suite]} by target and engine">
-    <colgroup><col><col><col><col span="${ids.length}"></colgroup>
-    <thead><tr><th>Split</th><th>Target</th><th><i>${s.suite === 4 ? "m" : "d"}</i></th>${head}</tr></thead>${body}${quarantine(ids.length)}
-    <tfoot><tr><th scope="row" colspan="3">${k === "iid" ? "Median n (weaker seed)" : "Median · " + n + " targets"}</th>
+  const sbiMode = s.suite === 3,
+    pfnMode = s.suite === 4;
+  const span = sbiMode ? 4 : 3;
+  const measured = rs.filter((r) => !r.unavailable?.includes(k)).length;
+  function counts(a) {
+    const skip = a.abstain ? " " + a.abstain + "‡" : "";
+    if (pfnMode) return `<td>${a.pass15}/${n} · ${a.fail}†${skip}</td>`;
+    if (!sbiMode) return `<td>${a.pass250}/${n} · ${a.fail}†${skip}</td>`;
+    const failures = a.fail - a.timeout;
+    const issues = [a.timeout && a.timeout + "†", skip, failures && failures + "!"].filter(Boolean);
+    return `<td>${a.pass15}/${n}${issues.length ? " · " + issues.join(" ") : ""}</td>`;
+  }
+  const skipLegend = pfnMode
+    ? "† Failure / timeout &nbsp; ‡ Domain or Grade-A skip"
+    : sbiMode
+      ? "† Timeout &nbsp; ‡ Skipped &nbsp; ! Other failure"
+      : "† Silent failure &nbsp; ‡ Abstention";
+  const penaltyLegend = pfnMode
+    ? "Skips and infinite losses count as " + penalty + " in medians."
+    : sbiMode
+      ? "Failures and skips count as " + penalty + " in medians. Unavailable targets are omitted."
+      : "Failures and abstentions count as " + penalty + " in medians.";
+  return `<div class="scroll"><table class="matrix ${sbiMode ? "sbi" : k === "iid" ? "rungView" : ""}" aria-label="${suites[s.suite]} by target and engine">
+    <colgroup><col><col><col>${sbiMode ? '<col class="best-col">' : ""}<col span="${ids.length}"></colgroup>
+    <thead><tr><th>Split</th><th>Target</th><th><i>${pfnMode ? "m" : "d"}</i></th>${sbiMode ? '<th scope="col">Best</th>' : ""}${head}</tr></thead>${body}${quarantine(ids.length)}
+    <tfoot><tr><th scope="row" colspan="${span}">${k === "iid" ? "Median n (weaker seed)" : "Median · " + measured + " targets"}</th>
       ${stats.map((a) => "<td>" + fmt(a.median, k) + "</td>").join("")}</tr>
-    <tr class="counts"><th scope="row" colspan="3">${sbiMode ? "Completed · † fail ‡ skip" : "≥iid@250 · † fail" + (s.suite === 1 ? " ‡ abstain" : "")}</th>
-      ${stats.map((a) => `<td>${(sbiMode ? a.pass15 : a.pass250)}/${n} · ${a.fail}†${a.abstain ? " " + a.abstain + "‡" : ""}</td>`).join("")}</tr></tfoot>
+    <tr class="counts"><th scope="row" colspan="${span}">${sbiMode ? "Completed" : pfnMode ? "Completed · † fail ‡ skip" : "≥iid@250 · † fail" + (s.suite === 1 ? " ‡ abstain" : "")}</th>
+      ${stats.map(counts).join("")}</tr></tfoot>
     </table></div>
-    <div class="key"><b>${criterion}</b><span class="alert">${sbiMode ? skipLegend : "† Silent failure &nbsp; ‡ Abstention"}</span>
-      <span>${sbiMode ? "Skips and infinite losses count as " + penalty + " in medians." : "Failures and abstentions count as " + penalty + " in medians."}</span><span>Select a cell for details.</span></div>
+    <div class="key"><b>${criterion}</b><span class="alert">${skipLegend}</span>
+      <span>${penaltyLegend}</span><span>Select a cell for details.</span></div>
     ${k === byEval ? '<p class="caption">Only engines that report evaluation counts appear in the matrix.</p>' : ""}
-    ${k === "heldout_log_q" ? '<p class="caption">Sample-only diffusion, flow-matching and ABC engines have no closed-form density (–).</p>' : ""}
-    ${s.suite === 4 && (k === "joint_nll" || k === "marginal_nll") ? '<p class="caption">Sample-only predictors and duplicate-site latent targets omit ambient continuous densities (–); ∞ marks zero-density rank-transport support mismatches. Row winners exclude the analytical Bayes Oracle reference.</p>' : s.suite === 4 ? '<p class="caption"><i>m</i> gives joint query block size per task. Row winners exclude the analytical Grade-A Bayes Oracle reference.</p>' : ""}
+    ${k === "heldout_log_q" ? '<p class="caption">Sample-only engines have no closed-form density (–).</p>' : ""}
+    ${pfnMode && (k === "joint_nll" || k === "marginal_nll") ? '<p class="caption">Sample-only predictors and duplicate-site latent targets omit ambient continuous densities (–); ∞ marks zero-density rank-transport support mismatches. Row winners exclude the analytical Bayes Oracle reference.</p>' : pfnMode ? '<p class="caption"><i>m</i> gives joint query block size per task. Row winners exclude the analytical Grade-A Bayes Oracle reference.</p>' : ""}
     ${k === "iid" ? '<p class="caption">Equivalent i.i.d. size per seed. ×2 means both seeds passed at the same size. Fail means &lt; 15.</p>' : ""}`;
 }
 
@@ -601,6 +660,7 @@ function sbiInspect(r, ids) {
       return x == null || y == null ? Number(x == null) - Number(y == null) : s.dir * (x - y);
     });
   const vs = data.map(({ m }) => measure(m, k)).filter(Number.isFinite);
+  const format = scoreFormat(r, k, best, vs);
   const lo = Math.min(...(vs.length ? vs : [0])),
     hi = Math.max(...(vs.length ? vs : [1]));
   const head = Object.entries(columns)
@@ -618,11 +678,10 @@ function sbiInspect(r, ids) {
           ? ""
           : `<div class="dots ${certified(m) ? "" : "bad"}" style="--value:${(100 * (v - lo)) / (hi - lo || 1)}%"></div>`;
       const scores = Object.keys(columns)
-        .map((key) => `<td class="${key === k ? (best.has(id) ? "val" : "active") : ""}">${number(m, key)}</td>`)
+        .map((key) => `<td class="${key === k ? (best.has(id) ? "val" : "active") : ""}">${number(m, key, key === k ? format : fmt)}</td>`)
         .join("");
-      const stLabel =
-        m?.status === "ok" ? "ok" : m?.status === "skipped" ? "Skipped" : "Timeout";
-      return `<tr class="${s.engine === id ? "selected" : ""}"><th scope="row">${esc(engineName(id))}${status(m)}</th>
+      const stLabel = sbiStatus(m, k);
+      return `<tr data-engine="${esc(id)}" class="${s.engine === id ? "selected" : ""}"><th scope="row">${esc(engineName(id))}${status(m)}</th>
       <td class="axis">${dot}</td>${scores}<td class="${certified(m) ? "" : "alert"}">${stLabel}</td></tr>`;
     })
     .join("");
@@ -641,20 +700,50 @@ function sbiInspect(r, ids) {
     <th class="axis"><div class="scale"><span>${fmt(lo, k)}</span><b>${columns[k]}</b><span>${fmt(hi, k)}</span></div></th>
     ${head}<th>Status</th></tr></thead><tbody>${body}</tbody></table></div></section>`;
 }
-function sbiProtocol() {
-  return `<p class="caption method">Matrix columns show 9 primary contenders; the summary plot and target detail table include every contender.</p>
-    <details><summary>Paired frozen simulation banks and proper scoring</summary>
-    <p>Every estimator trains on the same frozen simulation bank of <i>N</i> = 2,000 prior-predictive pairs (θ, <i>y</i>) and predicts 256 posterior draws across 32 held-out observations per task. Simulator-only SBI tasks expose only the bank, parameter support bounds and observation schema (dense vector, exchangeable set or 1D time series).</p>
-    <p>BayesFlow 2.1.1 (FlowMatching, spline and affine CouplingFlow, DiffusionModel, ConsistencyModel) and sbi 0.28.0 (NPE-C NSF, FMPE, NPSE, Simformer) run at their native library defaults with native SetTransformer and TimeSeriesNetwork summary adapters on structured observations. Prism runs in compiled Rust (<code>numenomics-sbi</code>) with exact support bijections, permutation-invariant DeepSets / multi-scale 1D summaries, chart-mixture conditional normalizing flows and split-conformal calibration.</p>
-    <p>Energy score is a strictly proper scoring rule in parameter space (lower is better); energy skill 1 − ES / ES<sub>prior</sub> normalizes against the prior-only negative control across tasks of different scales. Held-out log <i>q</i> evaluates exact normalized posterior log-density on true parameters where the model defines a tractable density; sample-only diffusion, flow-matching and ABC methods show –. Reference C2ST trains a classifier against exact or long-run HMC reference posteriors on 8 test observations (0.500 is indistinguishable).</p>
-    <p>On the three Amortized + oracle tasks, models with suffix + (and Prism) additionally receive a queryable joint log-density oracle at test time for Pareto-smoothed importance resampling or Fisher-preconditioned MALA polishing, while Prism raw and unpolished peers perform zero-oracle amortized inference.</p>
+function sbiProtocol({ protocol: p, track }) {
+  const count = (n) => esc(n.toLocaleString("en-US"));
+  const bank = [
+    p.n_sim && `<i>N</i> = ${count(p.n_sim)} simulation pairs`,
+    p.n_eval && `${count(p.n_eval)} held-out observations`,
+    p.n_draws && `${count(p.n_draws)} posterior draws per observation`,
+    p.n_ref_cases && `${count(p.n_ref_cases)} reference cases where available`,
+  ].filter(Boolean);
+  function describe(value) {
+    if (Array.isArray(value)) return value.map(describe).join(", ");
+    if (value && typeof value === "object")
+      return Object.entries(value).map(([k, v]) => k.replaceAll("_", " ") + " " + describe(v)).join(", ");
+    return String(value);
+  }
+  const settings = [
+    ["Timeout policy", p.timeout_policy],
+    ["Oracle polisher", p.oracle_polisher],
+    ["Tiers", p.tiers],
+  ]
+    .filter(([, value]) => value != null)
+    .map(([name, value]) => `<b>${name}</b> ${esc(describe(value))}`);
+  return `<details><summary>Paired frozen simulation banks and proper scoring</summary>
+    ${bank.length ? `<p>${bank.join(" · ")}</p>` : ""}
+    ${settings.length ? `<p>${settings.join(" · ")}</p>` : ""}
+    <p>Each estimator uses the same frozen simulation bank for a given task. Simulator-only SBI exposes the bank, parameter support bounds and observation schema.</p>
+    <p>Energy skill is 1 − ES / ES<sub>prior</sub>. The prior-only control supplies the baseline and is excluded from Best. Held-out log <i>q</i> scores the density at the true parameters when available. Reference C2ST compares posterior draws to reference draws (0.500 is indistinguishable).</p>
+    <p>Ridge Gaussian fits a conditional Gaussian by polynomial ridge regression.${track === "amortized" ? " The + suffix marks estimators polished with a joint log-density oracle. Prism raw uses no oracle." : ""}</p>
     </details>`;
 }
 function sbi(rs) {
-  const ids = engines(rs);
-  const preferred = s.sbiView === "amortized" ? amortPrimary : sbiPrimary;
-  const cols = preferred.filter((id) => ids.includes(id));
-  const shown = cols.length >= 4 ? cols : ids.slice(0, 9);
+  const all = engines(rs);
+  const preferred = s.sbiView === "amortized" ? amortPreferred : sbiPreferred;
+  const ids = [...new Set([...preferred.filter((id) => all.includes(id)), ...all])];
+  const size = pageSize();
+  const index = ids.indexOf(s.engine);
+  const start = Math.floor((index >= 0 ? index : s.offset) / size) * size;
+  s.offset = start;
+  const shown = ids.slice(start, start + size);
+  const pager = `<nav class="pager" aria-label="Contender columns">
+    <span>Contenders</span>
+    <button data-page="prev" aria-label="Previous contenders" aria-disabled="${!start}">Prev</button>
+    <span aria-live="polite">${start + 1}–${start + shown.length} of ${ids.length}</span>
+    <button data-page="next" aria-label="Next contenders" aria-disabled="${start + size >= ids.length}">Next</button>
+  </nav>`;
   const r = rs.find((row) => row.target === s.target) ?? rs[0];
   s.target = r.target;
   const logScale = s.metric === "energy_score" || s.metric === "infer_ms";
@@ -662,8 +751,8 @@ function sbi(rs) {
     <div class="plot-title"><span>${sbiMetrics[s.metric]} · ${rs.length} targets · ${ids.length} engines</span>
       <span class="legend">${logScale ? "Log scale" : "Linear scale"} &nbsp; │ Target &nbsp; ━ Interquartile range &nbsp; ◆ Median</span>
       <button id="summary" aria-expanded="${s.summary}" aria-controls="spine-svg">${s.summary ? "Hide" : "Show"} summary plot</button></div>
-    <svg id="spine-svg" role="img" aria-label="Distribution across SBI targets by engine" ${s.summary ? "" : "hidden"}></svg></div>`;
-  return summary + matrix(rs, shown) + sbiInspect(r, ids) + sbiProtocol();
+    <svg id="spine-svg" role="group" aria-label="Distribution across SBI targets. Select an engine to show its column." ${s.summary ? "" : "hidden"}></svg></div>`;
+  return summary + pager + matrix(rs, shown) + sbiInspect(r, ids) + sbiProtocol(r);
 }
 function pfnInspect(r, ids) {
   const k = s.metric,
@@ -790,23 +879,17 @@ const back = '<div class="heading"><button id="return"><u>Return to Cascade v0.5
 function render() {
   const sbiLanes = [...new Set(rows.filter((r) => r.suite === 3).map((r) => r.lane))];
   const curSbiLane = sbiLanes.includes(s.sbiLane) ? s.sbiLane : sbiLanes[0];
-  const rs = rows.filter(
-    (r) =>
-      r.suite === s.suite &&
-      (s.suite === 0 ? r.lane === s.lane : s.suite === 3 ? r.lane === curSbiLane : true) &&
-      (!predictive() || r.split === "bnn") &&
-      (s.suite !== 3 ||
-        (s.sbiView === "amortized" ? r.split === "amortized" : r.split !== "amortized") ||
-        !rows.some(
-          (x) =>
-            x.suite === 3 &&
-            x.lane === curSbiLane &&
-            (s.sbiView === "amortized" ? x.split === "amortized" : x.split !== "amortized"),
-        )) &&
-      (s.suite !== 4 ||
-        (s.pfnView === "blind" ? r.track === "blind" : r.track !== "blind") ||
-        !rows.some((x) => x.suite === 4 && (s.pfnView === "blind" ? x.track === "blind" : x.track !== "blind"))),
-  );
+  let rs = rows.filter((r) => r.suite === s.suite);
+  if (s.suite === 0) rs = rs.filter((r) => r.lane === s.lane);
+  if (predictive()) rs = rs.filter((r) => r.split === "bnn");
+  if (s.suite === 3) {
+    rs = rs.filter((r) => r.lane === curSbiLane);
+    if (!rs.some((r) => r.track === s.sbiView)) s.sbiView = rs[0].track;
+    rs = rs.filter((r) => r.track === s.sbiView);
+  } else if (s.suite === 4) {
+    const matchPfn = (r) => (s.pfnView === "blind" ? r.track === "blind" : r.track !== "blind");
+    if (rs.some(matchPfn)) rs = rs.filter(matchPfn);
+  }
   const open = document.querySelector("details")?.open;
   $("main").innerHTML =
     toolbar() +
@@ -829,9 +912,15 @@ $("main").onchange = (ev) => {
   render();
   $("metric").focus({ preventScroll: true });
 };
+$("main").onkeydown = (ev) => {
+  if (ev.target.matches(".plot-row[role=button]") && ["Enter", " "].includes(ev.key)) {
+    ev.preventDefault();
+    ev.target.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  }
+};
 $("main").onclick = (ev) => {
-  const b = ev.target.closest("button");
-  if (!b) return;
+  const b = ev.target.closest("button, .plot-row[role=button]");
+  if (!b || b.getAttribute("aria-disabled") === "true") return;
   const d = b.dataset;
   if (b.id === "return") return loadRelease(manifest.default_rev);
   if ("suite" in d) {
@@ -850,6 +939,8 @@ $("main").onclick = (ev) => {
   } else if (d.sbi) {
     if (b.getAttribute("aria-pressed") === "true") return;
     s.sbiView = d.sbi;
+    s.offset = 0;
+    s.engine = null;
     s.target = null;
     s.sort = null;
   } else if (d.pfn) {
@@ -857,11 +948,16 @@ $("main").onclick = (ev) => {
     s.pfnView = d.pfn;
     s.target = null;
     s.sort = null;
+  } else if (d.page) {
+    s.offset += d.page === "next" ? pageSize() : -pageSize();
+    s.engine = null;
   } else if (d.lane) {
-    if (s.suite === 3) s.sbiLane = d.lane;
-    else s.lane = d.lane;
-  }
-  else if (b.id === "sealed") {
+    if (s.suite === 3) {
+      s.sbiLane = d.lane;
+      s.offset = 0;
+      s.engine = null;
+    } else s.lane = d.lane;
+  } else if (b.id === "sealed") {
     s.lane = "cpu-1";
     s.target = rows.find((r) => r.lane === s.lane && r.split === "holdout").target;
   } else if (d.view) {
@@ -874,8 +970,8 @@ $("main").onclick = (ev) => {
       s.metric = s.posterior ?? "bias_ess";
     }
     s.sort = null;
-  } else if (d.target) {
-    s.target = d.target;
+  } else if (d.target || d.engine) {
+    s.target = d.target ?? s.target;
     s.engine = d.engine ?? null;
   } else if (d.sort) {
     s.dir = d.sort === s.sort ? -s.dir : lower.includes(d.sort) ? 1 : -1;
@@ -887,6 +983,10 @@ $("main").onclick = (ev) => {
   render();
   if (!("suite" in d))
     document.querySelectorAll(".scroll").forEach((el, i) => (el.scrollLeft = left[i] || 0));
+  if (s.suite === 3 && d.engine) {
+    document.querySelector(".matrix .focused .cell")?.focus();
+    return;
+  }
   const selector =
     b.id === "sealed"
       ? ".chosen .target button"
@@ -897,13 +997,23 @@ $("main").onclick = (ev) => {
             .join("");
   document.querySelector(selector)?.focus({ preventScroll: true });
 };
+function resizeViewer() {
+  const active = document.activeElement;
+  render();
+  if (active.matches(".cell")) document.querySelector(".matrix .focused .cell")?.focus({ preventScroll: true });
+  else if (active.dataset.page) document.querySelector(`[data-page="${active.dataset.page}"]`)?.focus({ preventScroll: true });
+  else if (active.id) $(active.id)?.focus({ preventScroll: true });
+}
+compactSbi.onchange = () => {
+  if (s.suite === 3) resizeViewer();
+};
 narrowGPU.onchange = () => {
   if (rows.length && s.suite === 2) render();
 };
 new ResizeObserver(() => {
   if (rows.length && s.suite !== 2) {
     const svg = $("spine-svg") || $("bnn-svg");
-    if (svg && svg.clientWidth && svg.clientWidth !== Number(svg.dataset.width)) render();
+    if (svg && svg.clientWidth && svg.clientWidth !== Number(svg.dataset.width)) resizeViewer();
   }
 }).observe($("main"));
 
@@ -983,7 +1093,7 @@ async function loadRelease(rev, file) {
       if (s.suite === 3) {
         s.sbiLane = rows[0].lane;
         s.metric = "energy_score";
-        s.sbiView = rows.some((r) => r.lane === s.sbiLane && r.split !== "amortized") ? "sbi" : "amortized";
+        s.sbiView = rows.some((r) => r.lane === s.sbiLane && r.track === "sbi") ? "sbi" : "amortized";
       } else if (s.suite === 4) {
         s.metric = "energy_score";
         s.pfnView = rows.some((r) => r.track !== "blind") ? "declared" : "blind";
