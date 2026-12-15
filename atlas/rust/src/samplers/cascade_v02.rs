@@ -5,7 +5,7 @@
 use crate::core::{DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
 use crate::nmx::{DensityEvaluator, EvalOutcome, GradEvaluator, LocalOracle, NmxEval, NmxTarget, OracleError};
 use crate::rng::Rng;
-use crate::scene::{Ink, Scene};
+use crate::scene::{flag, Ink, Scene};
 use numenomics_algo::cascade::{
     evaluate_routing_gate, finalize_smc_particles, init_smc_prod_particle, mutate_smc_prod_particle,
     run_smc_pilot_local, run_tier0_particle, run_tier1_particle, select_cascade_route, smc_prod_reweight_and_resample,
@@ -973,7 +973,11 @@ impl Cascade {
     /// so if T_nc is present the grid is T_nc applied to the viewport's own u-box.
     fn draw_frozen_grid(&self, s: &mut Scene, t: &FrozenTransform) {
         if t.charts.len() == 1 {
-            self.draw_grid(s, t, [-3.0, -3.0], [3.0, 3.0]);
+            s.transport(
+                flag::GRID,
+                |p| Some(t.inverse(p)),
+                |s| self.draw_grid(s, t, [-3.0, -3.0], [3.0, 3.0]),
+            );
         } else if !t.funnel.is_identity() {
             self.draw_funnel_grid(s, t);
         }
@@ -1003,7 +1007,11 @@ impl Cascade {
             lo[c.child_idx] = -span;
             hi[c.child_idx] = span;
         }
-        self.draw_grid(s, &only_nc, lo, hi);
+        s.transport(
+            flag::FUNNEL_GRID,
+            |p| Some(only_nc.inverse(p)),
+            |s| self.draw_grid(s, &only_nc, lo, hi),
+        );
     }
 
     /// Each chart's 1σ and 2σ contours of q₀ (centre + S·circle), pushed through T.
@@ -1237,7 +1245,7 @@ impl Sampler for Cascade {
                         let at = [n.path[m - 2], n.path[m - 1]];
                         let from = if m >= 4 { [n.path[m - 4], n.path[m - 3]] } else { at };
                         let spokes: Vec<f64> = n.pool.chunks(2).flat_map(|c| [from[0], from[1], c[0], c[1]]).collect();
-                        s.segments(Ink::Focus, &spokes, 1.0, 0.35);
+                        s.with_role(flag::LINK, |s| s.segments(Ink::Focus, &spokes, 1.0, 0.35));
                         s.dots(Ink::Focus, &n.pool, 3.2, 0.9);
                     }
                     s.path(Ink::Secondary, &n.path, 1.4, 0.7);

@@ -16,7 +16,7 @@
 use crate::core::{kish_ess, DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
 use crate::nmx::{DensityEvaluator, EvalOutcome, GradEvaluator, NutsChain, OracleError};
 use crate::rng::Rng;
-use crate::scene::{Ink, Scene};
+use crate::scene::{flag, Ink, Scene};
 use crate::targets::TargetId;
 use numenomics_algo::genbayes::{
     run_genbayes, GenBayesConfig, GenBayesReferenceData, GenBayesStatus, PointwiseEval, PointwiseLogLikOracle,
@@ -603,7 +603,7 @@ impl Sampler for Mbar {
             let top = k + 1 == m;
             let ink = if top { Ink::Primary } else { Ink::Secondary };
             let alpha = 0.35 + 0.6 * self.etas[k];
-            s.path(ink, &pts, if top { 1.8 } else { 1.2 }, alpha);
+            s.with_role(flag::LINK, |s| s.path(ink, &pts, if top { 1.8 } else { 1.2 }, alpha));
             let head = chain[upto - 1];
             s.marker(ink, head, if top { 5.0 } else { 4.0 });
             s.label(ink, head, format!("η = {:.2}", self.etas[k]));

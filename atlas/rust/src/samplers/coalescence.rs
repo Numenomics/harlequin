@@ -12,7 +12,7 @@
 use crate::core::{DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
 use crate::nmx::NmxTarget;
 use crate::rng::Rng;
-use crate::scene::{Ink, Scene};
+use crate::scene::{flag, Ink, Scene};
 use numenomics_algo::coalescence::{
     glynn_rhee_from_stored_path, run_coalescence_traced_replicate, CoalescenceConfig, CoupledReplicateTrace,
 };
@@ -257,20 +257,20 @@ impl Sampler for Coalescence {
         let x = &tr.x_path[t];
         let y = Self::y_at(tr, t, self.cfg.lag);
         let met = self.met_by(t);
-        s.path(Ink::Primary, &self.tail_x, 1.4, 0.55);
+        s.with_role(flag::LINK, |s| s.path(Ink::Primary, &self.tail_x, 1.4, 0.55));
         {
-            s.path(Ink::Secondary, &self.tail_y, 1.4, 0.55);
+            s.with_role(flag::LINK, |s| s.path(Ink::Secondary, &self.tail_y, 1.4, 0.55));
         }
         if t > 0 && self.stage == Stage::Done {
             let px = &tr.x_path[t - 1];
-            s.arrow(Ink::Primary, [px[0], px[1]], [x[0], x[1]], 1.6, 0.9);
+            s.with_role(flag::LINK, |s| s.arrow(Ink::Primary, [px[0], px[1]], [x[0], x[1]], 1.6, 0.9));
             if t > self.cfg.lag && !met {
                 let py = &tr.y_path[t - 1 - self.cfg.lag];
-                s.arrow(Ink::Secondary, [py[0], py[1]], [y[0], y[1]], 1.6, 0.9);
+                s.with_role(flag::LINK, |s| s.arrow(Ink::Secondary, [py[0], py[1]], [y[0], y[1]], 1.6, 0.9));
             }
         }
         if !met {
-            s.dashed(Ink::Field, &[x[0], x[1], y[0], y[1]], 1.0, 0.5);
+            s.with_role(flag::LINK, |s| s.dashed(Ink::Field, &[x[0], x[1], y[0], y[1]], 1.0, 0.5));
         }
         if let Some(m) = self.unbiased_mean() {
             s.ring(Ink::Accept, m, 7.0, 0.9);

@@ -1569,3 +1569,30 @@ dt {
 #pipeline button:disabled svg {
   display: none;
 }
+
+.perspective, #camera, #camera label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.perspective {
+  padding: 8px 12px;
+  font-size: 15px;
+  border-bottom: 1px solid var(--rule);
+}
+.perspective button {
+  padding: 4px 11px;
+  border: 1px solid var(--keyline);
+  border-radius: 3px;
+  color: var(--pine);
+}
+.perspective button[aria-pressed="true"] {
+  background: var(--pine);
+  color: var(--plate);
+}
+#camera { gap: 6px 16px; }
+#camera span { color: var(--dim); }
+#camera input[type="range"] { width: 90px; }
+#map.spatial { touch-action: none; cursor: grab; }
+#map.spatial:active { cursor: grabbing; }

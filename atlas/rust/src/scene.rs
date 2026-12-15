@@ -40,12 +40,23 @@ pub mod flag {
     pub const DASHED: u32 = 1;
     pub const CLOSED: u32 = 2;
     pub const FILLED: u32 = 4;
+    // Spatial semantics. The planar renderer only reads the three style bits above.
+    pub const LINK: u32 = 8; // endpoint pair, no intermediate states
+    pub const SCREEN: u32 = 16; // chart or caption in the original viewport
+    pub const LOCAL: u32 = 32; // fitted axes at the centre's elevation
+    pub const PROFILE: u32 = 64; // sideways conditional curve in 2D only
+    pub const GRID: u32 = 256; // full fitted transport
+    pub const FUNNEL_GRID: u32 = 512; // non-centring before whitening
+    pub const SLICE: u32 = 128; // fixed-coordinate cut through the posterior
 }
 
 #[derive(Default, Debug)]
 pub struct Scene {
     pub ops: Vec<f64>,
     pub labels: Vec<String>,
+    role: u32,
+    grid_request: Option<([f64; 4], usize)>,
+    pub grid: Vec<f64>,
 }
 
 impl Scene {
@@ -53,9 +64,47 @@ impl Scene {
         Self::default()
     }
 
+    pub fn for_grid(bounds: [f64; 4], n: usize) -> Self {
+        Self { grid_request: Some((bounds, n)), ..Self::default() }
+    }
+
+    /// The planar plot pushes a fixed lattice through the fitted map. For a
+    /// surface, pull the entire visible viewport back into latent coordinates.
+    /// Both views use exactly the transform active at this stage.
+    pub fn transport(
+        &mut self,
+        kind: u32,
+        inverse: impl Fn(&[f64; 2]) -> Option<Vec<f64>>,
+        planar: impl FnOnce(&mut Self),
+    ) {
+        let Some(([l, r, b, t], n)) = self.grid_request else {
+            return self.with_role(kind, planar);
+        };
+        self.grid.reserve(2 * n * n);
+        for j in 0..n {
+            let y = b + (t - b) * j as f64 / (n - 1) as f64;
+            for i in 0..n {
+                let x = l + (r - l) * i as f64 / (n - 1) as f64;
+                if let Some(z) = inverse(&[x, y]).filter(|z| Self::finite(z)) {
+                    self.grid.extend_from_slice(&z[..2]);
+                } else {
+                    self.grid.extend_from_slice(&[f64::NAN; 2]);
+                }
+            }
+        }
+    }
+
     pub fn clear(&mut self) {
         self.ops.clear();
         self.labels.clear();
+    }
+
+    /// Attach spatial meaning without changing the planar primitives or payloads.
+    pub fn with_role(&mut self, role: u32, draw: impl FnOnce(&mut Self)) {
+        let previous = self.role;
+        self.role |= role;
+        draw(self);
+        self.role = previous;
     }
 
     fn header(&mut self, op: u32, ink: Ink, alpha: f64, size: f64, flags: u32, n: usize) {
@@ -64,7 +113,7 @@ impl Scene {
             ink as u32 as f64,
             alpha.clamp(0.0, 1.0),
             size,
-            flags as f64,
+            (flags | self.role) as f64,
             n as f64,
         ]);
     }

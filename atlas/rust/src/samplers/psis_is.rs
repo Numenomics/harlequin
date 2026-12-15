@@ -534,7 +534,7 @@ impl Sampler for PsisIs {
         }
         if let Some((x, lw)) = self.last {
             let ink = if lw.is_finite() { Ink::Primary } else { Ink::Reject };
-            s.dashed(Ink::Primary, &[self.mu[0], self.mu[1], x[0], x[1]], 1.0, 0.5);
+            s.with_role(flag::LINK, |s| s.dashed(Ink::Primary, &[self.mu[0], self.mu[1], x[0], x[1]], 1.0, 0.5));
             s.marker(ink, x, 4.5);
         }
     }

@@ -327,7 +327,11 @@ impl Sota {
         if let PlanKernel::Bridge { charts, weights, .. } = &plan.kernel {
             self.draw_charts(s, charts, weights);
         } else if plan.diagnostics.cgtt_rank > 0 {
-            self.draw_grid(s, &plan.geometry);
+            s.transport(
+                flag::GRID,
+                |p| Some(plan.geometry.from_theta(p)),
+                |s| self.draw_grid(s, &plan.geometry),
+            );
         } else {
             let c = plan.geometry.center();
             let l = plan.geometry.chol();
@@ -445,7 +449,9 @@ impl Sampler for Sota {
                 let [x, y] = a.center;
                 let [l, m, n] = a.chol;
                 if self.stage == Stage::Frame {
-                    s.segments(Ink::Frame, &[x - l, y - m, x + l, y + m, x, y - n, x, y + n], 1.5, 0.8);
+                    s.with_role(flag::LOCAL, |s| {
+                        s.segments(Ink::Frame, &[x - l, y - m, x + l, y + m, x, y - n, x, y + n], 1.5, 0.8);
+                    });
                 }
                 s.ellipse(Ink::Frame, a.center, a.chol, 1.0, 0.62, flag::DASHED);
                 s.ring(Ink::Frame, a.center, 4.0, 0.85);

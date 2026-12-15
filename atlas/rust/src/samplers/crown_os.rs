@@ -1264,11 +1264,13 @@ impl Sampler for CrownOs {
             s.ring(Ink::Accept, x, 6.0, 0.95);
         }
         if let Some((lo, hi)) = self.z {
-            s.label(
-                Ink::Frame,
-                [self.target.lo[0], self.target.hi[1]],
-                format!("log Z ∈ [{:.3}, {:.3}]", lo, hi),
-            );
+            s.with_role(flag::SCREEN, |s| {
+                s.label(
+                    Ink::Frame,
+                    [self.target.lo[0], self.target.hi[1]],
+                    format!("log Z ∈ [{:.3}, {:.3}]", lo, hi),
+                );
+            });
         }
     }
 }

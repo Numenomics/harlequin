@@ -428,7 +428,7 @@ impl Cascade {
             Some(k) => format!("q₀: {k} basin{} · Pathfinder + tail", if k == 1 { "" } else { "s" }),
             None => "q₀: caller reference".to_string(),
         };
-        s.label(Ink::Frame, self.frac(0.03, 0.95), text);
+        s.with_role(flag::SCREEN, |s| s.label(Ink::Frame, self.frac(0.03, 0.95), text));
     }
 
     fn scene_pilot(&self, s: &mut Scene) {
@@ -553,7 +553,7 @@ impl Cascade {
                     [p[0], p[1]]
                 })
                 .collect();
-            s.path(ink, &xy, 1.2, 0.6);
+            s.with_role(flag::SCREEN, |s| s.path(ink, &xy, 1.2, 0.6));
         }
     }
 
@@ -564,18 +564,22 @@ impl Cascade {
         let Some(o) = self.out() else { return };
         if let Some(m) = &o.mbar {
             let masses: Vec<String> = m.masses.iter().take(4).map(|x| format!("{x:.2}")).collect();
-            s.label(
-                Ink::Primary,
-                self.frac(0.52, 0.95),
-                format!("MBAR mass {}", masses.join(" / ")),
-            );
+            s.with_role(flag::SCREEN, |s| {
+                s.label(
+                    Ink::Primary,
+                    self.frac(0.52, 0.95),
+                    format!("MBAR mass {}", masses.join(" / ")),
+                );
+            });
         }
         if let Some(g) = &o.gls {
-            s.label(
-                Ink::Secondary,
-                self.frac(0.52, 0.90),
-                format!("GLS χ² {:.2} / {} dof, p {:.2}", g.holonomy_chi2, g.dof, g.p_value),
-            );
+            s.with_role(flag::SCREEN, |s| {
+                s.label(
+                    Ink::Secondary,
+                    self.frac(0.52, 0.90),
+                    format!("GLS χ² {:.2} / {} dof, p {:.2}", g.holonomy_chi2, g.dof, g.p_value),
+                );
+            });
         }
     }
 
@@ -585,11 +589,13 @@ impl Cascade {
         }
         let Some(o) = self.out() else { return };
         if let Some(w) = &o.width {
-            s.label(
-                Ink::Focus,
-                self.frac(0.03, 0.88),
-                format!("{} · W = {}", kernel_name(w.kernel), w.width),
-            );
+            s.with_role(flag::SCREEN, |s| {
+                s.label(
+                    Ink::Focus,
+                    self.frac(0.03, 0.88),
+                    format!("{} · W = {}", kernel_name(w.kernel), w.width),
+                );
+            });
             // The last rung's metric, drawn as the kernel's covariance ellipse.
             if let Some(p) = o.ladder.last() {
                 if let Some(c) = self.readout_centre() {
@@ -635,7 +641,7 @@ impl Cascade {
                 .flat_map(|p| [p[0], p[1]])
                 .collect();
             let ink = if i % 2 == 0 { Ink::Secondary } else { Ink::Ghost };
-            s.path(ink, &xy, 1.1, 0.65);
+            s.with_role(flag::LINK, |s| s.path(ink, &xy, 1.1, 0.65));
             if let Some(last) = xy.chunks(2).last() {
                 s.ring(Ink::Accept, [last[0], last[1]], 4.0, 0.8);
             }
@@ -658,7 +664,7 @@ impl Cascade {
             if !(x[0].is_finite() && x[1].is_finite() && y[0].is_finite() && y[1].is_finite()) {
                 continue;
             }
-            s.segments(Ink::Field, &[x[0], x[1], y[0], y[1]], 1.0, 0.3);
+            s.with_role(flag::LINK, |s| s.segments(Ink::Field, &[x[0], x[1], y[0], y[1]], 1.0, 0.3));
             s.dots(Ink::Primary, &x, 2.4, 0.9);
             s.dots(Ink::Secondary, &y, 2.4, 0.9);
             if let Some(tau) = st.tau {
@@ -864,12 +870,12 @@ impl Sampler for Cascade {
         }
         if let Some(from) = self.previous {
             if let Some(x) = self.draws.xyw.chunks_exact(3).last() {
-                s.arrow(Ink::Primary, from, [x[0], x[1]], 1.8, 1.);
+                s.with_role(flag::LINK, |s| s.arrow(Ink::Primary, from, [x[0], x[1]], 1.8, 1.));
             }
         }
         self.scene_reference(s);
         self.scene_pilot(s);
-        self.scene_ladder(s);
+        s.with_role(flag::SCREEN, |s| self.scene_ladder(s));
         self.scene_islands(s);
         self.scene_graph(s);
         self.scene_width(s);

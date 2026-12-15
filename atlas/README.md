@@ -6,6 +6,12 @@
 
 The contour labels give the share of posterior mass inside each boundary. Atlas ranks cells by density and adds their mass until it reaches 50%, 80%, 95% or 99%. The green strips show the target marginals on this grid. The blue lines show smoothed histograms of the draws. For weighted samples, larger dots carry more weight.
 
+Switch between **2D** and **3D** without changing the chain or its playback state. In 3D the vertical axis is density relative to the peak. **Log height** uses `log(1 + 1000 × relative density) / log(1001)` to lift low ridges while keeping zero at the base. The bands are equally spaced in displayed height. The surface grid extends beyond the 2D viewport where tails are still visible. Draws and move geometry use the same height field and remain visible through peaks. **Opacity** controls only the surface.
+
+Continuous moves follow the surface between recorded vertices. In 3D the grid uses the inverse fitted transform over the expanded viewport. Each line holds one latent coordinate constant. The renderer varies the spacing by powers of two to keep the grid legible across steep slopes and fades it near zero height. The 2D plot keeps the original fixed lattice. Raised arcs connect discrete proposals or recorded states with no intervening trajectory. Their extra height is a visual cue. Horizontal ellipses show fitted scales at the center’s density, with dotted lines to the posterior. CROWN-OS cells shade the surface. INLA shows a vertical section at the selected hyperparameter. Temperature, evidence and marginal diagnostics remain fixed as the camera turns.
+
+Drag or focus the plot and use the arrow keys to turn it. **Rotate** controls camera motion independently of sampler playback. Automatic rotation starts off when reduced motion is enabled. Return to 2D to inspect coordinates, mass contours and marginals.
+
 Click a stage to repeat the run from the same seed and pause there. **Reseed** changes the sampler’s random stream. **Reroll** changes the density of the fuzzed posterior, a warped mixture from Paper 03. The URL keeps both seeds, the posterior, the method and the speed. Try [Cascade v0.5 on eight schools](https://atlas.numenomics.com/#posterior=eight_schools&method=sota&speed=4).
 
 | Key | Action |
@@ -58,11 +64,13 @@ A micro-step can finish a library operation that needs several evaluations. Lév
 
 ## Build and preview
 
-Install Rust with the `wasm32-unknown-unknown` target and `wasm-bindgen-cli` 0.2.130. [Cargo.toml](rust/Cargo.toml) pins [Numenomics `0956d8e`](https://github.com/Numenomics/numenomics/tree/0956d8e933e5934c400986fa9cced76ab0f34f61).
+Install Python 3 and Rust with the `wasm32-unknown-unknown` target and `wasm-bindgen-cli` 0.2.130. [Cargo.toml](rust/Cargo.toml) pins [Numenomics `0956d8e`](https://github.com/Numenomics/numenomics/tree/0956d8e933e5934c400986fa9cced76ab0f34f61).
 
 ```bash
 ./build.sh
 node --check web/app.js
+node --check web/surface.js
+node scripts/check-geometry.mjs
 node --check web/marginals.js
 node --check web/methods.js
 python3 -m http.server 8787 --directory web

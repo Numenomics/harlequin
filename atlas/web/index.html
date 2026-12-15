@@ -111,6 +111,16 @@
           <span id="status" class="status">Paused</span><span id="seed"></span>
         </div>
         <figure>
+          <div class="perspective">
+            <button id="plane" aria-pressed="true">2D</button>
+            <button id="relief" aria-pressed="false">3D</button>
+            <div id="camera" hidden>
+              <button id="orbit" aria-pressed="false">Rotate</button>
+              <label><input id="logHeight" type="checkbox" /> Log height</label>
+              <label>Opacity <input id="opacity" type="range" min="0" max="100" value="60" /></label>
+              <span>Drag to turn</span>
+            </div>
+          </div>
           <canvas
             width="900"
             height="520"
@@ -191,6 +201,11 @@
             Each contour encloses the marked share of posterior mass. The green strips show the target density along
             each axis. The blue lines show where the draws landed. Larger dots carry more weight. Select a stage to
             pause there.<br />
+            In 3D, height shows relative density. Log height lifts the tails with log(1 + 1000 × relative density).
+            Bands mark equal height intervals. Paths follow the surface. Raised arcs connect endpoints without
+            implying the sampler visited the space between them. Level ellipses show fitted scales at the
+            center’s height. Draws and moves stay visible through peaks. Drag or use arrow keys
+            to turn the surface. Switch back to 2D for probability contours, coordinates and marginals.<br />
             Space plays or pauses. S advances one move, D takes the next draw and R changes the seed.
           </p>
         </details>

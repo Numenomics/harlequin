@@ -298,7 +298,7 @@ impl Sampler for Nested {
                     flag::DASHED,
                 );
             }
-            s.path(Ink::Focus, &self.path, 1.5, 0.9);
+            s.with_role(flag::LINK, |s| s.path(Ink::Focus, &self.path, 1.5, 0.9));
             s.marker(Ink::Focus, [self.walker[0], self.walker[1]], 4.5);
         }
     }

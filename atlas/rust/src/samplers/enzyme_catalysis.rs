@@ -655,14 +655,14 @@ impl Sampler for EnzymeCatalysis {
         }
         // Transition-state saddle bridges
         for &(a, b) in &self.bridges {
-            s.dashed(Ink::Ghost, &[a[0], a[1], b[0], b[1]], 1.1, 0.45);
+            s.with_role(flag::LINK, |s| s.dashed(Ink::Ghost, &[a[0], a[1], b[0], b[1]], 1.1, 0.45));
         }
         // Frozen pocket conformational ellipses
         for (idx, w) in self.wells.iter().enumerate() {
             s.ellipse(Ink::Frame, w.mu, w.l, 1.5, 0.72, 0);
             s.label(Ink::Frame, w.mu, format!("P{}", idx + 1));
         }
-        s.path(Ink::Ghost, &self.recent, 1.0, 0.32);
+        s.with_role(flag::LINK, |s| s.path(Ink::Ghost, &self.recent, 1.0, 0.32));
 
         if self.wells.len() >= 2 {
             s.ring(Ink::Secondary, self.q_holo, 5.5, 0.85);
@@ -676,8 +676,10 @@ impl Sampler for EnzymeCatalysis {
                 accepted,
             } => {
                 let (a, b) = (self.wells[*i].mu, self.wells[*j].mu);
-                s.dashed(Ink::Focus, &[a[0], a[1], b[0], b[1]], 1.1, 0.65);
-                s.arrow(if *accepted { Ink::Accept } else { Ink::Reject }, *from, *to, 1.8, 0.95);
+                s.with_role(flag::LINK, |s| s.dashed(Ink::Focus, &[a[0], a[1], b[0], b[1]], 1.1, 0.65));
+                s.with_role(flag::LINK, |s| {
+                    s.arrow(if *accepted { Ink::Accept } else { Ink::Reject }, *from, *to, 1.8, 0.95);
+                });
                 if !accepted {
                     s.ring(Ink::Reject, *to, 5.0, 0.9);
                 }
@@ -687,13 +689,15 @@ impl Sampler for EnzymeCatalysis {
                 holo_prev,
                 accepted,
             } => {
-                s.arrow(
-                    if *accepted { Ink::Focus } else { Ink::Reject },
-                    *holo_prev,
-                    *apo_prev,
-                    1.7,
-                    0.9,
-                );
+                s.with_role(flag::LINK, |s| {
+                    s.arrow(
+                        if *accepted { Ink::Focus } else { Ink::Reject },
+                        *holo_prev,
+                        *apo_prev,
+                        1.7,
+                        0.9,
+                    );
+                });
             }
             MoveVisual::Hmc { path, accepted } => {
                 if *accepted {

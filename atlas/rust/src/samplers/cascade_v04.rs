@@ -218,7 +218,7 @@ impl Sampler for CascadeV04 {
         if let Some((y, accepted)) = self.last_proposal {
             if self.ratio.is_finite() {
                 let x = self.current;
-                s.dashed(Ink::Primary, &[x[0], x[1], y[0], y[1]], 1.4, 0.9);
+                s.with_role(flag::LINK, |s| s.dashed(Ink::Primary, &[x[0], x[1], y[0], y[1]], 1.4, 0.9));
                 s.marker(Ink::Primary, x, 4.);
             }
             s.ring(if accepted { Ink::Accept } else { Ink::Reject }, y, 6., 1.);
