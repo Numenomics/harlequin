@@ -322,10 +322,10 @@ impl Sampler for JetIs {
                 old.extend_from_slice(&[c[0], c[1], r.x[0], r.x[1]]);
             }
         }
-        s.segments(Ink::Secondary, &old, 1.0, 0.35);
+        s.with_role(flag::LINK, |s| s.segments(Ink::Secondary, &old, 1.0, 0.35));
         if let Some(r) = self.recent.back() {
             let c = self.charts[r.chart.min(self.charts.len() - 1)].center;
-            s.arrow(Ink::Focus, c, r.x, 1.6, 0.95);
+            s.with_role(flag::LINK, |s| s.arrow(Ink::Focus, c, r.x, 1.6, 0.95));
             s.marker(if r.log_w.is_finite() { Ink::Accept } else { Ink::Reject }, r.x, 4.5);
         }
     }

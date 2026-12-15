@@ -16,7 +16,7 @@
 use crate::core::{kish_ess, markov_ess, DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
 use crate::nmx::{NmxTarget, OracleError};
 use crate::rng::Rng;
-use crate::scene::{Ink, Scene};
+use crate::scene::{flag, Ink, Scene};
 use crate::targets::TargetId;
 use numenomics_algo::polished_inla::{run_polished_inla_hessian, PartitionMode, PolishedInlaConfig};
 use numenomics_core::plan::{ExecutionDevice, InferencePlan};
@@ -312,7 +312,7 @@ impl Sampler for Inla {
             b[l] = lo + tick * (0.6 + 0.4 * self.weights[i].min(3.0) / 3.0);
             rug.extend_from_slice(&[a[0], a[1], b[0], b[1]]);
         }
-        s.segments(Ink::Frame, &rug, 1.0, 0.55);
+        s.with_role(flag::SCREEN, |s| s.segments(Ink::Frame, &rug, 1.0, 0.55));
         if self.next > 0 {
             let i = self.next - 1;
             let x = [self.particles[2 * i], self.particles[2 * i + 1]];
@@ -320,8 +320,8 @@ impl Sampler for Inla {
             let mut b = x;
             a[l] = self.bounds[2 * l];
             b[l] = self.bounds[2 * l + 1];
-            s.dashed(Ink::Frame, &[a[0], a[1], b[0], b[1]], 1.0, 0.5);
-            s.path(Ink::Field, &self.slice, 1.6, 0.85);
+            s.with_role(flag::SLICE, |s| s.dashed(Ink::Frame, &[a[0], a[1], b[0], b[1]], 1.0, 0.5));
+            s.with_role(flag::PROFILE, |s| s.path(Ink::Field, &self.slice, 1.6, 0.85));
             s.ring(Ink::Focus, x, 6.0, 0.95);
             s.label(Ink::Focus, a, format!("{} = {:.2}", Self::axis(h), x[h]));
         }

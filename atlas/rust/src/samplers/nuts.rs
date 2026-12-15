@@ -6,7 +6,7 @@
 
 use crate::core::{DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
-use crate::scene::{Ink, Scene};
+use crate::scene::{flag, Ink, Scene};
 use crate::targets::log_add_exp;
 
 const MAX_GHOSTS: usize = 3;
@@ -358,7 +358,7 @@ impl Sampler for Nuts {
                 s.path(Ink::Secondary, &self.bwd, 2.0, 0.95);
                 s.dots(Ink::Secondary, &self.bwd, 1.8, 0.8);
                 if let Some((a, b)) = self.uturn {
-                    s.dashed(Ink::Focus, &[a[0], a[1], b[0], b[1]], 1.6, 0.95);
+                    s.with_role(flag::LINK, |s| s.dashed(Ink::Focus, &[a[0], a[1], b[0], b[1]], 1.6, 0.95));
                     s.ring(Ink::Focus, a, 5.0, 0.9);
                     s.ring(Ink::Focus, b, 5.0, 0.9);
                 }

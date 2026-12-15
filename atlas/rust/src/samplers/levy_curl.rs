@@ -251,21 +251,23 @@ impl Sampler for LevyCurl {
             }
             old.extend_from_slice(&[r.start[0], r.start[1], r.end[0], r.end[1]]);
         }
-        s.segments(Ink::Ghost, &old, 1.0, 0.45);
+        s.with_role(flag::LINK, |s| s.segments(Ink::Ghost, &old, 1.0, 0.45));
         // The newest particle and its antithetic partner.
         for r in self.trails.iter().skip(n.saturating_sub(2)) {
             s.ring(Ink::Secondary, r.start, 4.0, 0.9);
-            s.arrow(Ink::Focus, r.start, r.end, 1.6, 0.9);
+            s.with_role(flag::LINK, |s| s.arrow(Ink::Focus, r.start, r.end, 1.6, 0.9));
             s.marker(if r.log_w.is_finite() { Ink::Accept } else { Ink::Reject }, r.end, 4.5);
         }
         if let (Some(p), Some(r)) = (&self.plan, self.trails.back()) {
             let c = [p.base_mean[0], p.base_mean[1]];
-            s.dashed(
-                Ink::Secondary,
-                &[r.start[0], r.start[1], 2.0 * c[0] - r.start[0], 2.0 * c[1] - r.start[1]],
-                1.0,
-                0.5,
-            );
+            s.with_role(flag::LINK, |s| {
+                s.dashed(
+                    Ink::Secondary,
+                    &[r.start[0], r.start[1], 2.0 * c[0] - r.start[0], 2.0 * c[1] - r.start[1]],
+                    1.0,
+                    0.5,
+                );
+            });
         }
     }
 }

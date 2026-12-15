@@ -1,4 +1,6 @@
-import init, { Engine, target_keys, target_info, density_grid } from "./pkg/atlas_core.js";
+import { decodeScene, trace, ellipse, SLICE, LINK } from "./geometry.js";
+import init, { Engine, target_keys, target_info, density_grid, surface_grid } from "./pkg/atlas_core.js";
+import { surface } from "./surface.js";
 import { empiricalDensity, exactDensity, stripScale } from "./marginals.js";
 import { METHODS as methods } from "./methods.js";
 const $ = (id) => document.getElementById(id);
@@ -746,7 +748,16 @@ function dot(c, x, y, r, color, border, size = 1) {
 function line(c, points, color, width = 1, dash = []) {
   if (points.length < 2) return;
   c.beginPath();
-  for (const [x, y] of points) c.lineTo(x, y);
+  let start = true;
+  for (const p of points) {
+    if (!p) {
+      start = true;
+      continue;
+    }
+    if (start) c.moveTo(p[0], p[1]);
+    else c.lineTo(p[0], p[1]);
+    start = false;
+  }
   c.strokeStyle = color;
   c.lineWidth = width;
   c.setLineDash(dash);
@@ -949,82 +960,298 @@ function strips(c) {
     if (emp) line(c, stripPoints(a, emp, scale), pen, 1.7);
   }
 }
-function machinery(c) {
-  const { xy, X, Y } = view,
-    ops = engine.scene(),
-    labels = engine.scene_labels().split("\x1f");
-  for (let a = 0; a < ops.length;) {
-    const [op, k, alpha, size, flags, n] = ops.slice(a, a + 6),
-      v = ops.slice(a + 6, a + 6 + n);
-    a += 6 + n;
-    if (!(k >= 6 ? layers.frame : layers.path)) continue;
-    const col = [wine, violet, dim, pine, wine, gold, gold, pine][k],
+function machinery(c, scene, frame) {
+  const { W, H } = view;
+  const labels = engine.scene_labels().split("\x1f");
+  const colors = [wine, violet, dim, pine, wine, gold, gold, pine];
+  const xy = frame ? frame.project : view.xy;
+  const pairs = (v) => seq(Math.floor(v.length / 2), (i) => [v[i * 2], v[i * 2 + 1]]);
+  const path = (p, flags) => (frame ? trace(frame, p, flags) : p.map(view.xy));
+  for (const { op, k, alpha, size, flags, v } of scene.commands) {
+    const col = colors[k],
       dash = flags & 1 ? [5, 4] : [];
     c.globalAlpha = alpha;
-    const points = seq(Math.floor(n / 2), (i) => xy(v.slice(i * 2, i * 2 + 2)));
+    const history = frame && flags & LINK && (op === 7 || (op === 1 && v.length > 4));
+    if (history) c.globalAlpha *= 0.38;
     if (op === 1 || op === 6) {
-      if (flags & 2) points.push(points[0]);
-      line(c, points, col, size, dash);
-    }
-    if (op === 2) points.forEach((p) => dot(c, ...p, size, col));
-    if (op === 3) {
-      let max = 0;
-      for (let i = 2; i < n; i += 3) max = Math.max(max, v[i]);
-      for (let i = 0; i < n; i += 3) {
-        const weight = Math.max(0, v[i + 2]) / (max || 1);
-        c.globalAlpha = alpha * sqrt(weight);
-        dot(c, X(v[i]), Y(v[i + 1]), size * sqrt(weight), col);
+      const world = pairs(v);
+      if (flags & 2) world.push(world[0]);
+      const points = path(world, flags);
+      if (frame && flags & SLICE) {
+        const floor = world.map((p) => xy(p, 0));
+        c.beginPath();
+        for (const p of [...points, ...floor.slice().reverse()]) if (p) c.lineTo(...p);
+        c.closePath();
+        c.fillStyle = gold + "65";
+        c.fill();
+        line(c, floor, gold, 1, dash);
+        c.globalAlpha = 1;
+        line(c, points, pine, 2.4);
+      } else {
+        if (frame && k < 6 && !history) line(c, points, paper + "cc", size + 2, dash);
+        line(c, points, col, size, dash);
+      }
+      if (op === 6 && points.length > 1 && points.at(-1) && points.at(-2)) {
+        const [u, z] = points.at(-1);
+        let i = points.length - 2;
+        while (i > 0 && points[i - 1] && Math.hypot(u - points[i][0], z - points[i][1]) < 4) i--;
+        const angle = Math.atan2(z - points[i][1], u - points[i][0]);
+        for (const s of [-1, 1])
+          line(
+            c,
+            [
+              [u, z],
+              [u - 7 * cos(angle + s * 0.5), z - 7 * sin(angle + s * 0.5)],
+            ],
+            col,
+            size,
+          );
       }
     }
-    if (op === 4)
-      line(
-        c,
-        seq(61, (i) =>
-          xy([v[0] + v[2] * cos((i * pi) / 30), v[1] + v[3] * cos((i * pi) / 30) + v[4] * sin((i * pi) / 30)]),
-        ),
-        col,
-        1.6,
-        dash,
-      );
-    if (op === 5) {
-      const box = [X(v[0]), Y(v[1]), X(v[2]) - X(v[0]), Y(v[3]) - Y(v[1])];
-      c.strokeStyle = col;
-      c.fillStyle = col;
-      c.setLineDash(dash);
-      if (flags & 4) c.fillRect(...box);
-      else c.strokeRect(...box);
-      c.setLineDash([]);
+    if (op === 2) for (const p of pairs(v)) if (!frame || frame.contains(p)) dot(c, ...xy(p), size, col);
+    if (op === 3) {
+      let max = 0;
+      for (let i = 2; i < v.length; i += 3) max = Math.max(max, v[i]);
+      for (let i = 0; i < v.length; i += 3) {
+        const weight = sqrt(Math.max(0, v[i + 2]) / (max || 1));
+        c.globalAlpha = alpha * weight;
+        dot(c, ...xy([v[i], v[i + 1]]), size * weight, col);
+      }
     }
-    if (op === 6) {
-      const [[x, y], [u, z]] = points,
-        angle = Math.atan2(z - y, u - x);
-      for (const s of [-1, 1])
+    if (op === 4) {
+      const points = frame
+        ? ellipse(frame, v)
+        : seq(61, (i) =>
+            xy([v[0] + v[2] * cos((i * pi) / 30), v[1] + v[3] * cos((i * pi) / 30) + v[4] * sin((i * pi) / 30)]),
+          );
+      if (frame) {
+        line(c, points, paper + "a0", 3, dash);
+        // A short set of ties makes the difference from a density contour visible.
+        for (const i of [0, 24, 48, 72]) {
+          const a = (i * pi) / 48;
+          const p = [v[0] + v[2] * cos(a), v[1] + v[3] * cos(a) + v[4] * sin(a)];
+          line(c, [points[i], xy(p)], col + "80", 0.9, [2, 3]);
+        }
+      }
+      line(c, points, col, 1.6, dash);
+    }
+    if (op === 5) {
+      const [x, y, r, t] = v;
+      if (frame)
         line(
           c,
-          [
-            [u, z],
-            [u - 7 * cos(angle + s * 0.5), z - 7 * sin(angle + s * 0.5)],
-          ],
+          path(
+            [
+              [x, y],
+              [r, y],
+              [r, t],
+              [x, t],
+              [x, y],
+            ],
+            flags,
+          ),
+          col,
+          1.5,
+          dash,
+        );
+      else {
+        const [a, b] = xy([x, y]),
+          [u, z] = xy([r, t]);
+        c.fillStyle = c.strokeStyle = col;
+        c.setLineDash(dash);
+        if (flags & 4) c.fillRect(a, b, u - a, z - b);
+        else c.strokeRect(a, b, u - a, z - b);
+        c.setLineDash([]);
+      }
+    }
+    if (op === 7) {
+      for (let i = 0; i < v.length; i += 4)
+        line(
+          c,
+          path(
+            [
+              [v[i], v[i + 1]],
+              [v[i + 2], v[i + 3]],
+            ],
+            flags,
+          ),
           col,
           size,
         );
     }
-    if (op === 7) for (let i = 0; i < points.length; i += 2) line(c, points.slice(i, i + 2), col, size);
-    if (op === 8 || op === 9)
-      dot(c, ...points[0], size, op === 9 ? col : "transparent", op === 9 ? paper : col, 1.75);
+    if ((op === 8 || op === 9) && (!frame || frame.contains(v)))
+      dot(c, ...xy(v), size, op === 9 ? col : "transparent", op === 9 ? paper : col, 1.75);
+    if (op === 10) {
+      const [x, y] = xy(v);
+      const text = labels[v[2]];
+      if (frame) {
+        if (!frame.contains(v)) continue;
+        c.font = "italic 14px Alegreya";
+        const width = c.measureText(text).width;
+        const left = Math.max(4, Math.min(x + 7, W - width - 6));
+        const top = Math.max(12, y - 10);
+        c.fillStyle = paper + "c9";
+        c.fillRect(left - 2, top - 8, width + 4, 16);
+        label(c, text, left, top, "left", "italic 14px Alegreya", col);
+      } else label(c, text, x + 7, y - 10, "left", "italic 14px Alegreya", col);
+    }
+  }
+  c.globalAlpha = 1;
+  if (scene.overlays.length) diagnostics(c, scene.overlays, labels, colors, W, H);
+}
 
-    if (op === 10) label(c, labels[v[2]], X(v[0]) + 7, Y(v[1]) - 10, "left", "italic 14px Alegreya", col);
+// The ladder, evidence traces and marginal ticks were authored in the
+// unexpanded 2D viewport. Keep that coordinate system independent of the camera.
+function diagnostics(c, ops, labels, colors, W, H) {
+  const [l, r, b, t] = field.bounds;
+  const screen = ([x, y]) => [12 + ((W - 24) * (x - l)) / (r - l), H - 8 - ((H - 16) * (y - b)) / (t - b)];
+  if (ops.some((o) => o.op === 1)) {
+    const evidence = ops.some((o) => o.op === 1 && o.v[1] > b + 0.12 * (t - b));
+    label(
+      c,
+      evidence
+        ? "Temperature β · log Z above · ESS and acceptance below"
+        : "Temperature β · conditional ESS and acceptance",
+      12,
+      H * 0.765,
+      "left",
+      "italic 13px Alegreya",
+      dim,
+    );
+    label(c, "0", 12, H - 12, "left", "12px Alegreya", dim);
+    label(c, "1", W - 12, H - 12, "right", "12px Alegreya", dim);
+  }
+  let row = 0;
+  for (const { op, k, v, alpha, size } of ops) {
+    const col = colors[k];
+    c.globalAlpha = alpha;
+    if (op === 10) {
+      const text = labels[v[2]];
+      const caption = (v[1] - b) / (t - b) > 0.5;
+      const [x, y] = caption ? [12, 15 + row++ * 18] : screen(v);
+      c.font = "italic 14px Alegreya";
+      const width = Math.min(W - 24, c.measureText(text).width);
+      const left = Math.max(12, Math.min(x, W - 12 - width));
+      c.fillStyle = paper + "eb";
+      c.fillRect(left - 3, y - 9, width + 6, 18);
+      c.fillStyle = col;
+      c.textBaseline = "middle";
+      c.textAlign = "left";
+      c.fillText(text, left, y, W - 24);
+    } else {
+      const pts = seq(v.length / 2, (i) => screen([v[2 * i], v[2 * i + 1]]));
+      if (op === 1) line(c, pts, col, size);
+      if (op === 2) for (const p of pts) dot(c, ...p, size, col);
+      if (op === 7) for (let i = 0; i < pts.length; i += 2) line(c, pts.slice(i, i + 2), col, size);
+    }
   }
   c.globalAlpha = 1;
 }
-function render() {
-  const { base, W, H, scale, xy, L, T, width, height, small } = view,
+let spatial = false,
+  yaw = 0.55,
+  tilt = 0.54,
+  drag,
+  orbitFrame;
+let rotating = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+function rotation() {
+  cancelAnimationFrame(orbitFrame);
+  $("orbit").setAttribute("aria-pressed", String(rotating));
+  let last = performance.now();
+  function turn(now) {
+    if (now - last >= 50) {
+      yaw += Math.min(100, now - last) * 0.00012;
+      last = now;
+      if (!menu) render(false);
+    }
+    orbitFrame = requestAnimationFrame(turn);
+  }
+  if (spatial && rotating) orbitFrame = requestAnimationFrame(turn);
+}
+function perspective(on) {
+  spatial = on;
+  $("plane").setAttribute("aria-pressed", String(!on));
+  $("relief").setAttribute("aria-pressed", String(on));
+  $("camera").hidden = !on;
+  $("probe").hidden = true;
+  $("map").classList.toggle("spatial", on);
+  $("map").tabIndex = on ? 0 : -1;
+  for (const el of document.querySelectorAll('[data-layer="hpd"], [data-layer="strips"]')) el.hidden = on;
+  rotation();
+  render(false);
+}
+$("plane").onclick = () => perspective(false);
+$("relief").onclick = () => perspective(true);
+$("orbit").onclick = () => {
+  rotating = !rotating;
+  rotation();
+};
+$("opacity").oninput = $("logHeight").onchange = () => render(false);
+function turnBy(x, y) {
+  rotating = false;
+  rotation();
+  yaw += x;
+  tilt = Math.max(0.12, Math.min(1.48, tilt + y));
+  render(false);
+}
+$("map").onpointerdown = (e) => {
+  if (!spatial || !e.isPrimary) return;
+  $("map").setPointerCapture(e.pointerId);
+  drag = e;
+  turnBy(0, 0);
+};
+$("map").onlostpointercapture = () => (drag = null);
+$("map").onkeydown = (e) => {
+  if (!spatial || !e.key.startsWith("Arrow")) return;
+  e.preventDefault();
+  turnBy(
+    e.key === "ArrowLeft" ? -0.1 : e.key === "ArrowRight" ? 0.1 : 0,
+    e.key === "ArrowUp" ? 0.1 : e.key === "ArrowDown" ? -0.1 : 0,
+  );
+};
+// Retain the numeric grids with the target cache, but only one raster.
+let activeSurface, activeLog, camera, transport;
+function drawSurface(c, W, H, scene) {
+  const log = $("logHeight").checked;
+  const n = Math.min(301, field.k + 32);
+  field.rawSurface ??= surface_grid(target.key, targetSeed, n);
+  if (activeSurface !== field || activeLog !== log) {
+    camera = surface(field.rawSurface, n, target.eq === "1", log);
+    activeSurface = field;
+    activeLog = log;
+  }
+  const bottom = scene.overlays.some((o) => o.op === 1) ? Math.ceil(H * 0.27) : 0;
+  if (scene.grid && (transport?.engine !== engine || transport.kind !== scene.grid)) {
+    transport = { engine, kind: scene.grid, values: engine.transport_grid(field.rawSurface.subarray(n * n), n) };
+  }
+  const frame = camera(
+    W,
+    H - bottom,
+    yaw,
+    tilt,
+    document.documentElement.dataset.theme === "dark",
+    scene.cells,
+    scene.grid ? transport.values : null,
+  );
+  c.fillStyle = paper;
+  c.fillRect(0, 0, W, H);
+  c.globalAlpha = Number($("opacity").value) / 100;
+  c.drawImage(frame.plate, 0, 0, W, H - bottom);
+  c.globalAlpha = 1;
+  if (frame.mesh) c.drawImage(frame.mesh, 0, 0, W, H - bottom);
+  return frame;
+}
+function render(update = true) {
+  const { base, W, H, scale, L, T, width, height, small } = view,
     c = $("map").getContext("2d");
   c.setTransform(scale, 0, 0, scale, 0, 0);
-  c.drawImage(base, 0, 0, W, H);
+  const scene = decodeScene(layers.path || layers.frame ? engine.scene() : [], layers, spatial);
+  const frame = spatial ? drawSurface(c, W, H, scene) : null;
+  const xy = frame ? frame.project : view.xy;
+  if (!spatial) c.drawImage(base, 0, 0, W, H);
   c.save();
   c.beginPath();
-  c.rect(L, T, width, height);
+  if (spatial) c.rect(0, 0, W, H);
+  else c.rect(L, T, width, height);
   c.clip();
   c.lineJoin = "round";
   c.lineCap = "round";
@@ -1035,21 +1262,20 @@ function render() {
     for (let i = 2; i < samples.length; i += 3) max = Math.max(max, samples[i]);
     for (let i = 0; i < samples.length; i += 3) {
       const w = samples[i + 2];
-      if (w <= 0) continue;
+      if (w <= 0 || (frame && !frame.contains([samples[i], samples[i + 1]]))) continue;
       dot(
         c,
-        view.X(samples[i]),
-        view.Y(samples[i + 1]),
+        ...xy([samples[i], samples[i + 1]]),
         (small ? 1.65 : 2.4) * (0.4 + 0.6 * sqrt(w / (max || 1))),
-        pen + "c9",
+        pen + (spatial ? "b0" : "c9"),
         paper + "ad",
         0.65,
       );
     }
   }
-  if (layers.path || layers.frame) machinery(c);
+  if (layers.path || layers.frame) machinery(c, scene, frame);
   c.restore();
-  if (layers.strips) {
+  if (!spatial && layers.strips) {
     strips(c);
     if (!small) {
       const x = L > 100 ? L - 97 : L;
@@ -1077,9 +1303,16 @@ function render() {
       );
     }
   }
-  readout();
+  if (update) readout();
 }
 $("map").onpointermove = (e) => {
+  if (spatial) {
+    if (drag && drag.pointerId === e.pointerId) {
+      turnBy((e.clientX - drag.clientX) * 0.009, (e.clientY - drag.clientY) * 0.008);
+      drag = e;
+    }
+    return;
+  }
   const { L, R, T, B, width, height } = view,
     {
       bounds: [l, r, b, t],
@@ -1200,6 +1433,7 @@ function restart() {
 function checkpoint(i) {
   play(false);
   if (engine.advance_to_stage(i)) {
+    transport=undefined;
     render();
     play(false);
   } else text("event", "This route skips that stage.");

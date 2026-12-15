@@ -96,3 +96,24 @@ fn methods_approach_the_posterior_on_banana() {
         assert!(tv < ceiling, "{m}: TV to truth {tv:.3} after {} samples", e.sample_count());
     }
 }
+
+#[test]
+fn surfaces_keep_the_viewport_and_follow_visible_tails() {
+    let n = 101;
+    for id in [TargetId::Banana, TargetId::EightSchools, TargetId::Bod, TargetId::RingOfEight] {
+        let grid = surface_grid(id.key(), 1, n);
+        let (values, bounds) = grid.split_at(n * n);
+        let original = Target::new(id, 1).bounds();
+        assert_eq!(bounds.len(), 4);
+        for axis in [0, 2] {
+            assert!(bounds[axis] <= original[axis]);
+            assert!(bounds[axis + 1] >= original[axis + 1]);
+        }
+        assert!(values.contains(&0.));
+        for i in 0..n {
+            for j in [i, i * n, i * n + n - 1, n * (n - 1) + i] {
+                assert!(values[j] < -6., "{id:?} touches edge at {j}");
+            }
+        }
+    }
+}

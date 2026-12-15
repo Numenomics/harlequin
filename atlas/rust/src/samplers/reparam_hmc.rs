@@ -12,7 +12,7 @@ use crate::core::{DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
 use crate::nmx::NutsChain;
 use crate::nmx::{NmxTarget, OracleError};
 use crate::rng::Rng;
-use crate::scene::{Ink, Scene};
+use crate::scene::{flag, Ink, Scene};
 use crate::targets::TargetId;
 use numenomics_algo::compiler_reparam::{
     analyze_dag, fit_flattening_bijection, CompilerDiagnostics, CompilerReparamConfig, DagNode, DistNode,
@@ -362,10 +362,8 @@ impl Sampler for ReparamHmc {
     }
 
     fn scene(&self, s: &mut Scene) {
-        if self.bij.is_none() {
-            return;
-        }
-        self.grid(s);
+        let Some(bij) = &self.bij else { return };
+        s.transport(flag::GRID, |p| bij.inverse(p).ok(), |s| self.grid(s));
         if let Some(z0) = self.map([0.0, 0.0]) {
             s.ring(Ink::Focus, z0, 6.0, 0.8);
             s.label(Ink::Focus, z0, "T(0)");

@@ -402,7 +402,7 @@ impl Sampler for Speculative {
         s.ellipse(Ink::Frame, self.mu, self.chol, 1.0, 0.5, 0);
         s.ellipse(Ink::Frame, self.mu, self.chol, 2.0, 0.4, flag::DASHED);
         s.label(Ink::Frame, self.mu, "Laplace surrogate");
-        s.path(Ink::Primary, &self.tail, 1.0, 0.35);
+        s.with_role(flag::LINK, |s| s.path(Ink::Primary, &self.tail, 1.0, 0.35));
 
         if let Some(b) = &self.shown {
             for (j, (path, prop)) in b.paths.iter().zip(&b.proposals).enumerate() {

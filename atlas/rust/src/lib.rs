@@ -210,6 +210,17 @@ impl Engine {
         s.ops
     }
 
+    /// Interleaved latent (u, v) at surface vertices, increasing y first by row.
+    pub fn transport_grid(&self, bounds: &[f64], n: usize) -> Vec<f64> {
+        let Ok(bounds) = bounds.try_into() else { return Vec::new() };
+        if !(2..=512).contains(&n) {
+            return Vec::new();
+        }
+        let mut scene = Scene::for_grid(bounds, n);
+        self.sampler.scene(&mut scene);
+        scene.grid
+    }
+
     /// Labels referenced by `LABEL` ops of the last `scene()` call, joined by U+001F.
     pub fn scene_labels(&self) -> String {
         self.labels.join("\u{1f}")
@@ -357,7 +368,48 @@ pub fn target_info(key: &str, seed: u32) -> String {
 #[wasm_bindgen]
 pub fn density_grid(key: &str, seed: u32, nx: usize, ny: usize) -> Vec<f64> {
     let t = Target::new(TargetId::from_key(key).unwrap_or(TargetId::Banana), seed);
-    let b = t.bounds();
+    grid_in(&t, t.bounds(), nx, ny)
+}
+
+/// Keep the 2D viewport and its mass estimates unchanged. For the surface,
+/// probe each edge independently and follow visible tails outwards. Limit
+/// expansion so heavy tails don't consume all the resolution at the mode.
+#[wasm_bindgen]
+pub fn surface_grid(key: &str, seed: u32, n: usize) -> Vec<f64> {
+    let t = Target::new(TargetId::from_key(key).unwrap_or(TargetId::Banana), seed);
+    let mut b = t.bounds();
+    let step = [(b[1] - b[0]) / 8., (b[3] - b[2]) / 8.];
+    let mut peak = f64::NEG_INFINITY;
+    for i in 0..=24 {
+        for j in 0..=24 {
+            peak = peak.max(t.log_prob([b[0] + step[0] * i as f64 / 3.,
+                                        b[2] + step[1] * j as f64 / 3.]));
+        }
+    }
+    for _ in 0..10 {
+        let old = b;
+        for side in 0..4 {
+            let axis = side / 2;
+            let other = 1 - axis;
+            let visible = (0..=48).any(|i| {
+                let mut p = [0.; 2];
+                p[axis] = old[side];
+                let lo = old[2 * other];
+                p[other] = lo + (old[2 * other + 1] - lo) * i as f64 / 48.;
+                t.log_prob(p) > peak - 8.
+            });
+            if visible {
+                b[side] += if side % 2 == 0 { -step[axis] } else { step[axis] };
+            }
+        }
+        if old == b { break; }
+    }
+    let mut data = grid_in(&t, b, n, n);
+    data.extend(b);
+    data
+}
+
+fn grid_in(t: &Target, b: [f64; 4], nx: usize, ny: usize) -> Vec<f64> {
     let mut out = Vec::with_capacity(nx * ny);
     let mut m = f64::NEG_INFINITY;
     for iy in 0..ny {

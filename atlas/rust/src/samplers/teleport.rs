@@ -8,7 +8,7 @@
 
 use crate::core::{modes, DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
-use crate::scene::{Ink, Scene};
+use crate::scene::{flag, Ink, Scene};
 
 const LEAPFROGS: usize = 6;
 const MAX_MODES: usize = 8;
@@ -227,7 +227,7 @@ impl Sampler for Teleport {
             s.ring(Ink::Frame, *c, 7.0, 0.8);
             s.label(Ink::Frame, *c, (k + 1).to_string());
         }
-        s.path(Ink::Ghost, &self.recent, 1.0, 0.35);
+        s.with_role(flag::LINK, |s| s.path(Ink::Ghost, &self.recent, 1.0, 0.35));
         match &self.last {
             Last::Jump(from, to, (i, j), ok) => {
                 // The mirror line: through the midpoint of the two centres, across their axis.
@@ -243,8 +243,10 @@ impl Sampler for Teleport {
                     1.2,
                     0.7,
                 );
-                s.dashed(Ink::Focus, &[a[0], a[1], b[0], b[1]], 1.0, 0.6);
-                s.arrow(if *ok { Ink::Accept } else { Ink::Reject }, *from, *to, 1.8, 0.95);
+                s.with_role(flag::LINK, |s| s.dashed(Ink::Focus, &[a[0], a[1], b[0], b[1]], 1.0, 0.6));
+                s.with_role(flag::LINK, |s| {
+                    s.arrow(if *ok { Ink::Accept } else { Ink::Reject }, *from, *to, 1.8, 0.95);
+                });
                 if !ok {
                     s.ring(Ink::Reject, *to, 5.0, 0.9);
                 }

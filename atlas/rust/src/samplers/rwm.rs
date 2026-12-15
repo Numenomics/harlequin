@@ -2,7 +2,7 @@
 
 use crate::core::{DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
-use crate::scene::{Ink, Scene};
+use crate::scene::{flag, Ink, Scene};
 
 pub struct Rwm {
     scale: f64,
@@ -91,7 +91,7 @@ impl Sampler for Rwm {
     }
 
     fn scene(&self, s: &mut Scene) {
-        s.path(Ink::Primary, &self.recent, 1.0, 0.45);
+        s.with_role(flag::LINK, |s| s.path(Ink::Primary, &self.recent, 1.0, 0.45));
         s.ellipse(
             Ink::Frame,
             self.q,
@@ -101,7 +101,7 @@ impl Sampler for Rwm {
             crate::scene::flag::DASHED,
         );
         if let Some(y) = self.proposal {
-            s.dashed(Ink::Focus, &[self.q[0], self.q[1], y[0], y[1]], 1.4, 0.9);
+            s.with_role(flag::LINK, |s| s.dashed(Ink::Focus, &[self.q[0], self.q[1], y[0], y[1]], 1.4, 0.9));
             s.ring(Ink::Focus, y, 5.0, 1.0);
         } else if let Some((y, ok)) = self.last {
             let ink = if ok { Ink::Accept } else { Ink::Reject };
