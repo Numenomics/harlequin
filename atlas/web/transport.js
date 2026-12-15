@@ -1,5 +1,7 @@
 // Record the inverse transform at the visible intersection of each camera
 // ray. Hidden lines must not be drawn over the near side of a peak.
+// Cache the dyadic grid spacings used by both axes at every pixel.
+const powers = Float64Array.from({ length: 256 }, (_, i) => 2 ** (i - 128));
 export function gridLayer(w, h) {
   const canvas = document.createElement("canvas");
   canvas.width = w;
@@ -45,10 +47,11 @@ export function gridLayer(w, h) {
     // stripe or aliases. Blend nested powers of two so each visible line
     // is still a constant of the fitted coordinate, even during rotation.
     const level = Math.log2(gradient * ratio * 19);
-    const step = 2 ** Math.floor(level);
+    const exponent = Math.floor(level);
+    const step = powers[128 + exponent] ?? 2 ** exponent;
     const line = Math.round(z / step);
     const distance = Math.abs(z - line * step) / gradient;
-    const strength = line % 2 === 0 ? 1 : 1 - (level - Math.floor(level));
+    const strength = line % 2 === 0 ? 1 : 1 - (level - exponent);
     const width = ratio * (line === 0 ? 0.85 : 0.58);
     return Math.max(0, Math.min(1, width + 0.5 - distance)) * strength;
   }

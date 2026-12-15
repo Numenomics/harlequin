@@ -1,5 +1,6 @@
+import { terrainGL } from "./terrain-gl.js";
 import { decodeScene, trace, ellipse, SLICE, LINK } from "./geometry.js";
-import init, { Engine, target_keys, target_info, density_grid, surface_grid } from "./pkg/atlas_core.js";
+import init, { target_keys, target_info, density_grid, surface_grid } from "./pkg/atlas_core.js";
 import { surface } from "./surface.js";
 import { empiricalDensity, exactDensity, stripScale } from "./marginals.js";
 import { METHODS as methods } from "./methods.js";
@@ -56,7 +57,7 @@ const index = (items, key, fallback) => {
 };
 let tid = index(targets, hash.get("posterior") || hash.get("target"), 1),
   mid = index(methods, hash.get("method"), 0);
-let engine,
+let state,
   target,
   method,
   field,
@@ -697,6 +698,7 @@ function closeMenu() {
   $("catalog").hidden = true;
   $(menu).focus({ preventScroll: true });
   menu = null;
+  syncPlayback();
   previewToken++;
 }
 function openMenu(id) {
@@ -706,6 +708,7 @@ function openMenu(id) {
   }
   closeMenu();
   menu = id;
+  syncPlayback();
   filter = -1;
   const post = id === "posterior";
   $(id).setAttribute("aria-expanded", "true");
@@ -939,14 +942,12 @@ function stripPoints(axis, density, scale) {
 
 function strips(c) {
   const { L, R, T, B } = view,
-    hasDraws = engine.sample_count() > 0,
     n = field.k,
-    h = hasDraws ? engine.marginals(n) : null,
-    // Importance weights are relative, so their sum need not be a draw count.
-    count = hasDraws && engine.draw_kind() === 1 ? engine.ess() : undefined;
+    h = state.marginals,
+    count = state.ess;
   for (const a of [0, 1]) {
     const exact = view.exact[a],
-      emp = h ? empiricalDensity(a ? h.subarray(n).reverse() : h.subarray(0, n), count) : undefined,
+      emp = h ? empiricalDensity(a ? h.slice(n).reverse() : h.subarray(0, n), count) : undefined,
       scale = stripScale(exact, emp),
       p = stripPoints(a, exact, scale);
     c.beginPath();
@@ -960,10 +961,11 @@ function strips(c) {
     if (emp) line(c, stripPoints(a, emp, scale), pen, 1.7);
   }
 }
+const sceneColors = () => [wine, violet, dim, pine, wine, gold, gold, pine];
 function machinery(c, scene, frame) {
-  const { W, H } = view;
-  const labels = engine.scene_labels().split("\x1f");
-  const colors = [wine, violet, dim, pine, wine, gold, gold, pine];
+  const { W } = view;
+  const labels = scene.labels;
+  const colors = sceneColors();
   const xy = frame ? frame.project : view.xy;
   const pairs = (v) => seq(Math.floor(v.length / 2), (i) => [v[i * 2], v[i * 2 + 1]]);
   const path = (p, flags) => (frame ? trace(frame, p, flags) : p.map(view.xy));
@@ -1097,7 +1099,6 @@ function machinery(c, scene, frame) {
     }
   }
   c.globalAlpha = 1;
-  if (scene.overlays.length) diagnostics(c, scene.overlays, labels, colors, W, H);
 }
 
 // The ladder, evidence traces and marginal ticks were authored in the
@@ -1147,28 +1148,110 @@ function diagnostics(c, ops, labels, colors, W, H) {
   }
   c.globalAlpha = 1;
 }
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 let spatial = false,
   yaw = 0.55,
   tilt = 0.54,
   drag,
-  orbitFrame;
-let rotating = !matchMedia("(prefers-reduced-motion: reduce)").matches;
-function rotation() {
-  cancelAnimationFrame(orbitFrame);
-  $("orbit").setAttribute("aria-pressed", String(rotating));
-  let last = performance.now();
-  function turn(now) {
-    if (now - last >= 50) {
-      yaw += Math.min(100, now - last) * 0.00012;
-      last = now;
-      if (!menu) render(false);
-    }
-    orbitFrame = requestAnimationFrame(turn);
+  lastTurn = 0,
+  cameraDirty = false;
+let rotating = !reducedMotion.matches;
+const zoom = { scale: 1, x: 0, y: 0 };
+let destination = null,
+  lastInputFrame = 0,
+  plotHeight = 0;
+
+function stopOrbit() {
+  if (!rotating) return;
+  rotating = false;
+  rotation();
+}
+function moveCamera() {
+  if (!destination) {
+    destination = { yaw, tilt, ...zoom };
+    lastInputFrame = performance.now() - 8;
   }
-  if (spatial && rotating) orbitFrame = requestAnimationFrame(turn);
+  cameraDirty = true;
+  schedule();
+  return destination;
+}
+// Smooth uneven pointer delivery using elapsed time, preserving the exact
+// endpoint. Never continue spinning from momentum after release.
+function followInput(now) {
+  if (!destination) return;
+  const dt = Math.max(4, now - lastInputFrame);
+  lastInputFrame = now;
+  const amount = reducedMotion.matches ? 1 : 1 - Math.exp(-dt / (drag ? 17 : 23));
+  const next = destination;
+  yaw += (next.yaw - yaw) * amount;
+  tilt += (next.tilt - tilt) * amount;
+  for (const key of ["scale", "x", "y"]) zoom[key] += (next[key] - zoom[key]) * amount;
+  if (
+    Math.max(
+      Math.abs(next.yaw - yaw),
+      Math.abs(next.tilt - tilt),
+      Math.abs(next.scale - zoom.scale),
+      Math.abs(next.x - zoom.x),
+      Math.abs(next.y - zoom.y),
+    ) < 0.00025
+  ) {
+    yaw = next.yaw;
+    tilt = next.tilt;
+    zoom.scale = next.scale;
+    zoom.x = next.x;
+    zoom.y = next.y;
+    destination = null;
+  }
+}
+function zoomBy(factor, x = 0, y = 0) {
+  const current = destination ?? zoom;
+  const scale = Math.min(5, Math.max(0.5, current.scale * factor));
+  if (scale === current.scale) return false;
+  stopOrbit();
+  const next = moveCamera();
+  const ratio = scale / next.scale;
+  // Offsets are fractions of the viewport, measured from its centre.
+  const limit = Math.max(0, (scale - 1) / 2);
+  const anchor = (offset, cursor) => Math.min(limit, Math.max(-limit, cursor + (offset - cursor) * ratio));
+  next.x = anchor(next.x, x);
+  next.y = anchor(next.y, y);
+  next.scale = scale;
+  return true;
+}
+function resetCamera() {
+  stopOrbit();
+  destination = null;
+  yaw = 0.55;
+  tilt = 0.54;
+  Object.assign(zoom, { scale: 1, x: 0, y: 0 });
+  text("resetCamera", "100%");
+  cameraDirty = true;
+  schedule();
+}
+
+// Coalesce pointer events, auto-rotation and sampler steps into one paint.
+function schedule() {
+  if (frame == null && (stateDirty || cameraDirty || (spatial && rotating && !menu)))
+    frame = requestAnimationFrame(tick);
+}
+function rotation() {
+  $("orbit").setAttribute("aria-pressed", String(rotating));
+  lastTurn = performance.now();
+  cameraDirty = true;
+  schedule();
 }
 function perspective(on) {
   spatial = on;
+  destination = null;
+  if (!on) $("terrain").hidden = true;
+  if (on && gpu === undefined) {
+    gpu = terrainGL($("terrain"), () => {
+      gpu = null;
+      cameraDirty = true;
+      schedule();
+    });
+  }
+  snapshot = null;
   $("plane").setAttribute("aria-pressed", String(!on));
   $("relief").setAttribute("aria-pressed", String(on));
   $("camera").hidden = !on;
@@ -1177,39 +1260,62 @@ function perspective(on) {
   $("map").tabIndex = on ? 0 : -1;
   for (const el of document.querySelectorAll('[data-layer="hpd"], [data-layer="strips"]')) el.hidden = on;
   rotation();
+  cameraDirty = false;
   render(false);
 }
 $("plane").onclick = () => perspective(false);
 $("relief").onclick = () => perspective(true);
 $("orbit").onclick = () => {
+  destination = null;
   rotating = !rotating;
   rotation();
 };
 $("opacity").oninput = $("logHeight").onchange = () => render(false);
 function turnBy(x, y) {
-  rotating = false;
-  rotation();
-  yaw += x;
-  tilt = Math.max(0.12, Math.min(1.48, tilt + y));
-  render(false);
+  stopOrbit();
+  const next = moveCamera();
+  next.yaw += x;
+  next.tilt = Math.max(0.12, Math.min(1.48, next.tilt + y));
 }
 $("map").onpointerdown = (e) => {
-  if (!spatial || !e.isPrimary) return;
+  if (!spatial || !e.isPrimary || e.button !== 0) return;
   $("map").setPointerCapture(e.pointerId);
   drag = e;
-  turnBy(0, 0);
+  stopOrbit();
 };
-$("map").onlostpointercapture = () => (drag = null);
+$("map").onlostpointercapture = () => {
+  drag = null;
+  cameraDirty = true;
+  schedule();
+};
+$("map").addEventListener(
+  "wheel",
+  (e) => {
+    if (!spatial || e.ctrlKey || e.metaKey || !e.deltaY || e.offsetY > plotHeight) return;
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? plotHeight : 1;
+    const delta = Math.min(240, Math.max(-240, e.deltaY * unit));
+    if (zoomBy(Math.exp(-delta * 0.0018), e.offsetX / view.W - 0.5, e.offsetY / plotHeight - 0.5)) e.preventDefault();
+  },
+  { passive: false },
+);
+$("zoomIn").onclick = () => zoomBy(1.25);
+$("zoomOut").onclick = () => zoomBy(0.8);
+$("resetCamera").onclick = resetCamera;
 $("map").onkeydown = (e) => {
-  if (!spatial || !e.key.startsWith("Arrow")) return;
+  if (!spatial || e.ctrlKey || e.metaKey) return;
+  if (e.key === "+" || e.key === "=") zoomBy(1.25);
+  else if (e.key === "-") zoomBy(0.8);
+  else if (e.key === "0") resetCamera();
+  else if (e.key.startsWith("Arrow"))
+    turnBy(
+      e.key === "ArrowLeft" ? 0.1 : e.key === "ArrowRight" ? -0.1 : 0,
+      e.key === "ArrowUp" ? -0.1 : e.key === "ArrowDown" ? 0.1 : 0,
+    );
+  else return;
   e.preventDefault();
-  turnBy(
-    e.key === "ArrowLeft" ? -0.1 : e.key === "ArrowRight" ? 0.1 : 0,
-    e.key === "ArrowUp" ? 0.1 : e.key === "ArrowDown" ? -0.1 : 0,
-  );
 };
 // Retain the numeric grids with the target cache, but only one raster.
-let activeSurface, activeLog, camera, transport;
+let activeSurface, activeLog, camera, transport, requestedSurface, gpu;
 function drawSurface(c, W, H, scene) {
   const log = $("logHeight").checked;
   const n = Math.min(301, field.k + 32);
@@ -1220,61 +1326,105 @@ function drawSurface(c, W, H, scene) {
     activeLog = log;
   }
   const bottom = scene.overlays.some((o) => o.op === 1) ? Math.ceil(H * 0.27) : 0;
-  if (scene.grid && (transport?.engine !== engine || transport.kind !== scene.grid)) {
-    transport = { engine, kind: scene.grid, values: engine.transport_grid(field.rawSurface.subarray(n * n), n) };
+  if (scene.grid && !requestedSurface) {
+    requestedSurface = true;
+    worker.postMessage({ type: "surface", run, n, bounds: field.rawSurface.slice(n * n) });
   }
+  const opacity = Number($("opacity").value) / 100;
+  plotHeight = H - bottom;
+  const percentage = Math.round(zoom.scale * 100) + "%";
+  if ($("resetCamera").textContent !== percentage) $("resetCamera").textContent = percentage;
   const frame = camera(
     W,
-    H - bottom,
+    plotHeight,
     yaw,
     tilt,
     document.documentElement.dataset.theme === "dark",
     scene.cells,
-    scene.grid ? transport.values : null,
+    scene.grid ? transport : null,
+    rotating || !!drag || !!destination,
+    gpu,
+    opacity,
+    layers.dots ? snapshot : null,
+    zoom,
   );
+  $("terrain").hidden = !!frame.plate;
+  if (!frame.plate) {
+    c.clearRect(0, 0, W, H);
+    return frame;
+  }
   c.fillStyle = paper;
   c.fillRect(0, 0, W, H);
-  c.globalAlpha = Number($("opacity").value) / 100;
+  c.globalAlpha = opacity;
   c.drawImage(frame.plate, 0, 0, W, H - bottom);
   c.globalAlpha = 1;
   if (frame.mesh) c.drawImage(frame.mesh, 0, 0, W, H - bottom);
   return frame;
 }
+function sampleDisc(scale, radius, color) {
+  const disc = document.createElement("canvas");
+  disc.width = disc.height = 2 * Math.ceil((radius + 1) * scale);
+  const c = disc.getContext("2d");
+  c.scale(scale, scale);
+  const center = disc.width / (2 * scale);
+  dot(c, center, center, radius, color, paper + "ad", 0.65);
+  return disc;
+}
+// Camera motion does not change the chain. Retain the last WASM snapshot
+// until the sampler advances or the view or layer selection changes.
+let snapshot;
+function snapshotForView() {
+  const scene = decodeScene(state.ops, layers, spatial);
+  scene.labels = state.labels.split("\x1f");
+  const samples = state.samples;
+  let max = 0;
+  for (let i = 2; i < samples.length; i += 3) max = Math.max(max, samples[i]);
+  return { scene, samples, max };
+}
 function render(update = true) {
+  if (!state) return;
   const { base, W, H, scale, L, T, width, height, small } = view,
     c = $("map").getContext("2d");
   c.setTransform(scale, 0, 0, scale, 0, 0);
-  const scene = decodeScene(layers.path || layers.frame ? engine.scene() : [], layers, spatial);
+  if (update || !snapshot) snapshot = snapshotForView();
+  const { scene, samples, max } = snapshot;
   const frame = spatial ? drawSurface(c, W, H, scene) : null;
   const xy = frame ? frame.project : view.xy;
   if (!spatial) c.drawImage(base, 0, 0, W, H);
   c.save();
   c.beginPath();
-  if (spatial) c.rect(0, 0, W, H);
+  if (spatial) c.rect(0, 0, W, plotHeight);
   else c.rect(L, T, width, height);
   c.clip();
   c.lineJoin = "round";
   c.lineCap = "round";
 
-  if (layers.dots) {
-    const samples = engine.samples(4000);
-    let max = 0;
-    for (let i = 2; i < samples.length; i += 3) max = Math.max(max, samples[i]);
+  if (layers.dots && !frame?.cloud && max > 0) {
+    const radius = small ? 1.65 : 2.4;
+    const color = pen + (spatial ? "b0" : "c9");
+    // Uniform draws share a prepainted disc. Keep individual alpha blending
+    // at overlaps, and exact radii for importance-weighted samples.
+    const key = spatial ? "spatialDot" : "planarDot";
+    const disc = (view[key] ??= sampleDisc(scale, radius, color));
+    const side = disc.width / scale;
     for (let i = 0; i < samples.length; i += 3) {
       const w = samples[i + 2];
-      if (w <= 0 || (frame && !frame.contains([samples[i], samples[i + 1]]))) continue;
-      dot(
-        c,
-        ...xy([samples[i], samples[i + 1]]),
-        (small ? 1.65 : 2.4) * (0.4 + 0.6 * sqrt(w / (max || 1))),
-        pen + (spatial ? "b0" : "c9"),
-        paper + "ad",
-        0.65,
-      );
+      if (w <= 0) continue;
+      const p = [samples[i], samples[i + 1]];
+      if (frame && !frame.contains(p)) continue;
+      const [x, y] = xy(p);
+      if (w === max)
+        c.drawImage(disc, round(x * scale) / scale - side / 2, round(y * scale) / scale - side / 2, side, side);
+      else dot(c, x, y, radius * (0.4 + 0.6 * sqrt(w / max)), color, paper + "ad", 0.65);
     }
   }
   if (layers.path || layers.frame) machinery(c, scene, frame);
   c.restore();
+  if (scene.overlays.length) {
+    c.save();
+    diagnostics(c, scene.overlays, scene.labels, sceneColors(), W, H);
+    c.restore();
+  }
   if (!spatial && layers.strips) {
     strips(c);
     if (!small) {
@@ -1307,8 +1457,9 @@ function render(update = true) {
 }
 $("map").onpointermove = (e) => {
   if (spatial) {
-    if (drag && drag.pointerId === e.pointerId) {
-      turnBy((e.clientX - drag.clientX) * 0.009, (e.clientY - drag.clientY) * 0.008);
+    if (drag && drag.pointerId === e.pointerId && plotHeight) {
+      const sensitivity = 3.2 / (Math.min(view.W, plotHeight) * zoom.scale);
+      turnBy((drag.clientX - e.clientX) * sensitivity, (e.clientY - drag.clientY) * sensitivity);
       drag = e;
     }
     return;
@@ -1338,14 +1489,12 @@ document.querySelectorAll(".key").forEach(
 );
 const familyOf = (groups, id) => groups.find((g) => g[1].includes(id))[0];
 const records = (s) => (s ? s.split("\x1e").map((row) => row.split("\x1f")) : []);
-const speedSteps = [0.25, 0.5, 1, 2, 4, 8];
+const speedSteps = [0.25, 0.5, 1, 2, 4, 5, 8, 16, 24, 40];
 const speed = () => speedSteps[+$("rate").value];
 const tickRate = speedSteps.indexOf(Number(hash.get("speed")));
 if (tickRate >= 0) $("rate").value = tickRate;
 const newSeed = () => crypto.getRandomValues(new Uint32Array(1))[0] || 1;
-let due = 0,
-  stageCode,
-  frame;
+let stageCode, frame;
 
 function permalink() {
   const options = new URLSearchParams({
@@ -1401,6 +1550,10 @@ function settings() {
   });
 }
 function choose() {
+  if (target !== targets[tid]) {
+    destination = null;
+    Object.assign(zoom, { scale: 1, x: 0, y: 0 });
+  }
   target = targets[tid];
   method = methods[mid];
   field = grid(tid);
@@ -1421,25 +1574,72 @@ function choose() {
   settings();
   restart();
 }
+const worker = new Worker(new URL("./sampler.worker.js", import.meta.url), { type: "module" });
+let run = 0,
+  revision = 0,
+  stateDirty = false;
+function workerFailed() {
+  playing = false;
+  text("status", "Worker failed");
+  text("event", "The sampler stopped. Reload the page to try again.");
+}
+worker.onerror = workerFailed;
+worker.onmessage = ({ data }) => {
+  if (data.error) {
+    workerFailed();
+    return;
+  }
+  if (data.run !== run) return;
+  if (data.grid) transport = data.grid;
+  state = data;
+  snapshot = null;
+  stateDirty = true;
+  if (data.revision === revision && playing && !data.running && !menu && !document.hidden) {
+    setPlayback(false);
+  }
+  schedule();
+};
+function syncPlayback(type = "control", index) {
+  worker.postMessage({
+    type,
+    run,
+    revision: ++revision,
+    index,
+    rate: speed(),
+    running: playing && !menu && !document.hidden,
+    pauseStage: $("pauseStage").checked,
+  });
+  schedule();
+}
 function restart() {
-  engine?.free();
-  engine = new Engine(target.key, targetSeed, method.key, seed, ...params);
-  due = 0;
+  run++;
+  revision = 0;
+  state = null;
+  snapshot = null;
+  stateDirty = false;
+  requestedSurface = false;
+  transport = null;
   stageCode = null;
+  $("pipeline").replaceChildren();
+  text("draws", "0");
+  text("evals", "0");
+  text("event", "Preparing sampler…");
+  worker.postMessage({
+    type: "start",
+    run,
+    args: [target.key, targetSeed, method.key, seed, ...params],
+    bins: field.k,
+  });
   permalink();
   resize();
   play(playing);
 }
 function checkpoint(i) {
-  play(false);
-  if (engine.advance_to_stage(i)) {
-    transport=undefined;
-    render();
-    play(false);
-  } else text("event", "This route skips that stage.");
+  setPlayback(false);
+  syncPlayback("checkpoint", i);
 }
 function stages() {
-  const code = engine.stages();
+  const code = state.stages;
   if (code === stageCode) return;
   stageCode = code;
   const rows = code ? records(code) : [[method.short, "1"]];
@@ -1472,12 +1672,12 @@ const stageHints = new Map([
 ]);
 function readout() {
   stages();
-  const phase = engine.phase_label();
+  const phase = state.phase;
   text("event", method.key === "sota" ? (stageHints.get(phase) ?? phase) : phase);
-  text("draws", num(engine.sample_count()));
-  text("evals", num(engine.evals()));
+  text("draws", num(state.count));
+  text("evals", num(state.evals));
   const dl = $("draws").closest("dl"),
-    metrics = records(engine.metrics()).filter(([k]) => k !== "Draws" && k !== "Oracle evaluations");
+    metrics = records(state.metrics).filter(([k]) => k !== "Draws" && k !== "Oracle evaluations");
   if (!metrics.some(([k]) => k === "Geometry"))
     metrics.push([
       "Geometry",
@@ -1523,61 +1723,51 @@ function readout() {
     row.lastChild.textContent = v;
     row.lastChild.id = k === "Geometry" ? "geometry" : "";
   });
-  if (engine.halted()) play(false);
+  if (state.skipped) text("event", "This route skips that stage.");
 }
-function play(on) {
-  cancelAnimationFrame(frame);
-  playing = on && !engine.halted();
+function setPlayback(on) {
+  playing = on;
   $("play").innerHTML = playing ? icon("pause") + "Pause" : icon("play") + "Play";
   $("status").classList.toggle("on", playing);
-  text("status", playing ? "Running" : engine.halted() ? "Stopped" : "Paused");
-  if (playing) {
-    due = 0;
-    frame = requestAnimationFrame(tick);
-  }
+  text("status", playing ? "Running" : state?.halted ? "Stopped" : "Paused");
+}
+function play(on) {
+  setPlayback(on);
+  syncPlayback();
 }
 function tick(now) {
-  if (!playing) return;
-  if (now >= due && !menu) {
-    const rate = speed(),
-      start = performance.now(),
-      before = engine.stages();
-    let changed = false;
-    // A long pilot or a new MBAR pool can require thousands of small moves.
-    // Yield at every stage boundary and as soon as the first draw appears.
-    const pilot =
-      method.key === "mbar" || (!engine.sample_count() && ["cascade_v04", "sheaf_atlas"].includes(method.key));
-    const limit = pilot ? 24 * Math.max(1, rate / 2) : Math.max(1, rate / 2);
-    for (let i = 0; i < limit; i++) {
-      const drew = engine.step_micro();
-      changed = engine.stages() !== before;
-      if (changed || (pilot && drew) || engine.halted() || performance.now() - start > 7) break;
-    }
-    if (changed && $("pauseStage").checked) play(false);
-    due = now + (changed ? 620 : engine.sample_count() ? 34 : 54) / Math.min(rate, 2);
-    render();
+  frame = null;
+  followInput(now);
+  const orbit = spatial && rotating && !menu;
+  if (orbit) {
+    yaw += Math.min(100, Math.max(0, now - lastTurn)) * 0.00012;
+    lastTurn = now;
   }
-  if (playing) frame = requestAnimationFrame(tick);
+  if (stateDirty || orbit || cameraDirty) render(stateDirty);
+  if (stateDirty) worker.postMessage({ type: "ack", run, serial: state.serial });
+  stateDirty = false;
+  cameraDirty = !!destination;
+  schedule();
 }
 $("play").onclick = () => {
-  if (engine.halted()) restart();
+  if (state?.halted) restart();
   play(!playing);
 };
-$("step").onclick = () => {
-  play(false);
-  engine.step_micro();
-  render();
-};
-$("next").onclick = () => {
-  play(false);
-  engine.step_draws(1);
-  render();
-};
+for (const id of ["step", "next"])
+  $(id).onclick = () => {
+    setPlayback(false);
+    syncPlayback(id === "step" ? "step" : "draw");
+  };
+$("pauseStage").onchange = () => syncPlayback();
+document.addEventListener("visibilitychange", () => syncPlayback());
 $("reset").onclick = () => {
   seed = newSeed();
   restart();
 };
-$("rate").oninput = permalink;
+$("rate").oninput = () => {
+  permalink();
+  syncPlayback();
+};
 $("reroll").onclick = () => {
   targetSeed = newSeed();
   cache.delete("fuzzed:true");

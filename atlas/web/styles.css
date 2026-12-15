@@ -612,6 +612,13 @@ figure {
   position: relative;
   min-width: 0;
 }
+.plot, #map { position: relative; }
+#terrain {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  pointer-events: none;
+}
 #map {
   display: block;
   width: 100%;
@@ -1592,7 +1599,13 @@ dt {
   color: var(--plate);
 }
 #camera { gap: 6px 16px; }
-#camera span { color: var(--dim); }
+#camera .zoom { display: flex; }
+.zoom button { border-radius: 0; min-width: 32px; padding-inline: 5px; }
+.zoom button + button { margin-left: -1px; }
+.zoom button:first-child { border-radius: 3px 0 0 3px; }
+.zoom button:last-child { border-radius: 0 3px 3px 0; }
+#resetCamera { min-width: 58px; font-variant-numeric: tabular-nums; }
+.zoom button:hover { background: var(--hover); }
 #camera input[type="range"] { width: 90px; }
 #map.spatial { touch-action: none; cursor: grab; }
 #map.spatial:active { cursor: grabbing; }
