@@ -1,9 +1,22 @@
 // Run after build.sh. Exercise spatial semantics against both an analytic
 // ridge and real sampler commands, without depending on a browser.
+import { meshIndices } from "../web/terrain-gl.js";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import init, { Engine, surface_grid } from "../web/pkg/atlas_core.js";
 import { decodeScene, trace, ellipse, LOCAL, LINK, PROFILE, SLICE } from "../web/geometry.js";
+
+// A one-cell spike between regular mesh rows must survive rotation.
+const size = 269;
+const heights = new Float32Array(size * size);
+const peak = 134 * size + 134;
+heights[peak] = 1;
+const moving = meshIndices(heights, size, true);
+const still = meshIndices(heights, size, false);
+assert.ok(moving.includes(peak));
+assert.ok(moving.length < still.length / 5);
+assert.equal(still.length, 6 * (size - 1) ** 2);
+assert.ok(moving.every((i) => i < heights.length));
 
 const frame = {
   spacing: [0.05, 0.05],

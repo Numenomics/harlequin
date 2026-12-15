@@ -29,7 +29,16 @@ export function surface(raw, n, equal, log) {
     if (a < l || a > r || beta < b || beta > t) return 0;
     return height((((a - l) * 2) / (r - l) - 1) * dx, (((beta - b) * 2) / (t - b) - 1) * dy);
   }
-  let previous, previousGrid, frame, texture, meshLayer;
+  let previous,
+    previousGrid,
+    previousSamples = null,
+    cloud,
+    frame,
+    texture,
+    meshLayer,
+    image,
+    mask;
+  let previousCells = [];
   // Rasterize the partition in parameter coordinates. Each visible surface
   // pixel then samples its own cell, including steep and folded boundaries.
   function partition(cells) {
@@ -53,12 +62,20 @@ export function surface(raw, n, equal, log) {
     }
     return texture.getImageData(0, 0, side, side);
   }
-  return function camera(W, H, yaw, tilt, dark, cells, grid) {
-    const key = [W, H, yaw, tilt, dark].join();
-    if (previous === key && previousGrid === grid && !cells.length) return frame;
+  return function camera(W, H, yaw, tilt, dark, cells, grid, moving, gpu, opacity, draws, zoom) {
+    const samples = gpu && moving && draws?.max > 0 ? draws.samples : null;
+    const key = [W, H, yaw, tilt, dark, moving, !!gpu, opacity, zoom.scale, zoom.x, zoom.y].join();
+    const sameCells =
+      cells === previousCells ||
+      (cells.length === previousCells.length &&
+        cells.every(
+          ({ v, alpha }, i) => alpha === previousCells[i].alpha && v.every((x, j) => x === previousCells[i].v[j]),
+        ));
+    if (previous === key && previousGrid === grid && previousSamples === samples && sameCells) return frame;
+    if (!sameCells) mask = partition(cells);
+    previousCells = cells;
     previousGrid = grid;
-    previous = cells.length ? null : key;
-    const mask = partition(cells);
+    previous = key;
     const c = Math.cos(yaw),
       s = Math.sin(yaw),
       u = Math.sin(tilt),
@@ -66,30 +83,59 @@ export function surface(raw, n, equal, log) {
     // Fit the whole bounding cylinder, including the peak, at every azimuth.
     const radius = Math.hypot(dx, dy),
       lift = 0.86 * v;
-    const scale = 0.94 * Math.min(W / (2 * radius), H / (2 * radius * u + lift));
-    const base = H / 2 + (scale * lift) / 2;
+    const scale = zoom.scale * 0.94 * Math.min(W / (2 * radius), H / (2 * radius * u + lift));
+    const center = W * (0.5 + zoom.x);
+    const base = H * (0.5 + zoom.y) + (scale * lift) / 2;
     const project = ([a, beta], h = elevation([a, beta])) => {
       const x = (((a - l) * 2) / (r - l) - 1) * dx,
         y = (((beta - b) * 2) / (t - b) - 1) * dy;
 
-      return [W / 2 + scale * (x * c + y * s), base + scale * ((x * s - y * c) * u - h * lift)];
+      return [center + scale * (x * c + y * s), base + scale * ((x * s - y * c) * u - h * lift)];
     };
-    const ratio = Math.min(1.5, 1100 / W);
+    if (gpu) {
+      if (previousSamples !== samples || frame?.width !== W) {
+        previousSamples = samples;
+        cloud = null;
+        if (samples) {
+          const data = new Float32Array((samples.length / 3) * 4);
+          let at = 0;
+          for (let i = 0; i < samples.length; i += 3) {
+            const x = samples[i],
+              y = samples[i + 1],
+              weight = samples[i + 2];
+            if (!(weight > 0) || !contains([x, y])) continue;
+            data[at++] = (((x - l) * 2) / (r - l) - 1) * dx;
+            data[at++] = (((y - b) * 2) / (t - b) - 1) * dy;
+            data[at++] = elevation([x, y]);
+            data[at++] = (W < 490 ? 1.65 : 2.4) * (0.4 + 0.6 * Math.sqrt(weight / draws.max));
+          }
+          cloud = data.subarray(0, at);
+        }
+      }
+      gpu({ z, n, dx, dy, c, s, u, v, base, center, scale, W, H, dark, grid, opacity, moving, cloud, mask });
+      frame = { project, elevation, spacing, contains, width: W, cloud };
+      return frame;
+    }
+    // Bound the pixel cost while turning. A stationary camera gets a
+    // supersampled raster, reused while the sampler keeps stepping.
+    const ratio = moving ? Math.min(1.25, Math.sqrt((grid ? 280000 : 420000) / (W * H))) : Math.min(1.5, 1100 / W);
     const w = Math.round(W * ratio),
       h = Math.round(H * ratio);
     if (plate.width !== w || plate.height !== h) {
       plate.width = w;
       plate.height = h;
       meshLayer = null;
+      image = null;
     }
-    const image = ctx.createImageData(w, h),
-      pixels = image.data;
+    image ??= ctx.createImageData(w, h);
+    const pixels = image.data;
+    pixels.fill(0);
     const layer = grid?.length === 2 * n * n ? (meshLayer ??= gridLayer(w, h)) : null;
     layer?.reset(grid, n, ratio);
     const steps = Math.max(n, Math.ceil(2 * radius * scale * ratio * u));
     // Scan front to back in each column. Only paint above the visible horizon.
     for (let i = 0; i < w; i++) {
-      const across = (i - w / 2) / (scale * ratio);
+      const across = (i - center * ratio) / (scale * ratio);
       let edge = h,
         last = 0,
         lastRow = 0;
@@ -105,7 +151,7 @@ export function surface(raw, n, equal, log) {
         if (row < edge) {
           const ax = (height(x + 1 / gx, y) - z0) * gx,
             ay = (height(x, y + 1 / gy) - z0) * gy;
-          const light = (0.8 + 0.53 * (ax * c + ay * s) + 0.3 * (ax * s - ay * c)) / Math.hypot(1, ax, ay);
+          const light = (0.8 + 0.53 * (ax * c + ay * s) + 0.3 * (ax * s - ay * c)) / Math.sqrt(1 + ax * ax + ay * ay);
           const shade = 0.79 + 0.3 * light;
           const first = edge === h;
           const end = first ? Math.min(h, Math.round(floor) + 1) : edge;

@@ -10,7 +10,11 @@ Switch between **2D** and **3D** without changing the chain or its playback stat
 
 Continuous moves follow the surface between recorded vertices. In 3D the grid uses the inverse fitted transform over the expanded viewport. Each line holds one latent coordinate constant. The renderer varies the spacing by powers of two to keep the grid legible across steep slopes and fades it near zero height. The 2D plot keeps the original fixed lattice. Raised arcs connect discrete proposals or recorded states with no intervening trajectory. Their extra height is a visual cue. Horizontal ellipses show fitted scales at the center’s density, with dotted lines to the posterior. CROWN-OS cells shade the surface. INLA shows a vertical section at the selected hyperparameter. Temperature, evidence and marginal diagnostics remain fixed as the camera turns.
 
-Drag or focus the plot and use the arrow keys to turn it. **Rotate** controls camera motion independently of sampler playback. Automatic rotation starts off when reduced motion is enabled. Return to 2D to inspect coordinates, mass contours and marginals.
+Drag or focus the plot and use the arrow keys to turn it. Scroll over the 3D surface to zoom toward the pointer, or use the + and − controls for centered zoom. Click the percentage or press 0 to reset the camera. Zoom ranges from 50% to 500%. **Rotate** controls camera motion independently of sampler playback. Automatic rotation starts off when reduced motion is enabled. Return to 2D to inspect coordinates, mass contours and marginals.
+
+Sampling runs in a Web Worker on its own clock. **Speed** defaults to 5× and ranges from 0.25× to 40×. It sets a target pace for micro-steps. Costly methods may run slower. The camera follows the browser’s refresh cycle. During playback the display takes the latest sampler snapshot up to 30 times per second, with immediate updates for stage changes and manual steps. Pause and step to inspect individual moves. Opening a chooser or hiding the tab suspends playback.
+
+The 3D view uses WebGL 2 when available and falls back to Canvas. While rotating, the renderer simplifies the mesh and keeps extra detail near sharp peaks. Stopping rotation restores the full grid.
 
 Click a stage to repeat the run from the same seed and pause there. **Reseed** changes the sampler’s random stream. **Reroll** changes the density of the fuzzed posterior, a warped mixture from Paper 03. The URL keeps both seeds, the posterior, the method and the speed. Try [Cascade v0.5 on eight schools](https://atlas.numenomics.com/#posterior=eight_schools&method=sota&speed=4).
 
@@ -70,6 +74,8 @@ Install Python 3 and Rust with the `wasm32-unknown-unknown` target and `wasm-bin
 ./build.sh
 node --check web/app.js
 node --check web/surface.js
+node --check web/sampler.worker.js
+node --check web/terrain-gl.js
 node scripts/check-geometry.mjs
 node --check web/marginals.js
 node --check web/methods.js
