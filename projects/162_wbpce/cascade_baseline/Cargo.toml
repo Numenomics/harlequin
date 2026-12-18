@@ -1,0 +1,17 @@
+[package]
+name = "wbpce-cascade-baseline"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Runs Cascade v0.5 (numenomics afbb3ee, v0.5.3) on the wbpce benchmark targets"
+
+[workspace]
+
+[dependencies]
+# Cascade v0.5.3 (numenomics main at afbb3ee). Swap to a local path dependency for quick iteration.
+numenomics-vnext = { git = "https://github.com/Numenomics/numenomics", rev = "afbb3ee4520487c3ac66dacd3b28fffc80dc97bf" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+debug = false
