@@ -5,8 +5,8 @@ latent z (in a variance-DAG order pi_c):
 
     h_k = (W_k^T u_{pi(1:k-1)} - o_k) / sd_k          (rank r <= 3 bottleneck)
     z_k = (u_{pi(k)} - mu_k(h_k)) exp(-g_k(h_k))
-    mu_k(h) = m0_k + a_k^T h + b_k^T asinh(h^2)        (grows at most like log h)
-    g_k(h)  = c0_k + c_k^T tanh(h / tau)               (bounded: |g_k - c0_k| <= g_max)
+    mu_k(h) = m0_k + a_k^T h + b_k^T phi_q(h)          (Huberized quadratic, linear for |h| > 15)
+    g_k(h)  = soft_clamp(c0_k + c_k^T h, 15)           (linear log-scale, soft-clamped at +-15)
 
 The inverse is forward substitution and log|dx/dz| = log|det L_c| + sum_k g_k. Fitting uses
 only particle positions (moments, power iterations, ridge least squares), never gradients.
@@ -28,14 +28,14 @@ import jax.numpy as jnp
 import numpy as np
 from jax.scipy.special import gammaln, logsumexp
 
-TAU = 2.0
 EULER_LOGCHI2 = 1.2703628454614782  # -E[log chi^2_1]
 
 
 @dataclass(frozen=True)
 class TransportConfig:
     rank: int = 3
-    g_max: float = 2.5
+    g_max: float = 15.0  # soft-clamp bound on g_k(h), preventing exp overflow (exp(15) ~ 3.3e6)
+    q_cap: float = 15.0  # Huberized quadratic crossover |h| = q_cap (exact h^2 for |h| <= 10)
     c_max: int = 1  # mixture components (BIC picks 1..c_max)
     tri: bool = True
     tri_max_dim: int = 128
@@ -47,37 +47,61 @@ class TransportConfig:
 # ----------------------------------------------------------------------------- evaluation
 
 
+def _huber_quad(h, cap=15.0):
+    """Exact quadratic h^2 for |h| << cap, linear cap * |h| in extreme tails."""
+    return (h * h) / jnp.sqrt(1.0 + (h / cap) ** 2)
+
+
+def _huber_quad_np(h, cap=15.0):
+    return (h * h) / np.sqrt(1.0 + (h / cap) ** 2)
+
+
+def _soft_clamp(x, bound=15.0):
+    """Smooth odd clamp: exact identity inside [-bound+3, bound-3], saturates at +-bound."""
+    # M - softplus(M - x) + softplus(-x - M) for x >= 0 (cancellation-free for huge |x|)
+    pos = bound - jax.nn.softplus(bound - x) + jax.nn.softplus(-x - bound)
+    neg = -bound + jax.nn.softplus(bound + x) - jax.nn.softplus(x - bound)
+    return jnp.where(x >= 0.0, pos, neg)
+
+
+def _soft_clamp_np(x, bound=15.0):
+    sp = lambda t: np.logaddexp(0.0, t)
+    pos = bound - sp(bound - x) + sp(-x - bound)
+    neg = -bound + sp(bound + x) - sp(x - bound)
+    return np.where(x >= 0.0, pos, neg)
+
+
 def _comp(params, c):
     return jax.tree.map(lambda a: a[c], params["comp"])
 
 
-def _features(p, h):
-    return h, jnp.arcsinh(h * h), jnp.tanh(h / TAU)
+def _features(h, q_cap):
+    return h, _huber_quad(h, q_cap), h
 
 
 def _h_all(p, up):
     return (jnp.einsum("kjr,j->kr", p["W"], up) - p["o"]) / p["sd"]
 
 
-def tri_forward(p, up):
+def tri_forward(p, up, g_max=15.0, q_cap=15.0):
     """Whitened, permuted u -> latent z. Returns (z, sum_g)."""
     h = _h_all(p, up)
-    lin, quad, th = _features(p, h)
+    lin, quad, sc = _features(h, q_cap)
     mu = p["m0"] + jnp.sum(p["a"] * lin + p["b"] * quad, -1)
-    g = p["c0"] + jnp.sum(p["cc"] * th, -1)
+    g = _soft_clamp(p["c0"] + jnp.sum(p["cc"] * sc, -1), g_max)
     return (up - mu) * jnp.exp(-g), jnp.sum(g)
 
 
-def tri_inverse(p, z):
+def tri_inverse(p, z, g_max=15.0, q_cap=15.0):
     """Latent z -> whitened, permuted u by forward substitution. Returns (u, sum_g)."""
     d = z.shape[0]
 
     def body(carry, k):
         up, sg = carry
         h = (p["W"][k].T @ up - p["o"][k]) / p["sd"][k]
-        lin, quad, th = _features(p, h)
+        lin, quad, sc = _features(h, q_cap)
         mu = p["m0"][k] + jnp.sum(p["a"][k] * lin + p["b"][k] * quad)
-        g = p["c0"][k] + jnp.sum(p["cc"][k] * th)
+        g = _soft_clamp(p["c0"][k] + jnp.sum(p["cc"][k] * sc), g_max)
         return (up.at[k].set(z[k] * jnp.exp(g) + mu), sg + g), None
 
     (up, sg), _ = jax.lax.scan(body, (jnp.zeros_like(z), jnp.zeros((), z.dtype)), jnp.arange(d))
@@ -88,7 +112,7 @@ def to_x(params, c, z):
     """(c, z) -> x and log|det dx/dz|."""
     p = _comp(params, c)
     if params["has_tri"]:
-        up, sg = tri_inverse(p, z)
+        up, sg = tri_inverse(p, z, params.get("g_max", 15.0), params.get("q_cap", 15.0))
     else:
         up, sg = z, 0.0
     u = jnp.zeros_like(up).at[p["perm"]].set(up)
@@ -100,7 +124,7 @@ def to_z(params, c, x):
     u = p["Linv"] @ (x - p["mu"])
     up = u[p["perm"]]
     if params["has_tri"]:
-        z, sg = tri_forward(p, up)
+        z, sg = tri_forward(p, up, params.get("g_max", 15.0), params.get("q_cap", 15.0))
     else:
         z, sg = up, 0.0
     return z, p["logdetL"] + sg
@@ -254,7 +278,7 @@ def fit_triangular(U, cfg: TransportConfig, rng):
         Pm = Up[:, :k]
         y = Up[:, k]
         yc = y - y.mean()
-        ell = np.log(yc**2 + 1e-8 * yc.var() + 1e-300)
+        ell = np.log(yc**2 + 1e-12 * yc.var() + 1e-300)
         ellc = ell - ell.mean()
         dirs = []
         v1, _ = _power_top(Pm, yc, rng=rng)  # rotated banana (w^T u)^2 -> mean
@@ -264,39 +288,54 @@ def fit_triangular(U, cfg: TransportConfig, rng):
             dirs.append(v2 / np.linalg.norm(v2))
         v3, _ = _power_top(Pm, ellc, rng=rng)  # |w^T u| -> spread
         dirs.append(v3)
-        Wk = np.array(dirs[:r]).T  # (k, r_k)
+        # Orthonormalize directions (avoids collinear columns when k < r)
+        raw_W = np.array(dirs[:r]).T  # (k, <=r)
+        Q_w, R_w = np.linalg.qr(raw_W, mode="reduced")
+        keep_w = np.abs(np.diag(R_w)) > 1e-6
+        Wk = Q_w[:, keep_w] if np.any(keep_w) else Q_w[:, :1]
         rk = Wk.shape[1]
         Hraw = Pm @ Wk
         ok, sk = Hraw.mean(0), Hraw.std(0) + 1e-12
         H = (Hraw - ok) / sk
         # location
-        F = np.column_stack([np.ones(n), H, np.arcsinh(H * H)])
+        F = np.column_stack([np.ones(n), H, _huber_quad_np(H, cfg.q_cap)])
         beta = _ridge(F, y)
         res = y - F @ beta
         if not _bic_keep(np.sum(res**2), np.sum(yc**2), n, 2 * rk):
             beta = np.zeros(1 + 2 * rk)
             beta[0] = y.mean()
             res = yc
-        # log-scale
-        le = np.log(res**2 + 1e-8 * res.var() + 1e-300)
-        G = np.column_stack([np.ones(n), np.tanh(H / TAU)])
+        # log-scale: linear in h (soft-clamped at +-g_max during evaluation)
+        le = np.log(res**2 + 1e-12 * res.var() + 1e-300)
+        G = np.column_stack([np.ones(n), H])
         gam = _ridge(G, le)
         rss_full = np.sum((le - G @ gam) ** 2)
         rss_null = np.sum((le - le.mean()) ** 2)
         cvec = 0.5 * gam[1:]
         if not _bic_keep(rss_full, rss_null, n, rk):
             cvec = np.zeros(rk)
+        # If location was kept only due to heteroscedastic outliers (e.g. funnel mouth),
+        # re-check location in log-scale-whitened residuals so funnel children stay clean.
+        if np.any(cvec != 0.0) and np.any(beta[1:] != 0.0):
+            s_inv = np.exp(-_soft_clamp_np(H @ cvec, cfg.g_max))
+            if not _bic_keep(np.sum((res * s_inv) ** 2), np.sum((yc * s_inv) ** 2), n, 2 * rk):
+                beta = np.zeros(1 + 2 * rk)
+                beta[0] = y.mean()
+                res = yc
+                le = np.log(res**2 + 1e-12 * res.var() + 1e-300)
+                gam = _ridge(G, le)
+                cvec = 0.5 * gam[1:] if _bic_keep(np.sum((le - G @ gam) ** 2), np.sum((le - le.mean()) ** 2), n, rk) else np.zeros(rk)
         tot = np.sum(np.abs(cvec))
         if tot > cfg.g_max:
             cvec *= cfg.g_max / tot
-        zk = res * np.exp(-np.tanh(H / TAU) @ cvec)
+        zk = res * np.exp(-_soft_clamp_np(H @ cvec, cfg.g_max))
         W[k, :k, :rk] = Wk
         o[k, :rk], sd[k, :rk] = ok, sk
         m0[k] = beta[0]
         a[k, :rk] = beta[1 : 1 + rk]
         b[k, :rk] = beta[1 + rk :]
         cc[k, :rk] = cvec
-        c0[k] = np.log(zk.std() + 1e-12)
+        c0[k] = float(np.clip(np.log(zk.std() + 1e-12), -cfg.g_max, cfg.g_max))
     return dict(perm=perm, W=W, o=o, sd=sd, a=a, b=b, cc=cc, m0=m0, c0=c0)
 
 
@@ -345,7 +384,14 @@ def fit_transport(X, cfg: TransportConfig, seed: int = 0):
             tri = fit_triangular(U, cfg, rng)
         comps.append(dict(mu=mu_c, L=L_c, Linv=Linv, logdetL=np.sum(np.log(np.diag(L_c))), **tri))
     stacked = {k: jnp.asarray(np.stack([c_[k] for c_ in comps])) for k in comps[0]}
-    params = dict(comp=stacked, logw=jnp.asarray(logw), resp_nu=cfg.resp_nu, has_tri=bool(use_tri and C == 1))
+    params = dict(
+        comp=stacked,
+        logw=jnp.asarray(logw),
+        resp_nu=cfg.resp_nu,
+        has_tri=bool(use_tri and C == 1),
+        g_max=cfg.g_max,
+        q_cap=cfg.q_cap,
+    )
     return params, C
 
 

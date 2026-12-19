@@ -42,6 +42,7 @@ class WBPCEConfig:
     def spec(cls, **kw) -> "WBPCEConfig":
         """The settings exactly as written in issue #59, without the later extensions."""
         cfg = cls(khat_max=0.5, **kw)
+        cfg.scout.lse_scout = False
         cfg.tt.basin_eps = 0.0
         cfg.tt.defensive_eps = 0.02
         cfg.polish.pool_only_max_dim = 0

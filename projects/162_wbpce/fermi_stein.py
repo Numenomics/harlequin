@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import jax
 import jax.numpy as jnp
 import numpy as np
+from jax.extend import core as jcore
 from scipy.stats import qmc
 from scipy.stats import t as student_t
 
@@ -30,6 +31,11 @@ class ScoutConfig:
     # Above full_active_below, anchor the affine score at the best scouted point with an
     # exact Hessian (d HVPs) instead of a d^2-parameter regression on correlated paths.
     hessian_anchor: bool = True
+    # White-box intra-logsumexp scouting: rewrite mixture logsumexp/logaddexp nodes in the
+    # jaxpr graph across beta_in in (0.1, 0.01, 0.001) (or optimize explicit top-level
+    # branches separately) to pull seeds into narrow modes hidden by float64 underflow.
+    lse_scout: bool = True
+    lse_beta_ladder: tuple[float, ...] = (0.1, 0.01, 0.001)
 
 
 class Meter:
@@ -277,6 +283,150 @@ def refit_complement(X, S, w, J, m_lin, V_par, V_perp, ridge=1e-8):
     return J_new, J_new @ m_new, m_new
 
 
+# ----------------------------------------------------------------------------- intra-logsumexp jaxpr scouting
+
+
+def _detect_lse_eqn(eqn):
+    if eqn.primitive.name != "custom_jvp_call":
+        return None
+    cj = eqn.params["call_jaxpr"].jaxpr
+    prims = [e.primitive.name for e in cj.eqns]
+    if len(eqn.invars) == 1 and "reduce_max" in prims and "exp" in prims and "reduce_sum" in prims and "log" in prims:
+        axes = None
+        for e in cj.eqns:
+            if e.primitive.name == "reduce_max":
+                axes = e.params.get("axes", None)
+                break
+        return ("logsumexp", axes)
+    if len(eqn.invars) == 2 and "max" in prims and "exp" in prims and "log1p" in prims:
+        for v in eqn.invars:
+            if isinstance(v, jcore.Literal) and float(v.val) == 0.0:
+                return None
+        return ("logaddexp", None)
+    return None
+
+
+def _detect_inline_lse(eqns):
+    found = {}
+    for i in range(len(eqns) - 5):
+        e0, e1, e2, e3, e4, e5 = eqns[i : i + 6]
+        if (
+            e0.primitive.name == "reduce_max"
+            and e1.primitive.name == "sub"
+            and e2.primitive.name == "exp"
+            and e3.primitive.name == "reduce_sum"
+            and e4.primitive.name == "log"
+            and e5.primitive.name == "add"
+        ):
+            q, m = e0.invars[0], e0.outvars[0]
+            if (
+                e1.invars == [q, m]
+                and e2.invars == [e1.outvars[0]]
+                and e3.invars == [e2.outvars[0]]
+                and e4.invars == [e3.outvars[0]]
+                and set(e5.invars) == {m, e4.outvars[0]}
+            ):
+                found[i + 5] = (q, e0.params.get("axes", None), i)
+    return found
+
+
+def _bind_eqn(e, vals):
+    out = e.primitive.bind(*vals, **e.params)
+    return out if e.primitive.multiple_results else [out]
+
+
+def inspect_lse(log_prob_u, u0):
+    """Detect mixture logsumexp/logaddexp nodes in log_prob_u's jaxpr.
+
+    Returns ``(make_tempered, branches_fn)`` or ``(None, None)``.
+    """
+    try:
+        closed = jax.make_jaxpr(log_prob_u)(jnp.asarray(u0, dtype=jnp.float64))
+    except Exception:
+        return None, None
+    jaxpr, consts = closed.jaxpr, closed.consts
+    eqns = jaxpr.eqns
+    inline = _detect_inline_lse(eqns)
+    has_custom = any(_detect_lse_eqn(e) is not None for e in eqns)
+    if not has_custom and not inline:
+        return None, None
+
+    branches_fn = None
+    last_idx = len(eqns) - 1
+    last = eqns[last_idx]
+    if last.outvars[0] == jaxpr.outvars[0]:
+        kind = _detect_lse_eqn(last)
+        if kind is not None and kind[0] == "logsumexp":
+            shp = last.invars[0].aval.shape
+            if len(shp) == 1 and 2 <= shp[0] <= 32:
+                def branches_fn(x):
+                    env = dict(zip(jaxpr.constvars, consts))
+                    env[jaxpr.invars[0]] = x
+                    for e in eqns[:-1]:
+                        vals = [v.val if isinstance(v, jcore.Literal) else env[v] for v in e.invars]
+                        for ov, val in zip(e.outvars, _bind_eqn(e, vals)):
+                            env[ov] = val
+                    v = last.invars[0]
+                    return v.val if isinstance(v, jcore.Literal) else env[v]
+        elif kind is not None and kind[0] == "logaddexp" and last.outvars[0].aval.shape == ():
+            def branches_fn(x):
+                env = dict(zip(jaxpr.constvars, consts))
+                env[jaxpr.invars[0]] = x
+                for e in eqns[:-1]:
+                    vals = [v.val if isinstance(v, jcore.Literal) else env[v] for v in e.invars]
+                    for ov, val in zip(e.outvars, _bind_eqn(e, vals)):
+                        env[ov] = val
+                a = last.invars[0].val if isinstance(last.invars[0], jcore.Literal) else env[last.invars[0]]
+                b = last.invars[1].val if isinstance(last.invars[1], jcore.Literal) else env[last.invars[1]]
+                return jnp.stack([a, b])
+        elif last_idx in inline:
+            q_var, _, start_idx = inline[last_idx]
+            shp = q_var.aval.shape
+            if len(shp) == 1 and 2 <= shp[0] <= 32:
+                def branches_fn(x):
+                    env = dict(zip(jaxpr.constvars, consts))
+                    env[jaxpr.invars[0]] = x
+                    for e in eqns[:start_idx]:
+                        vals = [v.val if isinstance(v, jcore.Literal) else env[v] for v in e.invars]
+                        for ov, val in zip(e.outvars, _bind_eqn(e, vals)):
+                            env[ov] = val
+                    return q_var.val if isinstance(q_var, jcore.Literal) else env[q_var]
+
+    inline_by_start = {st: (qv, ax, end_i, eqns[end_i].outvars[0]) for end_i, (qv, ax, st) in inline.items()}
+
+    def make_tempered(beta_in: float):
+        b_in = float(beta_in)
+
+        def fn(x):
+            env = dict(zip(jaxpr.constvars, consts))
+            env[jaxpr.invars[0]] = x
+            i = 0
+            while i < len(eqns):
+                if i in inline_by_start:
+                    qv, ax, end_i, out_v = inline_by_start[i]
+                    a_val = qv.val if isinstance(qv, jcore.Literal) else env[qv]
+                    env[out_v] = jax.scipy.special.logsumexp(b_in * a_val, axis=ax) / b_in
+                    i = end_i + 1
+                    continue
+                e = eqns[i]
+                vals = [v.val if isinstance(v, jcore.Literal) else env[v] for v in e.invars]
+                k = _detect_lse_eqn(e)
+                if k is not None:
+                    if k[0] == "logsumexp":
+                        env[e.outvars[0]] = jax.scipy.special.logsumexp(b_in * vals[0], axis=k[1]) / b_in
+                    else:
+                        env[e.outvars[0]] = jnp.logaddexp(b_in * vals[0], b_in * vals[1]) / b_in
+                else:
+                    for ov, val in zip(e.outvars, _bind_eqn(e, vals)):
+                        env[ov] = val
+                i += 1
+            return env[jaxpr.outvars[0]]
+
+        return fn
+
+    return make_tempered, branches_fn
+
+
 # ----------------------------------------------------------------------------- driver
 
 
@@ -304,6 +454,34 @@ def scout(log_prob_u, u0, key, meter: Meter, cfg: ScoutConfig | None = None):
     seeds = u0[None, :] + 2.0 * student_t.ppf(np.clip(sob, 1e-6, 1 - 1e-6), df=4)
     X, F, G, finals = lbfgs_paths(vg, seeds, cfg.n_lbfgs, cfg.lbfgs_memory)
     meter.add(X.shape[0], "scout_lbfgs")
+
+    # 4.1b white-box intra-logsumexp scouting for narrow/nested mixture modes
+    if cfg.lse_scout:
+        make_tempered, branches_fn = inspect_lse(log_prob_u, u0)
+        lse_ends = []
+        if branches_fn is not None:
+            n_br = int(jnp.asarray(branches_fn(jnp.asarray(u0, dtype=jnp.float64))).shape[0])
+            sub = seeds[: min(4, len(seeds))]
+            for c in range(n_br):
+                vg_c = value_and_grad_batch(lambda u, cc=c: branches_fn(u)[cc])
+                Xc, _, _, (end_c, _) = lbfgs_paths(vg_c, sub, max(cfg.n_lbfgs, 20), cfg.lbfgs_memory)
+                meter.add(Xc.shape[0], "scout_lse")
+                lse_ends.append(end_c)
+        elif make_tempered is not None:
+            sub = seeds[: min(8, len(seeds))]
+            for b_in in cfg.lse_beta_ladder:
+                vg_b = value_and_grad_batch(make_tempered(b_in))
+                Xb, _, _, (end_b, _) = lbfgs_paths(vg_b, sub, max(cfg.n_lbfgs, 16), cfg.lbfgs_memory)
+                meter.add(Xb.shape[0], "scout_lse")
+                lse_ends.append(end_b)
+        if lse_ends:
+            cand_seeds = np.concatenate(lse_ends, axis=0)
+            Xp, Fp, Gp, (fx_p, ff_p) = lbfgs_paths(vg, cand_seeds, max(cfg.n_lbfgs, 20), cfg.lbfgs_memory)
+            meter.add(Xp.shape[0], "scout_lse_polish")
+            X = np.concatenate([X, Xp])
+            F = np.concatenate([F, Fp])
+            G = np.concatenate([G, Gp])
+            finals = (np.concatenate([finals[0], fx_p]), np.concatenate([finals[1], ff_p]))
     # Seeds in explosive regions (e.g. |phi| > 1 in ARMA(1,1)) return finite log densities
     # of -1e100 with scores near overflow; they carry no posterior information but wreck
     # every second-moment fit below. Keep points within 1000 + 50 d nats of the best.

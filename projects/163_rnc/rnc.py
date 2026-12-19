@@ -45,7 +45,7 @@ class RNCConfig:
     n_scout: int = 32
     ref_mode_mass: float = 0.5
     fiber: bool = True
-    transport: bool = True
+    transport: bool = False  # Shift B off by default (falsified empirically; see README)
     cess_target: float = 0.5  # conditional ESS of the *untransported* reweighting per slice
     resample_ess: float = 0.5
     rank: int = 8
@@ -127,7 +127,18 @@ def run_rnc(log_prob, theta_init, key, cfg: RNCConfig | None = None) -> RNCResul
     if cfg.scout:
         # ---- mode scout: Laplace components of the reference keep narrow basins alive
         n_sc = min(cfg.n_scout, K)
-        modes, covs = scout_modes(lambda Z, A: vg(Z, A), X[:n_sc], aux[:n_sc])
+
+        def _add_cost(c):
+            nonlocal cost
+            cost += c
+
+        modes, covs = scout_modes(
+            lambda Z, A: vg(Z, A),
+            X[:n_sc],
+            aux[:n_sc],
+            log_prob=log_prob if plan is None else None,
+            on_cost=_add_cost,
+        )
         info["n_modes_scouted"] = len(modes)
         if modes:
             ref = Reference(m0, cfg.s0, modes, covs, a=cfg.ref_mode_mass)

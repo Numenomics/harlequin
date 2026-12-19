@@ -42,7 +42,7 @@ def count_basin_candidates(finals, sig, merge_tol=1.0):
     return len(_dedupe(x[ok], f[ok], np.sqrt(sig), merge_tol))
 
 
-def find_basins(log_prob_u, finals, sig, meter, newton_steps=3, max_basins=8, merge_tol=1.0, inflate=1.2, df=10.0):
+def find_basins(log_prob_u, finals, sig, meter, newton_steps=8, max_basins=8, merge_tol=1.0, inflate=1.2, df=10.0):
     x, f = finals
     ok = np.isfinite(f)
     x, f = x[ok], f[ok]
@@ -68,6 +68,8 @@ def find_basins(log_prob_u, finals, sig, meter, newton_steps=3, max_basins=8, me
             step = np.linalg.solve(J, np.asarray(g))
             nrm = np.linalg.norm(step / wsd)
             u = u + step * min(1.0, 3.0 * np.sqrt(d) / max(nrm, 1e-300))
+            if nrm < 1e-6:
+                break
         lp = float(vg(jnp.asarray(u))[0])
         H = np.asarray(hess(jnp.asarray(u)))
         meter.add(1 + d, "basins")

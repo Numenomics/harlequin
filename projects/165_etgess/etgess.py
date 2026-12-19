@@ -89,7 +89,14 @@ def build_rung_kernel(log_prob, log_p0, cfg: ETGESSConfig, d: int, C: int, has_t
     nu_ref = cfg.nu_ref
 
     def full_params(arrs):
-        return dict(comp=arrs["comp"], logw=arrs["logw"], resp_nu=cfg.transport.resp_nu, has_tri=has_tri)
+        return dict(
+            comp=arrs["comp"],
+            logw=arrs["logw"],
+            resp_nu=cfg.transport.resp_nu,
+            has_tri=has_tri,
+            g_max=cfg.transport.g_max,
+            q_cap=cfg.transport.q_cap,
+        )
 
     def point_terms(params, c, z, beta):
         x, ld = T_.to_x(params, c, z)

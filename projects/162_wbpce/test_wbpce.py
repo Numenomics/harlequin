@@ -245,6 +245,23 @@ def test_multimodal_mode_masses(preset):
     assert abs(r.log_Z_est - t.log_z) < 0.08, r.log_Z_est
 
 
+def test_intra_logsumexp_recovers_narrow_needle_20d():
+    """Intra-logsumexp scouting recovers the 3 % narrow needle mode in 20-D at T1."""
+    sys.path.insert(0, str(HERE.parent / "163_rnc"))
+    from targets_rnc import mixture_unbalanced_20d
+
+    t = mixture_unbalanced_20d()
+    r = run_wbpce(t.log_prob, t.theta_init, jax.random.PRNGKey(0), WBPCEConfig())
+    assert r.tier_reached == "T1_COMPILED_IID", (r.tier_reached, r.pareto_k)
+    assert r.info["tt"]["n_basins"] == 2
+    w = np.exp(r.log_weights - np.max(r.log_weights))
+    w /= w.sum()
+    lab = np.argmin(((r.samples[:, None] - t.mode_means[None]) ** 2).sum(-1), 1)
+    masses = np.array([w[lab == k].sum() for k in range(2)])
+    assert np.max(np.abs(masses - t.mode_weights)) < 0.015, masses
+    assert abs(r.log_Z_est - t.log_z) < 0.08, r.log_Z_est
+
+
 @pytest.mark.xfail(
     reason="spec claim falsified: Langevin-Stein discrepancies barely see the masses of separated modes; "
     "the KSD weights give 0.54 / 0.26 / 0.20 for true 0.60 / 0.30 / 0.10",

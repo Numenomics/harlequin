@@ -8,7 +8,7 @@ chains and affine-bottleneck GLMs. CPU, JAX x64.
 | File | Spec item | What it does |
 | --- | --- | --- |
 | `kernels.py` | Upgrades 1, 2 | `ellipse_st`: shifted-ellipse Suwa–Todo with P = 32 slots, no `while_loop`. `t_scale_gibbs`: per-coordinate Student-t scales. `csir_step`. Slot-move primitive. |
-| `transport.py` | Upgrade 3 | Variance-DAG order, rank-3 location-scale triangular map (`tanh` log-scale, `asinh` shift), BIC mixture with an overlap gate. Responsibility-augmented (c, z) target, so component swaps are exact. |
+| `transport.py` | Upgrade 3 | Variance-DAG order, rank-3 location-scale triangular map (linear log-scale soft-clamped at ±15, Huberized quadratic shift `h²/√(1+(h/15)²)`), BIC mixture with an overlap gate. Responsibility-augmented (c, z) target, so component swaps are exact. |
 | `etgess.py` | Escape 2 | Adaptive-ESS β bridge from a product-t reference. Pilot pass, then a replay pass with frozen schedule and transports (unbiased Ẑ). |
 | `fibers.py` | Escape 1, Upgrade 4 | Finite-difference Newton plus Gauss–Hermite marginal (d_b ≤ 2), Laplace plus IS lift (d_b ≥ 3). Exact polish: per-block cSIR, centred and non-centred φ ellipse moves (ASIS). |
 | `scan.py` | Escape 1, chains | Embedded-HMM pool, forward messages by `lax.associative_scan` in the log semiring, exact backward sampling. |
@@ -74,8 +74,15 @@ the ellipse kernel cannot make up for it within a bridge rung. Raising g_max and
 
 One seed per case; the error bars are unmeasured.
 
+## Follow-up patches and 3-D fiber diagnosis
+
+1. **Transport (`transport.py`):** Replaced the bounded `tanh` log-scale with linear `g_k(h) = soft_clamp(c0_k + c_k^T h, 15)` (expanding the scale range from 12× to 3.3×10⁶× without `exp` overflow) and `asinh(h²)` with the Huberized quadratic `h² / sqrt(1 + (h/15)²)` (exact quadratic across `|h| ≤ 10`, linear in >15σ tails), plus rank-revealing QR on the bottleneck directions `W_k` and a heteroscedastic-whitened BIC re-check for location fits. The pilot → frozen-replay split and interleaved Suwa–Todo angles are unchanged.
+   - Standalone fit straightens a deep Neal's funnel (`v ~ N(0, 3²)`) in both neck and mouth and collapses quadratic banana residual correlation below 0.05 (`test_transport_handles_extreme_funnel_and_quadratic_banana`).
+   - End-to-end ET-GESS on `rosenbrock_10d` (`c_max=1`): `q_err` drops from 0.44–0.56 → **0.310**, `log Z = −0.38`. On `neals_funnel_10d`: `q_err` drops from 1.80 → **1.095** (still limited by ET-GESS's isotropic `t_4` tempering bridge pinching the neck at `β < 1`).
+2. **Root cause of the `ri_slopes 300 × 3` −98-nat shift (`fibers.py`):** Testing a single 3-D group (`N=1`) against deterministic `15³ = 3,375`-node Gauss–Hermite quadrature (`test_single_3d_group_against_15_cubed_gauss_hermite`) ruled out any Student-t density-offset bug: IS matches `15³` GH to `< 0.002` nats per block, and Laplace actually *underestimates* `log Z` by ~0.05–0.09 nats per block (so true `GH − Laplace ≈ +15` nats across 300 blocks, opposite sign to −98!). The −98-nat shift came from drawing 1 sample per block and summing `log w_b` across all 300 blocks (`mean −0.77, sd 3.81` per block → sum `N(−231, 60²)`): by the CLT the sum is light-tailed Gaussian, so PSIS reported a misleadingly clean `k̂ = 0.25–0.28` while hiding a >100-nat Jensen collapse. `fibers.py` now uses factorized per-block SIR (`Q` draws averaged per block before summing across blocks for `d_b ≥ 3`), recovering `+13.8 ± 1.2` nats vs `+15.3` exact.
+
 Next steps, highest value first:
-- an unbounded but monotone shift (`h|h|` with a tail clamp) and a learned per-axis log-scale slope;
-- per-component triangular maps;
+- likelihood-only / prior-anchored tempering for funnels (matching `164_pura`);
+- per-component triangular maps (when `C > 1`);
 - reusing the pilot's samples in the reported estimate (both passes already target p);
 - GPU timing, since every move is a fixed-width batch.

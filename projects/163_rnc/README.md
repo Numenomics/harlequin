@@ -77,13 +77,16 @@ Hessians counts 3x).
    kills narrow modes, since relative mass ~ s^{d(1-beta)}. Seeding pi_0 with Laplace
    components at scouted modes keeps them alive with exact weights. All 3 mixture modes
    were then recovered (TVD 0.028 without transport).
-5. **Open failure:** `mixture_unbalanced_20d`. The narrow mode's basin of attraction is a
-   radius-4.6 ball that neither random scout starts nor Cascade reach. Both put 100 % of
-   draws in the major mode.
+5. **Fixed via intra-logsumexp scouting:** `mixture_unbalanced_20d`. Rewriting mixture `logsumexp`/`logaddexp` nodes in `reference.py` (`inspect_lse`: explicit per-branch ascent for top-level mixtures over `C ≤ 32` branches, and a `beta_in ∈ {0.1, 0.01, 0.001}` ladder for nested mixtures, followed by `beta_in = 1.0` polish) recovers both modes reliably (`modes=2`, mode shares 0.965 / 0.035 vs 0.97 / 0.03, mode TVD 0.005, SWD ratio 1.41, zmean 0.060, log Z err 0.048 in 19.5k evals).
 
-Recommended configuration from this evidence: `RNCConfig(transport=False)`, i.e. Shift A +
-scouted reference + tempering + Shift C.
+## Follow-up patches
 
-    uv run python projects/163_rnc/bench.py --methods rnc,rnc_notransport,rnc_nofiber --out projects/163_rnc/results/bench_rnc.json
+- **`RNCConfig.transport = False` by default** (Shift B off, matching the empirical findings above).
+- **Vectorized / zero-3rd-order-AD fibers (`fiber.py`):**
+  - Gaussian fibers use the envelope theorem (`z*` stopped, single colored HVP), dropping cost from 18 to 8 grad-equivalents per eval (Eight Schools 227k → 102k, 10-D funnel 174k → 77k at unchanged SWD/log Z accuracy).
+  - Non-Gaussian 1-D conditionally independent fibers automatically extract per-block `log_local` from the jaxpr (numerically verified to 1e-10) and differentiate a 15-node Gauss–Hermite marginal with 1 stop-gradient warm Newton step and forward-only block SIR lift, dropping `poisson_hier_40` from 848k → 183k evals (4.6× reduction; SWD 1.12, log Z err 0.028, debias ESS 1.0).
+- **Tests:** `uv run pytest projects/163_rnc/test_rnc.py -q`.
+
+    uv run python projects/163_rnc/bench.py --methods rnc,rnc_transport,rnc_nofiber --out projects/163_rnc/results/bench_rnc.json
     uv run python projects/163_rnc/bench.py --methods cascade --out projects/163_rnc/results/bench_cascade.json
     uv run python projects/163_rnc/report.py
