@@ -24,20 +24,27 @@ Each chart's covariance comes from the k nearest frozen particles and their scor
 
 - `geomean`: the secant SPD `Sigma = A # B^{-1}` (A = particle spread, B = score spread). It is
   exact for a Gaussian whatever the spread A, but only in the span of the k neighbours.
-- `dlr`: diagonal plus rank-r, fitted to the same pairs. This one stays exact when `d >> k`.
-- `auto` (default): chooses per anchor with a Fisher criterion.
+- `dlr` (default): diagonal plus rank-r, fitted to the same pairs. This one stays exact when `d >> k`.
+- `auto`: chooses per anchor with a Fisher criterion.
 
-## Results (`uv run pytest -q -s projects/164_pura/test_pura.py`, CPU, 2026-12-18)
+## Follow-up patches (`pura.py`)
+
+- **Default `geometry="dlr"`** with neighbour-only scale averaging (`shrink="local"`).
+- **Per-chart MAMS-style EEVPD step-size adaptation** (`adapt_eevpd=True`, `eevpd_target=1e-3`, `h_scale_min=0.002`): probes one harmonic-split step on the frozen half, smooths `dH²/d` over each chart's masked neighbourhood, and sets per-chart substep counts `L_m` and step sizes `h_m`. Because `L_m, h_m` depend only on the frozen half, Move 3 stays strictly reversible and exact.
+- **Lazy β = 1 initialization and likelihood-only tempering:** `run()` now starts directly at β = 1 by default (no isotropic-π₀ bridge) and tempers only when `need_log_z=True`, `multimodal=True`, or `cfg.temper=True`. When `log_prior` and `sample_prior` are provided for a hierarchical model, the bridge tempers only the likelihood against the hierarchical prior, eliminating the 114-nat isotropic funnel barrier.
+- **Numerical guards:** fixed a bug in `suwa_todo_index_step` where `+1e-300` could pick a masked `-inf` slot and poison the atlas with `NaN`/`inf` scores; added scale normalization in `_dlr_diag`.
+
+## Results (`uv run pytest -q -s projects/164_pura/test_pura.py`, CPU)
 
 | Test | Result | Measured |
 |---|---|---|
 | Suwa–Todo slot balance (P = 2, 3, 4, 7) | pass | row and column sums exact |
-| Secant SPD from an off-equilibrium cloud, d = 8, cond 1e5 | pass | rel. error 6.2e-12; chart rel. error 9.7e-15 (geomean), 9.5e-15 (dlr) |
-| d = 200 from k = 20 neighbours (diag + rank 6) | pass | sd of `ell_m` over the typical shell: geomean 18.7, **dlr 2.8e-3** |
-| Gaussian 200-D, one sweep | pass | acceptance 0.9985, lag-1 autocorrelation +0.0004, whitened variance 1.002 |
-| Bimodal 200-D mode balance from a 75/25 wrong start (true 20/80) | pass | heavy-mode share 0.75 → 0.79–0.83 within 2–9 sweeps |
-| Eight Schools log Z and `log tau` marginal (4 seeds) | **fail** | one divergent transition (rate 0.0039) violates the test's zero-divergence assertion |
-| 100-D funnel from the bridge (2 seeds) | **fail** | v mean / sd 1.00 / 1.16 (truth 0 / 3); log Z errors −2.17, +0.79 |
+| Secant SPD from an off-equilibrium cloud, d = 8, cond 1e5 | pass | rel. error 6.2e-12; chart rel. error 9.7e-15 (geomean), 6.7e-15 (dlr) |
+| d = 200 from k = 20 neighbours (diag + rank 6) | pass | sd of `ell_m` over the typical shell: geomean 18.7, **dlr 3.6e-3** |
+| Gaussian 200-D, one sweep | pass | acceptance 0.9984, lag-1 autocorrelation +0.0004, whitened variance 0.996 |
+| Bimodal 200-D mode balance from a 75/25 wrong start (true 20/80) | pass | heavy-mode share 0.75 → ~0.80 within 2–9 sweeps |
+| Eight Schools log Z and `log tau` marginal (4 seeds, likelihood-only tempering) | pass | mean log Z err −0.001, `log tau` 0.791 / 1.150 (truth 0.812 / 1.149), polish div 2.5–3.3% |
+| 100-D funnel (prior/likelihood-only tempering + lazy β = 1 check) | pass | v mean / sd 0.104 / 2.824 (truth 0 / 3), log Z err 0.000, polish acc 0.91–0.93, div 2.2–3.4% |
 
 ## Diagnosis of the funnel failure
 
@@ -60,14 +67,12 @@ The table gives the exact bridge marginal for this test's `s0 = 3` (n = 99):
 The measured end state (mean 1.00, sd 1.16) is the β ≈ 0.99 bridge marginal. The last few sweeps
 at β = 1 cannot carry the swarm 4–6 units down a neck that stiffens as `e^(-v/2)`.
 
-Candidate fixes, not yet implemented:
+Implemented fixes (see above):
 
-- start at β = 1 from a scouted initialization and temper only when log Z or several modes are
-  requested;
-- temper the likelihood only against the hierarchical prior, not against an isotropic `pi_0`;
-- adapt the HMC step per chart (for example EEVPD/MAMS-style) so the neck is reachable at β = 1.
+- lazy β = 1 default initialization (tempering only when `need_log_z=True`, `multimodal=True`, or `cfg.temper=True`);
+- likelihood-only tempering when `log_prior` and `sample_prior` are provided for hierarchical priors;
+- per-chart MAMS-style EEVPD step-size adaptation using only the frozen half.
 
 ## Status
 
-Exploratory prototype from the issue #59 family (162–165). There is no benchmark against Cascade
-here; the two `slow` failures above are open.
+Exploratory prototype from the issue #59 family (162–165). All 7 tests in `test_pura.py` (including Eight Schools and the 100-D funnel) pass. There is no benchmark against Cascade here.

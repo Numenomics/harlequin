@@ -205,19 +205,33 @@ def run_fiber(model: FiberModel, key, cfg: FiberConfig = FiberConfig(), verbose=
 
     # ---------------------------------------------------------------- lift (IS-corrected)
     tl = 1.2  # proposal scale inflation for the t_5 lift / cSIR proposals
+    Q_lift = cfg.Q if d_b >= 3 else 1
 
     def lift_one(key, phi):
         _, _, logZ, mean, cov = geom(phi)
         Lq = jnp.linalg.cholesky(cov * tl**2 + 1e-12 * jnp.eye(d_b))
-        keys = jax.random.split(key, N)
-        Z = jax.vmap(lambda k, m, L: _mvt_sample(k, m, L, nu, 1)[0])(keys, mean, Lq)
-        lq = jax.vmap(lambda z, m, L: _mvt_logpdf(z, m, L, nu))(Z, mean, Lq)
-        lw = f_all(phi, Z) - logZ - lq
-        return Z, jnp.sum(lw)
+        k_draw, k_pick = jax.random.split(key)
+        keys = jax.random.split(k_draw, N)
+        if Q_lift == 1:
+            Z = jax.vmap(lambda k, m, L: _mvt_sample(k, m, L, nu, 1)[0])(keys, mean, Lq)
+            lq = jax.vmap(lambda z, m, L: _mvt_logpdf(z, m, L, nu))(Z, mean, Lq)
+            lw = f_all(phi, Z) - logZ - lq
+            return Z, jnp.sum(lw)
+        # Factorized per-block SIR (d_b >= 3): average Q_lift draws per block before
+        # summing across blocks, avoiding O(N) product-weight Jensen collapse that
+        # CLT-masks into a light-tailed Gaussian with misleadingly low Pareto k-hat.
+        cand = jax.vmap(lambda k, m, L: _mvt_sample(k, m, L, nu, Q_lift))(keys, mean, Lq)  # (N, Q, d_b)
+        Fq = jax.vmap(lambda Zq: f_all(phi, Zq))(jnp.swapaxes(cand, 0, 1)).T  # (N, Q)
+        lq = jax.vmap(lambda C_, m, L: jax.vmap(lambda z: _mvt_logpdf(z, m, L, nu))(C_))(cand, mean, Lq)
+        lw_b = jnp.where(jnp.isfinite(Fq), Fq - logZ[:, None] - lq, -jnp.inf)  # (N, Q)
+        log_ratio_b = logsumexp(lw_b, axis=1) - jnp.log(Q_lift)  # (N,)
+        pick = jax.vmap(lambda l, k_: jax.random.categorical(k_, l))(lw_b, jax.random.split(k_pick, N))
+        Z = cand[jnp.arange(N), pick]
+        return Z, jnp.sum(log_ratio_b)
 
     key, k2, k3 = jax.random.split(key, 3)
     Z, LW = jax.jit(jax.vmap(lift_one))(jax.random.split(k2, Kp), PHI)
-    n_fwd += Kp * (n_geom + 1)
+    n_fwd += Kp * (n_geom + Q_lift)
     LW = np.asarray(LW)
     from shared.metrics import pareto_khat
 

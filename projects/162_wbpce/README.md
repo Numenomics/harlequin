@@ -93,7 +93,7 @@ Eight posteriors from posteriordb, ported to JAX in [`pdb_targets.py`](pdb_targe
 | dogs hierarchical logistic | 2 | 26.1k, z 0.041 | **T1 3/3, 3.1k**, z 0.029 | 12.6k, z 0.027 |
 | GARCH(1,1) | 4 | 38.1k, z 0.036 | T0 3/3, 96.5k, z 0.027 | **12.8k**, z 0.040 |
 | ARMA(1,1) | 4 | 28.4k, z 0.027 | T0 1/1, 95.7k, z 0.083 | **12.7k**, z 0.052 |
-| 2-component Gaussian mixture | 5 | 30.8k, z 0.045 | **fails 2/3** (z 12, 16; 1/3 at 0.065) | 132k, z 0.043 |
+| 2-component Gaussian mixture | 5 | 30.8k, z 0.045 | T0 3/3, 97.9k, z 0.048 (after intra-logsumexp scouting; pre-patch failed 2/3 at z 12, 16) | 132k, z 0.043 |
 | HMM, 2 states | 4 | 29.2k, z 0.035 | T0 3/3, 96.5k, z 0.034 | 31.2k, z 0.054 |
 | Poisson GP regression | 13 | 96.9k, z 0.048 | **fails 3/3** (z 2.2–4.6 on rho) | **fails 3/3** (z 0.6–4.6 on rho) |
 | hierarchical 2PL IRT | 669 | 1 seed: 90.9k, median z 0.039, one item at z 7.5 | **fails** (z 353, 307k calls) | no result in 2 h |
@@ -115,6 +115,7 @@ Medians over seeds; `z` is the largest mean error over parameters. Fewer than th
 | Suwa–Todo global balance (2e-3) and zero self-transitions | pass |
 | T1 fast exit with k̂ under the preset's gate and moments within 3 MCSE | spec: funnel passes, Eight Schools and 2-D banana fail (k̂ ≈ 0.7, `xfail`); default: all three pass |
 | Mode masses within 0.04, log Z within 0.08 | spec fails (`xfail`); default passes |
+| 20-D 97%/3% narrow needle mixture via intra-logsumexp scouting | passes at T1 (6.2k calls, k̂ = −1.00, masses 0.971 / 0.029, log Z err 0.015) |
 | KSD weights alone calibrate mode masses | fails (`xfail`) |
 | d = 100: active plane captured, T0 polish, no NaNs | pass |
 | d = 100: per-coordinate rank uniformity of the polished chains (min p > 1e-5) | borderline, non-strict `xfail`: each preset passes 2 of 3 seeds |
@@ -136,3 +137,4 @@ Medians over seeds; `z` is the largest mean error over parameters. Fewer than th
 13. **Basin gating.** Above 12 reduced dimensions, L-BFGS end points along a curved ridge look like separate basins until Newton merges them. The mixture is kept only if at least two basins survive Newton. Candidates with a non-finite Hessian are skipped.
 14. **k̂ gate.** The gate uses the sample-size threshold min(1 − 1/log10 S, 0.7) of Vehtari et al. (2024) instead of 0.5.
 15. **Pool-only polish** at d ≤ 12 runs only when the gate's k̂ ≤ 1. With a broken proposal, kernel 4A alone froze all 32 chains at their starting points.
+16. **Intra-logsumexp scouting (`ScoutConfig.lse_scout=True`, off in `spec()`).** Rewrites mixture `logsumexp`/`logaddexp` nodes in the jaxpr across `beta_in ∈ {0.1, 0.01, 0.001}` (or optimizes explicit top-level branches separately when `2 ≤ C ≤ 32`) before polishing endpoints at `beta_in = 1.0`, plus early-stopping Newton (`newton_steps=8`) in `basins.py`. Fixes the `low_dim_gauss_mix` posteriordb failure (3/3 seeds at z = 0.040–0.065) and certifies the 20-D 97%/3% narrow needle mixture at T1 in 6.2k calls (masses 0.9706 / 0.0294, log Z err 0.015).

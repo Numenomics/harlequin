@@ -37,6 +37,7 @@ CASCADE_BIN = HERE / "cascade_baseline" / "target" / "release" / "rnc-cascade-ba
 
 METHODS = {
     "rnc": {},
+    "rnc_transport": {"transport": True},
     "rnc_notransport": {"transport": False},
     "rnc_nofiber": {"fiber": False},
 }
