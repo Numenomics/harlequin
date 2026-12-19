@@ -49,6 +49,11 @@ class TTConfig:
     # Extension: weight of the Stage-2 basin Laplace mixture. The spec has no basin
     # component (0.0) and then cannot represent well-separated modes; see README.
     basin_eps: float = 0.5
+    # With a single scouted basin the component only pays off in low dimension: in the
+    # 100-D banana its d + 1 Hessian probes per Newton step doubled the cost of Stage 3
+    # and its Laplace t replaced half of a better proposal. Above this reduced
+    # dimension it is used only when the scout ends in several distinct basins.
+    basin_single_max_dim: int = 12
 
 
 # ----------------------------------------------------------------------------- basis
@@ -404,9 +409,15 @@ def fit_born_tt(log_prob_u, sd: SubspaceDecomposition, scout_info, key, meter, c
     u_bar = w @ XL
     basins = None
     if cfg.basin_eps > 0:
-        from basins import find_basins
+        from basins import count_basin_candidates, find_basins
 
-        basins = find_basins(log_prob_u, scout_info["finals"], np.asarray(sd.sigma_diag), meter)
+        d_red = np.asarray(sd.sigma_diag).size
+        if d_red <= cfg.basin_single_max_dim or count_basin_candidates(scout_info["finals"], np.asarray(sd.sigma_diag)) > 1:
+            basins = find_basins(log_prob_u, scout_info["finals"], np.asarray(sd.sigma_diag), meter)
+            # L-BFGS end points along a curved ridge are distinct before Newton but merge
+            # after it; a single basin in high dimension is dropped (its cost is already paid).
+            if basins.log_w.shape[0] == 0 or (d_red > cfg.basin_single_max_dim and basins.log_w.shape[0] < 2):
+                basins = None
     low = d_act <= cfg.low_dim
     M = cfg.M or (32 if low else 12)
     r_max = cfg.r_max or (24 if low else 10)
@@ -493,9 +504,9 @@ def fit_born_tt(log_prob_u, sd: SubspaceDecomposition, scout_info, key, meter, c
         lw = lw[np.isfinite(lw)]
         frac = float(np.exp(2 * _lse(lw) - _lse(2 * lw)) / max(len(lp_n), 1)) if lw.size else 0.0
         batch_ess.append(frac)
-        if len(cfg.ridge_grid) > 1 and d_act <= cfg.low_dim:
-            lq_prev = np.asarray(jax.vmap(q.log_q_tt)(jnp.asarray(Vn)))
-            okb = np.isfinite(lp_n) & np.isfinite(lq_prev)
+        lq_prev = np.asarray(jax.vmap(q.log_q_tt)(jnp.asarray(Vn)))
+        okb = np.isfinite(lp_n) & np.isfinite(lq_prev)
+        if len(cfg.ridge_grid) > 1 and d_act <= cfg.low_dim and okb.sum() >= 8:
             scores = []
             for lam in cfg.ridge_grid:
                 c_l, s_l = fit(cores, V_tr, lp_tr, g_tr, n_sweeps=2, ridge=lam)
@@ -518,5 +529,6 @@ def fit_born_tt(log_prob_u, sd: SubspaceDecomposition, scout_info, key, meter, c
         "log_Z_tt": float(q.prop.log_Z_tt),
         "refine_batch_ess": batch_ess,
         "ridges": ridges,
+        "n_basins": 0 if basins is None else int(basins.log_w.shape[0]),
     }
     return q, info

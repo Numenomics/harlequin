@@ -280,6 +280,16 @@ def refit_complement(X, S, w, J, m_lin, V_par, V_perp, ridge=1e-8):
 # ----------------------------------------------------------------------------- driver
 
 
+def _relevant(F, G, d, f_best=None):
+    """Mask of pool points that carry posterior information: finite, within 1000 + 50 d
+    nats of the best point, and with scores far from overflow."""
+    ok = np.isfinite(F) & np.all(np.isfinite(G), 1) & np.all(np.abs(G) < 1e150, 1)
+    if not ok.any():
+        return ok
+    best = F[ok].max() if f_best is None else max(f_best, F[ok].max())
+    return ok & (F >= best - (1000.0 + 50.0 * d))
+
+
 def scout(log_prob_u, u0, key, meter: Meter, cfg: ScoutConfig | None = None):
     """Run Stage 2 and return (SubspaceDecomposition, info)."""
     cfg = cfg or ScoutConfig()
@@ -294,7 +304,10 @@ def scout(log_prob_u, u0, key, meter: Meter, cfg: ScoutConfig | None = None):
     seeds = u0[None, :] + 2.0 * student_t.ppf(np.clip(sob, 1e-6, 1 - 1e-6), df=4)
     X, F, G, finals = lbfgs_paths(vg, seeds, cfg.n_lbfgs, cfg.lbfgs_memory)
     meter.add(X.shape[0], "scout_lbfgs")
-    ok = np.isfinite(F)
+    # Seeds in explosive regions (e.g. |phi| > 1 in ARMA(1,1)) return finite log densities
+    # of -1e100 with scores near overflow; they carry no posterior information but wreck
+    # every second-moment fit below. Keep points within 1000 + 50 d nats of the best.
+    ok = _relevant(F, G, d)
     X, F, G = X[ok], F[ok], G[ok]
     top = F >= np.quantile(F, 0.75)
     sig = np.var(X[top], axis=0) if top.sum() > 2 else np.zeros(d)
@@ -328,7 +341,7 @@ def scout(log_prob_u, u0, key, meter: Meter, cfg: ScoutConfig | None = None):
         P = np.asarray(P)
         fp, gp = vg(P)
         meter.add(P.shape[0], "scout_second_wave")
-        okp = np.isfinite(fp)
+        okp = _relevant(fp, gp, d, F.max())
         X = np.concatenate([X, P[okp]])
         F = np.concatenate([F, fp[okp]])
         G = np.concatenate([G, gp[okp]])

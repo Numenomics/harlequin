@@ -124,7 +124,7 @@ def run_wbpce(log_prob, theta0, key, cfg: WBPCEConfig | None = None, lower=None,
     w = np.exp(logw - logsumexp(logw))
     pos = (rng.random() + np.arange(K)) / K
     idx = np.minimum(np.searchsorted(np.cumsum(w), pos), n_draw - 1)
-    chains_u, pinfo = run_polish(ct.log_prob_u, q, sd, ct.color_groups, U[idx], k5, meter, cfg.polish)
+    chains_u, pinfo = run_polish(ct.log_prob_u, q, sd, ct.color_groups, U[idx], k5, meter, cfg.polish, khat=k_hat)
     timings["polish"] = time.perf_counter() - t0
     Kc, T, d = chains_u.shape
     flat = chains_u.reshape(Kc * T, d)

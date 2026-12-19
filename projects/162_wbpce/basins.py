@@ -25,6 +25,23 @@ class Basins(NamedTuple):
     df: float
 
 
+def _dedupe(pts, vals, wsd, merge_tol=1.0):
+    """Indices of ``pts`` by decreasing ``vals``, dropping points within the merge radius."""
+    d = pts.shape[1]
+    keep = []
+    for i in np.argsort(-vals):
+        if all(np.linalg.norm((pts[i] - pts[j]) / wsd) > merge_tol * np.sqrt(d) * 0.25 for j in keep):
+            keep.append(i)
+    return keep
+
+
+def count_basin_candidates(finals, sig, merge_tol=1.0):
+    """Distinct L-BFGS end points (no target evaluations)."""
+    x, f = finals
+    ok = np.isfinite(f)
+    return len(_dedupe(x[ok], f[ok], np.sqrt(sig), merge_tol))
+
+
 def find_basins(log_prob_u, finals, sig, meter, newton_steps=3, max_basins=8, merge_tol=1.0, inflate=1.2, df=10.0):
     x, f = finals
     ok = np.isfinite(f)
@@ -35,11 +52,7 @@ def find_basins(log_prob_u, finals, sig, meter, newton_steps=3, max_basins=8, me
     wsd = np.sqrt(sig)
 
     def dedupe(pts, vals):
-        keep = []
-        for i in np.argsort(-vals):
-            if all(np.linalg.norm((pts[i] - pts[j]) / wsd) > merge_tol * np.sqrt(d) * 0.25 for j in keep):
-                keep.append(i)
-        return keep
+        return _dedupe(pts, vals, wsd, merge_tol)
 
     cand = dedupe(x, f)[: 2 * max_basins]
     modes = []
@@ -49,6 +62,8 @@ def find_basins(log_prob_u, finals, sig, meter, newton_steps=3, max_basins=8, me
             lp, g = vg(jnp.asarray(u))
             H = np.asarray(hess(jnp.asarray(u)))
             meter.add(1 + d, "basins")
+            if not (np.isfinite(lp) and np.all(np.isfinite(g)) and np.all(np.isfinite(H))):
+                break
             J = psd_clip(-H)
             step = np.linalg.solve(J, np.asarray(g))
             nrm = np.linalg.norm(step / wsd)
@@ -56,7 +71,10 @@ def find_basins(log_prob_u, finals, sig, meter, newton_steps=3, max_basins=8, me
         lp = float(vg(jnp.asarray(u))[0])
         H = np.asarray(hess(jnp.asarray(u)))
         meter.add(1 + d, "basins")
-        modes.append((u, lp, psd_clip(-H)))
+        if np.isfinite(lp) and np.all(np.isfinite(H)):  # skip candidates in overflow regions
+            modes.append((u, lp, psd_clip(-H)))
+    if not modes:
+        return Basins(jnp.zeros((0, d)), jnp.zeros((0, d, d)), jnp.zeros(0), df)
     pts = np.array([m[0] for m in modes])
     vals = np.array([m[1] for m in modes])
     keep = dedupe(pts, vals)[:max_basins]

@@ -45,14 +45,16 @@ class PolishConfig:
     chromatic_ratio: float = 0.35
     hmc_min_dim: int = 16
     bf16_min_dim: int = 256
-    # At or below this reduced dimension the Born-TT proposal is a good global
-    # proposal, so the cycle runs kernel 4A only: the 4B random-walk stencil cost
-    # 2x the evals per cycle and made Eight Schools slightly worse than its IS start.
-    # Spec: 0 (always run 4B).
+    # At or below this reduced dimension, and when the gate's k-hat shows the Born-TT
+    # proposal is a usable global proposal, the cycle runs kernel 4A only: the 4B
+    # random-walk stencil cost 2x the evals per cycle and made Eight Schools slightly
+    # worse than its IS start. With a broken proposal (k-hat > 1, e.g. the scout never
+    # reached the mode) 4A alone freezes every chain, so 4B stays on. Spec: 0 (always 4B).
     pool_only_max_dim: int = 12
+    pool_only_max_khat: float = 1.0
 
 
-def make_polish(log_prob_u, q, J_lin, color_groups, d, cfg: PolishConfig):
+def make_polish(log_prob_u, q, J_lin, color_groups, d, cfg: PolishConfig, khat: float = np.inf):
     """Build a jitted macro-cycle ``(U, key) -> (U, stats)`` on ``K`` chains."""
     lp = jax.vmap(log_prob_u)
     lq = jax.vmap(q.log_q)
@@ -68,7 +70,7 @@ def make_polish(log_prob_u, q, J_lin, color_groups, d, cfg: PolishConfig):
     use_chromatic = n_colors > 0 and n_colors / d < cfg.chromatic_ratio
     use_hmc = (not use_chromatic) and d > cfg.hmc_min_dim
     low_precision = d >= cfg.bf16_min_dim
-    pool_only = d <= cfg.pool_only_max_dim
+    pool_only = d <= cfg.pool_only_max_dim and bool(khat <= cfg.pool_only_max_khat)
     if pool_only:
         use_chromatic = use_hmc = False
 
@@ -211,10 +213,10 @@ def make_polish(log_prob_u, q, J_lin, color_groups, d, cfg: PolishConfig):
     return cycle, evals_per_cycle, mode
 
 
-def run_polish(log_prob_u, q, sd, color_groups, U0, key, meter, cfg: PolishConfig | None = None):
+def run_polish(log_prob_u, q, sd, color_groups, U0, key, meter, cfg: PolishConfig | None = None, khat: float = np.inf):
     cfg = cfg or PolishConfig()
     d = U0.shape[1]
-    cycle, epc, mode = make_polish(log_prob_u, q, sd.J_lin, color_groups, d, cfg)
+    cycle, epc, mode = make_polish(log_prob_u, q, sd.J_lin, color_groups, d, cfg, khat)
     U = jnp.asarray(U0)
     LP = jax.vmap(log_prob_u)(U)
     meter.add(U.shape[0], "polish")

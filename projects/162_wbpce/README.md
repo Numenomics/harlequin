@@ -11,13 +11,25 @@ A JAX prototype of the four-stage pipeline specified in [harlequin#59](https://g
 | 3 · Born TT | [`sobolev_tt.py`](sobolev_tt.py) | Fits a Tensor-Train amplitude `psi ~ sqrt(p)` in the algebraic-tail Legendre basis. That basis is orthonormal on R, so `Z = ‖G1‖²` exactly. Each ALS step is a closed-form Sobolev ridge solve. Sampling is exact ancestral via Legendre CDF tables, plus the Gaussian complement and a defensive Student-t. |
 | Gate | [`auditor_router.py`](auditor_router.py) | PSIS k̂ (reference fit with the weakly informative prior) plus a weighted KSD ratio on all returned draws. |
 | 4 · Suwa–Todo polish | [`simd_polish.py`](simd_polish.py) | Applies the order-free log-space Suwa–Todo allocator to (4A) independent Born-TT pools, (4B) red–black multiscale stencils, and (4C) chromatic sweeps or a fixed 8-step preconditioned leapfrog burst. |
-| Extension | [`basins.py`](basins.py) | Optional, not in the spec: a Laplace Student-t mixture over the Stage-2 basins (`TTConfig.basin_eps`). |
+| Extension | [`basins.py`](basins.py) | Not in the spec, on by default: a Laplace Student-t mixture over the Stage-2 basins (`TTConfig.basin_eps`). Above 12 reduced dimensions it is kept only when Newton leaves at least two distinct basins. |
 
 ```bash
 uv run python projects/162_wbpce/benchmark.py --seeds 3     # needs cascade_baseline built (below)
-uv run pytest projects/162_wbpce/test_wbpce.py -v           # spec section 8
+uv run pytest projects/162_wbpce/test_wbpce.py -v           # spec section 8, both presets
+uv run python projects/162_wbpce/pdb_bench.py --seeds 3     # posteriordb gate (needs ../apin)
 (cd projects/162_wbpce/cascade_baseline && cargo build --release)
 ```
+
+## Presets
+
+`WBPCEConfig()` is the default. `WBPCEConfig.spec()` reproduces issue #59 as written. The default differs in four settings, each motivated by a failure below:
+
+| setting | spec | default |
+| :--- | :--- | :--- |
+| T1 gate k̂ | 0.5 | min(1 − 1/log10 S, 0.7), so 0.70 at S = 2048 |
+| defensive Student-t share | 0.02 | 0.05 |
+| basin mixture | off | on, `basin_eps` 0.5 |
+| Stage-4 kernels at d ≤ 12 with k̂ ≤ 1 | 4A + 4B | 4A only (pool-only) |
 
 ## Results
 
@@ -44,6 +56,18 @@ Three seeds per cell, medians shown. Errors are measured against exact reference
 
 The funnel's `sd err` and `q err` are noisy for every engine because its `x_i` have very heavy tails.
 
+With the defaults on the same targets (three seeds, medians; [`results/bench_default.md`](results/bench_default.md), 100-D row from [`results/bench_default_c.md`](results/bench_default_c.md)):
+
+| target | exit | calls | mean z | sd err | q err | mode mass err | log Z err |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Eight Schools | T1 3/3 | 10.0k | 0.046 | 0.061 | 0.143 | — | 0.007 |
+| Neal's funnel | T1 3/3 | 9.0k | 0.042 | 0.211 | 1.132 | — | 0.002 |
+| Rotated banana (2-D) | T1 3/3 | 4.2k | 0.064 | 0.155 | 0.455 | — | 0.031 |
+| 3-mode mixture | T1 3/3 | 4.4k | 0.053 | 0.055 | 0.225 | 0.009 | 0.042 |
+| Rotated banana (100-D) | T0 3/3 | 99.3k | 0.083 | 0.046 | 0.177 | — | 0.024 |
+
+All four low-dimensional targets now exit at T1 on every seed, at 4–10k calls against Cascade's 52–92k. The price is the looser gate: at d = 100, before the basin gating fixed it, one seed passed at k̂ 0.67 with Kish ESS 146 / 2048 and mean z 0.21. A 0.7 gate certifies weak runs there; trust T1 in high dimension only together with the ESS.
+
 ### What holds up
 
 - **The white-box Stage 1 is the decisive idea.** On Eight Schools and the funnel, the Schur collapse integrates out every conditionally Gaussian leaf exactly (log Z to 1e-9 against quadrature), which leaves a 1–2-D problem. wbpce then matches or beats Cascade with 5–9× fewer target calls, and also returns log Z, which Cascade does not. With Stage 1 switched off, the same engine is 10–15× *less* accurate than Cascade.
@@ -57,7 +81,30 @@ The funnel's `sd err` and `q err` are noisy for every engine because its `x_i` h
 - **The Stage-4 polish is the weak stage.** At Cascade's budget it clearly improved on its own starting draws only on the two bananas. On Eight Schools it was slightly *worse* than the importance draws it started from.
 - **KSD weights do not calibrate mode masses** (0.54 / 0.26 / 0.20 for true 0.60 / 0.30 / 0.10). This is the known blindness of Langevin-Stein discrepancies to well-separated mixture weights.
 - **The spec's Born TT cannot represent separated modes.** M = 12 Legendre functions on one global scale cannot resolve three unit-width modes 10σ apart. The spec pipeline found the wrong masses (0.40 error, log Z off by 22), and the polish cannot reach a mode the proposal misses. The basin extension fixes this: a Laplace Student-t per Stage-2 basin, weighted by its Laplace evidence. It gives mode masses within 0.007, beating Cascade's 0.018, at 14× fewer calls.
-- **Caveat on the targets.** All five targets reward this design. Their conditionals are exactly Gaussian (Eight Schools, funnel, the 100-D complement) or their modes are exactly Gaussian (the mixture). The next test that matters is real posteriors, e.g. the posteriordb models in [apin](https://github.com/Numenomics/apin). Wall time is not comparable: a Python/JAX prototype takes 10–150 s per run, compiled Cascade under 1 s.
+- **Caveat on the targets.** All five targets reward this design. Their conditionals are exactly Gaussian (Eight Schools, funnel, the 100-D complement) or their modes are exactly Gaussian (the mixture). The posteriordb gate below tests the opposite case.
+
+## posteriordb gate (no exact Gaussian leaves)
+
+Eight posteriors from posteriordb, ported to JAX in [`pdb_targets.py`](pdb_targets.py) with Stan's unconstraining transforms. [`pdb_check.py`](pdb_check.py) checks each port against BridgeStan 2.9.0 on the compiled Stan model. The log density matches up to a constant (spread ≤ 1.7e-10), gradients to 1.3e-13, constrained values to 6.6e-14. References are the posteriordb gold draws or apin's certified NUTS summaries. Errors are on constrained parameters in reference SDs. Cascade evaluates the same JAX density through a stdin/stdout pipe target (`Spec::Pipe` in `cascade_baseline`). `rnc` is project 163 with `transport=False`. Full table: [`results/pdb_bench.md`](results/pdb_bench.md).
+
+| model | d | Cascade v0.5 | wbpce (default) | rnc (163) |
+| :--- | ---: | :--- | :--- | :--- |
+| wells logistic GLM | 2 | 19.3k, z 0.028 | **T1 3/3, 3.0k**, z 0.032 | 10.8k, z 0.045 |
+| dogs hierarchical logistic | 2 | 26.1k, z 0.041 | **T1 3/3, 3.1k**, z 0.029 | 12.6k, z 0.027 |
+| GARCH(1,1) | 4 | 38.1k, z 0.036 | T0 3/3, 96.5k, z 0.027 | **12.8k**, z 0.040 |
+| ARMA(1,1) | 4 | 28.4k, z 0.027 | T0 1/1, 95.7k, z 0.083 | **12.7k**, z 0.052 |
+| 2-component Gaussian mixture | 5 | 30.8k, z 0.045 | **fails 2/3** (z 12, 16; 1/3 at 0.065) | 132k, z 0.043 |
+| HMM, 2 states | 4 | 29.2k, z 0.035 | T0 3/3, 96.5k, z 0.034 | 31.2k, z 0.054 |
+| Poisson GP regression | 13 | 96.9k, z 0.048 | **fails 3/3** (z 2.2–4.6 on rho) | **fails 3/3** (z 0.6–4.6 on rho) |
+| hierarchical 2PL IRT | 669 | 1 seed: 90.9k, median z 0.039, one item at z 7.5 | **fails** (z 353, 307k calls) | no result in 2 h |
+
+Medians over seeds; `z` is the largest mean error over parameters. Fewer than three seeds means the harness's 2 h limit stopped the rest.
+
+- **Where the white box finds structure, wbpce wins outright.** On the two GLMs it certifies at T1 with 6–9× fewer calls than Cascade and the same accuracy.
+- **Where it does not, Stage 3 rarely certifies and the polish pays Cascade's full budget.** GARCH, ARMA and the HMM end at T0 with 96k calls against Cascade's 28–38k, for similar accuracy. On ARMA the pre-polish importance draws (12.7k calls, z 0.034) were better than the polished chains (z 0.083).
+- **Two hard failures.** On the Gaussian mixture the scout's L-BFGS stops far from the mode (best end points 2274 nats with σ₂ = 2.1 against the reference 1.0). k̂ is then infinite and the polish cannot recover. On the GP (ρ, α, 11 latent f) the proposal misses the ρ–f coupling, and so does 163. At d = 669 Stage 3 breaks down entirely, and the meter overruns its 100k cap (blanket evaluations cost more than one call each).
+- **Cascade is the only engine that is correct on all seven small models.** wbpce does not yet surpass it on posteriors without Gaussian leaves. Its advantage is real but confined to posteriors that Stage 1 can collapse.
+- **Wall time** is not comparable: the Python/JAX prototype takes 2–17 min per run (up to 2 h for ARMA's scanned likelihood under load), Cascade 6–45 s through the pipe, 163 1–5 s.
 
 ### Verification suite (`test_wbpce.py`, spec section 8)
 
@@ -66,10 +113,11 @@ The funnel's `sd err` and `q err` are noisy for every engine because its `x_i` h
 | Bijection round-trip (1e-11), log-Jacobian (1e-8), Schur marginal vs Gauss–Hermite quadrature (1e-10) | pass |
 | Born-TT `Z = 1` over R³ (1e-12); ancestral KS test and conditional moment | pass |
 | Suwa–Todo global balance (2e-3) and zero self-transitions | pass |
-| T1 fast exit with k̂ < 0.5 and moments within 3 MCSE | funnel passes; Eight Schools and 2-D banana fail (k̂ ≈ 0.7), marked `xfail` |
-| Mode masses within 0.04, log Z within 0.08 | spec pipeline fails (`xfail`); basin extension passes |
+| T1 fast exit with k̂ under the preset's gate and moments within 3 MCSE | spec: funnel passes, Eight Schools and 2-D banana fail (k̂ ≈ 0.7, `xfail`); default: all three pass |
+| Mode masses within 0.04, log Z within 0.08 | spec fails (`xfail`); default passes |
 | KSD weights alone calibrate mode masses | fails (`xfail`) |
-| d = 100: active plane captured, T0 polish passes per-coordinate rank uniformity, no NaNs | pass |
+| d = 100: active plane captured, T0 polish, no NaNs | pass |
+| d = 100: per-coordinate rank uniformity of the polished chains (min p > 1e-5) | borderline, non-strict `xfail`: each preset passes 2 of 3 seeds |
 
 ## Deviations from the spec, and why
 
@@ -84,3 +132,7 @@ The funnel's `sd err` and `q err` are noisy for every engine because its `x_i` h
 9. **Polish budget.** The polish stops at 100k target calls in total, Cascade's default cap.
 10. **Blankets** evaluate the full reduced density (exact, slower). Re-slicing the jaxpr after collapse is future work.
 11. **Normalisation test.** `Z = 1` holds to 1e-15 over R³. The spec's `1 ± 5e-4` on `[-50, 50]³` contradicts its own `|v|^-3` tails: a random 3-D TT keeps 1.2e-3 of its mass outside that box.
+12. **Pool relevance filter.** Scout seeds in explosive regions (|φ| > 1 in ARMA) return finite log densities near −1e100 with scores near overflow, and the second-moment fits then fail (`eigh` did not converge). Points more than 1000 + 50 d nats below the best, or with |score| ≥ 1e150, are dropped from the pool and from the second wave.
+13. **Basin gating.** Above 12 reduced dimensions, L-BFGS end points along a curved ridge look like separate basins until Newton merges them. The mixture is kept only if at least two basins survive Newton. Candidates with a non-finite Hessian are skipped.
+14. **k̂ gate.** The gate uses the sample-size threshold min(1 − 1/log10 S, 0.7) of Vehtari et al. (2024) instead of 0.5.
+15. **Pool-only polish** at d ≤ 12 runs only when the gate's k̂ ≤ 1. With a broken proposal, kernel 4A alone froze all 32 chains at their starting points.
