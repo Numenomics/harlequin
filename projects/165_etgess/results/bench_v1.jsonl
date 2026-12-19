@@ -1,0 +1,20 @@
+{"case": "neals_funnel_10d", "engine": "etgess", "seed": 0, "evals": 1671680, "wall": 23.5, "log_z": -1.1722, "log_z_pilot": -1.2098, "rungs": 6, "C": 3, "q_err": 2.4254, "z_err": 0.8032, "sd_err": 0.4348}
+{"case": "neals_funnel_10d", "engine": "nuts", "seed": 0, "grads": 179596, "wall": 5.1, "q_err": 0.3458, "z_err": 0.2748, "sd_err": 0.4393}
+{"case": "rosenbrock_10d", "engine": "etgess", "seed": 0, "evals": 2187776, "wall": 17.7, "log_z": -1.1021, "log_z_pilot": 0.7846, "rungs": 16, "C": 4, "q_err": 0.3957, "z_err": 0.4575, "sd_err": 0.4275}
+{"case": "rosenbrock_10d", "engine": "nuts", "seed": 0, "grads": 808218, "wall": 4.2, "q_err": 0.0562, "z_err": 0.063, "sd_err": 0.0915}
+{"case": "gmm_4mode_10d", "engine": "etgess", "seed": 0, "evals": 1954304, "wall": 18.1, "log_z": -0.4608, "log_z_pilot": 0.2794, "rungs": 11, "C": 2, "q_err": 0.058, "z_err": 0.0762, "sd_err": 0.0492, "mode_tvd": 0.0219}
+{"case": "gmm_4mode_10d", "engine": "nuts", "seed": 0, "grads": 50438, "wall": 5.1, "q_err": 0.1753, "z_err": 0.4927, "sd_err": 0.1273, "mode_tvd": 0.25}
+{"case": "student_t_10d", "engine": "etgess", "seed": 0, "evals": 1668608, "wall": 18.4, "log_z": 0.1942, "log_z_pilot": -0.5274, "rungs": 6, "C": 2, "q_err": 0.0765, "z_err": 0.0639, "sd_err": 0.2417}
+{"case": "student_t_10d", "engine": "nuts", "seed": 0, "grads": 91848, "wall": 3.7, "q_err": 0.0369, "z_err": 0.0222, "sd_err": 0.1224}
+{"case": "eight_schools_fiber", "engine": "etgess_fiber", "seed": 0, "forward": 2080060, "wall": 28.4, "log_z": 7.8203, "khat": -0.374, "info": {"smc_betas": 4, "smc_evals": 54016, "n_geom": 27, "log_z_pilot": 7.777304, "gh_err_bound": 0.0, "csir_moved": 0.966968}, "q_err": 0.11, "z_err": 0.125, "sd_err": 0.0364}
+{"case": "eight_schools_fiber", "engine": "nuts", "seed": 0, "grads": 77325, "wall": 4.6, "q_err": 0.0156, "z_err": 0.0088, "sd_err": 0.0112}
+{"case": "ri_logistic_1000", "engine": "etgess_fiber", "seed": 0, "forward": 3116860, "wall": 367.6, "log_z": -3865.3383, "khat": 0.21, "info": {"smc_betas": 9, "smc_evals": 92416, "n_geom": 27, "log_z_pilot": -3865.269694, "gh_err_bound": 4e-06, "csir_moved": 1.0}, "q_err": 0.1225, "z_err": 0.0897, "sd_err": 0.0812}
+{"case": "ri_logistic_1000", "engine": "nuts", "seed": 0, "grads": 181959, "wall": 83.3, "q_err": 0.0198, "z_err": 0.0105, "sd_err": 0.0216}
+{"case": "ri_slopes_300x3", "engine": "etgess_fiber", "seed": 0, "forward": 4800768, "wall": 270.7, "log_z": -1268.2611, "khat": 0.246, "info": {"smc_betas": 10, "smc_evals": 100096, "n_geom": 41, "log_z_pilot": -1170.562771, "log_z_laplace": -1170.162841, "csir_moved": 0.999456}, "q_err": 0.1415, "z_err": 0.2246, "sd_err": 0.0692}
+{"case": "ri_slopes_300x3", "engine": "nuts", "seed": 0, "grads": 200372, "wall": 32.2, "q_err": 0.0364, "z_err": 0.0271, "sd_err": 0.0305}
+{"case": "stoch_vol_500", "engine": "etgess_scan", "seed": 0, "forward": 1478400, "wall": 162.8, "moved": 0.883, "q_err": 0.1579, "z_err": 0.1991, "sd_err": 0.1568}
+{"case": "stoch_vol_500", "engine": "nuts", "seed": 0, "grads": 391904, "wall": 9.7, "q_err": 0.3121, "z_err": 0.2772, "sd_err": 0.3822}
+{"case": "logistic_25", "engine": "etgess_hoist", "seed": 0, "grad_equiv": 54559, "wall": 14.5, "log_z": -631.201, "log_z_pilot": -624.051, "rungs": 22, "q_err": 0.083, "z_err": 0.1011, "sd_err": 0.0523}
+{"case": "logistic_25", "engine": "nuts", "seed": 0, "grads": 355248, "wall": 9.2, "q_err": 0.036, "z_err": 0.046, "sd_err": 0.0194}
+{"case": "logistic_25_laplace", "engine": "etgess_hoist", "seed": 0, "grad_equiv": 51149, "wall": 13.5, "log_z": -621.255, "log_z_pilot": -616.228, "rungs": 20, "q_err": 0.0759, "z_err": 0.1054, "sd_err": 0.0664}
+{"case": "logistic_25_laplace", "engine": "nuts", "seed": 0, "grads": 252309, "wall": 6.6, "q_err": 0.037, "z_err": 0.0348, "sd_err": 0.0305}

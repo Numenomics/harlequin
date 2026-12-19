@@ -5,7 +5,7 @@ Each prototype in [`Numenomics/harlequin`](README.md) is routed by two classific
 1. **Primary output representation** (six categories, selecting the verification harness template in `templates/`).
 2. **Primary exactness tier** (`T0` through `T5`, selecting the gate helpers in `shared/gates.py`).
 
-[`orchestrator_manifest.json`](orchestrator_manifest.json) assigns every project (`01` through `161`) to one primary `(representation, tier)` pair so catalog counts stay unambiguous. Some projects also expose a secondary route or guarantee (for example, [119 · CAP](projects/119_cap_block_proposals/README.md) pairs a normalized proposal with unbiased evidence estimation and conditional SIR chains, and [121 · TailFlow-SBI](projects/121_tailflow_sbi/README.md) pairs an implicit generator with split-conformal calibration).
+[`orchestrator_manifest.json`](orchestrator_manifest.json) assigns every project (`01` through `165`) to one primary `(representation, tier)` pair so catalog counts stay unambiguous. Some projects also expose a secondary route or guarantee (for example, [119 · CAP](projects/119_cap_block_proposals/README.md) pairs a normalized proposal with unbiased evidence estimation and conditional SIR chains, and [121 · TailFlow-SBI](projects/121_tailflow_sbi/README.md) pairs an implicit generator with split-conformal calibration).
 
 For independent evaluation on real Stan models, salted Frontier geometries, and GPU workloads, see [`Numenomics/apin`](https://github.com/Numenomics/apin).
 
