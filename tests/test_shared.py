@@ -391,3 +391,39 @@ def test_hardened_tier_gates_smoke():
     assert gate_t3_tunable_stability(a).passed
     assert gate_t4_projection_generalization(-1.0, -1.5, max_gap=1.0).passed
     assert gate_t5_frequentist_coverage([0.88, 0.92, 0.95]).passed
+
+
+@pytest.mark.parametrize("bad_lz_err", [float("nan"), float("inf"), float("-inf")])
+def test_gate_t2_bayessort_portfolio_rejects_nonfinite_log_z_err(bad_lz_err: float):
+    res = gate_t2_bayessort_portfolio(
+        [{"name": "m1", "gate_pass": True, "swd": 0.2, "log_z_err": bad_lz_err}]
+    )
+    assert not res.passed
+    assert res.metrics["n_failed"] == 1
+    assert "log_z_err=" in res.reason
+
+
+def test_gate_t2_bayessort_portfolio_log_z_err_boundaries():
+    # log_z_err=None passes when other criteria pass
+    assert gate_t2_bayessort_portfolio(
+        [{"name": "m_none", "gate_pass": True, "swd": 0.2, "log_z_err": None}]
+    ).passed
+
+    # Finite log_z_err <= max_log_z_err passes (including exact boundary)
+    assert gate_t2_bayessort_portfolio(
+        [{"name": "m_ok", "gate_pass": True, "swd": 0.2, "log_z_err": 2.5}],
+        max_log_z_err=2.5,
+    ).passed
+    assert gate_t2_bayessort_portfolio(
+        [{"name": "m_small", "gate_pass": True, "swd": 0.2, "log_z_err": 0.1}],
+        max_log_z_err=2.5,
+    ).passed
+
+    # Finite log_z_err > max_log_z_err fails and includes log_z_err in reason
+    res_high = gate_t2_bayessort_portfolio(
+        [{"name": "m_high", "gate_pass": True, "swd": 0.2, "log_z_err": 2.51}],
+        max_log_z_err=2.5,
+    )
+    assert not res_high.passed
+    assert res_high.metrics["n_failed"] == 1
+    assert "log_z_err=2.510" in res_high.reason
