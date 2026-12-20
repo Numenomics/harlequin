@@ -694,12 +694,16 @@ def gate_t2_bayessort_portfolio(
                 model_ok = False
             else:
                 worst_tvd = max(worst_tvd, tvd_f)
-        if lz_err is not None and np.isfinite(float(lz_err)):
-            if float(lz_err) > max_log_z_err:
+        if lz_err is not None:
+            lz_err_f = float(lz_err)
+            if not np.isfinite(lz_err_f) or lz_err_f > max_log_z_err:
                 model_ok = False
         if not model_ok:
             n_failed += 1
-            reasons.append(f"{name}(swd={swd:.3f}, tvd={tvd})")
+            if lz_err is not None:
+                reasons.append(f"{name}(swd={swd:.3f}, tvd={tvd}, log_z_err={lz_err_f:.3f})")
+            else:
+                reasons.append(f"{name}(swd={swd:.3f}, tvd={tvd})")
 
     passed = n_failed == 0
     return GateResult(
