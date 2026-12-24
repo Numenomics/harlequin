@@ -76,8 +76,6 @@ from orbit_mass import (  # noqa: E402
 
 RESULTS_FILE = Path(__file__).resolve().parent / "results.tsv"
 DEFAULT_TIMEOUT_SEC = 900.0
-FIELDNAMES = ["timestamp", "git_commit", "status", "held_in_score", "held_out_score",
-              "gate_pass", "wall_sec", "notes"]
 
 N = 8
 M = 4
@@ -87,30 +85,6 @@ DELTA_STRONG = 4.0
 EVALS_PER_METHOD = 8000
 SWEEP_SEEDS = 3
 BURN_FRAC = 0.25
-
-
-def _git_short_sha() -> str:
-    try:
-        return subprocess.check_output(["git", "rev-parse", "--short", "HEAD"],
-                                       stderr=subprocess.DEVNULL, text=True).strip()
-    except Exception:
-        return "unknown"
-
-
-def log_result(status, held_in, held_out, gate_pass, wall_sec, notes="") -> None:
-    write_header = not RESULTS_FILE.exists()
-    fmt = lambda x: f"{x:.6f}" if isinstance(x, float) else x  # noqa: E731
-    with RESULTS_FILE.open("a", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=FIELDNAMES, delimiter="\t")
-        if write_header:
-            w.writeheader()
-        w.writerow({
-            "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "git_commit": _git_short_sha(), "status": status,
-            "held_in_score": fmt(held_in), "held_out_score": fmt(held_out),
-            "gate_pass": str(gate_pass), "wall_sec": f"{wall_sec:.2f}",
-            "notes": " ".join(str(notes).split()),
-        })
 
 
 def run_check(checks: list[dict], name: str, passed: bool, details: str = "") -> None:
@@ -358,48 +332,8 @@ def run_experiment(quick: bool = False) -> dict:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="112_orbit_mass harness")
-    ap.add_argument("--status", default="keep")
-    ap.add_argument("--desc", "--notes", dest="notes", default="")
-    ap.add_argument("--no-log", action="store_true")
-    ap.add_argument("--quick", action="store_true", help="shorter exactness chains (not for results)")
-    args = ap.parse_args()
-
-    t0 = time.perf_counter()
-    try:
-        res = run_with_timeout(run_experiment, DEFAULT_TIMEOUT_SEC, quick=args.quick)
-    except (BudgetExceededError, GateTimeoutError, ValueError) as exc:
-        wall = time.perf_counter() - t0
-        if not args.no_log:
-            log_result("crash", "nan", "nan", False, wall, str(exc))
-        print(f"[GATE FAIL] {exc} ({wall:.2f}s)")
-        raise SystemExit(1) from exc
-    wall = time.perf_counter() - t0
-
-    checks, rows, cross = res["checks"], res["rows"], res["cross"]
-    n_pass = sum(c["passed"] for c in checks)
-    gate_pass = n_pass == len(checks)
-    by_delta = {r["delta"]: r for r in rows}
-    r0, rs = by_delta[0.0], by_delta[DELTA_STRONG]
-    summary = " ".join(f"d{r['delta']:g}:orb={r['orbit_err']:.3f}/til={r['tilted_err']:.3f}"
-                       f"/gib={r['gibbs_err']:.3f}/lbf={r['lbf_err']:.3f}" for r in rows)
-    print(f"\n{n_pass}/{len(checks)} checks passed; wall={wall:.2f}s")
-    print(f"orbit beats both baselines at deltas: {cross['winning_deltas'] or 'none'}")
-    print(f"orbit beats labeled Gibbs at deltas: {cross['beats_gibbs_deltas'] or 'none'}")
-    print(f"win-then-lose crossover delta*: {cross['crossover'] if cross['crossover'] is not None else 'none in grid'}")
-    print(f"held_in={-r0['tilted_err']:.6f} held_out={-rs['tilted_err']:.6f} "
-          f"(lbf {-r0['lbf_err']:.6f} / {-rs['lbf_err']:.6f})")
-
-    if not args.no_log:
-        cfg = f"N={N} m={M} pilot={PILOT_DRAWS}/orbit evals={EVALS_PER_METHOD} seeds={SWEEP_SEEDS}"
-        log_result("baseline", -r0["lbf_err"], -rs["lbf_err"], gate_pass, wall,
-                   f"locally_balanced_flips (#12) at matched budget; delta 0 / {DELTA_STRONG:g} | {cfg} | {summary}")
-        notes = (f"{args.notes} | orbit PMH tilted r_n; {cfg}; checks={n_pass}/{len(checks)}; "
-                 f"wins_vs_both={cross['winning_deltas']}; crossover={cross['crossover']} | {summary}")
-        log_result(args.status if gate_pass else "gate_fail", -r0["tilted_err"], -rs["tilted_err"],
-                   gate_pass, wall, notes.strip(" |"))
-    if not gate_pass:
-        raise SystemExit(1)
+    from shared.harness_cli import run_harness_cli
+    run_harness_cli(run_experiment, RESULTS_FILE, "Evaluate 112_orbit_mass", DEFAULT_TIMEOUT_SEC, 45.0)
 
 
 if __name__ == "__main__":

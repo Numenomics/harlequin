@@ -73,17 +73,6 @@ N_REF = 4000
 K_EXPERTS = 5
 NU = 5.0
 
-FIELDNAMES = [
-    "timestamp",
-    "git_commit",
-    "status",
-    "held_in_score",
-    "held_out_score",
-    "gate_pass",
-    "wall_sec",
-    "notes",
-]
-
 
 @dataclass(frozen=True)
 class Suite:
@@ -186,42 +175,6 @@ def _build_suites() -> tuple[Suite, Suite]:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _git_short_sha() -> str:
-    try:
-        return subprocess.check_output(
-            ["git", "rev-parse", "--short", "HEAD"], stderr=subprocess.DEVNULL, text=True
-        ).strip()
-    except Exception:
-        return "unknown"
-
-
-def log_result(
-    status: str,
-    held_in_score: float | str,
-    held_out_score: float | str,
-    gate_pass: bool,
-    wall_sec: float,
-    notes: str = "",
-) -> None:
-    write_header = not RESULTS_FILE.exists()
-    with RESULTS_FILE.open("a", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=FIELDNAMES, delimiter="\t")
-        if write_header:
-            writer.writeheader()
-        writer.writerow(
-            {
-                "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                "git_commit": _git_short_sha(),
-                "status": status,
-                "held_in_score": f"{held_in_score:.6f}" if isinstance(held_in_score, float) else held_in_score,
-                "held_out_score": f"{held_out_score:.6f}" if isinstance(held_out_score, float) else held_out_score,
-                "gate_pass": str(gate_pass),
-                "wall_sec": f"{wall_sec:.2f}",
-                "notes": notes,
-            }
-        )
 
 
 def _sobol_dirichlet(p: np.ndarray, m: int = 16) -> np.ndarray:
@@ -438,145 +391,8 @@ def _fmt(name: str, passed: bool | None, detail: str) -> str:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Evaluate 125_feynman_poe_bridge")
-    parser.add_argument("--status", default="ok", help="Status label for results.tsv")
-    parser.add_argument("--desc", "--notes", dest="notes", default="", help="Run notes")
-    parser.add_argument("--no-log", action="store_true", help="Skip appending to results.tsv")
-    args = parser.parse_args()
-
-    t0 = time.perf_counter()
-    overall = True
-    try:
-        res = run_experiment()
-        wall = time.perf_counter() - t0
-        checks = _check_quadrature_identity()
-        hi_res: list[dict[str, object]] = res["held_in"]  # type: ignore[assignment]
-        ho_res: list[dict[str, object]] = res["held_out"]  # type: ignore[assignment]
-        all_res = hi_res + ho_res
-
-        t0_ok = all(bool(r["t0_z_pass"]) for r in all_res)
-        checks.append(
-            (
-                "4. T0 unbiased log-Z across replicates (Z-space)",
-                bool(t0_ok),
-                "max z-score = %.3f" % max(float(r["t0_z_score"]) for r in all_res),
-            )
-        )
-        t2_ok = all(bool(r["t2_pass"]) for r in all_res)
-        checks.append(
-            (
-                "5. T2 posterior accuracy (default tolerances: SWD<=1.5, k-hat<=0.7, |dlogZ|<=2.5, TVD<=0.15)",
-                bool(t2_ok),
-                "worst k-hat=%.3f, worst SWD=%.3f, worst TVD=%.3f"
-                % (
-                    max(float(r["t2_metrics"]["k_hat"]) for r in all_res),
-                    max(float(r["t2_metrics"]["swd"]) for r in all_res),
-                    max(float(r["t2_metrics"]["tvd"]) for r in all_res),
-                ),
-            )
-        )
-
-        mode_res = [r for r in all_res if np.isfinite(r["tvd_direct"])]
-        if mode_res:
-            m_ok = all(
-                (float(r["tvd_direct"]) > 0.08)
-                and (float(r["tvd_bridge"]) <= 0.15)
-                and (float(r["tvd_bridge"]) < float(r["tvd_direct"]))
-                for r in mode_res
-            )
-            checks.append(
-                (
-                    "6. Mode-weight blindness corrected by outer bridge",
-                    bool(m_ok),
-                    "%s: direct TVD %.3f -> bridge TVD %.3f"
-                    % (
-                        ",".join(str(r["name"]) for r in mode_res),
-                        float(np.mean([r["tvd_direct"] for r in mode_res])),
-                        float(np.mean([r["tvd_bridge"] for r in mode_res])),
-                    ),
-                )
-            )
-            cz_ok = all(bool(r["corrupt_z_pass"]) for r in mode_res)
-            checks.append(
-                (
-                    "6b. Z unbiased under deliberately corrupted PoE weights",
-                    bool(cz_ok),
-                    "max z-score = %.3f, mean log-Z = %.3f"
-                    % (
-                        max(float(r["corrupt_z_score"]) for r in mode_res),
-                        float(np.mean([r["log_z_corrupt"] for r in mode_res])),
-                    ),
-                )
-            )
-
-        mean = lambda k: float(np.mean([float(r[k]) for r in all_res]))  # noqa: E731
-        checks.append(
-            (
-                "7. Bridge vs frozen finite-simplex comparator (equal N, replicates, SWD projections)",
-                None,
-                "ESS/N %.3f vs %.3f, k-hat %.2f vs %.2f, SWD %.3f vs %.3f, mean log-Z %.3f vs %.3f"
-                % (
-                    mean("ess_ratio"), mean("base_ess"), mean("khat"), mean("base_khat"),
-                    mean("swd"), mean("base_swd"), mean("log_z_bridge"), mean("log_z_base"),
-                ),
-            )
-        )
-
-        total_evals = int(sum(r["total_evals"] for r in all_res))
-        budget_ok = total_evals <= len(all_res) * MAX_EVALS_PER_TARGET
-        wall_ok = wall <= MAX_WALL_SEC
-        checks.append(
-            (
-                "8. Evaluation budget & wall cap",
-                bool(budget_ok and wall_ok),
-                "evals=%d (cap %d), wall=%.1fs (cap %.1fs)"
-                % (total_evals, len(all_res) * MAX_EVALS_PER_TARGET, wall, MAX_WALL_SEC),
-            )
-        )
-
-        for name, passed, detail in checks:
-            print(_fmt(name, passed, detail))
-            overall = overall and passed is not False
-
-        hi_score = _score(hi_res, "bridge")
-        ho_score = _score(ho_res, "bridge")
-        base_hi = _score(hi_res, "baseline")
-        base_ho = _score(ho_res, "baseline")
-        summary = (
-            "bridge_hi=%.4f bridge_ho=%.4f simplex_hi=%.4f simplex_ho=%.4f "
-            "mean_logZ=%.4f mean_CESS=%.3f"
-            % (
-                hi_score,
-                ho_score,
-                base_hi,
-                base_ho,
-                float(np.mean([r["log_z_bridge"] for r in all_res])),
-                float(np.mean([r["ess_ratio"] for r in all_res])),
-            )
-        )
-        if not args.no_log:
-            log_result("baseline", base_hi, base_ho, True, wall, "%s | %s" % (args.notes, summary))
-            log_result(
-                args.status if overall else "gate_fail",
-                hi_score,
-                ho_score,
-                overall,
-                wall,
-                "%s | %s" % (args.notes, summary),
-            )
-        tag = "PASS" if overall else "GATE FAIL"
-        print(
-            f"[{tag}] held_in_score={hi_score:.6f} held_out_score={ho_score:.6f} "
-            f"wall={wall:.2f}s | {summary}"
-        )
-        if not overall:
-            raise SystemExit(1)
-    except (BudgetExceededError, TimeoutError, ValueError) as exc:
-        wall = time.perf_counter() - t0
-        if not args.no_log:
-            log_result("gate_fail", "nan", "nan", False, wall, str(exc))
-        print(f"[GATE FAIL] {exc} ({wall:.2f}s)")
-        raise SystemExit(1) from exc
+    from shared.harness_cli import run_harness_cli
+    run_harness_cli(run_experiment, RESULTS_FILE, "Evaluate 125_feynman_poe_bridge", DEFAULT_TIMEOUT_SEC, MAX_WALL_SEC)
 
 
 if __name__ == "__main__":

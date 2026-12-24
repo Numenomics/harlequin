@@ -1,4 +1,0 @@
-timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
-2026-12-13T11:10:47+00:00	449b15b	baseline	-0.566410	-0.817019	True	1.35	carbon-only tempered Boltzmann SMC-IS baseline | hi_ess=0.076 hi_tvd=0.224 hi_swd=0.290 ho_ess=0.142 ho_tvd=0.351 ho_swd=0.367
-2026-12-13T11:13:20+00:00	449b15b	poc_mycorrhizal_walrasian_barter	-0.122218	0.260554	True	1.58	Walrasian Carbon-Phosphorus hyphal barter + guild Hessian AMIS | hi_ess=0.502 hi_tvd=0.252 hi_swd=0.364 ho_ess=0.947 ho_tvd=0.280 ho_swd=0.289
-2026-12-13T11:14:10+00:00	449b15b	poc_barter_ranked_guild_polish	0.847956	0.802831	True	1.72	barter-utility hub selection + 48-candidate mode polish before deduplication | hi_ess=0.954 hi_tvd=0.047 hi_swd=0.096 ho_ess=0.940 ho_tvd=0.070 ho_swd=0.096

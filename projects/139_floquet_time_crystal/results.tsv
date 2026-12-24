@@ -1,6 +1,0 @@
-timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
-2026-12-13T11:01:04+00:00	449b15b	baseline	-1.366541	-1.727231	True	3.88	8-chain isotropic leapfrog HMC baseline | hi_ess1k=0.048 hi_swd=0.943 ho_ess1k=0.048 ho_swd=1.184
-2026-12-13T11:02:10+00:00	449b15b	poc_floquet_subharmonic_echo	-1.191494	-0.956753	True	3.65	frozen phonon normal-mode spectroscopy + Period-2 Floquet subharmonic antithetic drive | hi_ess1k=0.092 hi_swd=0.856 ho_ess1k=0.092 ho_swd=0.699
-2026-12-13T11:02:37+00:00	449b15b	iter2_converged_phonon_floquet	38.338515	-0.525808	True	3.23	converged phonon spectroscopy + 5-step Period-2 subharmonic Floquet antithetic drive | hi_ess1k=38.989 hi_swd=0.434 ho_ess1k=0.064 ho_swd=0.393
-2026-12-13T11:10:45+00:00	449b15b	poc_floquet_period2_phonon	30.087432	-0.496337	True	3.75	converged phonon L-BFGS + 8-step period-2 Floquet stroboscopic drive | hi_ess1k=30.679 hi_swd=0.394 ho_ess1k=0.040 ho_swd=0.357
-2026-12-13T11:14:15+00:00	449b15b	poc_damped_phonon_floquet	29.936533	-0.517010	True	3.76	damped warm-start into L-BFGS phonon calibration + 8-step period-2 Floquet drive | hi_ess1k=30.565 hi_swd=0.419 ho_ess1k=0.040 ho_swd=0.371

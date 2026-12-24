@@ -45,17 +45,6 @@ N_PER_SAMPLER = 256
 HELD_IN_TARGETS = ["correlated_gauss_8d"]
 HELD_OUT_TARGETS = ["gmm_2mode_10d"]
 
-FIELDNAMES = [
-    "timestamp",
-    "git_commit",
-    "status",
-    "held_in_score",
-    "held_out_score",
-    "gate_pass",
-    "wall_sec",
-    "notes",
-]
-
 
 class FusionTarget:
     """Target + 3 heterogeneous imperfect sampler ensembles (Laplace, DiagVI, short MALA)."""
@@ -128,31 +117,6 @@ class FusionTarget:
         return [e1, e2, e3]
 
 
-def _git_short_sha() -> str:
-    try:
-        return subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], stderr=subprocess.DEVNULL, text=True).strip()
-    except Exception:
-        return "unknown"
-
-
-def log_result(status: str, held_in_score: float | str, held_out_score: float | str, gate_pass: bool, wall_sec: float, notes: str = "") -> None:
-    write_header = not RESULTS_FILE.exists()
-    with RESULTS_FILE.open("a", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=FIELDNAMES, delimiter="\t")
-        if write_header:
-            writer.writeheader()
-        writer.writerow({
-            "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "git_commit": _git_short_sha(),
-            "status": status,
-            "held_in_score": f"{held_in_score:.6f}" if isinstance(held_in_score, float) else held_in_score,
-            "held_out_score": f"{held_out_score:.6f}" if isinstance(held_out_score, float) else held_out_score,
-            "gate_pass": str(gate_pass),
-            "wall_sec": f"{wall_sec:.2f}",
-            "notes": notes,
-        })
-
-
 def evaluate_split(target_names: list[str]) -> dict[str, float | bool]:
     ess_ratios, swds, logz_errs = [], [], []
     all_ok = True
@@ -218,35 +182,8 @@ def run_experiment() -> dict[str, dict[str, float | bool]]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="OT Ensemble Fusion Harness")
-    parser.add_argument("--status", default="ok")
-    parser.add_argument("--desc", "--notes", dest="notes", default="")
-    parser.add_argument("--no-log", action="store_true")
-    args = parser.parse_args()
-
-    t0 = time.perf_counter()
-    try:
-        res = run_with_timeout(run_experiment, DEFAULT_TIMEOUT_SEC)
-        wall = time.perf_counter() - t0
-        hi, ho = res["held_in"], res["held_out"]
-        gate_pass = bool(hi["gate_pass"] and ho["gate_pass"] and wall <= MAX_WALL_SEC)
-        summary = (
-            f"hi_ess={hi['mean_ess_ratio']:.3f} hi_swd={hi['mean_swd']:.3f} hi_lz={hi['max_logz_err']:.4f} "
-            f"ho_ess={ho['mean_ess_ratio']:.3f} ho_swd={ho['mean_swd']:.3f} ho_lz={ho['max_logz_err']:.4f}"
-        )
-        notes = f"{args.notes} | {summary}".strip(" |")
-        if not args.no_log:
-            log_result(args.status if gate_pass else "gate_fail", float(hi["score"]), float(ho["score"]), gate_pass, wall, notes)
-        tag = "PASS" if gate_pass else "GATE FAIL"
-        print(f"[{tag}] held_in_score={hi['score']:.6f} held_out_score={ho['score']:.6f} wall={wall:.2f}s | {summary}")
-        if not gate_pass:
-            raise SystemExit(1)
-    except (BudgetExceededError, TimeoutError, ValueError, RuntimeError) as exc:
-        wall = time.perf_counter() - t0
-        if not args.no_log:
-            log_result("gate_fail", "nan", "nan", False, wall, str(exc))
-        print(f"[GATE FAIL] {exc} ({wall:.2f}s)")
-        raise SystemExit(1) from exc
+    from shared.harness_cli import run_harness_cli
+    run_harness_cli(run_experiment, RESULTS_FILE, "Evaluate 48_ot_ensemble_fusion", DEFAULT_TIMEOUT_SEC, MAX_WALL_SEC)
 
 
 if __name__ == "__main__":

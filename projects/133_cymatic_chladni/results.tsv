@@ -1,4 +1,0 @@
-timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
-2026-12-13T01:07:23+00:00	7c9a1ba	baseline	-0.635657	-0.563366	True	2.26	score-matched single linear Gaussian pushforward baseline | hi_swd=0.401 hi_ed=0.229 hi_mmd=0.0601 ho_swd=0.366 ho_ed=0.196 ho_mmd=0.0498
-2026-12-13T01:08:12+00:00	7c9a1ba	discard	-0.901460	-0.546337	True	3.11	score-only Witten-Helmholtz standing-wave generalized eigensolver + Born-rule |psi_0|^2 cymatic deposition | hi_swd=0.407 hi_ed=0.551 hi_mmd=0.1094 ho_swd=0.360 ho_ed=0.190 ho_mmd=0.0456
-2026-12-13T01:09:01+00:00	7c9a1ba	poc_chladni_neumann_helmholtz	-0.061162	-0.091719	True	3.56	Chladni free-plate Neumann cosine eigenmodes + Kirchhoff-Love biharmonic Helmholtz-Hodge score integration + Born-rule deposition | hi_swd=0.061 hi_ed=0.001 hi_mmd=0.0000 ho_swd=0.081 ho_ed=0.013 ho_mmd=0.0020

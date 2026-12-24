@@ -1,3 +1,0 @@
-timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
-2026-12-13T11:19:02+00:00	449b15b	baseline	-0.587484	-0.568784	True	0.24	axis-aligned rectangular branch-and-bound enclosure baseline | hi_width=0.58748 ho_width=0.56878
-2026-12-13T11:23:54+00:00	449b15b	poc_spider_tensegrity_simplicial_mesh	-0.074290	-0.070397	True	0.89	hub-pluck prestress alignment + clipped simplicial secant-tangent divided-difference audit | hi_width=0.07429 ho_width=0.07040

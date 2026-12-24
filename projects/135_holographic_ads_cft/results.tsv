@@ -1,3 +1,0 @@
-timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
-2026-12-13T01:14:43+00:00	7c9a1ba	baseline	-0.368843	-0.541599	True	1.41	flat Euclidean fixed-step MALA AIS baseline | hi_ess=0.098 hi_lzrmse=0.478 hi_swd=0.211 ho_ess=0.054 ho_lzrmse=0.603 ho_swd=0.282
-2026-12-13T01:15:23+00:00	7c9a1ba	poc_ads_poincare_feynman_kac	0.537882	0.515019	True	1.39	Poincare AdS hyperbolic radial proper-distance schedule + z_k metric HMC + Ryu-Takayanagi geodesic reflection + deterministic-checkpoint T0 Feynman-Kac | hi_ess=0.755 hi_lzrmse=0.166 hi_swd=0.210 ho_ess=0.688 ho_lzrmse=0.177 ho_swd=0.079

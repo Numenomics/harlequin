@@ -1,4 +1,0 @@
-timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
-2026-12-13T00:46:20+00:00	65a56e8	baseline	0.483036	0.140167	True	0.16	histogram | TV=0.2111 ESS/N=0.7013 | TV=0.2716 ESS/N=0.4351
-2026-12-13T00:46:21+00:00	65a56e8	test	0.899183	0.784963	True	0.15	cubic | TV=0.0393 ESS/N=0.9440 | TV=0.0863 ESS/N=0.8767
-2026-12-13T00:46:23+00:00	65a56e8	ok	0.906311	0.510141	True	0.18	fit | TV=0.0405 ESS/N=0.9513 | TV=0.1176 ESS/N=0.6456

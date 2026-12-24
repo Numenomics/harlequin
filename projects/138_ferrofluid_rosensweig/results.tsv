@@ -1,3 +1,0 @@
-timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
-2026-12-13T10:58:22+00:00	449b15b	baseline	-0.705410	-0.763601	True	1.33	uncoupled 20-start gradient ascent + isotropic mixture IS baseline | hi_ess=0.018 hi_tvd=0.295 hi_swd=0.615 ho_ess=0.020 ho_tvd=0.367 ho_swd=0.680
-2026-12-13T11:00:59+00:00	449b15b	poc_rosensweig_dipole_instability	0.863062	0.782882	True	1.44	magnetization-weighted 1/r^3 dipole repulsion + capillary relaxation + local Hessian spike sizing | hi_ess=0.939 hi_tvd=0.029 hi_swd=0.088 ho_ess=0.921 ho_tvd=0.068 ho_swd=0.106

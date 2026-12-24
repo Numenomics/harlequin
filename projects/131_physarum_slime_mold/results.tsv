@@ -1,4 +1,0 @@
-timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
-2026-12-13T01:02:18+00:00	7c9a1ba	baseline	-0.370858	-0.536186	True	0.72	isotropic 10-probe GMM baseline | hi_ess=0.015 hi_k=0.831 hi_swd=0.522 ho_ess=0.013 ho_k=1.504 ho_swd=0.648
-2026-12-13T01:03:07+00:00	7c9a1ba	poc_physarum_poiseuille_tubes	-0.067175	-0.170115	True	1.02	Physarum chemotactic spores + midpoint void-sensing + Kirchhoff-Poiseuille shuttle streaming + vascular-cylinder EM | hi_ess=0.110 hi_k=0.752 hi_swd=0.130 ho_ess=0.051 ho_k=0.881 ho_swd=0.177
-2026-12-13T01:03:22+00:00	7c9a1ba	iter2_coord_chemotaxis_poiseuille	0.304597	-0.001026	True	1.07	per-coordinate clipped chemotaxis + Kirchhoff-Poiseuille shuttle streaming + vascular-cylinder EM | hi_ess=0.431 hi_k=0.496 hi_swd=0.103 ho_ess=0.191 ho_k=0.769 ho_swd=0.154

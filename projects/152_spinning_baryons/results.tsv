@@ -1,5 +1,0 @@
-timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
-2026-12-13T10:52:55+00:00	e757969	baseline	0.483036	0.140167	True	0.18	histogram | TV=0.2111 ESS/N=0.7013 | TV=0.2716 ESS/N=0.4351
-2026-12-13T10:52:57+00:00	e757969	test	0.899183	0.784963	True	0.16	cubic | TV=0.0393 ESS/N=0.9440 | TV=0.0863 ESS/N=0.8767
-2026-12-13T10:52:58+00:00	e757969	gate_fail	0.820429	-0.105548	False	0.16	fit | TV=0.0999 ESS/N=0.9255 | TV=0.5194 ESS/N=0.4763
-2026-12-13T10:55:34+00:00	c1ea7fb	ok	0.900716	0.666336	True	0.75	fit | Fit residuals on all 256 sites and hold Hermite patches at their edges | TV=0.0497 ESS/N=0.9550 | TV=0.1168 ESS/N=0.7901

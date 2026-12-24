@@ -1,3 +1,0 @@
-timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
-2026-12-13T11:19:01+00:00	449b15b	baseline	-0.435271	-0.843590	True	8.38	standard 8-chain isotropic leapfrog HMC baseline | hi_ess1k=0.274 hi_tvd=0.098 hi_swd=0.208 ho_ess1k=0.291 ho_tvd=0.173 ho_swd=0.308
-2026-12-13T11:23:20+00:00	449b15b	poc_enzymatic_allosteric_induced_fit	39.057254	34.220536	True	6.38	frozen saddle-bridge Holo catalysis + Apo-Holo swap + induced-fit Cholesky isomerization | hi_ess1k=39.414 hi_tvd=0.041 hi_swd=0.116 ho_ess1k=34.477 ho_tvd=0.025 ho_swd=0.091

@@ -1,3 +1,0 @@
-timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
-2026-12-13T11:10:48+00:00	449b15b	baseline	-0.342458	-0.353603	True	0.67	random 960-probe tempered full-Gaussian IS baseline | hi_ess=0.016 hi_k=1.213 hi_swd=0.353 ho_ess=0.013 ho_k=1.323 ho_swd=0.336
-2026-12-13T11:13:21+00:00	449b15b	poc_bat_chirp_biosonar_tomography	0.179835	-0.035992	True	0.78	binaural pinna steering + FM-chirp range lock + echo-subspace SVD tomography | hi_ess=0.292 hi_k=0.320 hi_swd=0.129 ho_ess=0.163 ho_k=0.567 ho_swd=0.229

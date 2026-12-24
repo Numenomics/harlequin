@@ -1,3 +1,0 @@
-timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
-2026-12-13T11:18:52+00:00	449b15b	baseline	-0.184063	-0.179077	True	2.57	random 880-probe importance-resampled KDE generator baseline | hi_swd=0.162 hi_ed=0.023 hi_mmd=0.0052 ho_swd=0.154 ho_ed=0.028 ho_mmd=0.0052
-2026-12-13T11:23:13+00:00	449b15b	poc_bilayer_moire_demodulator	-0.075781	-0.056918	True	3.70	magic-angle twisted bilayer Moire wavevector peeling + joint phase-lock rejection | hi_swd=0.074 hi_ed=0.001 hi_mmd=0.0005 ho_swd=0.057 ho_ed=0.000 ho_mmd=0.0000

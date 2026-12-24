@@ -1,3 +1,0 @@
-timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
-2026-12-04T20:05:19+00:00	ff398e7	baseline	0.576149	0.286205	True	0.28	wave14 baseline | hi_ess=0.626 hi_err=0.099 ho_ess=0.344 ho_err=0.115
-2026-12-05T02:35:42+00:00	e540467	best	0.901626	0.703149	True	0.83	adaptive alpha(t)-divergence natural-gradient GMM manifold flow with MIS buffer | hi_ess=0.925 hi_err=0.048 ho_ess=0.744 ho_err=0.082

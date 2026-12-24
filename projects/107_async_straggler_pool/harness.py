@@ -44,63 +44,6 @@ T_WALL = 600.0
 HELD_IN_TARGETS = ["student_t_10d", "gmm_4mode_10d"]
 HELD_OUT_TARGETS = ["eight_schools", "rosenbrock_10d"]
 
-FIELDNAMES = [
-    "timestamp",
-    "git_commit",
-    "status",
-    "held_in_score",
-    "held_out_score",
-    "gate_pass",
-    "wall_sec",
-    "notes",
-]
-
-
-def _git_short_sha() -> str:
-    try:
-        return subprocess.check_output(
-            ["git", "rev-parse", "--short", "HEAD"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-        ).strip()
-    except Exception:
-        return "unknown"
-
-
-def log_result(
-    status: str,
-    held_in_score: float | str,
-    held_out_score: float | str,
-    gate_pass: bool,
-    wall_sec: float,
-    notes: str = "",
-) -> None:
-    write_header = not RESULTS_FILE.exists()
-    with RESULTS_FILE.open("a", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=FIELDNAMES, delimiter="\t")
-        if write_header:
-            writer.writeheader()
-        writer.writerow(
-            {
-                "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                "git_commit": _git_short_sha(),
-                "status": status,
-                "held_in_score": (
-                    f"{held_in_score:.6f}"
-                    if isinstance(held_in_score, float)
-                    else held_in_score
-                ),
-                "held_out_score": (
-                    f"{held_out_score:.6f}"
-                    if isinstance(held_out_score, float)
-                    else held_out_score
-                ),
-                "gate_pass": str(gate_pass),
-                "wall_sec": f"{wall_sec:.2f}",
-                "notes": notes,
-            }
-        )
-
 
 def _make_straggler_predicate(name: str, ref: np.ndarray) -> Callable[[np.ndarray], bool]:
     """Define a state-dependent straggler region (~20-25% of posterior mass)."""
@@ -335,43 +278,8 @@ def run_experiment() -> dict[str, dict[str, float | bool]]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Evaluate 107_async_straggler_pool")
-    parser.add_argument("--status", default="ok", help="Status label for results.tsv")
-    parser.add_argument("--desc", "--notes", dest="notes", default="", help="Run notes")
-    parser.add_argument("--no-log", action="store_true", help="Skip appending to results.tsv")
-    args = parser.parse_args()
-
-    t0 = time.perf_counter()
-    try:
-        res = run_with_timeout(run_experiment, DEFAULT_TIMEOUT_SEC)
-        wall = time.perf_counter() - t0
-        hi, ho, sg = res["held_in"], res["held_out"], res["surv_gate"]
-        gate_pass = bool(hi["gate_pass"] and ho["gate_pass"] and sg["passed"] and wall <= MAX_WALL_SEC)
-        summary = (
-            f"hi_ess_t={hi['mean_ess_per_sim_sec']:.3f} hi_swd={hi['mean_swd']:.4f} "
-            f"ho_ess_t={ho['mean_ess_per_sim_sec']:.3f} ho_swd={ho['mean_swd']:.4f} "
-            f"surv_p={sg['p_err']:.3f} surv_mu={sg['mu_err']:.3f}"
-        )
-        notes = f"{args.notes} | {summary}".strip(" |")
-        if not args.no_log:
-            log_result(
-                args.status if gate_pass else "gate_fail",
-                float(hi["score"]),
-                float(ho["score"]),
-                gate_pass,
-                wall,
-                notes,
-            )
-        tag = "PASS" if gate_pass else "GATE FAIL"
-        print(f"[{tag}] held_in_score={hi['score']:.6f} held_out_score={ho['score']:.6f} wall={wall:.2f}s | {summary}")
-        if not gate_pass:
-            raise SystemExit(1)
-    except (BudgetExceededError, TimeoutError, ValueError) as exc:
-        wall = time.perf_counter() - t0
-        if not args.no_log:
-            log_result("gate_fail", "nan", "nan", False, wall, str(exc))
-        print(f"[GATE FAIL] {exc} ({wall:.2f}s)")
-        raise SystemExit(1) from exc
+    from shared.harness_cli import run_harness_cli
+    run_harness_cli(run_experiment, RESULTS_FILE, "Evaluate 107_async_straggler_pool", DEFAULT_TIMEOUT_SEC, MAX_WALL_SEC)
 
 
 if __name__ == "__main__":
