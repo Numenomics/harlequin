@@ -8,12 +8,7 @@ Enforces T1 gate_certified_containment (zero containment violations allowed).
 
 from __future__ import annotations
 
-import argparse
-import csv
-import subprocess
 import sys
-import time
-from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np

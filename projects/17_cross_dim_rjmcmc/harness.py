@@ -6,13 +6,8 @@ K in {1, 2, 3} with exact analytical posterior model probabilities p(M_k | D).
 
 from __future__ import annotations
 
-import argparse
-import csv
-import subprocess
 import sys
-import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np

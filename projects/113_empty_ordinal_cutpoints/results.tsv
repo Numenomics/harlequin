@@ -1,0 +1,3 @@
+timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
+2026-12-09T09:06:26+00:00	unknown	baseline	-0.283263	3.516948	True	8.00	importance-sampling mass at equal wall time + scalar truncated Gibbs | checks=7/7 ESS/s (block, gibbs): m5r0=(236,191709) m5r2=(268,65308) m8r5=(120,13508) m12r9=(52,3288) | mass rel err exact=2.9e-16 IS(4000)=0.283
+2026-12-09T09:06:26+00:00	unknown	keep	-0.000000	1.717841	True	8.00	prefix-integral operator + backward sampler | checks=7/7 ESS/s (block, gibbs): m5r0=(236,191709) m5r2=(268,65308) m8r5=(120,13508) m12r9=(52,3288) | mass rel err exact=2.9e-16 IS(4000)=0.283

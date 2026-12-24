@@ -8,12 +8,7 @@ posteriors: 2 tall, tight high-density canopy giants (~20x higher peak density,
 
 from __future__ import annotations
 
-import argparse
-import csv
-import subprocess
 import sys
-import time
-from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np

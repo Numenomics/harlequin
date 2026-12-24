@@ -7,12 +7,7 @@ posteriors (exact true_log_z = 0.0) under <= 1,200 log-density evaluations.
 
 from __future__ import annotations
 
-import argparse
-import csv
-import subprocess
 import sys
-import time
-from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np

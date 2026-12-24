@@ -8,12 +8,7 @@ zero NaNs, and bounded SWD / moment error vs the exact analytical posterior.
 
 from __future__ import annotations
 
-import argparse
-import csv
-import subprocess
 import sys
-import time
-from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -201,7 +196,7 @@ def run_experiment() -> dict[str, dict[str, float | bool]]:
 
 def main() -> None:
     from shared.harness_cli import run_harness_cli
-    run_harness_cli(run_experiment, RESULTS_FILE, "Evaluate 30_generative_twisting", DEFAULT_TIMEOUT_SEC, MAX_WALL_SEC)
+    run_harness_cli(run_experiment, RESULTS_FILE, "Evaluate 30_generative_twisting", DEFAULT_TIMEOUT_SEC, MAX_WALL_SEC, (RuntimeError,))
 
 
 if __name__ == "__main__":

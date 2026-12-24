@@ -1,0 +1,4 @@
+timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
+2026-12-13T00:56:39+00:00	7c9a1ba	baseline	-1.036763	-1.301542	True	1.35	unpaired normal-metal linear AIS baseline | hi_ess=0.006 hi_lz=0.465 hi_swd=1.220 ho_ess=0.002 ho_lz=0.812 ho_swd=1.396
+2026-12-13T01:00:10+00:00	7c9a1ba	poc_bcs_cooper_andreev_ais	-0.144785	-0.319389	True	1.37	BCS Cooper-pair antipodal AIS + CESS-adaptive schedule + opposite-momentum HMC + Andreev reflection | hi_ess=0.104 hi_lz=0.115 hi_swd=0.286 ho_ess=0.091 ho_lz=0.367 ho_swd=0.326
+2026-12-13T01:01:16+00:00	7c9a1ba	iter2_bcs_condensate_smc	0.767985	0.745353	True	1.37	BCS Cooper-pair antipodal SMC + systematic condensate resampling + Andreev reflection | hi_ess=0.909 hi_lz=0.044 hi_swd=0.239 ho_ess=0.866 ho_lz=0.026 ho_swd=0.208

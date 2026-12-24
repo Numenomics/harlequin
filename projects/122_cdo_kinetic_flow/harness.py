@@ -58,6 +58,7 @@ N_CHAINS_MIXED, N_STEPS_MIXED, BURN_MIXED = 2, 30_000, 2_000
 N_CHAINS_WIDE, N_STEPS_WIDE, BURN_WIDE = 4, 10_000, 1_000
 N_CHAINS_COUPLED, N_STEPS_COUPLED, BURN_COUPLED = 2, 1_500, 200
 N_REF, AUDIT_STEPS = 4_000, 120
+FIELDNAMES = ["timestamp", "git_commit", "status", "held_in_score", "held_out_score", "gate_pass", "wall_sec", "notes"]
 
 
 @dataclass(frozen=True)
@@ -288,9 +289,76 @@ def run_experiment() -> dict:
 # -------------------------------------------------------------------- driver
 
 
+def _git_short_sha() -> str:
+    try:
+        return subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], stderr=subprocess.DEVNULL, text=True).strip()
+    except Exception:  # noqa: BLE001
+        return "unknown"
+
+
+def log_result(status: str, held_in, held_out, gate_pass: bool, wall: float, notes: str) -> None:
+    write_header = not RESULTS_FILE.exists() or RESULTS_FILE.stat().st_size == 0
+    with RESULTS_FILE.open("a", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=FIELDNAMES, delimiter="\t")
+        if write_header:
+            w.writeheader()
+        fmt = lambda v: f"{v:.6f}" if isinstance(v, float) else v  # noqa: E731
+        w.writerow({"timestamp": datetime.now(UTC).isoformat(timespec="seconds"), "git_commit": _git_short_sha(), "status": status, "held_in_score": fmt(held_in), "held_out_score": fmt(held_out), "gate_pass": str(gate_pass), "wall_sec": f"{wall:.2f}", "notes": notes})
+
+
 def main() -> None:
-    from shared.harness_cli import run_harness_cli
-    run_harness_cli(run_experiment, RESULTS_FILE, "Evaluate 122_cdo_kinetic_flow", DEFAULT_TIMEOUT_SEC, MAX_WALL_SEC)
+    parser = argparse.ArgumentParser(description="Evaluate 122_cdo_kinetic_flow")
+    parser.add_argument("--status", default="ok")
+    parser.add_argument("--desc", "--notes", dest="notes", default="")
+    parser.add_argument("--no-log", action="store_true")
+    args = parser.parse_args()
+
+    t0 = time.perf_counter()
+    try:
+        res = run_with_timeout(run_experiment, DEFAULT_TIMEOUT_SEC)
+    except (BudgetExceededError, TimeoutError, ValueError) as exc:
+        wall = time.perf_counter() - t0
+        if not args.no_log:
+            log_result("gate_fail", "nan", "nan", False, wall, str(exc))
+        print(f"[GATE FAIL] {exc} ({wall:.2f}s)")
+        raise SystemExit(1) from exc
+    wall = time.perf_counter() - t0
+    mk, mb = res["mixed"]["kinetic"], res["mixed"]["baseline"]
+    fk, fb = res["flat"]["kinetic"], res["flat"]["baseline"]
+    pk, pb = res["peak"]["kinetic"], res["peak"]["baseline"]
+    flat_ratio, peak_ratio = fk["ess1k"] / fb["ess1k"], pk["ess1k"] / pb["ess1k"]
+    plain, shifted = res["couple"][False], res["couple"][True]
+    checks: list[tuple[str, bool, str]] = [
+        ("lattice involution (exact)", *res["involution"]),
+        ("ordinal glide exactness (method's own transition matrix)", *res["glide"]),
+        ("mixed TVD < 0.02 (kinetic)", mk["tvd"] < 0.02, f"tvd={mk['tvd']:.5f} baseline={mb['tvd']:.5f}"),
+        ("category-prob error < 0.02 (kinetic)", mk["cat_err"] < 0.02, f"cat_err={mk['cat_err']:.5f} baseline={mb['cat_err']:.5f}"),
+        ("mixed x moments (kinetic)", mk["x_mean_err"] < 0.08 and mk["x_sd_rel_err"] < 0.08, f"x_mean_err={mk['x_mean_err']:.4f} x_sd_rel_err={mk['x_sd_rel_err']:.4f}"),
+        ("T2 gate: SWD < 0.08, moment err < 0.05 (kinetic)", mk["t2_gate"], f"swd={mk['swd']:.4f} moment_err={mk['moment_err']:.4f}"),
+        ("bounded flat K=64: MinESS/eval ratio > 1.5", flat_ratio > 1.5, f"kin={fk['ess1k']:.3f} base={fb['ess1k']:.3f} ratio={flat_ratio:.2f} acc={fk['acc']:.3f}/{fb['acc']:.3f}"),
+        ("bounded peaked K=64 (sd 6): MinESS/eval ratio > 1.5", peak_ratio > 1.5, f"kin={pk['ess1k']:.3f} base={pb['ess1k']:.3f} ratio={peak_ratio:.2f} acc={pk['acc']:.3f}/{pb['acc']:.3f}"),
+        ("wide-lattice mean k (kinetic)", fk["mean_k_err"] < 2.0 and pk["mean_k_err"] < 1.0, f"flat mean_err={fk['mean_k_err']:.3f} rel_var_err={fk['rel_var_err']:.3f} | peaked mean_err={pk['mean_k_err']:.3f} rel_var_err={pk['rel_var_err']:.3f}"),
+        ("conditional centering restores acceptance", shifted > plain + 0.20, f"plain={plain:.4f} shifted={shifted:.4f}"),
+        (f"wall cap <= {MAX_WALL_SEC:.0f}s", wall <= MAX_WALL_SEC, f"wall={wall:.2f}s"),
+    ]
+    for name, ok, detail in checks:
+        print(f"[{'PASS' if ok else 'FAIL'}] {name}: {detail}")
+    gate_pass = all(ok for _, ok, _ in checks)
+
+    def scores(mix: dict, wide: dict) -> tuple[float, float]:
+        return -mix["tvd"] - mix["cat_err"] - 0.02 * mix["wall"], wide["ess1k"] - 0.5 * wide["rel_var_err"] - 0.02 * wide["wall"]
+
+    summary = (
+        f"kin_tvd={mk['tvd']:.5f} base_tvd={mb['tvd']:.5f} flat_ess1k={fk['ess1k']:.3f}/{fb['ess1k']:.3f} (x{flat_ratio:.2f}) "
+        f"peak_ess1k={pk['ess1k']:.3f}/{pb['ess1k']:.3f} (x{peak_ratio:.2f}) cpl={plain:.3f}->{shifted:.3f}"
+    )
+    if not args.no_log:
+        log_result("baseline", *scores(mb, fb), True, wall, f"{args.notes} | reversible +-1 (eta=0.5), bounded lattices | {summary}".strip(" |"))
+        log_result(args.status if gate_pass else "gate_fail", *scores(mk, fk), gate_pass, wall, f"{args.notes} | kinetic eta=0.01, bounded lattices | {summary}".strip(" |"))
+    hi, ho = scores(mk, fk)
+    print(f"[{'PASS' if gate_pass else 'GATE FAIL'}] held_in_score={hi:.6f} held_out_score={ho:.6f} wall={wall:.2f}s | {summary}")
+    if not gate_pass:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

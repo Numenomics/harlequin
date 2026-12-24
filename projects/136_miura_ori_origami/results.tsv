@@ -1,0 +1,4 @@
+timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
+2026-12-13T10:54:38+00:00	449b15b	baseline	-0.442861	-0.478867	True	0.65	smooth full-covariance Gaussian IS baseline | hi_ess=0.011 hi_k=1.493 hi_swd=0.461 ho_ess=0.011 ho_k=2.316 ho_swd=0.539
+2026-12-13T10:56:34+00:00	449b15b	poc_miura_crease_bijection	-0.036508	-0.288690	True	0.70	3-pass Miura-Ori asymmetric dihedral fold + triangular accordion hinge spline bijection | hi_ess=0.185 hi_k=0.706 hi_swd=0.231 ho_ess=0.141 ho_k=1.093 ho_swd=0.531
+2026-12-13T10:58:13+00:00	449b15b	iter2_sondage_miura_bijection	0.048081	0.073834	True	0.70	1D crease sondage + 3-pass Miura-Ori dihedral & accordion hinge bijection | hi_ess=0.225 hi_k=0.540 hi_swd=0.193 ho_ess=0.318 ho_k=0.628 ho_swd=0.301

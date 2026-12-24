@@ -1,0 +1,5 @@
+timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
+2026-12-09T02:27:53+00:00	19e8a22	baseline	-0.050952	-0.106266	True	10.73	uniform IS baseline | baseline_relRMSE=0.03493/0.01866 khat=-0.807/-0.502
+2026-12-09T02:39:36+00:00	19e8a22	keep	-0.333109	-0.565633	True	21.16	CRS PoC final harness | ratio=1.340 cells=316 crs_relRMSE=0.00020 baseline_relRMSE=0.04498 radius=0.00493Z wiener_ratio=1.696 cost=16.2/77550.4 slopes={2: -1.2334841969747956, 4: -0.876490551938575, 6: -0.831881722871009}
+2026-12-09T09:08:21+00:00	unknown	baseline	-0.036351	-0.015520	True	1.92	uniform IS baseline after review fixes | baseline_relRMSE=0.02725/0.00862 khat=-0.749/-0.456
+2026-12-09T09:16:02+00:00	unknown	gate_fail	-0.251150	-0.670790	False	17.17	CRS after review fixes (interval Hessians, series remainder, relative T0) | ratio=1.232 cells=1066 crs_relRMSE=0.00013 baseline_relRMSE=0.03932 t0_z=0.33 radius=0.00356Z wiener_ratio=1.931 cost=25.6/72944.2 slopes={2: -1.631, 4: -1.026, 6: -0.529}

@@ -9,12 +9,7 @@ Metric: worst_mode_or_tail_ess_per_1k - 0.5 * swd.
 
 from __future__ import annotations
 
-import argparse
-import csv
-import subprocess
 import sys
-import time
-from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np

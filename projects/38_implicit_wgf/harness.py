@@ -7,12 +7,7 @@ beating the naive N(0, I) prior, T4 projection generalization, and zero NaNs.
 
 from __future__ import annotations
 
-import argparse
-import csv
-import subprocess
 import sys
-import time
-from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -131,7 +126,7 @@ def run_experiment() -> dict[str, dict[str, float | bool]]:
 
 def main() -> None:
     from shared.harness_cli import run_harness_cli
-    run_harness_cli(run_experiment, RESULTS_FILE, "Evaluate 38_implicit_wgf", DEFAULT_TIMEOUT_SEC, MAX_WALL_SEC)
+    run_harness_cli(run_experiment, RESULTS_FILE, "Evaluate 38_implicit_wgf", DEFAULT_TIMEOUT_SEC, MAX_WALL_SEC, (RuntimeError,))
 
 
 if __name__ == "__main__":

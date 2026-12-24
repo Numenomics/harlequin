@@ -83,7 +83,15 @@ def run_harness_cli(
     description: str,
     timeout_sec: float = 90.0,
     max_wall_sec: float = 45.0,
+    extra_gate_errors: tuple[type[Exception], ...] = (),
 ) -> None:
+    """Run one experiment, apply the gates, print the verdict and log it.
+
+    `run_experiment` returns `held_in` and `held_out` dicts, each with a `score` and a
+    `gate_pass`. A missing key is an error, so a harness cannot pass by omission. Budget,
+    timeout and value errors, plus `extra_gate_errors`, count as a failed gate. A harness
+    with its own gate or score logic keeps its own `main`.
+    """
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--status", default="ok", help="Status label for results.tsv")
     parser.add_argument("--desc", "--notes", dest="notes", default="", help="Run notes")
@@ -95,7 +103,7 @@ def run_harness_cli(
         res = run_with_timeout(run_experiment, timeout_sec)
         wall = time.perf_counter() - t0
         hi, ho = res["held_in"], res["held_out"]
-        gate_pass = bool(hi.get("gate_pass", True) and ho.get("gate_pass", True) and wall <= max_wall_sec)
+        gate_pass = bool(hi["gate_pass"] and ho["gate_pass"] and wall <= max_wall_sec)
         summary = _default_summary(hi, ho)
         notes = f"{args.notes} | {summary}".strip(" |")
         if not args.no_log:
@@ -103,15 +111,9 @@ def run_harness_cli(
         print(f"[{'PASS' if gate_pass else 'GATE FAIL'}] held_in_score={hi['score']:.6f} held_out_score={ho['score']:.6f} wall={wall:.2f}s | {summary}")
         if not gate_pass:
             raise SystemExit(1)
-    except (BudgetExceededError, TimeoutError, ValueError) as exc:
+    except (BudgetExceededError, TimeoutError, ValueError, *extra_gate_errors) as exc:
         wall = time.perf_counter() - t0
         if not args.no_log:
             log_result(results_file, "gate_fail", "nan", "nan", False, wall, str(exc))
         print(f"[GATE FAIL] {exc} ({wall:.2f}s)")
         raise SystemExit(1) from exc
-    except Exception as exc:
-        wall = time.perf_counter() - t0
-        if not args.no_log:
-            log_result(results_file, "error", "nan", "nan", False, wall, repr(exc))
-        print(f"[ERROR] {exc!r} ({wall:.2f}s)")
-        raise

@@ -7,12 +7,7 @@ true_log_z = 0.0) under a strict <= 1,000 log-density evaluation budget.
 
 from __future__ import annotations
 
-import argparse
-import csv
-import subprocess
 import sys
-import time
-from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np

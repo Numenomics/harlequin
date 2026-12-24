@@ -43,6 +43,7 @@ DEFAULT_TIMEOUT_SEC = 540.0
 MAX_WALL_SEC = 600.0
 MAX_EVENTS = 2_000_000
 BASELINE_NAME = "single-site Gibbs on collapsed masks (matched wall-clock)"
+FIELDNAMES = ["timestamp", "git_commit", "status", "held_in_score", "held_out_score", "gate_pass", "wall_sec", "notes"]
 
 # Heterogeneous 2x2 lattice used by the flux and sampling checks.
 D = 4
@@ -288,9 +289,74 @@ def run_experiment(seed: int) -> list[tuple[str, bool, Metrics]]:
     ]
 
 
+def _git_short_sha() -> str:
+    try:
+        return subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], stderr=subprocess.DEVNULL, text=True).strip()
+    except Exception:  # noqa: BLE001
+        return "unknown"
+
+
+def log_result(status: str, held_in, held_out, gate_pass: bool, wall: float, notes: str) -> None:
+    write_header = not RESULTS_FILE.exists() or RESULTS_FILE.stat().st_size == 0
+    with RESULTS_FILE.open("a", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=FIELDNAMES, delimiter="\t")
+        if write_header:
+            w.writeheader()
+        fmt = lambda v: f"{v:.6f}" if isinstance(v, float) else v  # noqa: E731
+        w.writerow(
+            {
+                "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
+                "git_commit": _git_short_sha(),
+                "status": status,
+                "held_in_score": fmt(held_in),
+                "held_out_score": fmt(held_out),
+                "gate_pass": str(gate_pass),
+                "wall_sec": f"{wall:.2f}",
+                "notes": notes,
+            }
+        )
+
+
 def main() -> None:
-    from shared.harness_cli import run_harness_cli
-    run_harness_cli(run_experiment, RESULTS_FILE, "Evaluate 115_sticky_release_rates", DEFAULT_TIMEOUT_SEC, MAX_WALL_SEC)
+    parser = argparse.ArgumentParser(description="Evaluate 115_sticky_release_rates")
+    parser.add_argument("--status", default="ok")
+    parser.add_argument("--desc", "--notes", dest="notes", default="")
+    parser.add_argument("--no-log", action="store_true")
+    parser.add_argument("--seed", type=int, default=0)
+    args = parser.parse_args()
+
+    t0 = time.perf_counter()
+    try:
+        checks = run_with_timeout(run_experiment, DEFAULT_TIMEOUT_SEC, args.seed)
+    except (TimeoutError, BudgetExceededError) as exc:
+        wall = time.perf_counter() - t0
+        if not args.no_log:
+            log_result("gate_fail", "nan", "nan", False, wall, str(exc))
+        print(f"[GATE FAIL] {exc} ({wall:.2f}s)")
+        raise SystemExit(1) from exc
+    wall = time.perf_counter() - t0
+    n_pass = sum(p for _, p, _ in checks)
+    gate_pass = n_pass == len(checks) and wall <= MAX_WALL_SEC
+    m = checks[-1][2]
+    poc_score = float(m.get("poc_score", 0.0))
+    base_score = float(m.get("baseline_score", 0.0))
+    failed = [n for n, p, _ in checks if not p]
+    summary = f"checks={n_pass}/{len(checks)}"
+    if m:
+        summary += (
+            f" marginal_err={m['marginal_err']:.4f} pairwise_err={m['pairwise_err']:.4f} mask_tvd={m['mask_tvd']:.4f}"
+            f" x2_rel_err={m['x2_rel_err']:.4f} events={m['events']} poc_wall={m['poc_wall']:.1f}s"
+            f" | baseline marginal_err={m['baseline_marginal_err']:.4f} pairwise_err={m['baseline_pairwise_err']:.4f}"
+            f" mask_tvd={m['baseline_mask_tvd']:.4f} sweeps={m['baseline_sweeps']}"
+        )
+    if failed:
+        summary += " failed=" + ",".join(failed)
+    if not args.no_log:
+        log_result("baseline", base_score, base_score, True, float(m.get("poc_wall", 0.0)), f"{args.notes} | {BASELINE_NAME}".strip(" |"))
+        log_result(args.status if gate_pass else "gate_fail", n_pass / len(checks), poc_score, gate_pass, wall, f"{args.notes} | {summary}".strip(" |"))
+    print(f"[{'PASS' if gate_pass else 'GATE FAIL'}] held_in={n_pass / len(checks):.4f} held_out={poc_score:.6f} wall={wall:.1f}s | {summary}")
+    if not gate_pass:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

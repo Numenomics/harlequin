@@ -6,12 +6,7 @@ T5 TARP/SBC coverage calibration (0.80 <= cov <= 0.99) and posterior accuracy.
 
 from __future__ import annotations
 
-import argparse
-import csv
-import subprocess
 import sys
-import time
-from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np

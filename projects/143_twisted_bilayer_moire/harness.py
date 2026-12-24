@@ -41,6 +41,17 @@ N_GENERATED_SAMPLES = 1000
 HELD_IN_TARGETS = ["hex_moire_superlattice_4d", "crossed_optical_lattice_5d"]
 HELD_OUT_TARGETS = ["sheared_trilayer_interference_5d", "oblique_moire_carton_6d"]
 
+FIELDNAMES = [
+    "timestamp",
+    "git_commit",
+    "status",
+    "held_in_score",
+    "held_out_score",
+    "gate_pass",
+    "wall_sec",
+    "notes",
+]
+
 
 class MoireSuperlatticeTarget:
     """Multi-wavevector corrugated interference posterior with exact rejection draws."""
@@ -149,6 +160,35 @@ class MoireSuperlatticeTarget:
         return self._raw_log_prob_batch(arr)
 
 
+def _git_short_sha() -> str:
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"], stderr=subprocess.DEVNULL, text=True
+        ).strip()
+    except Exception:
+        return "unknown"
+
+
+def log_result(status: str, hi: float | str, ho: float | str, gate_pass: bool, wall: float, notes: str = "") -> None:
+    write_header = not RESULTS_FILE.exists()
+    with RESULTS_FILE.open("a", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=FIELDNAMES, delimiter="\t")
+        if write_header:
+            writer.writeheader()
+        writer.writerow(
+            {
+                "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "git_commit": _git_short_sha(),
+                "status": status,
+                "held_in_score": f"{hi:.6f}" if isinstance(hi, float) else hi,
+                "held_out_score": f"{ho:.6f}" if isinstance(ho, float) else ho,
+                "gate_pass": str(gate_pass),
+                "wall_sec": f"{wall:.2f}",
+                "notes": notes,
+            }
+        )
+
+
 def evaluate_split(target_names: list[str]) -> dict[str, float]:
     swds, eds, mmds = [], [], []
     for idx, name in enumerate(target_names):
@@ -181,8 +221,37 @@ def run_experiment() -> dict[str, dict[str, float]]:
 
 
 def main() -> None:
-    from shared.harness_cli import run_harness_cli
-    run_harness_cli(run_experiment, RESULTS_FILE, "Evaluate 143_twisted_bilayer_moire", DEFAULT_TIMEOUT_SEC, MAX_WALL_SEC)
+    parser = argparse.ArgumentParser(description="Evaluate 143_twisted_bilayer_moire")
+    parser.add_argument("--status", default="ok")
+    parser.add_argument("--desc", "--notes", dest="notes", default="")
+    parser.add_argument("--no-log", action="store_true")
+    args = parser.parse_args()
+
+    t0 = time.perf_counter()
+    try:
+        res = run_with_timeout(run_experiment, DEFAULT_TIMEOUT_SEC)
+        wall = time.perf_counter() - t0
+        hi, ho = res["held_in"], res["held_out"]
+        gate_pass = bool(
+            gate_projection_generalization(hi["score"], ho["score"], min_held_out=-10.0)
+            and wall <= MAX_WALL_SEC
+        )
+        summary = (
+            f"hi_swd={hi['mean_swd']:.3f} hi_ed={hi['mean_ed']:.3f} hi_mmd={hi['mean_mmd']:.4f} "
+            f"ho_swd={ho['mean_swd']:.3f} ho_ed={ho['mean_ed']:.3f} ho_mmd={ho['mean_mmd']:.4f}"
+        )
+        notes = f"{args.notes} | {summary}".strip(" |")
+        if not args.no_log:
+            log_result(args.status if gate_pass else "gate_fail", float(hi["score"]), float(ho["score"]), gate_pass, wall, notes)
+        print(f"[{'PASS' if gate_pass else 'GATE FAIL'}] held_in_score={hi['score']:.6f} held_out_score={ho['score']:.6f} wall={wall:.2f}s | {summary}")
+        if not gate_pass:
+            raise SystemExit(1)
+    except (BudgetExceededError, TimeoutError, ValueError) as exc:
+        wall = time.perf_counter() - t0
+        if not args.no_log:
+            log_result("gate_fail", "nan", "nan", False, wall, str(exc))
+        print(f"[GATE FAIL] {exc} ({wall:.2f}s)")
+        raise SystemExit(1) from exc
 
 
 if __name__ == "__main__":

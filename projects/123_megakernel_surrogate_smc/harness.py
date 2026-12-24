@@ -68,6 +68,17 @@ N_REPS_QUAD = 5
 N_REPS_TPOE = 3
 N_REPS_BASE = 3
 
+FIELDNAMES = [
+    "timestamp",
+    "git_commit",
+    "status",
+    "held_in_score",
+    "held_out_score",
+    "gate_pass",
+    "wall_sec",
+    "notes",
+]
+
 
 # ---------------------------------------------------------------------------
 # Target suite: exact ground truth by analysis or 1-D quadrature
@@ -280,6 +291,44 @@ def _specs() -> list[Spec]:
 # ---------------------------------------------------------------------------
 # Running and scoring
 # ---------------------------------------------------------------------------
+
+
+def _git_short_sha() -> str:
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+    except Exception:
+        return "unknown"
+
+
+def log_result(
+    status: str,
+    held_in_score: float | str,
+    held_out_score: float | str,
+    gate_pass: bool,
+    wall_sec: float,
+    notes: str = "",
+) -> None:
+    write_header = not RESULTS_FILE.exists()
+    with RESULTS_FILE.open("a", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=FIELDNAMES, delimiter="\t")
+        if write_header:
+            writer.writeheader()
+        writer.writerow(
+            {
+                "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "git_commit": _git_short_sha(),
+                "status": status,
+                "held_in_score": f"{held_in_score:.6f}" if isinstance(held_in_score, float) else held_in_score,
+                "held_out_score": f"{held_out_score:.6f}" if isinstance(held_out_score, float) else held_out_score,
+                "gate_pass": str(gate_pass),
+                "wall_sec": f"{wall_sec:.2f}",
+                "notes": notes,
+            }
+        )
 
 
 def _ladder(n_rungs: int) -> np.ndarray:
@@ -540,8 +589,67 @@ def _split_score(reports: list[SpecReport]) -> float:
 
 
 def main() -> None:
-    from shared.harness_cli import run_harness_cli
-    run_harness_cli(run_experiment, RESULTS_FILE, "Evaluate 123_megakernel_surrogate_smc", DEFAULT_TIMEOUT_SEC, MAX_WALL_SEC)
+    parser = argparse.ArgumentParser(description="Evaluate 123_megakernel_surrogate_smc")
+    parser.add_argument("--status", default="ok", help="Status label for results.tsv")
+    parser.add_argument("--desc", "--notes", dest="notes", default="", help="Run notes")
+    parser.add_argument("--no-log", action="store_true", help="Skip appending to results.tsv")
+    args = parser.parse_args()
+
+    t0 = time.perf_counter()
+    try:
+        out = run_with_timeout(run_experiment, DEFAULT_TIMEOUT_SEC)
+        wall = time.perf_counter() - t0
+        held_in, held_out = out["held_in"], out["held_out"]
+        hi_score, ho_score = _split_score(held_in), _split_score(held_out)
+        gate_pass = bool(
+            all(r.passed for r in held_in)
+            and all(r.passed for r in held_out)
+            and wall <= MAX_WALL_SEC
+        )
+
+        for rep in out["reports"]:
+            print(f"--- {rep.spec.name} ({rep.spec.split}) --- {rep.spec.notes}")
+            for c in rep.checks:
+                print(f"  [{'PASS' if c.passed else 'FAIL'}] {c.name:<22} {c.detail}")
+
+        summary = (
+            f"hi_score={hi_score:.4f} ho_score={ho_score:.4f} "
+            f"hi_swd={np.mean([r.metrics['swd_quad'] for r in held_in]):.4f} "
+            f"ho_swd={np.mean([r.metrics['swd_quad'] for r in held_out]):.4f}"
+        )
+        notes = f"{args.notes} | {summary}".strip(" |")
+        if not args.no_log:
+            # Baseline row (exact tempered SMC) then the PoC row.
+            base_swd_hi = float(np.mean([r.metrics["swd_base"] for r in held_in]))
+            base_swd_ho = float(np.mean([r.metrics["swd_base"] for r in held_out]))
+            base_evals = float(np.mean([r.metrics["exact_base"] for r in out["reports"]]))
+            log_result(
+                "baseline",
+                -base_swd_hi,
+                -base_swd_ho,
+                True,
+                0.0,
+                f"exact tempered SMC (MALA x4/rung), mean SWD hi={base_swd_hi:.4f} ho={base_swd_ho:.4f}, "
+                f"mean exact evals={int(base_evals)}",
+            )
+            log_result(
+                args.status if gate_pass else "gate_fail",
+                hi_score,
+                ho_score,
+                gate_pass,
+                wall,
+                notes,
+            )
+        tag = "PASS" if gate_pass else "GATE FAIL"
+        print(f"[{tag}] held_in_score={hi_score:.6f} held_out_score={ho_score:.6f} wall={wall:.2f}s | {summary}")
+        if not gate_pass:
+            raise SystemExit(1)
+    except (BudgetExceededError, TimeoutError, ValueError) as exc:
+        wall = time.perf_counter() - t0
+        if not args.no_log:
+            log_result("gate_fail", "nan", "nan", False, wall, str(exc))
+        print(f"[GATE FAIL] {exc} ({wall:.2f}s)")
+        raise SystemExit(1) from exc
 
 
 if __name__ == "__main__":
