@@ -835,8 +835,11 @@ impl Sampler for Cascade {
                 ),
             ));
             out.push(Metric::new(
-                "TV upper bound",
-                format!("≤ {:.2} at t = 0", cp.tv_bound(0).min(1.0)),
+                "Mean lag count",
+                match cp.mean_lagged_meeting_count(0) {
+                    Some(v) => format!("{v:.2} at t = 0"),
+                    None => "censored".into(),
+                },
             ));
         }
         out.push(Metric::new(
@@ -1092,8 +1095,9 @@ mod tests {
         assert!(!cp.states.is_empty());
         assert!(!cp.meeting_times.is_empty());
         assert!(cp.lag >= 1);
-        let tv = cp.tv_bound(0);
-        assert!(tv.is_finite() && tv >= 0.0, "TV bound {tv}");
+        if let Some(lag_count) = cp.mean_lagged_meeting_count(0) {
+            assert!(lag_count.is_finite() && lag_count >= 0.0, "lag count {lag_count}");
+        }
         assert!(cp.meeting_times.iter().all(|&t| t >= 1));
         assert!(cp.mean.iter().all(|v| v.is_finite()), "coupled mean {:?}", cp.mean);
     }

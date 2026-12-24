@@ -1,5 +1,33 @@
 export const METHODS = [
   {
+    key: "cascade_v08",
+    name: "Cascade v0.8 · Two-Layer Adaptive",
+    short: "Cascade v0.8",
+    engine: true,
+    params: [
+      {
+        label: "Route",
+        type: "choice",
+        def: 0,
+        options: [
+          [0, "Automatic"],
+          [1, "Adaptive WALNUTS"],
+          [2, "Frozen Student-t IMH"],
+          [3, "Multi-Chart Bridge"],
+          [4, "Split-Harmonic ROW-MHMC"],
+        ],
+      },
+      {
+        label: "Symmetry & funnel conditioning",
+        type: "toggle",
+        def: 1,
+      },
+    ],
+    summary:
+      "Multi-start scouts map basins and fold exact coordinate symmetries. Verified heavy-tailed, multimodal or Gaussian targets delegate to specialized kernels; remaining targets run e-value basin screening, funnel conditioning, Fisher preconditioning and bounded soft-randomized WALNUTS.",
+    formula: "M_G⁻¹ = |G|⁻¹ ∑_{g∈G} Q_g M⁻¹ Q_gᵀ,  a_j = [1 + (e_j / δ)⁶]⁻¹",
+  },
+  {
     key: "sota",
     name: "Cascade v0.5 · SotaPlan",
     short: "Cascade v0.5",

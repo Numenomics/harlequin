@@ -13,6 +13,7 @@ dependencies = [
  "numenomics-gpu",
  "numenomics-ir",
  "numenomics-vnext",
+ "serde_json",
  "wasm-bindgen",
 ]
 
@@ -63,7 +64,7 @@ checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
 [[package]]
 name = "cascade-next"
 version = "0.0.0"
-source = "git+https://github.com/Numenomics/numenomics?rev=0956d8e933e5934c400986fa9cced76ab0f34f61#0956d8e933e5934c400986fa9cced76ab0f34f61"
+source = "git+https://github.com/Numenomics/numenomics?rev=c4965a99ba85e19eaaab6e9a09f8cbab34bbd897#c4965a99ba85e19eaaab6e9a09f8cbab34bbd897"
 dependencies = [
  "numenomics-core",
  "numenomics-ir",
@@ -504,19 +505,20 @@ dependencies = [
 
 [[package]]
 name = "numenomics-algo"
-version = "0.5.2"
-source = "git+https://github.com/Numenomics/numenomics?rev=0956d8e933e5934c400986fa9cced76ab0f34f61#0956d8e933e5934c400986fa9cced76ab0f34f61"
+version = "0.5.3"
+source = "git+https://github.com/Numenomics/numenomics?rev=c4965a99ba85e19eaaab6e9a09f8cbab34bbd897#c4965a99ba85e19eaaab6e9a09f8cbab34bbd897"
 dependencies = [
  "faer",
  "numenomics-core",
  "numenomics-diag",
+ "numenomics-kernels",
  "serde",
 ]
 
 [[package]]
 name = "numenomics-cert-pdmp"
-version = "0.5.2"
-source = "git+https://github.com/Numenomics/numenomics?rev=0956d8e933e5934c400986fa9cced76ab0f34f61#0956d8e933e5934c400986fa9cced76ab0f34f61"
+version = "0.5.3"
+source = "git+https://github.com/Numenomics/numenomics?rev=c4965a99ba85e19eaaab6e9a09f8cbab34bbd897#c4965a99ba85e19eaaab6e9a09f8cbab34bbd897"
 dependencies = [
  "faer",
  "numenomics-algo",
@@ -528,17 +530,18 @@ dependencies = [
 
 [[package]]
 name = "numenomics-core"
-version = "0.5.2"
-source = "git+https://github.com/Numenomics/numenomics?rev=0956d8e933e5934c400986fa9cced76ab0f34f61#0956d8e933e5934c400986fa9cced76ab0f34f61"
+version = "0.5.3"
+source = "git+https://github.com/Numenomics/numenomics?rev=c4965a99ba85e19eaaab6e9a09f8cbab34bbd897#c4965a99ba85e19eaaab6e9a09f8cbab34bbd897"
 dependencies = [
+ "numenomics-kernels",
  "serde",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "numenomics-diag"
-version = "0.5.2"
-source = "git+https://github.com/Numenomics/numenomics?rev=0956d8e933e5934c400986fa9cced76ab0f34f61#0956d8e933e5934c400986fa9cced76ab0f34f61"
+version = "0.5.3"
+source = "git+https://github.com/Numenomics/numenomics?rev=c4965a99ba85e19eaaab6e9a09f8cbab34bbd897#c4965a99ba85e19eaaab6e9a09f8cbab34bbd897"
 dependencies = [
  "numenomics-core",
  "serde",
@@ -547,11 +550,12 @@ dependencies = [
 
 [[package]]
 name = "numenomics-gpu"
-version = "0.5.2"
-source = "git+https://github.com/Numenomics/numenomics?rev=0956d8e933e5934c400986fa9cced76ab0f34f61#0956d8e933e5934c400986fa9cced76ab0f34f61"
+version = "0.5.3"
+source = "git+https://github.com/Numenomics/numenomics?rev=c4965a99ba85e19eaaab6e9a09f8cbab34bbd897#c4965a99ba85e19eaaab6e9a09f8cbab34bbd897"
 dependencies = [
  "numenomics-core",
  "numenomics-diag",
+ "numenomics-kernels",
  "rayon",
  "serde",
  "thiserror 2.0.21",
@@ -559,39 +563,50 @@ dependencies = [
 
 [[package]]
 name = "numenomics-ir"
-version = "0.5.2"
-source = "git+https://github.com/Numenomics/numenomics?rev=0956d8e933e5934c400986fa9cced76ab0f34f61#0956d8e933e5934c400986fa9cced76ab0f34f61"
+version = "0.5.3"
+source = "git+https://github.com/Numenomics/numenomics?rev=c4965a99ba85e19eaaab6e9a09f8cbab34bbd897#c4965a99ba85e19eaaab6e9a09f8cbab34bbd897"
 dependencies = [
  "numenomics-core",
+ "numenomics-kernels",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
 ]
 
 [[package]]
+name = "numenomics-kernels"
+version = "0.5.3"
+source = "git+https://github.com/Numenomics/numenomics?rev=c4965a99ba85e19eaaab6e9a09f8cbab34bbd897#c4965a99ba85e19eaaab6e9a09f8cbab34bbd897"
+
+[[package]]
 name = "numenomics-sbi"
-version = "0.5.2"
-source = "git+https://github.com/Numenomics/numenomics?rev=0956d8e933e5934c400986fa9cced76ab0f34f61#0956d8e933e5934c400986fa9cced76ab0f34f61"
+version = "0.5.3"
+source = "git+https://github.com/Numenomics/numenomics?rev=c4965a99ba85e19eaaab6e9a09f8cbab34bbd897#c4965a99ba85e19eaaab6e9a09f8cbab34bbd897"
 dependencies = [
  "faer",
+ "libm",
  "numenomics-core",
  "numenomics-diag",
+ "numenomics-kernels",
  "serde",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "numenomics-vnext"
-version = "0.5.2"
-source = "git+https://github.com/Numenomics/numenomics?rev=0956d8e933e5934c400986fa9cced76ab0f34f61#0956d8e933e5934c400986fa9cced76ab0f34f61"
+version = "0.5.3"
+source = "git+https://github.com/Numenomics/numenomics?rev=c4965a99ba85e19eaaab6e9a09f8cbab34bbd897#c4965a99ba85e19eaaab6e9a09f8cbab34bbd897"
 dependencies = [
+ "faer",
  "numenomics-algo",
  "numenomics-cert-pdmp",
  "numenomics-core",
  "numenomics-diag",
  "numenomics-ir",
+ "numenomics-kernels",
  "numenomics-sbi",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

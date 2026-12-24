@@ -11,17 +11,19 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 wasm-bindgen = "0.2.130"
 # The real engine. Pinned so the page and the engine move together; bump deliberately.
-# Rev 0956d8e (v0.5.2+) exposes the frozen SotaPlan with randomized WALNUTS, split
-# reversibility diagnostics and planar fold routing alongside v0.2, v0.3 and v0.4.
-numenomics-core = { git = "https://github.com/Numenomics/numenomics", rev = "0956d8e933e5934c400986fa9cced76ab0f34f61" }
-numenomics-diag = { git = "https://github.com/Numenomics/numenomics", rev = "0956d8e933e5934c400986fa9cced76ab0f34f61" }
-numenomics-algo = { git = "https://github.com/Numenomics/numenomics", rev = "0956d8e933e5934c400986fa9cced76ab0f34f61", default-features = false }
-numenomics-gpu = { git = "https://github.com/Numenomics/numenomics", rev = "0956d8e933e5934c400986fa9cced76ab0f34f61" }
-numenomics-ir = { git = "https://github.com/Numenomics/numenomics", rev = "0956d8e933e5934c400986fa9cced76ab0f34f61", default-features = false }
-cascade-next = { git = "https://github.com/Numenomics/numenomics", rev = "0956d8e933e5934c400986fa9cced76ab0f34f61", default-features = false }
-# Cascade vNext: the finished TCE engine (v0.3) and SotaPlan (v0.5). `default-features = false`
-# keeps the build WASM-clean (no Rayon threads, no filesystem, no clock).
-numenomics-vnext = { git = "https://github.com/Numenomics/numenomics", rev = "0956d8e933e5934c400986fa9cced76ab0f34f61", default-features = false }
+# Rev c4965a9 (v0.8.0) exposes Cascade v0.8 (Layer-1 Adaptive-WALNUTS, coordinate symmetry
+# folding/spreading, basin-evidence screening, FrozenStudentImh, MultiChartBridge, RowMhmc)
+# alongside v0.5 SotaPlan, v0.4, v0.3 TCE, and v0.2.
+numenomics-core = { git = "https://github.com/Numenomics/numenomics", rev = "c4965a99ba85e19eaaab6e9a09f8cbab34bbd897" }
+numenomics-diag = { git = "https://github.com/Numenomics/numenomics", rev = "c4965a99ba85e19eaaab6e9a09f8cbab34bbd897" }
+numenomics-algo = { git = "https://github.com/Numenomics/numenomics", rev = "c4965a99ba85e19eaaab6e9a09f8cbab34bbd897", default-features = false }
+numenomics-gpu = { git = "https://github.com/Numenomics/numenomics", rev = "c4965a99ba85e19eaaab6e9a09f8cbab34bbd897" }
+numenomics-ir = { git = "https://github.com/Numenomics/numenomics", rev = "c4965a99ba85e19eaaab6e9a09f8cbab34bbd897", default-features = false }
+cascade-next = { git = "https://github.com/Numenomics/numenomics", rev = "c4965a99ba85e19eaaab6e9a09f8cbab34bbd897", default-features = false }
+# Cascade vNext: Cascade v0.8 (`cascade::v06`), v0.5 (`cascade::plan`), and v0.3 (`tce`).
+# `default-features = false` keeps the build WASM-clean (no Rayon threads, no filesystem, no clock).
+numenomics-vnext = { git = "https://github.com/Numenomics/numenomics", rev = "c4965a99ba85e19eaaab6e9a09f8cbab34bbd897", default-features = false }
+serde_json = "1"
 
 [profile.release]
 opt-level = 3

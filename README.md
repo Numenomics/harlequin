@@ -6,7 +6,7 @@ Promising mechanisms move from here into theory and papers ([papers.numenomics.c
 
 ## Explore
 
-- **[Inference Atlas](https://atlas.numenomics.com)** (`atlas/`): Interactive WebAssembly visualizer running 26 samplers side by side across 2D posterior geometries. See [`atlas/README.md`](atlas/README.md).
+- **[Inference Atlas](https://atlas.numenomics.com)** (`atlas/`): Interactive WebAssembly visualizer running 27 samplers side by side across 2D posterior geometries. See [`atlas/README.md`](atlas/README.md).
 - **[Ontology](ONTOLOGY.md)**: Defines the six output representations (`mcmc_stream`, `weighted_particles`, `tractable_density`, `implicit_generator`, `functional`, `certified_audit`) and six exactness tiers (`T0`–`T5`) indexed in [`orchestrator_manifest.json`](orchestrator_manifest.json).
 - **[Sixteen ways to spend 256 posterior queries](projects/planar_posterior.md)**: Compares the planar low-budget experiments (`projects/146`–`161`).
 
