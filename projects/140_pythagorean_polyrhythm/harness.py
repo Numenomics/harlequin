@@ -7,12 +7,7 @@ replicate on non-zero log_Z rotated anharmonic and skewed posteriors.
 
 from __future__ import annotations
 
-import argparse
-import csv
-import subprocess
 import sys
-import time
-from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -42,17 +37,6 @@ N_REPLICATES = 8
 
 HELD_IN_TARGETS = ["harmonic_fifth_5d", "pythagorean_comma_6d"]
 HELD_OUT_TARGETS = ["overtone_quartic_7d", "polyrhythm_skew_8d"]
-
-FIELDNAMES = [
-    "timestamp",
-    "git_commit",
-    "status",
-    "held_in_score",
-    "held_out_score",
-    "gate_pass",
-    "wall_sec",
-    "notes",
-]
 
 
 def _orth(dim: int, seed: int) -> np.ndarray:
@@ -167,35 +151,6 @@ class PolyrhythmFunctionalTarget:
         return self._lpg_batch_raw(arr)
 
 
-def _git_short_sha() -> str:
-    try:
-        return subprocess.check_output(
-            ["git", "rev-parse", "--short", "HEAD"], stderr=subprocess.DEVNULL, text=True
-        ).strip()
-    except Exception:
-        return "unknown"
-
-
-def log_result(status: str, hi: float | str, ho: float | str, gate_pass: bool, wall: float, notes: str = "") -> None:
-    write_header = not RESULTS_FILE.exists()
-    with RESULTS_FILE.open("a", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=FIELDNAMES, delimiter="\t")
-        if write_header:
-            writer.writeheader()
-        writer.writerow(
-            {
-                "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                "git_commit": _git_short_sha(),
-                "status": status,
-                "held_in_score": f"{hi:.6f}" if isinstance(hi, float) else hi,
-                "held_out_score": f"{ho:.6f}" if isinstance(ho, float) else ho,
-                "gate_pass": str(gate_pass),
-                "wall_sec": f"{wall:.2f}",
-                "notes": notes,
-            }
-        )
-
-
 def evaluate_split(target_names: list[str]) -> dict[str, float | bool]:
     tot_errs, lz_rmses = [], []
     gates_ok = True
@@ -246,34 +201,8 @@ def run_experiment() -> dict[str, dict[str, float | bool]]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Evaluate 140_pythagorean_polyrhythm")
-    parser.add_argument("--status", default="ok")
-    parser.add_argument("--desc", "--notes", dest="notes", default="")
-    parser.add_argument("--no-log", action="store_true")
-    args = parser.parse_args()
-
-    t0 = time.perf_counter()
-    try:
-        res = run_with_timeout(run_experiment, DEFAULT_TIMEOUT_SEC)
-        wall = time.perf_counter() - t0
-        hi, ho = res["held_in"], res["held_out"]
-        gate_pass = bool(hi["gate_pass"] and ho["gate_pass"] and wall <= MAX_WALL_SEC)
-        summary = (
-            f"hi_err={hi['mean_err']:.4f} hi_lzrmse={hi['mean_lz_rmse']:.4f} "
-            f"ho_err={ho['mean_err']:.4f} ho_lzrmse={ho['mean_lz_rmse']:.4f}"
-        )
-        notes = f"{args.notes} | {summary}".strip(" |")
-        if not args.no_log:
-            log_result(args.status if gate_pass else "gate_fail", float(hi["score"]), float(ho["score"]), gate_pass, wall, notes)
-        print(f"[{'PASS' if gate_pass else 'GATE FAIL'}] held_in_score={hi['score']:.6f} held_out_score={ho['score']:.6f} wall={wall:.2f}s | {summary}")
-        if not gate_pass:
-            raise SystemExit(1)
-    except (BudgetExceededError, TimeoutError, ValueError) as exc:
-        wall = time.perf_counter() - t0
-        if not args.no_log:
-            log_result("gate_fail", "nan", "nan", False, wall, str(exc))
-        print(f"[GATE FAIL] {exc} ({wall:.2f}s)")
-        raise SystemExit(1) from exc
+    from shared.harness_cli import run_harness_cli
+    run_harness_cli(run_experiment, RESULTS_FILE, "Evaluate 140_pythagorean_polyrhythm", DEFAULT_TIMEOUT_SEC, MAX_WALL_SEC)
 
 
 if __name__ == "__main__":

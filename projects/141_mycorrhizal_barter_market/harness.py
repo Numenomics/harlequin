@@ -8,12 +8,7 @@ posteriors: 2 tall, tight high-density canopy giants (~20x higher peak density,
 
 from __future__ import annotations
 
-import argparse
-import csv
-import subprocess
 import sys
-import time
-from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -43,17 +38,6 @@ N_PARTICLES = 512
 
 HELD_IN_TARGETS = ["canopy_orchid_forest_5d", "mineral_micro_niches_6d"]
 HELD_OUT_TARGETS = ["asymmetric_biome_6d", "deep_understory_8d"]
-
-FIELDNAMES = [
-    "timestamp",
-    "git_commit",
-    "status",
-    "held_in_score",
-    "held_out_score",
-    "gate_pass",
-    "wall_sec",
-    "notes",
-]
 
 
 class ForestBarterTarget:
@@ -186,35 +170,6 @@ class ForestBarterTarget:
         return self._lpg_batch_raw(arr)
 
 
-def _git_short_sha() -> str:
-    try:
-        return subprocess.check_output(
-            ["git", "rev-parse", "--short", "HEAD"], stderr=subprocess.DEVNULL, text=True
-        ).strip()
-    except Exception:
-        return "unknown"
-
-
-def log_result(status: str, hi: float | str, ho: float | str, gate_pass: bool, wall: float, notes: str = "") -> None:
-    write_header = not RESULTS_FILE.exists()
-    with RESULTS_FILE.open("a", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=FIELDNAMES, delimiter="\t")
-        if write_header:
-            writer.writeheader()
-        writer.writerow(
-            {
-                "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                "git_commit": _git_short_sha(),
-                "status": status,
-                "held_in_score": f"{hi:.6f}" if isinstance(hi, float) else hi,
-                "held_out_score": f"{ho:.6f}" if isinstance(ho, float) else ho,
-                "gate_pass": str(gate_pass),
-                "wall_sec": f"{wall:.2f}",
-                "notes": notes,
-            }
-        )
-
-
 def evaluate_split(target_names: list[str]) -> dict[str, float | bool]:
     ess_ratios, lz_errs, tvds, swds = [], [], [], []
     gates_ok = True
@@ -274,34 +229,8 @@ def run_experiment() -> dict[str, dict[str, float | bool]]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Evaluate 141_mycorrhizal_barter_market")
-    parser.add_argument("--status", default="ok")
-    parser.add_argument("--desc", "--notes", dest="notes", default="")
-    parser.add_argument("--no-log", action="store_true")
-    args = parser.parse_args()
-
-    t0 = time.perf_counter()
-    try:
-        res = run_with_timeout(run_experiment, DEFAULT_TIMEOUT_SEC)
-        wall = time.perf_counter() - t0
-        hi, ho = res["held_in"], res["held_out"]
-        gate_pass = bool(hi["gate_pass"] and ho["gate_pass"] and wall <= MAX_WALL_SEC)
-        summary = (
-            f"hi_ess={hi['mean_ess']:.3f} hi_tvd={hi['mean_tvd']:.3f} hi_swd={hi['mean_swd']:.3f} "
-            f"ho_ess={ho['mean_ess']:.3f} ho_tvd={ho['mean_tvd']:.3f} ho_swd={ho['mean_swd']:.3f}"
-        )
-        notes = f"{args.notes} | {summary}".strip(" |")
-        if not args.no_log:
-            log_result(args.status if gate_pass else "gate_fail", float(hi["score"]), float(ho["score"]), gate_pass, wall, notes)
-        print(f"[{'PASS' if gate_pass else 'GATE FAIL'}] held_in_score={hi['score']:.6f} held_out_score={ho['score']:.6f} wall={wall:.2f}s | {summary}")
-        if not gate_pass:
-            raise SystemExit(1)
-    except (BudgetExceededError, TimeoutError, ValueError) as exc:
-        wall = time.perf_counter() - t0
-        if not args.no_log:
-            log_result("gate_fail", "nan", "nan", False, wall, str(exc))
-        print(f"[GATE FAIL] {exc} ({wall:.2f}s)")
-        raise SystemExit(1) from exc
+    from shared.harness_cli import run_harness_cli
+    run_harness_cli(run_experiment, RESULTS_FILE, "Evaluate 141_mycorrhizal_barter_market", DEFAULT_TIMEOUT_SEC, MAX_WALL_SEC)
 
 
 if __name__ == "__main__":
