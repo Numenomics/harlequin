@@ -106,10 +106,10 @@ const tax = [
   ["Empirical & applied", [2, 10, 18, 22, 19, 23, 24, 25]],
 ];
 const families = [
-  ["Numenomics lineage", [0, 1, 2, 3, 4]],
-  ["Paper mechanisms", [8, 12, 9, 10, 13, 14, 20, 21, 15, 11]],
-  ["Classical MCMC baselines", [5, 6, 7]],
-  ["Harlequin exploratory ideas", [16, 17, 18, 23, 19, 24, 25, 22]],
+  ["Numenomics lineage", [0, 1, 2, 3, 4, 5]],
+  ["Paper mechanisms", [9, 13, 10, 11, 14, 15, 21, 22, 16, 12]],
+  ["Classical MCMC baselines", [6, 7, 8]],
+  ["Harlequin exploratory ideas", [17, 18, 19, 24, 20, 25, 26, 23]],
 ];
 const meta = [
   "x₂ ≈ 0.45(x₁² − 1)",
@@ -324,37 +324,61 @@ function glyph(canvas = $("glyph"), id = mid) {
     ring = () => {
       for (let i = 1; i <= 3; i++) oval(84, 60, i * 23, i * 14, -0.38);
     };
-  const type = [
-    "grid",
-    "map",
-    "ladder",
-    "fork",
-    "orbit",
-    "tree",
-    "flight",
-    "walk",
-    "jet",
-    "curl",
-    "box",
-    "tail",
-    "orbit",
-    "map",
-    "nested",
-    "ladder",
-    "bounce",
-    "swap",
-    "nested",
-    "cells",
-    "couple",
-    "draft",
-    "points",
-    "bridge",
-    "zig",
-    "swap",
-  ][id];
-  if (type === "grid" || type === "map") {
+  const key = methods[id].key;
+  const type = {
+    cascade_v08: "cascade08",
+    sota: "grid",
+    cascade_v04: "map",
+    cascade: "ladder",
+    cascade_v02: "fork",
+    mams: "orbit",
+    nuts: "tree",
+    hmc: "flight",
+    rwm: "walk",
+    jet_is: "jet",
+    levy_curl: "curl",
+    crown_os: "box",
+    psis_is: "tail",
+    krylov_magnus: "orbit",
+    reparam_hmc: "map",
+    inla: "nested",
+    mbar: "ladder",
+    bps: "bounce",
+    teleport: "swap",
+    nested: "nested",
+    laguerre_sdot: "cells",
+    coalescence: "couple",
+    speculative: "draft",
+    fermi_sea: "points",
+    sheaf_atlas: "bridge",
+    sticky_zigzag: "zig",
+    enzyme_catalysis: "swap",
+  }[key];
+  if (type === "cascade08") {
+    for (let i = 1; i <= 2; i++) {
+      oval(48, 74, i * 19, i * 12, -0.45);
+      oval(122, 46, i * 19, i * 12, -0.45);
+    }
+    stroke(
+      [
+        [85, 10],
+        [85, 110],
+      ],
+      gold,
+      2,
+      [5, 5],
+    );
+    path([
+      [34, 82],
+      [48, 74],
+      [62, 62],
+      [108, 56],
+      [122, 46],
+      [136, 37],
+    ]);
+  } else if (type === "grid" || type === "map") {
     const project = (x, y) =>
-      id === 1
+      key === "cascade_v04"
         ? [85 + 62 * x + 14 * sin(5 * y), 15 + y * 88]
         : type === "grid"
           ? [85 + x * 65 * exp(-1.6 * y), 11 + 98 * y]
@@ -406,9 +430,9 @@ function glyph(canvas = $("glyph"), id = mid) {
   } else if (["bridge", "swap", "ladder"].includes(type)) {
     for (let i = 1; i <= 2; i++) {
       oval(41, 77, i * 18, i * 12, -0.55);
-      oval(129, 43, i * 17, i * 12, id === 25 ? 1.05 : -0.55);
+      oval(129, 43, i * 17, i * 12, key === "enzyme_catalysis" ? 1.05 : -0.55);
     }
-    if (id === 2)
+    if (key === "cascade")
       stroke(
         [
           [20, 27],
@@ -539,7 +563,7 @@ function glyph(canvas = $("glyph"), id = mid) {
       );
   } else {
     ring();
-    if (id === 14) {
+    if (key === "inla") {
       oval(83, 60, 30, 18, 0.63, gold);
       path([
         [29, 81],
@@ -548,14 +572,14 @@ function glyph(canvas = $("glyph"), id = mid) {
         [110, 27],
         [145, 69],
       ]);
-    } else if (id === 22) {
+    } else if (key === "fermi_sea") {
       for (let i = 0; i < 9; i++) {
         let x = 26 + 55 * (i % 3),
           y = 20 + 38 * Math.floor(i / 3);
         oval(x, y, 13, 13, 0, gold);
         dot(c, x, y, 4.2, pen);
       }
-    } else if (id === 12) {
+    } else if (key === "krylov_magnus") {
       path(seq(12, (i) => [85 + 61 * cos(i * 0.49), 60 + 32 * sin(i * 0.49)]));
       stroke(
         [
@@ -564,7 +588,7 @@ function glyph(canvas = $("glyph"), id = mid) {
         ],
         gold,
       );
-    } else if (id === 9) {
+    } else if (key === "levy_curl") {
       path(seq(12, (i) => [85 + cos(i * 0.6) * (10 + i * 5), 60 + sin(i * 0.6) * (8 + i * 3)]));
       stroke(
         [
@@ -1560,7 +1584,7 @@ function choose() {
   text("targetName", target.name);
   text("methodName", mName(method));
   text("targetMeta", familyOf(tax, tid) + " · " + target.xl + " × " + target.yl);
-  text("methodMeta", mid < 4 ? method.name.split(" · ")[1] : familyOf(families, mid));
+  text("methodMeta", method.name.includes(" · ") ? method.name.split(" · ")[1] : familyOf(families, mid));
   text("source", kernel(method));
   $("reroll").hidden = target.key !== "fuzzed";
   text("targetHeading", target.name);
@@ -1665,6 +1689,10 @@ function stages() {
   });
 }
 const stageHints = new Map([
+  ["Scout & symmetry", "Phase-0 scouts map modes, prune traps, and fold exact coordinate symmetries."],
+  ["Warmup & basin evidence", "Explorers weigh basins with e-values while warmup adapts funnels and Fisher metrics."],
+  ["Freeze plan", "The routed kernel and target-space geometry are locked before production."],
+  ["Production chains", "Two chains take turns. Dashed arcs mark symmetry spreads or delegated jumps."],
   ["Pilot & basin discovery", "Each path follows a climb toward a mode."],
   ["CGTT frame check", "The axes show local curvature at each candidate mode."],
   ["Freeze geometry", "The two dots mark the chain starts."],
@@ -1673,7 +1701,10 @@ const stageHints = new Map([
 function readout() {
   stages();
   const phase = state.phase;
-  text("event", method.key === "sota" ? (stageHints.get(phase) ?? phase) : phase);
+  text(
+    "event",
+    method.key === "cascade_v08" || method.key === "sota" ? (stageHints.get(phase) ?? phase) : phase,
+  );
   text("draws", num(state.count));
   text("evals", num(state.evals));
   const dl = $("draws").closest("dl"),
@@ -1682,6 +1713,7 @@ function readout() {
     metrics.push([
       "Geometry",
       [
+        "Basins & empirical spread",
         "Local ellipses",
         "Transport map",
         "Particle islands",

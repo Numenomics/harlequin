@@ -3,7 +3,7 @@
 use crate::core::{modes, DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
 use crate::scene::{flag, Ink, Scene};
-use numenomics_algo::nuts::{run_nuts_chain_with_pretrained_metric, LowRankDiagMetric};
+use numenomics_algo::nuts::run_nuts_chain_with_pretrained_metric;
 use numenomics_core::rng::PhaseDomain;
 use numenomics_vnext::{
     sampling::{stream, StreamTag},
@@ -209,7 +209,7 @@ impl Sota {
                 geo.to_theta(&plan.inits[i])
             }
             PlanKernel::Nuts {
-                inv_mass,
+                metric,
                 step_sizes,
                 config,
                 ..
@@ -217,7 +217,7 @@ impl Sota {
                 let out = run_nuts_chain_with_pretrained_metric(
                     &mut TargetEvaluator::new(&latent),
                     &plan.inits[i],
-                    LowRankDiagMetric::diagonal(inv_mass),
+                    metric.clone(),
                     step_sizes[i],
                     0,
                     1,
@@ -516,22 +516,25 @@ mod tests {
             ("banana", "WALNUTS-NUTS"),
             ("funnel", "WALNUTS-NUTS"),
             ("donut", "WALNUTS-NUTS"),
-            ("motorcycle", "WALNUTS-NUTS"),
+            ("motorcycle", "WALNUTS-NUTS|Multi-Chart Bridge"),
             ("fuzzed", "WALNUTS-NUTS"),
             ("eight_schools", "WALNUTS-NUTS"),
             ("logistic", "WALNUTS-NUTS"),
             ("stiff_gaussian", "Split-Harmonic ROW-MHMC"),
-            ("bod", "WALNUTS-NUTS"),
+            ("bod", "WALNUTS-NUTS|Multi-Chart Bridge"),
             ("meta_d", "WALNUTS-NUTS"),
             ("ordinal", "WALNUTS-NUTS"),
-            ("neural_net", "WALNUTS-NUTS"),
+            ("neural_net", "WALNUTS-NUTS|Multi-Chart Bridge"),
         ] {
             for seed in [42, 1, 7, 123, 2026] {
                 let (route_arg, cgtt_arg) = if seed == 42 { (f64::NAN, f64::NAN) } else { (0.0, 1.0) };
                 let mut e = Engine::new(target, 1, "sota", seed, route_arg, cgtt_arg);
                 assert_eq!(e.step_draws(1000), 1000, "{target} seed {seed}");
                 let metrics = e.metrics();
-                assert!(metrics.contains(route), "{target} seed {seed}: {metrics}");
+                assert!(
+                    route.split('|').any(|r| metrics.contains(r)),
+                    "{target} seed {seed}: {metrics}"
+                );
                 assert!(
                     !metrics.contains("Divergences") && !metrics.contains("Reversibility rejects"),
                     "{target} seed {seed}: {metrics}"

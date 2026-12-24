@@ -67,6 +67,15 @@ function check(method, target, params, advance, verify) {
   }
 }
 check(
+  "cascade_v08",
+  "banana",
+  [0, 1],
+  (e) => assert.ok(e.advance_to_stage(2)),
+  ({ commands }) => {
+    assert.ok(commands.some((o) => o.op === 4));
+  },
+);
+check(
   "sota",
   "banana",
   [0, 1],
