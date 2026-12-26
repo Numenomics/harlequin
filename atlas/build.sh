@@ -4,7 +4,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/rust"
 if [[ "${1:-}" != "--skip-tests" ]]; then
-  cargo test --release
+  # Keep opt-level=3 and debug_assertions=false (critical for faer/MCMC speed)
+  # while skipping fat LTO and single-CGU codegen for the throwaway host test binary.
+  # The shipped wasm32 artifact below still uses full [profile.release] LTO.
+  CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test --release
 fi
 cargo build --release --target wasm32-unknown-unknown
 # Cargo may use a shared target directory configured outside this repository.

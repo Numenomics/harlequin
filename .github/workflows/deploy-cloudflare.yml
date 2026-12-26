@@ -6,6 +6,9 @@ name: Deploy to Cloudflare
 on:
   push:
     branches: [main]
+    paths:
+      - "atlas/**"
+      - ".github/workflows/deploy-cloudflare.yml"
   workflow_dispatch:
 
 permissions:
@@ -38,8 +41,27 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
-      - name: Install wasm-bindgen-cli 0.2.130
-        run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+      - name: Cache Rust dependencies and target artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: atlas/rust -> atlas/rust/target
+          prefix-key: atlas-wasm
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install prebuilt wasm-bindgen-cli 0.2.130
+        run: |
+          set -euo pipefail
+          ver=0.2.130
+          tarball="wasm-bindgen-${ver}-x86_64-unknown-linux-musl.tar.gz"
+          expected_sha="9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f"
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          curl -fsSL --retry 4 -o "$tmp/$tarball" \
+            "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${ver}/${tarball}"
+          printf '%s  %s\n' "$expected_sha" "$tmp/$tarball" | sha256sum -c -
+          tar -xzf "$tmp/$tarball" -C "$tmp"
+          install -m 0755 "$tmp/wasm-bindgen-${ver}-x86_64-unknown-linux-musl/wasm-bindgen" "${HOME}/.cargo/bin/wasm-bindgen"
+          wasm-bindgen --version
 
       - name: Set up Node
         uses: actions/setup-node@v7
