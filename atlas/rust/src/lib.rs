@@ -8,7 +8,7 @@ pub mod samplers;
 pub mod scene;
 pub mod targets;
 
-use crate::core::{DrawKind, Metric, Oracle, Sampler};
+use crate::core::{Chart, DrawKind, Metric, Oracle, Sampler};
 use crate::rng::Rng;
 use crate::scene::Scene;
 use crate::targets::{Target, TargetId, ALL_TARGETS};
@@ -236,6 +236,28 @@ impl Engine {
             .join("\u{1e}")
     }
 
+    /// The last micro-step in words: `title, what, why` joined by U+001F, then the facts as
+    /// `label U+001F value` records, all joined by U+001E.
+    pub fn narration(&self) -> String {
+        let n = self.sampler.narrate();
+        std::iter::once([n.title, n.what, n.why].join("\u{1f}"))
+            .chain(n.facts.iter().map(|m| format!("{}\u{1f}{}", m.label, m.value)))
+            .collect::<Vec<_>>()
+            .join("\u{1e}")
+    }
+
+    /// The chart that goes with `narration`: a kind (0 none, 1 energy, 2 ladder, 3 bands), then data.
+    /// Energy data starts with the total at the start of the path, then has `U, K` per step.
+    pub fn narration_chart(&self) -> Vec<f64> {
+        let (kind, data) = match self.sampler.narrate().chart {
+            Chart::None => (0.0, Vec::new()),
+            Chart::Energy { start, steps } => (1.0, std::iter::once(start).chain(steps).collect()),
+            Chart::Ladder(v) => (2.0, v),
+            Chart::Bands(v) => (3.0, v),
+        };
+        std::iter::once(kind).chain(data).collect()
+    }
+
     /// The method's stage itinerary as `label U+001F state` records joined by U+001E; empty for
     /// methods without stages. States: 0 ahead, 1 now, 2 done, 3 skipped.
     pub fn stages(&self) -> String {
@@ -369,6 +391,13 @@ pub fn target_info(key: &str, seed: u32) -> String {
 pub fn density_grid(key: &str, seed: u32, nx: usize, ny: usize) -> Vec<f64> {
     let t = Target::new(TargetId::from_key(key).unwrap_or(TargetId::Banana), seed);
     grid_in(&t, t.bounds(), nx, ny)
+}
+
+/// The unnormalized log-density at a point. The grids are shifted to a peak of zero, so the
+/// page needs one absolute value to place a level set on them.
+#[wasm_bindgen]
+pub fn log_density(key: &str, seed: u32, x: f64, y: f64) -> f64 {
+    Target::new(TargetId::from_key(key).unwrap_or(TargetId::Banana), seed).log_prob([x, y])
 }
 
 /// Keep the 2D viewport and its mass estimates unchanged. For the surface,

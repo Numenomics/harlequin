@@ -1,3 +1,4 @@
+import { RELIEF } from "./geometry.js";
 // The mesh and inverse transport stay on the GPU between frames. The camera
 // uses the same orthographic projection as the sampler's canvas overlay.
 const vertex = `#version 300 es
@@ -19,8 +20,8 @@ void main(){
   height=position.z;
   grid=latent;
   uv=.5+.5*position.xy/extent;
-  float y=depth*camera.z - .86*height*camera.w;
-  float distanceToEye=depth*camera.w + .86*height*camera.z;
+  float y=depth*camera.z - ${RELIEF}*height*camera.w;
+  float distanceToEye=depth*camera.w + ${RELIEF}*height*camera.z;
   gl_Position=vec4(offsetX+dot(position.xy,right)*viewport.x,viewport.z-y*viewport.y,-distanceToEye/4.,1.);
   if(dots){
     gl_PointSize=2.*(slope.x*viewport.w+1.);
@@ -49,6 +50,7 @@ uniform vec3 draw;
 uniform vec3 paper;
 uniform bool dots;
 uniform bool showGrid;
+uniform bool rim;
 uniform vec4 viewport;
 uniform float opacity;
 out vec4 color;
@@ -68,12 +70,16 @@ void main(){
     color=vec4(mix(draw,paper,smoothstep(-.85,.1,edge))*a/255.,a);
     return;
   }
-  float m=sqrt(max(0.,height));
+  // Look through the near walls and the near rim, onto the valley floor.
+  if(rim!=(height>.93) || !gl_FrontFacing)discard;
+  // Deep ground takes the strong tint. The rim fades to paper.
+  float m=clamp(1.-height,0.,1.);
   vec3 base=mix(low,high,m);
-  float delta=abs(height*10.-round(height*10.));
-  float aa=clamp(fwidth(height)*5.,.001,.25);
-  float band=1.-.28*smoothstep(.02,.04,height)*(1.-smoothstep(.055-aa,.055+aa,delta));
-  float a=showGrid?max(coverage(grid.x),coverage(grid.y))*min(1.,m*sqrt(5.))*.5:0.;
+  // One contour per nat of energy, with a constant width in pixels.
+  float delta=abs(height*10.-round(height*10.))/max(1e-5,fwidth(height*10.));
+  float ends=smoothstep(.03,.05,height)*(1.-smoothstep(.9,.96,height));
+  float band=1.-.3*ends*(1.-smoothstep(.5*viewport.w,.5*viewport.w+1.,delta));
+  float a=showGrid?max(coverage(grid.x),coverage(grid.y))*min(1.,m*4.)*.5:0.;
   // The same tint as the raster in surface.js.
   vec3 surface=mix(shadow,base,clamp((shade-.55)/.45,0.,1.))*band;
   if(cells)surface=mix(surface,cell,texture(partitionMap,uv).a);
@@ -188,7 +194,8 @@ export function terrainGL(canvas, onLoss) {
       ["paper", "paper"],
     ].map(([key, name]) => [key, uniform(name)]),
     alpha = uniform("opacity"),
-    showGrid = uniform("showGrid");
+    showGrid = uniform("showGrid"),
+    rim = uniform("rim");
   let previous, previousGrid, previousMotion, count, previousCloud, pointCount;
   return function paint({
     z,
@@ -279,7 +286,12 @@ export function terrainGL(canvas, onLoss) {
     gl.uniform1i(showGrid, show);
     gl.uniform1f(alpha, opacity);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, 0);
+    // The rim goes first and leaves no depth, so the valleys draw over it.
+    for (const pass of [1, 0]) {
+      gl.uniform1i(rim, pass);
+      gl.depthMask(!pass);
+      gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, 0);
+    }
     if (!cloud) return;
     gl.bindVertexArray(particles);
     if (previousCloud !== cloud) {

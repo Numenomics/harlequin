@@ -4,7 +4,7 @@
 //! mode scouting, coordinate-symmetry discovery, warmup basin-evidence screening, and
 //! per-stage chain histories, then publishes production draws live across two chains
 //! and refills with independent batches for continuous stepping.
-use crate::core::{mat, DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{at, mat, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
 use crate::scene::{flag, Ink, Scene};
 use numenomics_vnext::{
@@ -422,6 +422,68 @@ impl Sampler for CascadeV08 {
             return Phase::new("Running Phase-0 scout & routing", Tone::Secondary);
         }
         Phase::new(NAMES[self.stage as usize], Tone::Active)
+    }
+
+    fn narrate(&self) -> Narration {
+        if let Some(e) = &self.error {
+            return Narration::new("Run stopped", e.clone(), "The engine could not continue from this state.");
+        }
+        let Some(d) = &self.diag else {
+            return Narration::new(
+                "Ready to run Cascade v0.8",
+                "The first step runs Phase-0 scouting, warmup, and the initial production batch inside the engine.",
+                "Subsequent steps walk through the captured stages one at a time before streaming production draws.",
+            );
+        };
+        let kernel = kernel_name(d.kernel);
+        let found = self.basins.iter().filter(|b| !b.pruned).count();
+        match self.stage {
+            Stage::Scout => Narration::new(
+                "Mapped posterior basins",
+                format!("Multi-start scouts located {found} active basins and estimated their local scales."),
+                "Knowing the basin layout and any exact coordinate symmetries lets Cascade select a matching kernel instead of relying on one fixed sampler.",
+            )
+            .fact("Basins kept", d.n_basins_effective.to_string())
+            .fact("Traps pruned", d.n_pruned_traps.to_string()),
+            Stage::Warmup => Narration::new(
+                "Completed adaptive warmup",
+                "Ran warmup chains to screen basin evidence, test funnel conditioning, and estimate preconditioning scales.",
+                "Warmup tunes step sizes and covariance geometry before locking them; none of these warmup states count as production draws.",
+            ),
+            Stage::Freeze => Narration::new(
+                "Froze sampling plan",
+                format!("Routed this posterior to {kernel} and locked all tuning parameters."),
+                "Freezing the metric, step size, and routing before production guarantees a stationary target distribution.",
+            )
+            .fact("Kernel", kernel),
+            Stage::Chain => {
+                let Some(q) = self.heads[self.last_chain] else {
+                    return Narration::new(
+                        "Ready for production draws",
+                        "Both chains start from their converged warmup endpoints.",
+                        "Running two independent chains lets you compare convergence and mixing directly.",
+                    );
+                };
+                let mut said = Narration::new(
+                    format!("Chain {} emitted a draw", self.last_chain + 1),
+                    match self.prev_head {
+                        Some(p) if p == q => format!("Chain stayed at {}, recording it again.", at(q)),
+                        Some(p) => format!("Chain moved from {} to {}.", at(p), at(q)),
+                        None => format!("First draw of this batch landed at {}.", at(q)),
+                    },
+                    if self.is_jump_kernel() {
+                        "The dashed arc connects consecutive draws across a nonlocal jump without traversing the space between them."
+                    } else {
+                        "The line connects consecutive chain draws; the underlying trajectory followed curved local dynamics between them."
+                    },
+                )
+                .fact("Kernel", kernel);
+                if let (Some(p), false) = (self.prev_head, self.is_jump_kernel()) {
+                    said = said.fact("Displacement", format!("{:.2}", (q[0] - p[0]).hypot(q[1] - p[1])));
+                }
+                said
+            }
+        }
     }
 
     fn draws(&self) -> &Draws {

@@ -12,56 +12,41 @@ pub enum TargetId {
     StudentT,
     Donut,
     TwoMoons,
-    EightSchools,
     StiffGaussian,
     Logistic,
     Squiggle,
     CrossingTraces,
     PhaseAliases,
-    RingOfEight,
-    Motorcycle,
     Bod,
     Mixture,
     SpikeSlab,
     Comb,
     Fuzzed,
     GpPeriodic,
-    MetaD,
-    Ordinal,
-    NeuralNet,
     MoireLattice,
-    RosensweigCrown,
     InducedFit,
-    MiuraAccordion,
 }
 
-pub const ALL_TARGETS: [TargetId; 27] = [
+/// Ordered as in the page's catalog.
+pub const ALL_TARGETS: [TargetId; 19] = [
     TargetId::Banana,
     TargetId::Funnel,
-    TargetId::EightSchools,
-    TargetId::TwoMoons,
-    TargetId::FourModes,
-    TargetId::RingOfEight,
-    TargetId::SpikeSlab,
+    TargetId::Squiggle,
+    TargetId::StiffGaussian,
     TargetId::StudentT,
     TargetId::Donut,
-    TargetId::StiffGaussian,
-    TargetId::Logistic,
-    TargetId::Squiggle,
+    TargetId::TwoMoons,
+    TargetId::FourModes,
+    TargetId::InducedFit,
+    TargetId::MoireLattice,
     TargetId::CrossingTraces,
     TargetId::PhaseAliases,
-    TargetId::MoireLattice,
-    TargetId::RosensweigCrown,
-    TargetId::InducedFit,
-    TargetId::MiuraAccordion,
-    TargetId::Motorcycle,
+    TargetId::SpikeSlab,
+    TargetId::Logistic,
     TargetId::Bod,
     TargetId::Mixture,
     TargetId::Comb,
     TargetId::GpPeriodic,
-    TargetId::MetaD,
-    TargetId::Ordinal,
-    TargetId::NeuralNet,
     TargetId::Fuzzed,
 ];
 
@@ -74,27 +59,19 @@ impl TargetId {
             Self::StudentT => "student_t",
             Self::Donut => "donut",
             Self::TwoMoons => "two_moons",
-            Self::EightSchools => "eight_schools",
             Self::StiffGaussian => "stiff_gaussian",
             Self::Logistic => "logistic",
             Self::Squiggle => "squiggle",
             Self::CrossingTraces => "crossing_traces",
             Self::PhaseAliases => "phase_aliases",
-            Self::RingOfEight => "ring_of_eight",
-            Self::Motorcycle => "motorcycle",
             Self::Bod => "bod",
             Self::Mixture => "mixture",
             Self::SpikeSlab => "spike_slab",
             Self::Comb => "comb",
             Self::Fuzzed => "fuzzed",
             Self::GpPeriodic => "gp_periodic",
-            Self::MetaD => "meta_d",
-            Self::Ordinal => "ordinal",
-            Self::NeuralNet => "neural_net",
             Self::MoireLattice => "moire_lattice",
-            Self::RosensweigCrown => "rosensweig_crown",
             Self::InducedFit => "induced_fit",
-            Self::MiuraAccordion => "miura_accordion",
         }
     }
 
@@ -103,97 +80,9 @@ impl TargetId {
     }
 }
 
-const SCHOOL_Y: [f64; 8] = [28.0, 8.0, -3.0, 7.0, -1.0, 1.0, 18.0, 12.0];
-const SCHOOL_SIGMA: [f64; 8] = [15.0, 10.0, 16.0, 11.0, 9.0, 11.0, 10.0, 18.0];
-
-/// The motorcycle crash-test data (Silverman 1985; `MASS::mcycle`), every fourth of the 133
-/// observations: time after impact in ms and head acceleration in g.
-pub const MCYCLE_MS: [f64; 34] = [
-    2.4, 4.0, 7.8, 9.6, 11.0, 13.8, 14.6, 15.4, 15.6, 16.0, 16.2, 16.8, 17.6, 17.8, 19.4, 20.4, 22.0, 24.2, 25.0, 26.0,
-    27.0, 27.6, 28.6, 31.2, 33.4, 35.2, 35.6, 38.0, 40.4, 42.8, 44.4, 47.8, 53.2, 57.6,
-];
-pub const MCYCLE_G: [f64; 34] = [
-    0.0, -2.7, -2.7, -2.7, -5.4, 0.0, -9.3, -22.8, -40.2, -42.9, -61.7, -71.0, -85.6, -104.4, -85.6, -117.9, -123.1,
-    -95.1, -57.6, -5.4, -16.0, 4.0, 46.9, 8.1, 16.0, -16.0, 32.1, 10.7, -13.3, 0.0, 0.0, -14.7, -14.7, 10.7,
-];
-
 /// Biochemical oxygen demand (Bates and Watts 1988; R's `datasets::BOD`): days and mg/l.
 pub const BOD_DAYS: [f64; 6] = [1.0, 2.0, 3.0, 4.0, 5.0, 7.0];
 pub const BOD_DEMAND: [f64; 6] = [8.3, 10.3, 19.0, 16.0, 15.6, 19.8];
-
-/// Gaussian-process regression on the motorcycle data with a squared-exponential kernel,
-/// `y ~ N(0, α² (K_ρ + λ I))`. The latent curve is integrated out as usual, and so is the
-/// signal variance `α² ~ InvGamma(1, 1)`, which leaves an exact two-parameter posterior over
-/// the length-scale ρ (ms) and the noise-to-signal ratio λ.
-#[derive(Clone, Debug)]
-pub struct MotorcycleGp {
-    /// Standardised accelerations.
-    y: Vec<f64>,
-    /// Squared time differences, row-major.
-    d2: Vec<f64>,
-}
-
-impl MotorcycleGp {
-    fn new() -> Self {
-        let n = MCYCLE_MS.len();
-        let mean = MCYCLE_G.iter().sum::<f64>() / n as f64;
-        let sd = (MCYCLE_G.iter().map(|a| (a - mean).powi(2)).sum::<f64>() / (n as f64 - 1.0)).sqrt();
-        let y = MCYCLE_G.iter().map(|a| (a - mean) / sd).collect();
-        let mut d2 = vec![0.0; n * n];
-        for i in 0..n {
-            for j in 0..n {
-                d2[i * n + j] = (MCYCLE_MS[i] - MCYCLE_MS[j]).powi(2);
-            }
-        }
-        Self { y, d2 }
-    }
-
-    /// log p(log ρ, log λ | y), up to a constant. Priors: log ρ ~ N(log 5, 1), log λ ~ N(log 0.2, 1.5²).
-    fn log_prob(&self, log_rho: f64, log_lambda: f64) -> f64 {
-        let n = self.y.len();
-        let (rho, lambda) = (log_rho.exp(), log_lambda.exp());
-        if !(rho.is_finite() && lambda.is_finite() && rho > 0.0) {
-            return f64::NEG_INFINITY;
-        }
-        // Cholesky of A = K_ρ + (λ + jitter) I, in place in the lower triangle.
-        let inv = -0.5 / (rho * rho);
-        let mut l = vec![0.0; n * n];
-        let mut log_det = 0.0;
-        for i in 0..n {
-            for j in 0..=i {
-                let mut v = (self.d2[i * n + j] * inv).exp();
-                if i == j {
-                    v += lambda + 1e-9;
-                }
-                for k in 0..j {
-                    v -= l[i * n + k] * l[j * n + k];
-                }
-                if i == j {
-                    if !(v > 0.0) {
-                        return f64::NEG_INFINITY;
-                    }
-                    l[i * n + i] = v.sqrt();
-                    log_det += 2.0 * l[i * n + i].ln();
-                } else {
-                    l[i * n + j] = v / l[j * n + j];
-                }
-            }
-        }
-        // yᵀ A⁻¹ y = |L⁻¹ y|².
-        let mut quad = 0.0;
-        let mut w = vec![0.0; n];
-        for i in 0..n {
-            let mut v = self.y[i];
-            for k in 0..i {
-                v -= l[i * n + k] * w[k];
-            }
-            w[i] = v / l[i * n + i];
-            quad += w[i] * w[i];
-        }
-        let prior = -0.5 * (log_rho - 5.0f64.ln()).powi(2) - 0.5 * ((log_lambda - 0.2f64.ln()) / 1.5).powi(2);
-        -0.5 * log_det - (1.0 + 0.5 * n as f64) * (1.0 + 0.5 * quad).ln() + prior
-    }
-}
 
 /// Noise standard deviation of the BOD model in mg/l, fixed near the least-squares residual scale.
 pub const BOD_SIGMA: f64 = 2.5;
@@ -231,7 +120,7 @@ fn mixture_log_prob(mu1: f64, mu2: f64) -> f64 {
     lp
 }
 
-/// Spike and slab: (weight, centre x, centre y, standard deviation) of the two round Gaussians.
+/// Spike and slab: (weight, center x, center y, standard deviation) of the two round Gaussians.
 pub const SPIKE_SLAB: [(f64, f64, f64, f64); 2] = [(0.5, 0.0, 0.0, 1.6), (0.5, 1.0, -0.8, 0.07)];
 
 /// Five simulated readings of a sinusoid with frequency 0.31 and amplitude 1, taken about once
@@ -356,23 +245,11 @@ fn log_sigmoid(t: f64) -> f64 {
 }
 
 
-/// Standard normal CDF from the Abramowitz–Stegun 7.1.26 erf approximation
-/// (|error| < 1.5e-7), which is plenty for a picture and keeps the density cheap.
-fn norm_cdf(x: f64) -> f64 {
-    let z = x / std::f64::consts::SQRT_2;
-    let t = 1.0 / (1.0 + 0.3275911 * z.abs());
-    let poly = t
-        * (0.254829592
-            + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
-    let erf = 1.0 - poly * (-z * z).exp();
-    0.5 * (1.0 + if z >= 0.0 { erf } else { -erf })
-}
-
 // ---------------------------------------------------------------------------
 // Periodic Gaussian process
 // ---------------------------------------------------------------------------
 
-/// Ten readings of a noisy sine wave, standardised. The record spans 1.2 time units,
+/// Ten readings of a noisy sine wave, standardized. The record spans 1.2 time units,
 /// barely two cycles, so the period is only loosely identified.
 pub const GP_PERIODIC_T: [f64; 10] = [
     0.0,
@@ -448,301 +325,21 @@ fn gp_periodic_log_prob(log_period: f64, log_ell: f64) -> f64 {
     -0.5 * log_det - (1.0 + 0.5 * N as f64) * (1.0 + 0.5 * quad).ln() + prior
 }
 
-// ---------------------------------------------------------------------------
-// Meta-d′ confidence ratings
-// ---------------------------------------------------------------------------
-
-/// Aggregated confidence counts `[stimulus][response][confidence]` for 900 trials from a
-/// single observer with `d′ = 1.3`, type-1 criterion `c = 0.3`, `M = 0.9` and equal
-/// confidence-criterion gaps of 0.5.
-const METAD_COUNTS: [[[u32; 3]; 2]; 2] =
-    [[[80, 83, 222], [34, 15, 14]], [[69, 55, 49], [91, 80, 108]]];
-
-/// The joint probability of response `r` and confidence `k` given stimulus `s`, with the
-/// meta-d′ model's truncated type-2 distribution and hmetad's cumulative log-gap criteria.
-fn metad_prob(s: usize, r: usize, k: usize, m: f64, gap: f64) -> f64 {
-    let d1 = 1.3;
-    let c = 0.3;
-    let md = m * d1;
-    let ms = s as f64 * d1 - 0.5 * d1;
-    let msm = s as f64 * md - 0.5 * md;
-    let m0 = [c - gap, c - 2.0 * gap];
-    let m1 = [c + gap, c + 2.0 * gap];
-    let pr = if r == 1 {
-        1.0 - norm_cdf(c - ms)
-    } else {
-        norm_cdf(c - ms)
-    };
-    let (num, den) = if r == 0 {
-        let den = norm_cdf(c - msm);
-        let num = match k {
-            0 => den - norm_cdf(m0[0] - msm),
-            1 => norm_cdf(m0[0] - msm) - norm_cdf(m0[1] - msm),
-            _ => norm_cdf(m0[1] - msm),
-        };
-        (num, den)
-    } else {
-        let den = 1.0 - norm_cdf(c - msm);
-        let num = match k {
-            0 => norm_cdf(m1[0] - msm) - norm_cdf(c - msm),
-            1 => norm_cdf(m1[1] - msm) - norm_cdf(m1[0] - msm),
-            _ => 1.0 - norm_cdf(m1[1] - msm),
-        };
-        (num, den)
-    };
-    pr * num / den.max(1e-300)
-}
-
-/// `log p(log M, log gap | counts)` in the hmetad parameterisation: the M-ratio and the
-/// successive confidence-criterion differences are modelled on the log scale, so every
-/// parameter is unconstrained.
-fn metad_log_prob(log_m: f64, log_gap: f64) -> f64 {
-    let m = log_m.exp();
-    let gap = log_gap.exp();
-    let mut ll = 0.0;
-    for s in 0..2 {
-        for r in 0..2 {
-            for k in 0..3 {
-                let n = METAD_COUNTS[s][r][k] as f64;
-                if n > 0.0 {
-                    ll += n * metad_prob(s, r, k, m, gap).max(1e-300).ln();
-                }
-            }
-        }
-    }
-    ll - 0.5 * (log_m / 0.25).powi(2) - 0.5 * ((log_gap - 0.5f64.ln()) / 0.25).powi(2)
-}
-
-// ---------------------------------------------------------------------------
-// Multilevel ordinal regression
-// ---------------------------------------------------------------------------
-
-const ORDINAL_X: [f64; 12] = [
-    -0.0068267799,
-    1.0461432923,
-    0.7415884213,
-    0.7239565416,
-    1.6187762233,
-    -1.2055581426,
-    -0.6269554711,
-    -1.3206632116,
-    -0.1077525079,
-    0.9987636553,
-    -0.0219478863,
-    0.4958800665,
-];
-const ORDINAL_Y: [usize; 12] = [1, 3, 2, 3, 2, 1, 2, 2, 2, 4, 2, 4];
-const ORDINAL_SUBJ: [usize; 12] = [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1];
-const ORDINAL_ITEM: [usize; 12] = [0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1];
-const ORDINAL_KAPPA: [f64; 3] = [-1.0, 0.0, 1.0];
-const ORDINAL_ITEM_SD: f64 = 0.4;
-
-/// Two-point Gauss–Hermite rule for a standard normal expectation: exact for the mean
-/// and variance of each intercept, which is what a picture needs.
-const GH2_NODES: [f64; 2] = [-1.0, 1.0];
-const GH2_WEIGHTS: [f64; 2] = [0.5, 0.5];
-
-/// `log p(β, log σ_subject | y)` for an ordered probit with crossed subject and item
-/// random intercepts (two subjects, two items). The four intercepts are shared by every
-/// observation and integrated out together by two-point Gauss–Hermite quadrature; the
-/// item scale is fixed at 0.4.
-/// The crossed random-effects marginal: every subject and item intercept is shared by
-/// all of that subject's or item's observations, so the product over observations sits
-/// inside the integral.
-fn ordinal_marginal(
-    x: &[f64],
-    y: &[usize],
-    subj: &[usize],
-    item: &[usize],
-    n_subj: usize,
-    n_item: usize,
-    beta: f64,
-    log_sig: f64,
-) -> f64 {
-    let sig = log_sig.exp();
-    let mut acc = 0.0;
-    for sm in 0..(1usize << n_subj) {
-        let mut z = [0.0f64; 8];
-        let mut wz = 1.0;
-        for j in 0..n_subj {
-            let high = (sm >> j) & 1 == 1;
-            z[j] = GH2_NODES[high as usize];
-            wz *= GH2_WEIGHTS[high as usize];
-        }
-        for im in 0..(1usize << n_item) {
-            let mut u = [0.0f64; 8];
-            let mut wu = 1.0;
-            for j in 0..n_item {
-                let high = (im >> j) & 1 == 1;
-                u[j] = GH2_NODES[high as usize];
-                wu *= GH2_WEIGHTS[high as usize];
-            }
-            let mut prod = 1.0;
-            for t in 0..x.len() {
-                let yy = y[t];
-                let lo = if yy == 1 {
-                    f64::NEG_INFINITY
-                } else {
-                    ORDINAL_KAPPA[yy - 2]
-                };
-                let hi = if yy == 4 {
-                    f64::INFINITY
-                } else {
-                    ORDINAL_KAPPA[yy - 1]
-                };
-                let eta = beta * x[t] + sig * z[subj[t]] + ORDINAL_ITEM_SD * u[item[t]];
-                prod *= (norm_cdf(hi - eta) - norm_cdf(lo - eta)).max(1e-300);
-            }
-            acc += wz * wu * prod;
-        }
-    }
-    acc.ln()
-}
-
-fn ordinal_log_prob(beta: f64, log_sig: f64) -> f64 {
-    let lp = -0.5 * beta * beta - 0.5 * ((log_sig - 0.4f64.ln()) / 0.5).powi(2);
-    lp + ordinal_marginal(
-        &ORDINAL_X,
-        &ORDINAL_Y,
-        &ORDINAL_SUBJ,
-        &ORDINAL_ITEM,
-        2,
-        2,
-        beta,
-        log_sig,
-    )
-}
-
-// ---------------------------------------------------------------------------
-// Neural-network weights
-// ---------------------------------------------------------------------------
-
-const NN_X: [[f64; 2]; 60] = [
-    [0.527987, -0.64],
-    [0.559434, -0.207476],
-    [0.634795, -0.028198],
-    [0.484999, 0.074771],
-    [0.528695, 0.574273],
-    [0.437549, 0.418948],
-    [0.282768, 0.94662],
-    [0.282275, 0.708],
-    [0.172128, 0.92872],
-    [0.035386, 1.144243],
-    [-0.077079, 1.384697],
-    [-0.145207, 1.337739],
-    [-0.230569, 1.581087],
-    [-0.493746, 1.495889],
-    [-0.571819, 1.529874],
-    [-0.717601, 1.553513],
-    [-0.755025, 1.490083],
-    [-0.946279, 1.431573],
-    [-1.067245, 1.244353],
-    [-1.089439, 1.18193],
-    [-1.130883, 1.291141],
-    [-1.448534, 1.103759],
-    [-1.477096, 0.923261],
-    [-1.478679, 0.509015],
-    [-1.567652, 0.538157],
-    [-1.5435, 0.230839],
-    [-1.605028, 0.036456],
-    [-1.712097, -0.144071],
-    [-1.609446, -0.189456],
-    [-1.548376, -0.400217],
-    [-0.508119, 0.640257],
-    [-0.601515, 0.309449],
-    [-0.446375, 0.052458],
-    [-0.493201, -0.113821],
-    [-0.418121, -0.360174],
-    [-0.412346, -0.480552],
-    [-0.324867, -0.797742],
-    [-0.189588, -1.018337],
-    [-0.24386, -1.16773],
-    [0.004806, -1.18849],
-    [-0.022215, -1.396509],
-    [0.186804, -1.479014],
-    [0.187973, -1.345772],
-    [0.314751, -1.507277],
-    [0.520596, -1.546058],
-    [0.641819, -1.328489],
-    [0.733653, -1.621527],
-    [0.764184, -1.445618],
-    [0.98456, -1.318051],
-    [1.089818, -1.316342],
-    [1.178753, -1.207898],
-    [1.338669, -1.057716],
-    [1.424923, -0.628144],
-    [1.531638, -0.884461],
-    [1.688032, -0.467695],
-    [1.561818, -0.205061],
-    [1.674056, -0.186258],
-    [1.662441, -0.020331],
-    [1.729601, 0.448329],
-    [1.710598, 0.589056],
-];
-const NN_Y: [f64; 60] = [
-    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
-    1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
-    1.0, 1.0, 1.0,
-];
-const NN_W1: [[f64; 6]; 2] = [
-    [0.47243, -2.654662, 0.47243, 0.47243, -0.47243, -0.47243],
-    [-0.33649, -0.600364, -0.33649, -0.33649, 0.33649, 0.33649],
-];
-const NN_B1: [f64; 6] = [
-    -0.001471, 0.046074, -0.001471, -0.001471, 0.001471, 0.001471,
-];
-const NN_W2: [f64; 6] = [1.376666, 2.521828, 1.376666, 1.376666, -1.376666, -1.376666];
-const NN_B2: f64 = -0.029591614057250967;
-/// The hidden unit whose two incoming weights are the axes.
-const NN_UNIT: usize = 1;
-
-/// `log p(w₁, w₂ | data)` for a six-unit tanh network on two moons, with all other
-/// weights fixed at their fitted values and a unit Gaussian prior on the two shown.
-fn nn_log_prob(w1: f64, w2: f64) -> f64 {
-    let mut ll = 0.0;
-    for i in 0..60 {
-        let mut z = NN_B2;
-        for j in 0..6 {
-            let a0 = if j == NN_UNIT { w1 } else { NN_W1[0][j] };
-            let a1 = if j == NN_UNIT { w2 } else { NN_W1[1][j] };
-            let h = (NN_X[i][0] * a0 + NN_X[i][1] * a1 + NN_B1[j]).tanh();
-            z += h * NN_W2[j];
-        }
-        ll += NN_Y[i] * z - log_add_exp(0.0, z);
-    }
-    ll - 0.5 * (w1 * w1 + w2 * w2)
-}
-
-/// Broad central decoy basin (30% mass) surrounded by six narrow outer spikes (70% mass):
-/// `(weight, mean_x, mean_y, sigma)`.
-pub const ROSENSWEIG_CROWN: [(f64, f64, f64, f64); 7] = [
-    (0.30, 0.0, 0.0, 1.20),
-    (0.13, 2.761, 0.705, 0.24),
-    (0.11, 0.768, 2.745, 0.24),
-    (0.12, -1.993, 2.039, 0.24),
-    (0.11, -2.761, -0.705, 0.24),
-    (0.12, -0.768, -2.745, 0.24),
-    (0.11, 1.993, -2.039, 0.24),
-];
-
 #[derive(Clone, Debug)]
 pub struct Target {
     pub id: TargetId,
     pub seed: u32,
     flow: Option<Flow>,
     logistic: Vec<[f64; 3]>,
-    gp: Option<MotorcycleGp>,
     bounds: [f64; 4],
 }
 
 impl Target {
     pub fn new(id: TargetId, seed: u32) -> Self {
-        let mut t = Self { id, seed, flow: None, logistic: Vec::new(), gp: None, bounds: [0.0; 4] };
+        let mut t = Self { id, seed, flow: None, logistic: Vec::new(), bounds: [0.0; 4] };
         match id {
             TargetId::Fuzzed => t.flow = Some(Flow::from_seed(seed)),
             TargetId::Logistic => t.logistic = logistic_data(),
-            TargetId::Motorcycle => t.gp = Some(MotorcycleGp::new()),
             _ => {}
         }
         t.bounds = t.compute_bounds();
@@ -757,76 +354,55 @@ impl Target {
             TargetId::StudentT => "Student-t, ν = 1.8",
             TargetId::Donut => "Donut",
             TargetId::TwoMoons => "Two moons",
-            TargetId::EightSchools => "Eight schools",
             TargetId::StiffGaussian => "Stiff Gaussian",
             TargetId::Logistic => "Logistic regression",
             TargetId::Squiggle => "Squiggle",
             TargetId::CrossingTraces => "Crossing traces",
             TargetId::PhaseAliases => "Phase aliases",
-            TargetId::RingOfEight => "Ring of eight",
-            TargetId::Motorcycle => "Motorcycle GP",
             TargetId::Bod => "Oxygen demand",
             TargetId::Mixture => "Label switching",
             TargetId::SpikeSlab => "Spike and slab",
             TargetId::Comb => "Frequency comb",
             TargetId::Fuzzed => "Fuzzed posterior",
             TargetId::GpPeriodic => "Periodic GP",
-            TargetId::MetaD => "Meta-d′ confidence",
-            TargetId::Ordinal => "Multilevel ordinal",
-            TargetId::NeuralNet => "Neural-network weights",
             TargetId::MoireLattice => "Moiré superlattice",
-            TargetId::RosensweigCrown => "Rosensweig crown",
             TargetId::InducedFit => "Induced-fit trio",
-            TargetId::MiuraAccordion => "Miura-Ori pleat",
         }
     }
 
     pub fn blurb(&self) -> &'static str {
         match self.id {
-            TargetId::Banana => "A curved valley. Straight-line proposals keep cutting the corner.",
-            TargetId::Funnel => "The scale of x depends exponentially on y. One step size cannot fit both the neck and the mouth.",
-            TargetId::FourModes => "Four separated modes with unequal weights. Local samplers get stuck in whichever they find first.",
-            TargetId::StudentT => "Correlated, with polynomial tails so heavy that the variance is infinite.",
-            TargetId::Donut => "Mass on a thin ring. Every direction is curved.",
+            TargetId::Banana => "A curved valley where straight-line proposals keep cutting across the bend.",
+            TargetId::Funnel => "The scale of x depends exponentially on y, so no single step size fits both the narrow neck and the wide mouth.",
+            TargetId::FourModes => "Four separated modes with unequal weights. Local samplers get trapped in whichever mode they find first.",
+            TargetId::StudentT => "A correlated Student-t distribution with polynomial tails so heavy that the variance is infinite.",
+            TargetId::Donut => "Probability mass concentrated on a thin ring that curves away from every straight tangent.",
             TargetId::TwoMoons => "Two interleaved crescents, the classic shape of the two-moons simulator posterior.",
-            TargetId::EightSchools => "The centered eight-schools model: school 1's effect against log τ, with μ and the other seven schools integrated out exactly. Small τ makes a funnel.",
-            TargetId::StiffGaussian => "A Gaussian with condition number 576. Leapfrog stability needs ε below 0.24, so the long axis takes hundreds of steps.",
-            TargetId::Logistic => "Two coefficients of a logistic regression on 16 points with a weak prior. Skewed where the data nearly separate.",
-            TargetId::Squiggle => "A sine-shaped ridge. Curvature changes sign along the valley.",
-            TargetId::CrossingTraces => "A sensor can reverse the sign of a wave. Two thin paths cross twice. Can the sampler switch paths at a crossing and still give the stronger signal its 70% share? Both axes use log odds.",
-            TargetId::PhaseAliases => "A periodic reading repeats along a curved band. Several locations explain the same phase. Watch whether the sampler reaches all the peaks. Both axes use log odds.",
-            TargetId::RingOfEight => "Eight equal modes on a circle, far apart. A test of whether a method finds all of them.",
-            TargetId::Motorcycle => "Gaussian-process regression on the motorcycle crash-test data (every fourth of the 133 points). The curve and the signal variance are integrated out exactly, which leaves the kernel's length-scale against the noise-to-signal ratio.",
-            TargetId::Bod => "A saturating curve fitted to six oxygen-demand measurements. The data cannot tell a high ceiling approached slowly from a low one reached fast, so the posterior is a long bent ridge.",
-            TargetId::Mixture => "The two means of a two-component mixture fitted to 17 Old Faithful eruption lengths. Swapping the labels gives the same fit, so the posterior has two mirror-image modes with nothing between them.",
-            TargetId::SpikeSlab => "A needle holding half the mass inside a broad Gaussian that holds the rest. A step size that suits one is 23 times wrong for the other.",
-            TargetId::Comb => "Frequency against amplitude of a sinusoid read five times, about once per time unit (simulated). Such readings cannot tell a frequency from its aliases, so the posterior is a row of teeth, alternately up and down, joined along zero amplitude.",
-            TargetId::Fuzzed => "A random invertible warp of a two-component mixture, generated like a Bayes-AFL test case. The density is exact. Reroll for a new one.",
-            TargetId::GpPeriodic => "Gaussian-process regression with a periodic kernel on ten noisy readings of a sine wave. The signal variance is integrated out exactly, leaving the period against the length-scale; the record covers barely two cycles, so several periods fit almost as well.",
-            TargetId::MetaD => "The meta-d′ model for confidence ratings in the hmetad parameterisation: log M = log(meta-d′/d′) against a log confidence-criterion gap, with d′ and the type-1 criterion fixed. The ridge is the trade-off between metacognitive efficiency and how far the confidence criteria spread.",
-            TargetId::Ordinal => "A four-level ordinal regression with crossed subject and item random intercepts (two subjects, two items). All four intercepts are integrated out together by Gauss–Hermite quadrature, leaving the fixed effect against the between-subject scale.",
-            TargetId::NeuralNet => "Two first-layer weights of a six-unit tanh network trained on two moons, with every other weight fixed at its fitted value. The symmetric hidden units mirror the modes, as they do in a full network posterior.",
-            TargetId::MoireLattice => "A Gaussian envelope modulated by two rotated cosine gratings (harlequin 143). Constructive interference carves twenty-odd isolated dimples separated by deep nodal troughs.",
-            TargetId::RosensweigCrown => "A broad central basin holding 30% of the mass surrounded by six sharp outer spikes holding the rest (harlequin 138). Gradient starts near the middle fall into the wide decoy pool.",
-            TargetId::InducedFit => "Two orthogonal 7:1 cigars and a curved banana pocket separated by deep barriers (harlequin 144). Isometric mirror jumps between the cigars land broadside on the opposite wall and reject.",
-            TargetId::MiuraAccordion => "A W-shaped origami accordion crease with three sharp mountain and valley hinges (harlequin 136). Smooth Gaussian proposals round off the kinks and spill mass into the empty V-valleys.",
+            TargetId::StiffGaussian => "A rotated Gaussian with condition number 576. Leapfrog stability forces ε below 0.24, so traversing the long axis takes hundreds of steps.",
+            TargetId::Logistic => "Two coefficients of a logistic regression on 16 observations under a weak prior, skewed where the classes nearly separate.",
+            TargetId::Squiggle => "A sine-shaped ridge whose curvature changes sign repeatedly along its length.",
+            TargetId::CrossingTraces => "Two thin sine-shaped branches (70% and 30% weight) that cross twice, plotted in log-odds coordinates. Samplers must switch branches at the crossings without distorting their relative mass.",
+            TargetId::PhaseAliases => "A periodic phase likelihood along a curved band, plotted in log-odds coordinates. Several separated peaks explain the same reading, testing whether a sampler can reach every alias.",
+            TargetId::Bod => "A saturating curve fitted to six biochemical oxygen-demand measurements. Because the data cannot easily separate a high ceiling approached slowly from a lower one reached quickly, the posterior forms a long bent ridge.",
+            TargetId::Mixture => "The two component means of a Gaussian mixture fitted to 17 Old Faithful eruption lengths. Swapping the labels leaves the likelihood unchanged, creating two mirror-image modes separated by a deep trough.",
+            TargetId::SpikeSlab => "A tight spike holding half the mass inside a broad Gaussian holding the rest. A step size tuned for one is 23 times too large or too small for the other.",
+            TargetId::Comb => "Frequency versus amplitude of a sinusoid sampled five times at roughly unit intervals. Aliasing makes nearby frequencies indistinguishable, carving a comb of alternating modes joined along zero amplitude.",
+            TargetId::Fuzzed => "A two-component mixture pushed through random invertible layers (like a Bayes-AFL test case), with an exact change-of-variables density. Click Reroll for a new target.",
+            TargetId::GpPeriodic => "Periodic Gaussian-process regression on ten noisy sine-wave readings, with signal variance integrated out. Because the record spans barely two cycles, multiple harmonic periods fit nearly as well.",
+            TargetId::MoireLattice => "A Gaussian envelope modulated by two rotated cosine gratings (Harlequin 143). Interference carves roughly twenty isolated modes separated by deep troughs.",
+            TargetId::InducedFit => "Two perpendicular 7:1 ridges and a curved banana mode separated by deep barriers (Harlequin 144). Simple mirror reflections between the two ridges land broadside across the narrow wall and reject.",
         }
     }
 
     pub fn axis_labels(&self) -> (&'static str, &'static str) {
         match self.id {
             TargetId::Funnel => ("x", "log scale y"),
-            TargetId::EightSchools => ("θ₁ / 10", "log τ"),
             TargetId::Logistic => ("β₁", "β₂"),
-            TargetId::Motorcycle => ("log length-scale ρ (ms)", "log noise-to-signal λ"),
             TargetId::Bod => ("log ceiling θ₁", "log rate θ₂"),
             TargetId::Mixture => ("mean μ₁ (min)", "mean μ₂ (min)"),
             TargetId::Comb => ("frequency f", "amplitude A"),
             TargetId::CrossingTraces | TargetId::PhaseAliases => ("logit u", "logit v"),
             TargetId::GpPeriodic => ("log period p", "log length-scale ℓ"),
-            TargetId::MetaD => ("log M = log(meta-d′/d′)", "log criterion gap"),
-            TargetId::Ordinal => ("fixed effect β", "log σ_subject"),
-            TargetId::NeuralNet => ("w₁ (input 1 → unit 2)", "w₂ (input 2 → unit 2)"),
             _ => ("x₁", "x₂"),
         }
     }
@@ -835,15 +411,11 @@ impl Target {
     pub fn equal_aspect(&self) -> bool {
         !matches!(
             self.id,
-            TargetId::EightSchools
-                | TargetId::Funnel
-                | TargetId::Motorcycle
+            TargetId::Funnel
                 | TargetId::Bod
                 | TargetId::Comb
                 | TargetId::CrossingTraces
                 | TargetId::GpPeriodic
-                | TargetId::MetaD
-                | TargetId::Ordinal
         )
     }
 
@@ -860,26 +432,18 @@ impl Target {
             TargetId::StudentT => [-6.0, 6.0, -6.0, 6.0],
             TargetId::Donut => [-4.2, 4.2, -4.2, 4.2],
             TargetId::TwoMoons => [-3.6, 3.6, -2.6, 2.6],
-            TargetId::EightSchools => [-2.6, 5.4, -6.0, 4.0],
             TargetId::StiffGaussian => [-6.0, 6.0, -4.5, 4.5],
             TargetId::Logistic => [-1.5, 6.5, -6.0, 1.5],
             TargetId::Squiggle => [-6.0, 6.0, -4.0, 4.0],
             TargetId::CrossingTraces => [-5.0, 5.0, -2.0, 2.0],
             TargetId::PhaseAliases => [-5.5, 5.5, -5.5, 5.5],
-            TargetId::RingOfEight => [-4.6, 4.6, -4.6, 4.6],
-            TargetId::Motorcycle => [0.2, 2.4, -4.4, 0.4],
             TargetId::Bod => [2.4, 4.2, -2.9, 1.7],
             TargetId::Mixture => [0.9, 5.5, 0.9, 5.5],
             TargetId::SpikeSlab => [-5.0, 5.0, -5.0, 5.0],
             TargetId::Comb => [-0.2, 1.7, -2.4, 2.4],
             TargetId::GpPeriodic => [-2.4, 1.4, -2.8, 2.3],
-            TargetId::MetaD => [-0.8, 0.4, -1.6, -0.2],
-            TargetId::Ordinal => [-2.5, 2.5, -2.0, 1.0],
-            TargetId::NeuralNet => [-4.5, 2.5, -6.0, 1.0],
             TargetId::MoireLattice => [-4.8, 4.8, -4.8, 4.8],
-            TargetId::RosensweigCrown => [-4.6, 4.6, -4.6, 4.6],
             TargetId::InducedFit => [-4.8, 4.8, -4.4, 4.4],
-            TargetId::MiuraAccordion => [-4.8, 4.8, -2.4, 4.0],
             TargetId::Fuzzed => {
                 let flow = self.flow.as_ref().expect("fuzzed target has a flow");
                 let mut rng = Rng::new(7 + self.seed as u64);
@@ -905,7 +469,7 @@ impl Target {
         }
     }
 
-    /// Deliberately off-centre start for Markov chains.
+    /// Deliberately off-center start for Markov chains.
     pub fn init_point(&self) -> [f64; 2] {
         match self.id {
             TargetId::Banana => [-2.0, 1.5],
@@ -914,26 +478,18 @@ impl Target {
             TargetId::StudentT => [2.2, -1.8],
             TargetId::Donut => [2.6, 0.0],
             TargetId::TwoMoons => [-1.8, 0.6],
-            TargetId::EightSchools => [1.2, 1.5],
             TargetId::StiffGaussian => [-3.0, -0.5],
             TargetId::Logistic => [0.5, -0.5],
             TargetId::Squiggle => [-3.0, 1.0],
             TargetId::CrossingTraces => [-2.5, 0.65],
             TargetId::PhaseAliases => [-3.0, -1.5],
-            TargetId::RingOfEight => [3.0, 0.2],
-            TargetId::Motorcycle => [1.9, -0.8],
             TargetId::Bod => [3.5, -1.7],
             TargetId::Mixture => [3.2, 3.6],
             TargetId::SpikeSlab => [-2.4, 1.8],
             TargetId::Comb => [1.5, 0.3],
             TargetId::GpPeriodic => [0.6, -1.8],
-            TargetId::MetaD => [0.2, -0.5],
-            TargetId::Ordinal => [2.0, 0.5],
-            TargetId::NeuralNet => [1.5, -1.0],
             TargetId::MoireLattice => [-2.1, 1.8],
-            TargetId::RosensweigCrown => [0.3, -0.2],
             TargetId::InducedFit => [-2.35, -0.2],
-            TargetId::MiuraAccordion => [-2.2, 0.6],
             TargetId::Fuzzed => {
                 let b = self.bounds;
                 [b[0] + 0.35 * (b[1] - b[0]), b[2] + 0.55 * (b[3] - b[2])]
@@ -985,7 +541,6 @@ impl Target {
                 let l2 = -0.5 * (d2 / s).powi(2);
                 log_add_exp(l1, l2) - 0.5 * (x * x + y * y) / 36.0
             }
-            TargetId::EightSchools => eight_schools_log_prob(10.0 * x, y),
             TargetId::StiffGaussian => {
                 let (s, c) = (0.5236f64).sin_cos();
                 let u = c * x + s * y;
@@ -1004,17 +559,6 @@ impl Target {
                 let u = y - 1.4 * (1.5 * x).sin();
                 -0.5 * (x / 2.2).powi(2) - 0.5 * (u / 0.32).powi(2)
             }
-            TargetId::RingOfEight => {
-                let mut acc = f64::NEG_INFINITY;
-                for k in 0..8 {
-                    let a = k as f64 * std::f64::consts::PI / 4.0;
-                    let (mx, my) = (3.0 * a.cos(), 3.0 * a.sin());
-                    let l = -0.5 * ((x - mx).powi(2) + (y - my).powi(2)) / (0.32 * 0.32);
-                    acc = log_add_exp(acc, l);
-                }
-                acc
-            }
-            TargetId::Motorcycle => self.gp.as_ref().map_or(f64::NEG_INFINITY, |g| g.log_prob(x, y)),
             TargetId::Bod => bod_log_prob(x, y),
             TargetId::Mixture => mixture_log_prob(x, y),
             TargetId::SpikeSlab => {
@@ -1041,21 +585,10 @@ impl Target {
                 }
             }
             TargetId::GpPeriodic => gp_periodic_log_prob(x, y),
-            TargetId::MetaD => metad_log_prob(x, y),
-            TargetId::Ordinal => ordinal_log_prob(x, y),
-            TargetId::NeuralNet => nn_log_prob(x, y),
             TargetId::MoireLattice => {
                 let a1 = 2.90 * x + 1.05 * y + 0.30;
                 let a2 = -1.10 * x + 2.85 * y - 0.50;
                 -0.5 * ((x / 1.40).powi(2) + (y / 1.40).powi(2)) + 1.45 * a1.cos() + 1.35 * a2.cos()
-            }
-            TargetId::RosensweigCrown => {
-                let mut acc = f64::NEG_INFINITY;
-                for (w, mx, my, s) in ROSENSWEIG_CROWN {
-                    let l = (w / (s * s)).ln() - 0.5 * ((x - mx).powi(2) + (y - my).powi(2)) / (s * s);
-                    acc = log_add_exp(acc, l);
-                }
-                acc
             }
             TargetId::InducedFit => {
                 let (s, c) = (0.26f64).sin_cos();
@@ -1071,14 +604,6 @@ impl Target {
                 let by = (y - 2.05 + 0.42 * (bx * bx - 1.0)) / 0.19;
                 let l2 = (0.30f64 / (0.95 * 0.19)).ln() - 0.5 * (bx * bx + by * by);
                 log_add_exp(log_add_exp(l0, l1), l2)
-            }
-            TargetId::MiuraAccordion => {
-                let eps2 = 0.08 * 0.08;
-                let ax = (x * x + eps2).sqrt();
-                let d = ax - 1.25;
-                let fold = 1.30 * (d * d + eps2).sqrt() - 0.85;
-                let r = y - fold;
-                -0.5 * (x / 1.45).powi(2) - 0.5 * (r / 0.20).powi(2)
             }
             TargetId::Fuzzed => self.flow.as_ref().map_or(f64::NEG_INFINITY, |f| f.log_prob(p)),
         }
@@ -1131,17 +656,6 @@ impl Target {
                     -y * iv - 1.45 * 1.05 * a1.sin() - 1.35 * 2.85 * a2.sin(),
                 ]
             }
-            TargetId::MiuraAccordion => {
-                let eps2 = 0.08 * 0.08;
-                let ax = (x * x + eps2).sqrt();
-                let d = ax - 1.25;
-                let b = (d * d + eps2).sqrt();
-                let fold = 1.30 * b - 0.85;
-                let dfold_dx = 1.30 * (d / b) * (x / ax);
-                let r = y - fold;
-                let ir = r / (0.20 * 0.20);
-                [-x / (1.45 * 1.45) + ir * dfold_dx, -ir]
-            }
             _ => self.fd_grad(p),
         }
     }
@@ -1160,7 +674,7 @@ impl Target {
     }
 }
 
-/// Distance from `p` (relative to the arc centre) to a half circle of radius `r`
+/// Distance from `p` (relative to the arc center) to a half circle of radius `r`
 /// (upper half if `upper`, else lower half).
 fn arc_distance(p: [f64; 2], r: f64, upper: bool) -> f64 {
     let on_side = if upper { p[1] >= 0.0 } else { p[1] <= 0.0 };
@@ -1171,31 +685,6 @@ fn arc_distance(p: [f64; 2], r: f64, upper: bool) -> f64 {
         let d2 = ((p[0] + r).powi(2) + p[1] * p[1]).sqrt();
         d1.min(d2)
     }
-}
-
-/// log p(θ₁, log τ | y) for the centred eight-schools model with μ ~ N(0, 5²), τ ~ half-Cauchy(0, 5),
-/// integrating μ and θ₂..θ₈ out in closed form.
-fn eight_schools_log_prob(theta1: f64, log_tau: f64) -> f64 {
-    let tau2 = (2.0 * log_tau).exp();
-    if !tau2.is_finite() {
-        return f64::NEG_INFINITY;
-    }
-    // Integrate μ against schools 2..8 and the prior first (no 1/τ² terms), then
-    // θ₁ | rest ~ N(L'/P', τ² + 1/P'). This stays accurate as τ → 0.
-    let (mut sum_lv, mut p, mut l, mut q) = (25f64.ln(), 1.0 / 25.0, 0.0, 0.0);
-    for j in 1..8 {
-        let v = SCHOOL_SIGMA[j] * SCHOOL_SIGMA[j] + tau2;
-        sum_lv += v.ln();
-        p += 1.0 / v;
-        l += SCHOOL_Y[j] / v;
-        q += SCHOOL_Y[j] * SCHOOL_Y[j] / v;
-    }
-    let m = l / p;
-    let marg = -0.5 * sum_lv - 0.5 * (q - l * m) - 0.5 * (1.0 + tau2 * p).ln()
-        - 0.5 * (theta1 - m).powi(2) / (tau2 + 1.0 / p);
-    let lik1 = -0.5 * ((SCHOOL_Y[0] - theta1) / SCHOOL_SIGMA[0]).powi(2);
-    let tau_prior = log_tau - (1.0 + tau2 / 25.0).ln();
-    marg + lik1 + tau_prior
 }
 
 fn logistic_data() -> Vec<[f64; 3]> {
@@ -1296,29 +785,6 @@ mod tests {
             let floor = if t.id == TargetId::StudentT { 0.85 } else { 0.97 };
             assert!(frac > floor, "{:?}: only {:.3} of mass inside bounds", t.id, frac);
         }
-    }
-
-    #[test]
-    fn ordinal_keeps_subject_and_item_intercepts_apart() {
-        // If the crossed intercepts collapse into one global intercept, the marginal is the
-        // pooled one. Reusing subjects and items must change it.
-        let x = ORDINAL_X;
-        let y = ORDINAL_Y;
-        let crossed = ordinal_marginal(&x, &y, &ORDINAL_SUBJ, &ORDINAL_ITEM, 2, 2, 0.7, -0.6);
-        let pooled = ordinal_marginal(&x, &y, &[0; 12], &[0; 12], 1, 1, 0.7, -0.6);
-        assert!(crossed.is_finite() && pooled.is_finite());
-        assert!(
-            (crossed - pooled).abs() > 1e-3,
-            "collapsing the intercepts must change the marginal: {crossed} vs {pooled}"
-        );
-    }
-
-    #[test]
-    fn eight_schools_is_stable_in_the_neck() {
-        // As log τ → −∞ the density tends to exp(log τ) times a fixed Gaussian in θ₁.
-        let t = Target::new(TargetId::EightSchools, 1);
-        let d = t.log_prob([0.44, -20.0]) - t.log_prob([0.44, -30.0]);
-        assert!((d - 10.0).abs() < 1e-6, "slope in log τ should be 1, got {}", d / 10.0);
     }
 
     #[test]

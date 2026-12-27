@@ -29,7 +29,7 @@
 //! One micro-step is one of: bound the window's box, schedule its candidates, resolve one event
 //! in a causal round, close the window, or record a draw at a sampling tick.
 
-use crate::core::{DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{at, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
 use crate::scene::{Ink, Scene};
 use crate::targets::TargetId;
@@ -122,6 +122,8 @@ pub struct StickyZigZag {
     spell_done: u64,
     last: Stop,
     last_coord: usize,
+    /// `(true rate, bound)` at the last candidate flip.
+    test: (f64, f64),
 }
 
 fn push_capped(v: &mut Vec<f64>, p: [f64; 2], cap: usize) {
@@ -194,6 +196,7 @@ impl StickyZigZag {
             spell_done: 0,
             last: Stop::Start,
             last_coord: 0,
+            test: (0.0, 0.0),
         }
     }
 
@@ -333,6 +336,7 @@ impl StickyZigZag {
                 } else {
                     0.0
                 };
+                self.test = (lam, bound);
                 if lam > bound {
                     self.n_violations += 1;
                 }
@@ -455,6 +459,63 @@ impl Sampler for StickyZigZag {
             ),
             Stop::Tick => Phase::new(format!("Position recorded at t = {:.1}", self.time), Tone::Good),
         }
+    }
+
+    fn narrate(&self) -> Narration {
+        let i = self.last_coord + 1;
+        let here = self.x_at(self.time);
+        let (rate, bound) = self.test;
+        let said = match self.last {
+            Stop::Start => Narration::new(
+                "Ready to fly",
+                format!("The particle starts at {} with unit velocity ±1 along each coordinate.", at(here)),
+                "Zig-Zag moves along diagonals and changes direction by flipping the sign of one coordinate at a time.",
+            ),
+            Stop::Bound => Narration::new(
+                "Bounded the lookahead box",
+                "Probed the gradient across the dashed box enclosing every point reachable within window Δ.",
+                "Because each coordinate moves at unit speed, the maximum partial derivative in this box bounds its flip rate for the entire window.",
+            ),
+            Stop::Candidates => Narration::new(
+                "Scheduled candidate flips",
+                format!("Drew {} candidate event times across the window from the constant box bounds.", self.win_cands),
+                "Oversampling candidates from an upper bound lets the sampler thin each event against the exact partial derivative when its time arrives.",
+            ),
+            Stop::Reflect => Narration::new(
+                format!("Flipped velocity of x{i}"),
+                format!("At {}, moving along x{i} increased potential energy, so its velocity reversed sign.", at(here)),
+                "Only a coordinate moving into lower density can flip, leaving the other coordinate unchanged and producing the zig-zag path.",
+            )
+            .fact("Keep probability", format!("{:.0}%", 100.0 * rate / bound.max(1e-300))),
+            Stop::Thinned => Narration::new(
+                "Thinned a candidate flip",
+                format!("The candidate flip for x{i} did not pass thinning, so the particle kept moving straight."),
+                "Accepting each candidate with probability rate / bound yields exact reflection times.",
+            )
+            .fact("Keep probability", format!("{:.0}%", 100.0 * rate / bound.max(1e-300))),
+            Stop::Stick => Narration::new(
+                format!("x{i} stuck at zero"),
+                format!("Coordinate x{i} crossed 0 and paused there while the other coordinate kept moving."),
+                "Holding a coordinate at zero puts positive probability mass on exact zeros, matching a spike-and-slab prior.",
+            ),
+            Stop::Unstick => Narration::new(
+                format!("Released x{i} from zero"),
+                format!("The exponential wait time expired, so x{i} resumed moving with its previous velocity."),
+                "The pause duration follows Exp(κ) with mean 1/κ, controlling how much mass sits on the axis.",
+            ),
+            Stop::WindowEnd => Narration::new(
+                "Closed the window",
+                "No more events occurred before the end of window Δ.",
+                "The next step probes a fresh bounding box around the new position.",
+            ),
+            Stop::Tick => Narration::new(
+                "Recorded a draw",
+                format!("At simulation time t = {:.1}, recorded the position {}.", self.time, at(here)),
+                "Sampling at fixed time intervals gives unbiased posterior draws, whereas reflection corners concentrate on the walls.",
+            ),
+        };
+        let sign = |v: f64| if v > 0.0 { "+1" } else { "−1" };
+        said.fact("Velocity", [0, 1].map(|j| if self.stuck[j] { "0" } else { sign(self.v[j]) }).join(", "))
     }
 
     fn draws(&self) -> &Draws {

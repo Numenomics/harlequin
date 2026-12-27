@@ -72,9 +72,15 @@ jobs:
         working-directory: atlas
         run: ./build.sh
 
-      - name: Syntax-check atlas web scripts
+      - name: Check atlas web scripts and geometry tests
         working-directory: atlas
-        run: node --check web/app.js && node --check web/marginals.js && node --check web/methods.js
+        run: |
+          set -euo pipefail
+          for f in web/*.js; do
+            node --check "$f"
+          done
+          node scripts/check-geometry.mjs
+          node scripts/check-marginals.mjs
 
       - name: Deploy atlas (numenomics-mcmc-viz) to Cloudflare
         if: github.ref == 'refs/heads/main' && env.CLOUDFLARE_API_TOKEN != '' && env.CLOUDFLARE_ACCOUNT_ID != ''

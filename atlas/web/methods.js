@@ -1,6 +1,510 @@
+// Ordered as in the catalog. app.js groups the keys into families.
 export const METHODS = [
   {
+    key: "rwm",
+    geometry: "Gaussian jumps",
+    name: "Random-walk Metropolis",
+    short: "RWM",
+    engine: false,
+    params: [
+      {
+        label: "Proposal scale",
+        min: 0.05,
+        max: 3,
+        step: 0.05,
+        def: 0.6,
+      },
+    ],
+    summary:
+      "Proposes a random Gaussian jump from the current point. Moves to higher density are always accepted; moves to lower density are accepted with probability π(y) / π(x).",
+    formula: "α = min(1, π(y) / π(x))",
+  },
+  {
+    key: "hmc",
+    geometry: "Leapfrog path",
+    name: "Static HMC",
+    short: "HMC",
+    engine: false,
+    params: [
+      {
+        label: "Step size ε",
+        min: 0.02,
+        max: 0.6,
+        step: 0.02,
+        def: 0.16,
+      },
+      {
+        label: "Leapfrog steps L",
+        min: 1,
+        max: 40,
+        step: 1,
+        def: 12,
+      },
+    ],
+    summary:
+      "Draws a random momentum and simulates Hamiltonian dynamics with fixed leapfrog steps. A Metropolis check on the energy error ΔH decides whether to accept the endpoint.",
+    formula: "H(q, p) = −log π(q) + ½‖p‖²,  α = min(1, e<sup>−ΔH</sup>)",
+  },
+  {
+    key: "nuts",
+    geometry: "Trajectory tree",
+    name: "No-U-Turn Sampler",
+    short: "NUTS",
+    engine: false,
+    params: [
+      {
+        label: "Step size ε",
+        min: 0.04,
+        max: 0.45,
+        step: 0.02,
+        def: 0.16,
+      },
+      {
+        label: "Max tree depth",
+        min: 2,
+        max: 8,
+        step: 1,
+        def: 5,
+      },
+    ],
+    summary:
+      "Extends a Hamiltonian trajectory forward and backward by doubling, then stops as soon as the path starts turning back on itself.",
+    formula: "(q<sup>+</sup> − q<sup>−</sup>) · p<sup>±</sup> &lt; 0  stops the tree",
+  },
+  {
+    key: "mams",
+    geometry: "Adapted scales",
+    name: "Microcanonical sampler (MAMS)",
+    short: "MAMS",
+    engine: true,
+    params: [
+      {
+        label: "Target acceptance",
+        min: 0.5,
+        max: 0.95,
+        step: 0.05,
+        def: 0.75,
+      },
+      {
+        label: "Steps (0 for auto)",
+        min: 0,
+        max: 24,
+        step: 1,
+        def: 0,
+      },
+    ],
+    summary:
+      "Moves a particle at constant speed while the density gradient steers its direction toward higher probability.",
+    formula: "u̇ = (I − uuᵀ) ∇log π(x) / (d − 1),  ẋ = u,  ‖u‖ = 1",
+  },
+  {
+    key: "slice_billiards",
+    geometry: "Water line",
+    name: "Slice billiards",
+    short: "Slice billiards",
+    engine: false,
+    params: [
+      {
+        label: "Step scale",
+        min: 0.05,
+        max: 3,
+        step: 0.05,
+        def: 0.5,
+      },
+      {
+        label: "Flights per draw",
+        min: 1,
+        max: 60,
+        step: 1,
+        def: 12,
+      },
+    ],
+    summary:
+      "Draws a random density threshold and sends a particle flying across the region above it, bouncing elastically off the boundary. Every point inside the slice is equally likely, so no accept-reject step is needed.",
+    formula: "log y = log π(x) − Exp(1),  v′ = v − 2 (v·g) g / ‖g‖² where π(x + v) &lt; y",
+  },
+  {
+    key: "bps",
+    geometry: "Linear flights",
+    name: "Bouncy particle sampler",
+    short: "Bouncy particle",
+    engine: false,
+    params: [
+      {
+        label: "Velocity refresh rate",
+        min: 0,
+        max: 4,
+        step: 0.1,
+        def: 1,
+      },
+      {
+        label: "Time between draws",
+        min: 0.1,
+        max: 2,
+        step: 0.1,
+        def: 0.5,
+      },
+    ],
+    summary:
+      "Flies in a straight line until a Poisson clock triggers a bounce off the density gradient. Moving into lower density raises the bounce rate, turning the particle back toward the bulk.",
+    formula: "λ(t) = max(0, −v · ∇log π(x + t v)),  v′ = v − 2 (v·g) g / ‖g‖² at a bounce",
+  },
+  {
+    key: "sticky_zigzag",
+    geometry: "Velocity flips",
+    name: "Windowed sticky Zig-Zag",
+    short: "Sticky Zig-Zag",
+    engine: false,
+    params: [
+      {
+        label: "Window Δ",
+        min: 0.02,
+        max: 0.5,
+        step: 0.01,
+        def: 0.1,
+      },
+      {
+        label: "Stickiness κ",
+        min: 0,
+        max: 1,
+        step: 0.05,
+        def: NaN,
+      },
+    ],
+    summary:
+      "Moves each coordinate at constant speed ±1 and flips its sign when climbing into lower density. With positive stickiness κ, a coordinate pauses at zero for an exponential wait time to produce exact zeros.",
+    formula:
+      "λ<sub>i</sub>(t) = [v<sub>i</sub> ∂<sub>i</sub>Ψ(x(t))]<sup>+</sup>,  stick at x<sub>i</sub> = 0, release ~ Exp(κ<sub>i</sub>)",
+  },
+  {
+    key: "smc",
+    geometry: "Weighted particles",
+    name: "Tempered sequential Monte Carlo",
+    short: "Tempered SMC",
+    engine: false,
+    params: [
+      {
+        label: "Particles",
+        min: 32,
+        max: 1024,
+        step: 32,
+        def: 256,
+      },
+      {
+        label: "Target ESS overlap",
+        min: 0.2,
+        max: 0.95,
+        step: 0.05,
+        def: 0.6,
+      },
+    ],
+    summary:
+      "Starts a particle cloud on a broad reference distribution and anneals β from 0 to 1. At each step, it reweights the cloud, resamples when effective sample size drops too low, and moves every particle with random-walk sweeps.",
+    formula: "π<sub>β</sub> ∝ q<sup>1−β</sup> π<sup>β</sup>,  w ← w (π/q)<sup>Δβ</sup>,  ESS = (Σw)² / Σw²",
+  },
+  {
+    key: "svgd",
+    geometry: "Interacting particles",
+    name: "Stein variational gradient descent",
+    short: "SVGD",
+    engine: false,
+    params: [
+      {
+        label: "Particles",
+        min: 5,
+        max: 200,
+        step: 5,
+        def: 80,
+      },
+      {
+        label: "Updates per run",
+        min: 10,
+        max: 600,
+        step: 10,
+        def: 200,
+      },
+    ],
+    summary:
+      "Moves a set of particles together with deterministic updates: gradients pull particles toward high density while a kernel term pushes neighbors apart so they spread across the posterior. With a finite particle count, the result is an approximation.",
+    formula: "φ(x) = (1/n) Σ<sub>j</sub> [k(x<sub>j</sub>, x) ∇log π(x<sub>j</sub>) + ∇<sub>x<sub>j</sub></sub> k(x<sub>j</sub>, x)]",
+  },
+  {
+    key: "nested",
+    geometry: "Live points",
+    name: "Nested sampling",
+    short: "Nested sampling",
+    engine: false,
+    params: [
+      {
+        label: "Live points",
+        min: 50,
+        max: 400,
+        step: 25,
+        def: 150,
+      },
+      {
+        label: "Walk steps per replacement",
+        min: 2,
+        max: 30,
+        step: 1,
+        def: 12,
+      },
+    ],
+    summary:
+      "Maintains a set of live points, repeatedly replacing the lowest-density point with a new point inside its density contour. Each discarded point weights a shrinking shell of prior volume, yielding both posterior draws and an evidence estimate.",
+    formula:
+      "w<sub>i</sub> = L<sub>i</sub> (X<sub>i−1</sub> − X<sub>i</sub>),  X<sub>i</sub> = e<sup>−i/N</sup>,  Z ≈ A Σ w<sub>i</sub>",
+  },
+  {
+    key: "flat_histogram",
+    geometry: "Energy bands",
+    name: "Flat-histogram walk (Wang–Landau)",
+    short: "Flat histogram",
+    engine: false,
+    params: [
+      {
+        label: "Local step",
+        min: 0.05,
+        max: 3,
+        step: 0.05,
+        def: 0.5,
+      },
+    ],
+    summary:
+      "Adds a penalty to frequently visited energy bands until the walker spends equal time across all energies and crosses barriers freely. Once the penalty freezes, importance weights remove the bias to recover the posterior.",
+    formula: "π̃(x) ∝ π(x) e<sup>V(U(x))</sup>,  V(E) ← V(E) − f on each visit,  w ∝ e<sup>−V(U(x))</sup>",
+  },
+  {
+    key: "teleport",
+    geometry: "Reflections",
+    name: "Mode teleportation",
+    short: "Teleportation",
+    engine: false,
+    params: [
+      {
+        label: "Share of moves that teleport",
+        min: 0,
+        max: 0.9,
+        step: 0.05,
+        def: 0.3,
+      },
+      {
+        label: "HMC step size ε",
+        min: 0.02,
+        max: 0.6,
+        step: 0.02,
+        def: 0.15,
+      },
+    ],
+    summary:
+      "Alternates local HMC moves with mirror reflections across the midplane between pairs of discovered modes. Because each reflection is its own inverse and preserves volume, the acceptance probability is simply the density ratio.",
+    formula: "R(x) = x − 2 n nᵀ(x − m),  α = min(1, π(R x) / π(x))",
+  },
+  {
+    key: "mbar",
+    geometry: "Temperature path",
+    name: "MBAR path bridge",
+    short: "MBAR bridge",
+    engine: true,
+    params: [
+      {
+        label: "Anchor temperatures",
+        min: 2,
+        max: 5,
+        step: 1,
+        def: 3,
+      },
+      {
+        label: "Lowest η",
+        min: 0.1,
+        max: 0.9,
+        step: 0.05,
+        def: 0.3,
+      },
+    ],
+    summary:
+      "Runs NUTS chains across a ladder of temperatures η from a flatter target up to η = 1. MBAR pools all chains and computes importance weights for the full posterior.",
+    formula:
+      "w<sub>i</sub>(η) ∝ e<sup>η ℓ(θ<sub>i</sub>)</sup> / Σ<sub>k</sub> N<sub>k</sub> e<sup>η<sub>k</sub> ℓ(θ<sub>i</sub>) − f<sub>k</sub></sup>,  R(η̂*) = 1",
+  },
+  {
+    key: "pathfinder",
+    geometry: "Optimizer paths",
+    name: "Multi-path Pathfinder",
+    short: "Pathfinder",
+    engine: false,
+    params: [
+      {
+        label: "Optimizer paths",
+        min: 1,
+        max: 12,
+        step: 1,
+        def: 4,
+      },
+    ],
+    summary:
+      "Runs quasi-Newton optimization from several starts, fitting a local Gaussian from the BFGS curvature at each step. Keeps the highest-ELBO Gaussian from each path as a mixture proposal and corrects its draws with importance weights.",
+    formula: "ELBO = E<sub>q</sub>[log π(x) − log q(x)],  w = π / q",
+  },
+  {
+    key: "psis_is",
+    geometry: "Student-t chart",
+    name: "Hurwitz-debiased PSIS",
+    short: "HZ-PSIS",
+    engine: true,
+    params: [
+      {
+        label: "Proposal inflation",
+        min: 0.3,
+        max: 6,
+        step: 0.1,
+        def: 1.6,
+      },
+      {
+        label: "Proposal ν",
+        min: 1,
+        max: 60,
+        step: 1,
+        def: 5,
+      },
+    ],
+    summary:
+      "Draws from a Laplace-fitted Student-t proposal and fits a generalized Pareto distribution to the largest importance weights. Smoothing those tail weights lowers variance, and the shape parameter k̂ flags when the proposal is unreliable.",
+    formula:
+      "w̃<sub>(S−M+j)</sub> = u + F<sup>−1</sup><sub>k̂,σ̂</sub>((j − δ)/M),  δ = ½ → δ<sub>reg</sub> as k̂ passes 0.68",
+  },
+  {
+    key: "jet_is",
+    geometry: "Radial probes",
+    name: "Jet-IS",
+    short: "Jet-IS",
+    engine: true,
+    params: [
+      {
+        label: "Charts (max)",
+        min: 1,
+        max: 16,
+        step: 1,
+        def: 8,
+      },
+      {
+        label: "Radial scale cap",
+        min: 0.5,
+        max: 8,
+        step: 0.5,
+        def: 8,
+      },
+    ],
+    summary:
+      "Fires random rays from discovered mode centers and uses a fourth-order Taylor jet along each ray to build a radial Student-t proposal, then weights draws across charts with a partition of unity.",
+    formula: "θ = c + r L u,  r ~ t<sub>3</sub>(r*, s*) from the 4-jet of log π(c + t L u)",
+  },
+  {
+    key: "laguerre_sdot",
+    geometry: "Laguerre cells",
+    name: "Laguerre SDOT",
+    short: "Laguerre SDOT",
+    engine: false,
+    params: [
+      {
+        label: "Laguerre sites K",
+        min: 4,
+        max: 24,
+        step: 1,
+        def: 12,
+      },
+      {
+        label: "Dual iterations",
+        min: 10,
+        max: 120,
+        step: 1,
+        def: 60,
+      },
+    ],
+    summary:
+      "Partitions the posterior into Laguerre cells and adjusts their dual potentials until each cell holds equal mass, then fits an anisotropic Gaussian per cell to form an importance proposal.",
+    formula: "q(x) = Σ w<sub>k</sub> N(x | m<sub>k</sub>, Σ<sub>k</sub>), w = π / q",
+  },
+  {
+    key: "fermi_sea",
+    geometry: "Probe field",
+    name: "Fermi Sea",
+    short: "Fermi Sea",
+    engine: false,
+    params: [
+      {
+        label: "Exclusion length",
+        min: 0.025,
+        max: 0.1,
+        step: 0.001,
+        def: 0.063,
+      },
+      {
+        label: "Extra probes",
+        min: 16,
+        max: 112,
+        step: 8,
+        def: 112,
+      },
+    ],
+    summary:
+      "Places density probes sequentially with a repulsive kernel so new probes avoid already-measured regions, then builds a tiled importance proposal from the probe values.",
+    formula: "Kᵢⱼ = aᵢ aⱼ exp(−‖uᵢ − uⱼ‖² / 2ℓ²),   w ∝ π / q",
+  },
+  {
+    key: "inla",
+    geometry: "Conditional slices",
+    name: "Polished black-box INLA",
+    short: "INLA",
+    engine: true,
+    params: [
+      {
+        label: "Particles per cloud",
+        min: 32,
+        max: 512,
+        step: 32,
+        def: 64,
+      },
+      {
+        label: "Hyperparameter t ν",
+        min: 2,
+        max: 30,
+        step: 1,
+        def: 5,
+      },
+    ],
+    summary:
+      "Splits the coordinates into a hyperparameter and a latent variable, fitting a Student-t marginal and conditional proposal. Importance weights correct the fit, and heavy tails (k̂ ≥ 0.7) trigger an independence Metropolis polish.",
+    formula: "q(φ, x) = q(φ) q(x | φ), w = π / q",
+  },
+  {
+    key: "crown_os",
+    geometry: "Interval boxes",
+    name: "CROWN-OS*",
+    short: "CROWN-OS*",
+    engine: true,
+    params: [
+      {
+        label: "Cells",
+        min: 16,
+        max: 4096,
+        step: 16,
+        def: 1024,
+      },
+      {
+        label: "Tilted envelopes",
+        type: "toggle",
+        def: 0,
+      },
+    ],
+    summary:
+      "Splits the viewport into boxes and uses interval arithmetic to prove upper and lower density bounds on each one. Rejection sampling under the certified upper envelope produces exact, independent draws.",
+    formula:
+      "π(x) ≤ e<sup>aᵀx + c</sup> on each box B<sub>k</sub>,  Z ∈ [Σ Z<sub>k</sub><sup>lo</sup>, Σ Z<sub>k</sub><sup>hi</sup>]",
+  },
+  {
     key: "cascade_v08",
+    geometry: "Basins & empirical spread",
     name: "Cascade v0.8 · Two-Layer Adaptive",
     short: "Cascade v0.8",
     engine: true,
@@ -24,38 +528,12 @@ export const METHODS = [
       },
     ],
     summary:
-      "Multi-start scouts map basins and fold exact coordinate symmetries. Verified heavy-tailed, multimodal or Gaussian targets delegate to specialized kernels; remaining targets run e-value basin screening, funnel conditioning, Fisher preconditioning and bounded soft-randomized WALNUTS.",
+      "Multi-start scouts map posterior basins and fold exact coordinate symmetries. Verified heavy-tailed, multimodal, or Gaussian targets route to specialized kernels; other targets run e-value basin screening, funnel conditioning, Fisher preconditioning, and bounded soft-randomized WALNUTS.",
     formula: "M_G⁻¹ = |G|⁻¹ ∑_{g∈G} Q_g M⁻¹ Q_gᵀ,  a_j = [1 + (e_j / δ)⁶]⁻¹",
   },
   {
-    key: "sota",
-    name: "Cascade v0.5 · SotaPlan",
-    short: "Cascade v0.5",
-    engine: true,
-    params: [
-      {
-        label: "Route",
-        type: "choice",
-        def: 0,
-        options: [
-          [0, "Automatic"],
-          [1, "WALNUTS-NUTS"],
-          [2, "Split-Harmonic ROW-MHMC"],
-          [3, "Multi-Chart Bridge"],
-        ],
-      },
-      {
-        label: "CGTT coordinate warp",
-        type: "toggle",
-        def: 1,
-      },
-    ],
-    summary:
-      "Pathfinder climbs from several points to find likely regions. SotaPlan checks how curvature changes, then freezes a coordinate map and a sampler for two chains.",
-    formula: "θ = CGTT(c + Ly)",
-  },
-  {
     key: "cascade_v04",
+    geometry: "Frozen map",
     name: "Cascade v0.4 · Frozen Transport",
     short: "Cascade v0.4",
     engine: true,
@@ -79,284 +557,13 @@ export const METHODS = [
       },
     ],
     summary:
-      "A pilot chain traces the posterior. A fixed transport map proposes independent jumps. Metropolis corrects for the shape of the proposal.",
+      "Runs a NUTS pilot chain, fits a fixed transport map to the pilot cloud, and uses it to propose independent jumps corrected by a Metropolis test.",
     formula: "α = min(1, π(y) q(x) / (π(x) q(y)))",
   },
   {
-    key: "cascade",
-    name: "Cascade v0.3 · TCE",
-    short: "Cascade v0.3",
-    engine: true,
-    params: [
-      {
-        label: "Depth",
-        type: "choice",
-        def: 0,
-        options: [
-          [0, "Let the depth law decide"],
-          [1, "Force Depth-1 IS (T = 0)"],
-          [2, "Force tempered SMC (T ≥ 1)"],
-        ],
-      },
-      {
-        label: "T0 coupled tail",
-        type: "toggle",
-        def: 1,
-      },
-    ],
-    summary:
-      "Particle islands start from a common reference. A pilot estimates how many temperature steps they need to reach the posterior.",
-    formula: "π<sub>β</sub> ∝ q<sup>1−β</sup> π<sup>β</sup>, 0 ≤ β ≤ 1",
-  },
-  {
-    key: "cascade_v02",
-    name: "Cascade v0.2 · Discrete Cascade",
-    short: "Cascade v0.2",
-    engine: true,
-    params: [
-      {
-        label: "Route",
-        type: "choice",
-        def: 0,
-        options: [
-          [0, "Let the gate decide"],
-          [1, "A: Tier-0 defensive IS"],
-          [2, "B: Tier-1 radial jet IS"],
-          [3, "C: Tempered SMC"],
-          [4, "D: Flattened NUTS"],
-          [5, "E: Flattened MAMS"],
-          [6, "F: Suwa–Todo pool"],
-        ],
-      },
-      {
-        label: "Funnel probe and ridge shear",
-        type: "toggle",
-        def: 1,
-      },
-    ],
-    summary:
-      "A pilot tests a change of coordinates. The gate picks importance sampling, tempering or a Markov chain in the new coordinates.",
-    formula:
-      "θ = T(z) = T<sub>nc</sub> ∘ T<sub>aff</sub> ∘ T<sub>qtm</sub>(z),  log π̃(z) = log π(T(z)) + log |det DT(z)|",
-  },
-  {
-    key: "mams",
-    name: "Microcanonical sampler (MAMS)",
-    short: "MAMS",
-    engine: true,
-    params: [
-      {
-        label: "Target acceptance",
-        min: 0.5,
-        max: 0.95,
-        step: 0.05,
-        def: 0.75,
-      },
-      {
-        label: "Steps (0 for auto)",
-        min: 0,
-        max: 24,
-        step: 1,
-        def: 0,
-      },
-    ],
-    summary: "A particle travels at constant speed. The gradient bends its path toward higher density.",
-    formula: "u̇ = (I − uuᵀ) ∇log π(x) / (d − 1),  ẋ = u,  ‖u‖ = 1",
-  },
-  {
-    key: "nuts",
-    name: "No-U-Turn Sampler",
-    short: "NUTS",
-    engine: false,
-    params: [
-      {
-        label: "Step size ε",
-        min: 0.04,
-        max: 0.45,
-        step: 0.02,
-        def: 0.16,
-      },
-      {
-        label: "Max tree depth",
-        min: 2,
-        max: 8,
-        step: 1,
-        def: 5,
-      },
-    ],
-    summary: "NUTS grows a path in both directions. It stops adding branches when the path turns back on itself.",
-    formula: "(q<sup>+</sup> − q<sup>−</sup>) · p<sup>±</sup> &lt; 0  stops the tree",
-  },
-  {
-    key: "hmc",
-    name: "Static HMC",
-    short: "HMC",
-    engine: false,
-    params: [
-      {
-        label: "Step size ε",
-        min: 0.02,
-        max: 0.6,
-        step: 0.02,
-        def: 0.16,
-      },
-      {
-        label: "Leapfrog steps L",
-        min: 1,
-        max: 40,
-        step: 1,
-        def: 12,
-      },
-    ],
-    summary:
-      "Leapfrog steps trace a path with fresh momentum. The energy change sets the chance of accepting the endpoint.",
-    formula: "H(q, p) = −log π(q) + ½‖p‖²,  α = min(1, e<sup>−ΔH</sup>)",
-  },
-  {
-    key: "rwm",
-    name: "Random-walk Metropolis",
-    short: "RWM",
-    engine: false,
-    params: [
-      {
-        label: "Proposal scale",
-        min: 0.05,
-        max: 3,
-        step: 0.05,
-        def: 0.6,
-      },
-    ],
-    summary:
-      "A Gaussian jump can land uphill or downhill. The chain always accepts an uphill jump and sometimes accepts a downhill one.",
-    formula: "α = min(1, π(y) / π(x))",
-  },
-  {
-    key: "jet_is",
-    name: "Jet-IS",
-    short: "Jet-IS",
-    engine: true,
-    params: [
-      {
-        label: "Charts (max)",
-        min: 1,
-        max: 16,
-        step: 1,
-        def: 8,
-      },
-      {
-        label: "Radial scale cap",
-        min: 0.5,
-        max: 8,
-        step: 0.5,
-        def: 8,
-      },
-    ],
-    summary: "Each ray starts near a mode. Four derivatives along the ray help the sampler choose how far to go.",
-    formula: "θ = c + r L u,  r ~ t<sub>3</sub>(r*, s*) from the 4-jet of log π(c + t L u)",
-  },
-  {
-    key: "levy_curl",
-    name: "Lévy-curl transport",
-    short: "Lévy-curl",
-    engine: true,
-    params: [
-      {
-        label: "Stability α",
-        min: 1.1,
-        max: 2,
-        step: 0.05,
-        def: 1.6,
-      },
-      {
-        label: "Curl strength",
-        min: 0,
-        max: 3,
-        step: 0.1,
-        def: 0.8,
-      },
-    ],
-    summary:
-      "A rotating drift follows the contours. Occasional long jumps let a pair of particles reach distant regions.",
-    formula: "x′ = x + (½h²I + hJ)∇log π<sub>β</sub>(x) + h ξ,  h = h<sub>0</sub>√S, S ~ (α/2)-stable",
-  },
-  {
-    key: "crown_os",
-    name: "CROWN-OS*",
-    short: "CROWN-OS*",
-    engine: true,
-    params: [
-      {
-        label: "Cells",
-        min: 16,
-        max: 4096,
-        step: 16,
-        def: 1024,
-      },
-      {
-        label: "Tilted envelopes",
-        type: "toggle",
-        def: 0,
-      },
-    ],
-    summary:
-      "The sampler splits the plot into boxes and bounds the mass in each. It draws from the upper envelope and rejects points above the density.",
-    formula:
-      "π(x) ≤ e<sup>aᵀx + c</sup> on each box B<sub>k</sub>,  Z ∈ [Σ Z<sub>k</sub><sup>lo</sup>, Σ Z<sub>k</sub><sup>hi</sup>]",
-  },
-  {
-    key: "psis_is",
-    name: "Hurwitz-debiased PSIS",
-    short: "HZ-PSIS",
-    engine: true,
-    params: [
-      {
-        label: "Proposal inflation",
-        min: 0.3,
-        max: 6,
-        step: 0.1,
-        def: 1.6,
-      },
-      {
-        label: "Proposal ν",
-        min: 1,
-        max: 60,
-        step: 1,
-        def: 5,
-      },
-    ],
-    summary:
-      "A Student-t proposal can give a few points most of the weight. A Pareto fit smooths the largest weights.",
-    formula:
-      "w̃<sub>(S−M+j)</sub> = u + F<sup>−1</sup><sub>k̂,σ̂</sub>((j − δ)/M),  δ = ½ → δ<sub>reg</sub> as k̂ passes 0.68",
-  },
-  {
-    key: "krylov_magnus",
-    name: "Krylov–Magnus HMC",
-    short: "KM-HMC",
-    engine: true,
-    params: [
-      {
-        label: "Step h",
-        min: 0.02,
-        max: 2,
-        step: 0.02,
-        def: 0.5,
-      },
-      {
-        label: "Steps n",
-        min: 1,
-        max: 40,
-        step: 1,
-        def: 8,
-      },
-    ],
-    summary:
-      "The sampler solves the quadratic part of the motion exactly. Short kicks account for the remaining force.",
-    formula: "q̈ = −A(q − a) + r(q)",
-  },
-  {
     key: "reparam_hmc",
-    name: "Compiler reparameterisation",
+    geometry: "Coordinate grid",
+    name: "Compiler reparameterization",
     short: "Reparam NUTS",
     engine: true,
     params: [
@@ -376,163 +583,12 @@ export const METHODS = [
       },
     ],
     summary:
-      "An analytic change of coordinates can straighten a ridge or open a funnel. NUTS runs in those coordinates and maps each draw back.",
+      "Applies an analytic change of coordinates to straighten ridges or flatten funnels, runs NUTS in the flattened space, and maps each draw back to the original coordinates.",
     formula: "θ = T(z),  log π̃(z) = log π(T(z)) + log |det DT(z)|",
   },
   {
-    key: "inla",
-    name: "Polished black-box INLA",
-    short: "INLA",
-    engine: true,
-    params: [
-      {
-        label: "Particles per cloud",
-        min: 32,
-        max: 512,
-        step: 32,
-        def: 64,
-      },
-      {
-        label: "Hyperparameter t ν",
-        min: 2,
-        max: 30,
-        step: 1,
-        def: 5,
-      },
-    ],
-    summary:
-      "INLA fits a marginal density for one coordinate and a conditional density for the other. Heavy importance weights trigger a Metropolis correction.",
-    formula: "q(φ, x) = q(φ) q(x | φ), w = π / q",
-  },
-  {
-    key: "mbar",
-    name: "MBAR path bridge",
-    short: "MBAR bridge",
-    engine: true,
-    params: [
-      {
-        label: "Anchor temperatures",
-        min: 2,
-        max: 5,
-        step: 1,
-        def: 3,
-      },
-      {
-        label: "Lowest η",
-        min: 0.1,
-        max: 0.9,
-        step: 0.05,
-        def: 0.3,
-      },
-    ],
-    summary:
-      "Chains run at different temperatures. MBAR estimates how much each draw should count at the posterior temperature.",
-    formula:
-      "w<sub>i</sub>(η) ∝ e<sup>η ℓ(θ<sub>i</sub>)</sup> / Σ<sub>k</sub> N<sub>k</sub> e<sup>η<sub>k</sub> ℓ(θ<sub>i</sub>) − f<sub>k</sub></sup>,  R(η̂*) = 1",
-  },
-  {
-    key: "bps",
-    name: "Bouncy particle sampler",
-    short: "Bouncy particle",
-    engine: false,
-    params: [
-      {
-        label: "Velocity refresh rate",
-        min: 0,
-        max: 4,
-        step: 0.1,
-        def: 1,
-      },
-      {
-        label: "Time between draws",
-        min: 0.1,
-        max: 2,
-        step: 0.1,
-        def: 0.5,
-      },
-    ],
-    summary:
-      "A particle flies in a straight line. The farther downhill it travels, the more likely it is to bounce off a contour.",
-    formula: "λ(t) = max(0, −v · ∇log π(x + t v)),  v′ = v − 2 (v·g) g / ‖g‖² at a bounce",
-  },
-  {
-    key: "teleport",
-    name: "Mode teleportation",
-    short: "Teleportation",
-    engine: false,
-    params: [
-      {
-        label: "Share of moves that teleport",
-        min: 0,
-        max: 0.9,
-        step: 0.05,
-        def: 0.3,
-      },
-      {
-        label: "HMC step size ε",
-        min: 0.02,
-        max: 0.6,
-        step: 0.02,
-        def: 0.15,
-      },
-    ],
-    summary:
-      "Local HMC moves alternate with reflections between modes. The density ratio decides whether the chain keeps a jump.",
-    formula: "R(x) = x − 2 n nᵀ(x − m),  α = min(1, π(R x) / π(x))",
-  },
-  {
-    key: "nested",
-    name: "Nested sampling",
-    short: "Nested sampling",
-    engine: false,
-    params: [
-      {
-        label: "Live points",
-        min: 50,
-        max: 400,
-        step: 25,
-        def: 150,
-      },
-      {
-        label: "Walk steps per replacement",
-        min: 2,
-        max: 30,
-        step: 1,
-        def: 12,
-      },
-    ],
-    summary:
-      "Each replacement has to beat the lowest density among the live points. The discarded points carry the mass of successive shells.",
-    formula:
-      "w<sub>i</sub> = L<sub>i</sub> (X<sub>i−1</sub> − X<sub>i</sub>),  X<sub>i</sub> = e<sup>−i/N</sup>,  Z ≈ A Σ w<sub>i</sub>",
-  },
-  {
-    key: "laguerre_sdot",
-    name: "Laguerre SDOT",
-    short: "Laguerre SDOT",
-    engine: false,
-    params: [
-      {
-        label: "Laguerre sites K",
-        min: 4,
-        max: 24,
-        step: 1,
-        def: 12,
-      },
-      {
-        label: "Dual iterations",
-        min: 10,
-        max: 120,
-        step: 1,
-        def: 60,
-      },
-    ],
-    summary:
-      "The sampler adjusts cell boundaries to balance their masses. Each cell contributes a Gaussian proposal.",
-    formula: "q(x) = Σ w<sub>k</sub> N(x | m<sub>k</sub>, Σ<sub>k</sub>), w = π / q",
-  },
-  {
     key: "coalescence",
+    geometry: "Coupled paths",
     name: "Coalescence unbiased HMC",
     short: "CE-HMC",
     engine: true,
@@ -553,11 +609,12 @@ export const METHODS = [
       },
     ],
     summary:
-      "Two chains share randomness until their positions agree at a fixed lag. Their differences before the meeting correct the estimate of the mean.",
+      "Runs two lagged chains with coupled randomness until they meet at the exact same point. Their differences before meeting remove finite-run bias from expectation estimates.",
     formula: "H = h(X<sub>k</sub>) + Σ<sub>t=k+L</sub><sup>τ−1</sup> [h(X<sub>t</sub>) − h(Y<sub>t−L</sub>)]",
   },
   {
     key: "speculative",
+    geometry: "Draft paths",
     name: "Speculative parallel-in-time HMC",
     short: "Speculative HMC",
     engine: true,
@@ -578,108 +635,33 @@ export const METHODS = [
       },
     ],
     summary:
-      "A quadratic approximation drafts several HMC moves. One density check per proposal tells the sampler where to stop and discard the remaining drafts.",
+      "Uses a quadratic Laplace surrogate to draft several HMC moves ahead, then verifies the batch in parallel against the true density and discards every draft after the first rejection.",
     formula: "αᵢ = min(1, exp(−ΔHᵢ))",
   },
   {
-    key: "fermi_sea",
-    name: "Fermi Sea",
-    short: "Fermi Sea",
-    engine: false,
+    key: "levy_curl",
+    geometry: "Curl field",
+    name: "Lévy-curl transport",
+    short: "Lévy-curl",
+    engine: true,
     params: [
       {
-        label: "Exclusion length",
-        min: 0.025,
-        max: 0.1,
-        step: 0.001,
-        def: 0.063,
+        label: "Stability α",
+        min: 1.1,
+        max: 2,
+        step: 0.05,
+        def: 1.6,
       },
       {
-        label: "Extra probes",
-        min: 16,
-        max: 112,
-        step: 8,
-        def: 112,
-      },
-    ],
-    summary: "Nearby probes compete for space. The sampler uses the spread of the survivors to build a proposal.",
-    formula: "Kᵢⱼ = aᵢ aⱼ exp(−‖uᵢ − uⱼ‖² / 2ℓ²),   w ∝ π / q",
-  },
-  {
-    key: "sheaf_atlas",
-    name: "Sheaf-glued local atlas",
-    short: "Sheaf atlas",
-    engine: false,
-    params: [
-      {
-        label: "Charts (max K)",
-        min: 1,
-        max: 12,
-        step: 1,
-        def: 6,
-      },
-      {
-        label: "Refinement rounds",
+        label: "Curl strength",
         min: 0,
-        max: 4,
-        step: 1,
-        def: 2,
+        max: 3,
+        step: 0.1,
+        def: 0.8,
       },
     ],
     summary:
-      "Overlapping Gaussian charts describe different parts of the posterior. A mixture combines them and importance weights correct the fit.",
-    formula: "q(θ) = Σ π<sub>j</sub> N(θ | μ<sub>j</sub>, Σ<sub>j</sub>), w = π / q",
-  },
-  {
-    key: "sticky_zigzag",
-    name: "Windowed sticky Zig-Zag",
-    short: "Sticky Zig-Zag",
-    engine: false,
-    params: [
-      {
-        label: "Window Δ",
-        min: 0.02,
-        max: 0.5,
-        step: 0.01,
-        def: 0.1,
-      },
-      {
-        label: "Stickiness κ",
-        min: 0,
-        max: 1,
-        step: 0.05,
-        def: NaN,
-      },
-    ],
-    summary:
-      "Coordinates move at constant speed between velocity flips. A coordinate can stay on an axis before it starts moving again.",
-    formula:
-      "λ<sub>i</sub>(t) = [v<sub>i</sub> ∂<sub>i</sub>Ψ(x(t))]<sup>+</sup>,  stick at x<sub>i</sub> = 0, release ~ Exp(κ<sub>i</sub>)",
-  },
-  {
-    key: "enzyme_catalysis",
-    name: "Enzymatic induced-fit",
-    short: "Induced-Fit MCMC",
-    engine: false,
-    params: [
-      {
-        label: "Holo catalysis λ",
-        min: 0.15,
-        max: 0.85,
-        step: 0.05,
-        def: 0.68,
-      },
-      {
-        label: "Induced-fit jump share",
-        min: 0,
-        max: 0.85,
-        step: 0.05,
-        def: 0.35,
-      },
-    ],
-    summary:
-      "A jump between basins rotates and rescales the local coordinates. The acceptance test accounts for the change in volume.",
-    formula:
-      "y = μ<sub>j</sub> + L<sub>j</sub> H<sub>α</sub> L<sub>i</sub><sup>−1</sup>(x − μ<sub>i</sub>),  Δlog|J| = log|det L<sub>j</sub> / det L<sub>i</sub>|",
+      "Transports antithetic particle pairs with a curl drift that orbits along density contours and heavy-tailed Lévy steps that can jump across wide gaps.",
+    formula: "x′ = x + (½h²I + hJ)∇log π<sub>β</sub>(x) + h ξ,  h = h<sub>0</sub>√S, S ~ (α/2)-stable",
   },
 ];

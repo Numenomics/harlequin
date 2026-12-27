@@ -3,7 +3,7 @@
 //! Apply the independence correction one oracle call at a time, refilling
 //! proposal batches from the same frozen pilot cloud so the chain runs continuously.
 use super::nuts::Nuts;
-use crate::core::{mat, DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{at, chance, mat, signed, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
 use crate::scene::{flag, Ink, Scene};
 use cascade_next::{shell_plan, ShellFit, ShellPlan};
@@ -21,6 +21,8 @@ pub struct CascadeV04 {
     current: [f64; 2],
     last_proposal: Option<([f64; 2], bool)>,
     ratio: f64,
+    /// Log acceptance ratio of the last proposal.
+    log_accept: f64,
     accepted: usize,
     draws: Draws,
     error: Option<String>,
@@ -51,6 +53,7 @@ impl CascadeV04 {
             current: [0.0; 2],
             last_proposal: None,
             ratio: f64::NEG_INFINITY,
+            log_accept: 0.0,
             accepted: 0,
             draws: Draws::new(DrawKind::Markov),
             error: None,
@@ -112,6 +115,7 @@ impl Sampler for CascadeV04 {
         let prop = [plan.proposals[i][0], plan.proposals[i][1]];
         let ratio = o.lp(prop) - plan.scores[i];
         let in_burnin = self.burned <= DISCARD;
+        self.log_accept = if self.ratio.is_finite() { ratio - self.ratio } else { f64::INFINITY };
         let accept = ratio.is_finite() && (!self.ratio.is_finite() || plan.log_uniforms[i] < ratio - self.ratio);
         if accept {
             self.current = prop;
@@ -175,6 +179,40 @@ impl Sampler for CascadeV04 {
             _ => Phase::new(format!("Independence MH · draw {}", self.draws.len()), Tone::Active),
         }
     }
+    fn narrate(&self) -> Narration {
+        if let Some(e) = &self.error {
+            return Narration::new("Run stopped", e.clone(), "The transport shell could not be fitted or never landed in the support.");
+        }
+        if self.plan.is_none() && self.pilot.draws().is_empty() {
+            return Narration::new(
+                "Ready for NUTS pilot",
+                format!("Will first collect {} NUTS pilot points to learn the posterior shape.", self.pilot_len),
+                "Pilot draws train the transport shell and are discarded before production sampling starts.",
+            );
+        }
+        if self.plan.is_none() {
+            return Narration::new(
+                "Collecting NUTS pilot points",
+                format!("Collected {} of {} pilot draws so far.", self.pilot.draws().len(), self.pilot_len),
+                "Once the pilot completes, Cascade fits a frozen transport proposal to these points.",
+            );
+        }
+        let Some((y, ok)) = self.last_proposal else {
+            return Narration::new(
+                "Froze the transport proposal",
+                "Fitted a fixed transport shell to the pilot cloud.",
+                "Because every proposal is drawn independently from this frozen map, accepted moves jump directly across the posterior with minimal autocorrelation.",
+            );
+        };
+        let tail = if self.draws.is_empty() { " (burn-in)" } else { "" };
+        Narration::new(
+            if ok { "Accepted independent proposal" } else { "Rejected independent proposal" },
+            format!("The frozen transport map proposed {} with acceptance probability {}{tail}.", at(y), chance(self.log_accept)),
+            "Independence Metropolis compares π / q at the proposed and current states, holding the chain longer where the map under-proposes.",
+        )
+        .fact("Change in log(π / q)", if self.log_accept.is_finite() { signed(self.log_accept) } else { "initial state".into() })
+    }
+
     fn draws(&self) -> &Draws {
         &self.draws
     }

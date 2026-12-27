@@ -1,4 +1,4 @@
-// Node 22+. Run once per WASM build. Old builds only report a combined flag.
+// Sweep Cascade v0.8 over every posterior. Node 22+. Run once per WASM build. Old builds only report a combined flag.
 // node scripts/sweep-sota.mjs --legacy > before.csv
 // node scripts/sweep-sota.mjs > after.csv
 // Set SOTA_JOBS=8 to run independent seeds in parallel and retain CSV row order.
@@ -11,7 +11,7 @@ await init({ module_or_path: await readFile(new URL("../web/pkg/atlas_core_bg.wa
 const legacy = process.argv.includes("--legacy");
 
 function measure(target, seed, draws) {
-  const engine = new Engine(target, 1, "sota", seed, 0, 1);
+  const engine = new Engine(target, 1, "cascade_v08", seed, 0, 1);
   try {
     const done = engine.step_draws(draws);
     const metrics = Object.fromEntries(engine.metrics().split("\x1e").map((pair) => pair.split("\x1f")));

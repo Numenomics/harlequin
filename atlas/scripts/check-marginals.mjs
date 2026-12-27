@@ -13,16 +13,9 @@ const small = empiricalDensity(edge);
 assert.ok(Math.abs(area(small) - 1) < 1e-12);
 assert.ok(small[5] > small[0] / 2 && Math.abs(small[0] - small[n - 1]) < 1e-12);
 
-// Check Cascade v0.8 on both the original regression seed (1710) and seed 42, and preserve
-// the SOTA seed 1710 regression (plus seed 42 for strict exact-bin harmonic checks).
-const cases = [
-  { method: "cascade_v08", seed: 1710, strictHarmonics: true },
-  { method: "cascade_v08", seed: 42, strictHarmonics: true },
-  { method: "sota", seed: 1710, strictHarmonics: false },
-  { method: "sota", seed: 42, strictHarmonics: true },
-];
-
-for (const { method, seed, strictHarmonics } of cases) {
+// Check Cascade v0.8 on both the original regression seed (1710) and seed 42.
+const method = "cascade_v08";
+for (const seed of [1710, 42]) {
   for (const key of ["gp_periodic", "banana", "logistic", "stiff_gaussian"]) {
     const engine = new Engine(key, 1, method, seed, 0, 1);
     assert.equal(engine.step_draws(3088), 3088);
@@ -47,8 +40,7 @@ for (const { method, seed, strictHarmonics } of cases) {
         const [lo, hi] = engine.bounds();
         const at = (x) => empirical[Math.floor(((x - lo) * n) / (hi - lo))];
         assert.ok(at(-0.4065) < Math.min(at(-0.448), at(-0.331)));
-        const harmonics = strictHarmonics ? [-1.477, -1.137, -0.73] : [-1.137, -0.73];
-        for (const x of harmonics) {
+        for (const x of [-1.477, -1.137, -0.73]) {
           assert.ok(at(x) > Math.max(at(x - 0.05), at(x + 0.05)), `${method} seed ${seed} unresolved harmonic at ${x}`);
         }
       }
@@ -58,7 +50,7 @@ for (const { method, seed, strictHarmonics } of cases) {
 }
 
 // Early-run spikes (e.g. gp_periodic seed 1710 at 10 draws) scale both curves linearly without clamping.
-for (const method of ["cascade_v08", "sota"]) {
+{
   const engine = new Engine("gp_periodic", 1, method, 1710, 0, 1);
   assert.equal(engine.step_draws(10), 10);
   const hist = engine.marginals(n);

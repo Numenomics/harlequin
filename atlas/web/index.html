@@ -14,7 +14,7 @@
     <title>Inference Atlas · Numenomics</title>
     <meta
       name="description"
-      content="Watch 27 Bayesian samplers explore 27 posterior distributions. Step through a move, inspect the fitted geometry and compare draws with the target density."
+      content="Watch 26 Bayesian samplers explore 19 posterior distributions. Walk through each move, inspect the fitted geometry, and compare draws with the target density."
     />
     <link rel="icon" href="./favicon.ico" sizes="16x16 32x32 48x48" />
     <link rel="icon" type="image/png" sizes="32x32" href="./brand/favicon-32.png" />
@@ -82,13 +82,13 @@
           </div>
         </div>
       </header>
-      <section id="catalog" aria-label="Catalogue" hidden>
+      <section id="catalog" aria-label="Catalog" hidden>
         <div class="menu-top">
           <h2 id="menuTitle"></h2>
           <label class="search"
             ><span id="lens"></span
-            ><input aria-label="Search catalogue" type="search" id="query" autocomplete="off" /></label
-          ><button aria-label="Close catalogue" id="close"></button>
+            ><input aria-label="Search catalog" type="search" id="query" autocomplete="off" /></label
+          ><button aria-label="Close catalog" id="close"></button>
         </div>
         <div id="filters"></div>
         <div id="results"></div>
@@ -97,17 +97,29 @@
         <div class="transport">
           <div class="toolbar" role="group" aria-label="Run controls">
             <button id="play" class="action main" title="Play or pause (Space)" aria-keyshortcuts="Space"></button>
-            <button id="step" class="action" aria-keyshortcuts="S" title="Advance one micro-move (S)">
-              <span>Step<span class="micro"> micro-move</span></span>
+            <button id="back" class="action" aria-keyshortcuts="B" title="Undo the last step (B)">
+              Back
+            </button>
+            <button id="step" class="action" aria-keyshortcuts="S" title="Advance one step (S)">
+              Step
             </button>
             <button id="next" class="action" aria-keyshortcuts="D" title="Run to the next draw (D)">
               Next draw
             </button>
             <button
+              id="walk"
+              class="action"
+              aria-pressed="false"
+              aria-keyshortcuts="T"
+              title="Step slowly with move explanations (T)"
+            >
+              Walk through
+            </button>
+            <button
               id="reset"
               class="action"
               aria-keyshortcuts="R"
-              title="Restart at the pilot with a fresh seed (R)"
+              title="Restart with a new seed (R)"
             >
               Reseed
             </button>
@@ -128,7 +140,9 @@
             <button id="relief" aria-pressed="false">3D</button>
             <div id="camera" hidden>
               <button id="orbit" aria-pressed="false">Rotate</button>
-              <label><input id="logHeight" type="checkbox" /> Log height</label>
+              <label title="Plot inverted density instead of potential energy"
+                ><input id="wells" type="checkbox" /> Density wells</label
+              >
               <label>Opacity <input id="opacity" type="range" min="0" max="100" value="60" /></label>
               <div class="zoom" role="group" aria-label="Camera zoom">
                 <button id="zoomOut" aria-label="Zoom out">−</button>
@@ -143,11 +157,14 @@
               width="900"
               height="520"
               id="map"
-              aria-label="Posterior density with sampled points, marginal distributions and current move"
+              aria-label="Posterior density with sampled points, marginal distributions, and current move"
             ></canvas>
             <output id="probe" hidden></output>
           </div>
           <figcaption aria-label="Visible layers">
+            <p id="heightNote" hidden>
+              Height is potential energy, U = −log π. Valleys are high-density regions; contours are 1 nat apart.
+            </p>
             <button class="key" data-layer="hpd" aria-pressed="true">
               <i class="band"></i>HPD 50 · 80 · 95 · 99%
             </button>
@@ -173,6 +190,17 @@
           </figcaption>
         </figure>
         <aside>
+          <section id="move" aria-live="polite">
+            <h2 class="section-title">This move</h2>
+            <h3 data-move="title"></h3>
+            <p data-move="what"></p>
+            <p data-move="why" class="why"></p>
+            <div data-move="figure" class="chart" hidden>
+              <canvas data-move="chart" width="300" height="92" aria-hidden="true"></canvas>
+              <p data-move="caption"></p>
+            </div>
+            <dl data-move="facts"></dl>
+          </section>
           <section>
             <h2 class="section-title">Run stages <span class="tag" id="source"></span></h2>
             <ol id="pipeline"></ol>
@@ -218,15 +246,18 @@
         <details>
           <summary>Plot guide and keyboard shortcuts</summary>
           <p>
-            Each contour encloses the marked share of posterior mass. The green strips show the target density along
-            each axis. The plum lines show where the draws landed. Larger dots carry more weight. Select a stage to
-            pause there.<br />
-            In 3D, height shows relative density. Log height lifts the tails with log(1 + 1000 × relative density).
-            Bands mark equal height intervals. Paths follow the surface. Raised arcs connect endpoints without
-            implying the sampler visited the space between them. Level ellipses show fitted scales at the
-            center’s height. Draws and moves stay visible through peaks. Drag or use arrow keys
-            to turn the surface. Scroll or press + and − to zoom. Click the percentage or press 0 to reset the view. Switch back to 2D for probability contours, coordinates and marginals.<br />
-            Space plays or pauses. S advances one move, D takes the next draw and R changes the seed.
+            Each contour encloses the labeled share of posterior mass. Along the top and right edges, green strips show
+            the exact marginal densities and plum lines trace the empirical draws. Larger dots carry more weight, and
+            clicking any run stage replays the chain from its seed and pauses there.<br />
+            In 3D, height plots potential energy U = −log π, so high-density regions form valleys that trajectories roll
+            into. Contours sit 1 nat apart, and walls flatten into a rim above 7 nats. Toggle Density wells to view
+            inverted density instead. Continuous paths hug the surface, while raised arcs connect discrete jumps without
+            implying the sampler visited the space between them. Horizontal ellipses show fitted scales at the center’s
+            height, and draws remain visible through ridges. Drag or use the arrow keys to orbit, scroll or press + and
+            − to zoom, and click the zoom readout or press 0 to reset. Switch back to 2D for probability contours,
+            coordinates, and marginals.<br />
+            Shortcuts: Space plays or pauses, T toggles Walk through, S steps forward, B steps back, D runs to the next
+            draw, and R picks a new seed.
           </p>
         </details>
       </footer>

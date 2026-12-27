@@ -34,6 +34,8 @@ pub mod op {
     pub const RING: u32 = 8;
     pub const MARKER: u32 = 9;
     pub const LABEL: u32 = 10;
+    /// The level set of the target at an absolute log-density. The page traces it.
+    pub const LEVEL: u32 = 11;
 }
 
 pub mod flag {
@@ -211,6 +213,15 @@ impl Scene {
         }
         self.header(op::MARKER, ink, 1.0, size_px, 0, 2);
         self.ops.extend_from_slice(&at);
+    }
+
+    /// The boundary of `{ x : log π(x) > log_density }`, traced by the renderer.
+    pub fn level(&mut self, ink: Ink, log_density: f64, width: f64, alpha: f64, flags: u32) {
+        if !log_density.is_finite() {
+            return;
+        }
+        self.header(op::LEVEL, ink, alpha, width, flags, 1);
+        self.ops.push(log_density);
     }
 
     /// A short annotation anchored at a world point.
