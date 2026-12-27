@@ -17,13 +17,13 @@
 //! definition: the draws are exact for the truncated posterior, and the Z bounds are bounds on
 //! the mass inside the viewport.
 
-use crate::core::{DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{at, chance, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
 
 use crate::scene::{flag, Ink, Scene};
 use crate::targets::{
     Target, TargetId, BOD_DAYS, BOD_DEMAND, BOD_SIGMA, COMB_SIGMA, COMB_T, COMB_Y, FAITHFUL_MIN, MIXTURE_SIGMA,
-    ROSENSWEIG_CROWN, SPIKE_SLAB,
+    SPIKE_SLAB,
 };
 use numenomics_algo::crown_os::{run_crown_os, CrownOsConfig, CrownOsRunOutput};
 use numenomics_core::cert::{
@@ -221,7 +221,6 @@ trait Num: Copy {
     fn exp(self) -> Self;
     fn ln(self) -> Self;
     fn sqrt(self) -> Self;
-    fn recip(self) -> Self;
     fn sin(self) -> Self;
     fn sinh(self) -> Self;
     fn cosh(self) -> Self;
@@ -276,9 +275,6 @@ impl Num for Iv {
     }
     fn sqrt(self) -> Self {
         sqrt_iv(self)
-    }
-    fn recip(self) -> Self {
-        recip_iv(self)
     }
     fn sin(self) -> Self {
         sin_iv(self)
@@ -398,10 +394,6 @@ impl Num for D {
         let s = sqrt_iv(self.v);
         self.chain(s, mul(pt(0.5), recip_iv(s)))
     }
-    fn recip(self) -> Self {
-        let r = recip_iv(self.v);
-        self.chain(r, neg_iv(r.sq()))
-    }
     fn sin(self) -> Self {
         self.chain(sin_iv(self.v), cos_iv(self.v))
     }
@@ -502,8 +494,6 @@ fn mixture<N: Num>(comps: impl Iterator<Item = N>) -> N {
 // Data the atlas targets keep private, rebuilt the same way (checked by `self_check`).
 // ---------------------------------------------------------------------------
 
-const SCHOOL_Y: [f64; 8] = [28.0, 8.0, -3.0, 7.0, -1.0, 1.0, 18.0, 12.0];
-const SCHOOL_SIGMA: [f64; 8] = [15.0, 10.0, 16.0, 11.0, 9.0, 11.0, 10.0, 18.0];
 
 fn logistic_data() -> Vec<[f64; 3]> {
     let mut rng = Rng::new(20_241_207);
@@ -624,7 +614,6 @@ impl AtlasBox {
                     .lae(d2.half_sq(0.2))
                     .sub(x.sq().add(y.sq()).k(0.5 / 36.0))
             }
-            TargetId::EightSchools => self.eight_schools(x.k(10.0), y),
             TargetId::StiffGaussian => {
                 let (s, c) = (0.5236f64).sin_cos();
                 let u = x.mul(N::c(c)).add(y.mul(N::c(s)));
@@ -643,11 +632,6 @@ impl AtlasBox {
                 let u = y.sub(x.k(1.5).sin().k(1.4));
                 x.half_sq(2.2).add(u.half_sq(0.32))
             }
-            TargetId::RingOfEight => mixture((0..8).map(|k| {
-                let a = k as f64 * PI / 4.0;
-                let (mx, my) = (3.0 * a.cos(), 3.0 * a.sin());
-                x.sub(N::c(mx)).half_sq(0.32).add(y.sub(N::c(my)).half_sq(0.32))
-            })),
             TargetId::Bod => {
                 let (t1, t2) = (x.exp(), y.exp());
                 let mut ss = N::c(0.0);
@@ -684,11 +668,6 @@ impl AtlasBox {
                     .add(a1.sin().k(1.45))
                     .add(a2.sin().k(1.35))
             }
-            TargetId::RosensweigCrown => mixture(ROSENSWEIG_CROWN.iter().map(|&(w, mx, my, s)| {
-                N::civ(near((w / (s * s)).ln()))
-                    .add(x.sub(N::c(mx)).half_sq(s))
-                    .add(y.sub(N::c(my)).half_sq(s))
-            })),
             TargetId::InducedFit => {
                 let (s, c) = (0.26f64).sin_cos();
                 let dx0 = x.add(N::civ(near(2.35)));
@@ -713,12 +692,6 @@ impl AtlasBox {
                     .add(x.half_sq(0.95))
                     .add(y.sub(N::civ(near(2.05))).add(shift_y).half_sq(0.19));
                 l0.lae(l1).lae(l2)
-            }
-            TargetId::MiuraAccordion => {
-                let eps2 = N::civ(near(0.08 * 0.08));
-                let ax = x.sq().add(eps2).sqrt();
-                let fold = ax.sub(N::c(1.25)).sq().add(eps2).sqrt().k(1.30).sub(N::civ(near(0.85)));
-                x.half_sq(1.45).add(y.sub(fold).half_sq(0.20))
             }
             TargetId::CrossingTraces | TargetId::PhaseAliases => {
                 let (u, v) = (x.log_sigmoid().exp(), y.log_sigmoid().exp());
@@ -748,43 +721,11 @@ impl AtlasBox {
                     .add(x.sub(N::c(0.75)).half_sq(0.35))
                     .add(y.half_sq(1.0))
             }
-            // The Gaussian-process marginal needs a Cholesky factor of a 34 × 34 kernel matrix;
-            // there is no interval enclosure for it here, so `self_check` fails and the sheet stops.
-            TargetId::Motorcycle => N::c(f64::NAN),
-            // The periodic GP needs a Cholesky factor, the meta-d′ and ordinal models need
-            // normal CDFs inside quadrature, and the network is a deep composition: no
-            // interval enclosure is provided, so the sheet declines them.
-            TargetId::GpPeriodic | TargetId::MetaD | TargetId::Ordinal | TargetId::NeuralNet => N::c(f64::NAN),
+            // The periodic GP needs a Cholesky factor. There is no interval enclosure for it
+            // here, so `self_check` fails and the sheet stops.
+            TargetId::GpPeriodic => N::c(f64::NAN),
             TargetId::Fuzzed => self.fuzzed(x, y),
         }
-    }
-
-    /// Eight schools in a cancellation-free form. With P′ = 1/25 + Σ₂..₈ 1/(σᵢ² + τ²),
-    /// L′ = Σ yᵢ/(σᵢ² + τ²), Q′ = Σ yᵢ²/(σᵢ² + τ²), the μ-marginal is
-    /// −½ ln 25 − ½ Σ ln(σᵢ² + τ²) − ½ (θ₁ − L′/P′)²/(τ² + 1/P′) − ½ (Q′ − L′²/P′) − ½ ln(1 + τ² P′),
-    /// algebraically equal to the target's formula.
-    fn eight_schools<N: Num>(&self, th: N, log_tau: N) -> N {
-        let tau2 = log_tau.k(2.0).exp();
-        let (mut sum_lv, mut p, mut l, mut q) = (N::c(0.0), N::civ(near(1.0 / 25.0)), N::c(0.0), N::c(0.0));
-        for j in 1..8 {
-            let v = N::c(SCHOOL_SIGMA[j] * SCHOOL_SIGMA[j]).add(tau2);
-            let iv = v.recip();
-            sum_lv = sum_lv.add(v.ln());
-            p = p.add(iv);
-            l = l.add(iv.mul(N::c(SCHOOL_Y[j])));
-            q = q.add(iv.mul(N::c(SCHOOL_Y[j] * SCHOOL_Y[j])));
-        }
-        let ip = p.recip();
-        let resid = q.sub(l.sq().mul(ip));
-        let pred = th.sub(l.mul(ip)).sq().mul(tau2.add(ip).recip());
-        let marg = N::civ(near(-0.5 * 25.0f64.ln()))
-            .sub(sum_lv.k(0.5))
-            .sub(pred.k(0.5))
-            .sub(resid.k(0.5))
-            .sub(N::c(1.0).add(tau2.mul(p)).ln().k(0.5));
-        let lik1 = N::c(SCHOOL_Y[0]).sub(th).half_sq(SCHOOL_SIGMA[0]);
-        let tau_prior = log_tau.sub(N::c(1.0).add(tau2.k(1.0 / 25.0)).ln());
-        marg.add(lik1).add(tau_prior)
     }
 
     fn fuzzed<N: Num>(&self, x: N, y: N) -> N {
@@ -853,7 +794,7 @@ impl AtlasBox {
     }
 
     /// Check the enclosure against the target at a grid of points. Guards the rebuilt private
-    /// data (school data, logistic set, flow) against drift in `targets.rs`.
+    /// data (logistic set, flow) against drift in `targets.rs`.
     pub fn self_check(&self) -> bool {
         for i in 0..7 {
             for j in 0..7 {
@@ -960,6 +901,8 @@ pub struct CrownOs {
     acceptance: Option<f64>,
     proposals: usize,
     last: Option<[f64; 2]>,
+    /// The last proposal, its log acceptance chance and the verdict.
+    trial: Option<([f64; 2], f64, bool)>,
     draws: Draws,
     error: Option<String>,
 }
@@ -972,10 +915,7 @@ impl CrownOs {
             1024
         };
         let target = Arc::new(AtlasBox::new(o.target.clone()));
-        let supported = !matches!(
-            o.target.id,
-            TargetId::Motorcycle | TargetId::GpPeriodic | TargetId::MetaD | TargetId::Ordinal | TargetId::NeuralNet
-        );
+        let supported = o.target.id != TargetId::GpPeriodic;
 
         let mut budgets = Vec::new();
         let mut b = 1;
@@ -1000,6 +940,7 @@ impl CrownOs {
             acceptance: None,
             proposals: 0,
             last: None,
+            trial: None,
             draws: Draws::new(DrawKind::Exact),
             error: (!supported).then(|| "No interval bounds for this density.".into()),
         }
@@ -1075,7 +1016,9 @@ impl CrownOs {
             };
             bound += a * x[j];
         }
-        let ok = rng.uniform().ln() <= o.lp(x) - self.target.shift - bound;
+        let log_accept = o.lp(x) - self.target.shift - bound;
+        let ok = rng.uniform().ln() <= log_accept;
+        self.trial = Some((x, log_accept, ok));
         if ok {
             self.draws.push(x, 1.0);
             self.last = Some(x);
@@ -1203,6 +1146,57 @@ impl Sampler for CrownOs {
         }
     }
 
+    fn narrate(&self) -> Narration {
+        match self.stage {
+            Stage::Failed => Narration::new(
+                "Run stopped",
+                self.error.clone().unwrap_or_else(|| "engine error".into()),
+                "CROWN-OS* refuses to emit draws without a verified interval bound.",
+            ),
+            Stage::Survey if self.row == 0 => Narration::new(
+                "Ready to normalize log-density scale",
+                "The setup steps probe a coarse grid across the viewport to find a stable log-density offset.",
+                "Shifting log π before exponentiating keeps interval mass bounds safely within floating-point range.",
+            ),
+            Stage::Survey => Narration::new(
+                "Measuring log-density scale",
+                format!("Evaluated {} of 33 pilot grid columns to estimate the peak log-density.", self.row),
+                "The offset shifts log π without changing the normalized posterior; these pilot points are not draws.",
+            ),
+            Stage::Refine => {
+                let mut said = Narration::new(
+                    if self.cells.is_empty() { "Completed scale check".to_string() } else { format!("Partitioned viewport into {} cells", self.cells.len()) },
+                    "Outward-rounded interval arithmetic proves upper and lower density bounds inside every box.",
+                    "Splitting the boxes with the largest mass gap tightens both the evidence interval and rejection acceptance.",
+                );
+                if let Some((lo, hi)) = self.z {
+                    said = said.fact("Certified log Z", format!("[{lo:.2}, {hi:.2}]"));
+                }
+                said
+            }
+            Stage::Sample => {
+                let said = match self.trial {
+                    None => Narration::new(
+                        "Verified upper envelope",
+                        format!("The certified upper bounds over {} cells form a piecewise envelope strictly above the posterior.", self.cells.len()),
+                        "Drawing a cell proportional to its envelope mass and sampling inside it sets up exact rejection sampling.",
+                    ),
+                    Some((x, la, true)) => Narration::new(
+                        "Accepted an exact draw",
+                        format!("Proposed {} from the upper envelope and accepted with probability {}.", at(x), chance(la)),
+                        "Because the envelope is proven never to fall below π(x), accepted draws are exact and independent.",
+                    ),
+                    Some((x, la, false)) => Narration::new(
+                        "Rejected envelope proposal",
+                        format!("Proposed {} fell between the upper envelope and the true density (acceptance probability {}).", at(x), chance(la)),
+                        "Rejected proposals are discarded rather than repeating the previous draw; finer cells lower the rejection rate.",
+                    ),
+                };
+                said.fact("Proposals evaluated", self.proposals.to_string())
+            }
+        }
+    }
+
     fn draws(&self) -> &Draws {
         &self.draws
     }
@@ -1286,10 +1280,7 @@ mod tests {
         let mut rng = Rng::new(17);
         for id in ALL_TARGETS {
             let t = AtlasBox::new(Target::new(id, 3));
-            if matches!(
-                id,
-                TargetId::Motorcycle | TargetId::GpPeriodic | TargetId::MetaD | TargetId::Ordinal | TargetId::NeuralNet
-            ) {
+            if id == TargetId::GpPeriodic {
                 // No interval model: the sheet must refuse it rather than certify nonsense.
                 assert!(!t.self_check());
                 let o = Oracle::new(Target::new(id, 3));

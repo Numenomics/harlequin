@@ -179,6 +179,73 @@ impl Metric {
     }
 }
 
+/// A small numeric picture that belongs to the last move.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Chart {
+    #[default]
+    None,
+    /// Total energy at the start, then `[U, K]*` along the path in order. Each sum should match it.
+    Energy { start: f64, steps: Vec<f64> },
+    /// `[β, ESS / N]*`, one pair per completed tempering step.
+    Ladder(Vec<f64>),
+    /// Relative visits per energy band, lowest energy first.
+    Bands(Vec<f64>),
+}
+
+/// What the last micro-step did, in words and in numbers read from the sampler's state.
+/// `what` says what happened. `why` says why the method does it.
+#[derive(Clone, Debug, Default)]
+pub struct Narration {
+    pub title: String,
+    pub what: String,
+    pub why: String,
+    pub facts: Vec<Metric>,
+    pub chart: Chart,
+}
+
+impl Narration {
+    pub fn new(title: impl Into<String>, what: impl Into<String>, why: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            what: what.into(),
+            why: why.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn fact(mut self, label: &'static str, value: impl Into<String>) -> Self {
+        self.facts.push(Metric::new(label, value));
+        self
+    }
+
+    pub fn chart(mut self, chart: Chart) -> Self {
+        self.chart = chart;
+        self
+    }
+}
+
+/// `(x, y)` for narration text.
+pub fn at(p: [f64; 2]) -> String {
+    format!("({:.2}, {:.2})", p[0], p[1]).replace('-', "−")
+}
+
+/// A signed number for narration text.
+pub fn signed(v: f64) -> String {
+    format!("{v:+.2}").replace('-', "−")
+}
+
+/// A probability `min(1, e^log_ratio)` as a percentage.
+pub fn chance(log_ratio: f64) -> String {
+    let p = 100.0 * log_ratio.min(0.0).exp();
+    if p > 0.0 && p < 0.1 {
+        "<0.1%".into()
+    } else if p < 1.0 {
+        format!("{p:.1}%")
+    } else {
+        format!("{p:.0}%")
+    }
+}
+
 /// Every method in the atlas implements this.
 ///
 /// A *micro-step* is the smallest change worth watching (one leapfrog step, one box
@@ -187,6 +254,8 @@ impl Metric {
 pub trait Sampler {
     fn step(&mut self, o: &Oracle, rng: &mut Rng) -> bool;
     fn phase(&self) -> Phase;
+    /// Explain the micro-step that just happened.
+    fn narrate(&self) -> Narration;
     fn draws(&self) -> &Draws;
     /// Method-specific readouts beyond draws, ESS and evaluations.
     fn metrics(&self, _out: &mut Vec<Metric>) {}
@@ -383,6 +452,11 @@ pub mod modes {
     }
 
     impl Search {
+        /// Whether a descent has run yet.
+        pub fn started(&self) -> bool {
+            !self.paths.is_empty()
+        }
+
         pub fn new(starts: Vec<[f64; 2]>, merge: f64) -> Self {
             Self {
                 starts: starts.into_iter(),

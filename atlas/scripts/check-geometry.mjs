@@ -3,8 +3,37 @@
 import { meshIndices } from "../web/terrain-gl.js";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import init, { Engine, surface_grid } from "../web/pkg/atlas_core.js";
-import { decodeScene, trace, ellipse, LOCAL, LINK, PROFILE, SLICE } from "../web/geometry.js";
+import init, { Engine, surface_grid, density_grid, log_density, target_keys } from "../web/pkg/atlas_core.js";
+import { decodeScene, trace, ellipse, isolines, valley, LOCAL, LINK, PROFILE, SLICE } from "../web/geometry.js";
+import { METHODS } from "../web/methods.js";
+import { POSTERIORS, POSTERIOR_FAMILIES, METHOD_FAMILIES, indexOf } from "../web/catalog.js";
+
+// The surface is a valley: the peak of the density is the floor, height is
+// energy at 1/10 per nat, and the walls bend into a rim that never passes 1.
+assert.ok(valley(0) === 0);
+assert.ok(Math.abs(valley(-3) - 0.3) < 1e-12);
+for (let u = 0; u < 40; u += 0.25) {
+  assert.ok(valley(-u - 0.25) > valley(-u));
+  assert.ok(valley(-u, true) <= 1 && valley(-u) < 1);
+}
+assert.equal(valley(-Infinity), 1);
+assert.ok(valley(0, true) === 0);
+
+// The tracer must put a level set where the function takes that value.
+{
+  const n = 80,
+    k = n + 1;
+  const bowl = Float64Array.from({ length: k * k }, (_, a) => -(((a % k) - 40) ** 2 + (Math.floor(a / k) - 40) ** 2));
+  const loops = isolines(bowl, n, -400, -1e6);
+  assert.equal(loops.length, 1);
+  assert.ok(loops[0].every((p) => !p[2]));
+  // A clipped level set must mark every point it adds to close the loop.
+  const clipped = isolines(bowl, n, -2000, -1e6).flat();
+  assert.ok(clipped.some((p) => p[2]));
+  for (const [u, v, closure] of clipped)
+    if (!closure) assert.ok(Math.abs(Math.hypot(u * k - 40.5, v * k - 40.5) - Math.sqrt(2000)) < 0.05);
+  for (const [u, v] of loops[0]) assert.ok(Math.abs(Math.hypot(u * k - 40.5, v * k - 40.5) - 20) < 0.05);
+}
 
 // A one-cell spike between regular mesh rows must survive rotation.
 const size = 269;
@@ -76,26 +105,6 @@ check(
   },
 );
 check(
-  "sota",
-  "banana",
-  [0, 1],
-  (e) => assert.ok(e.advance_to_stage(1)),
-  ({ commands }) => {
-    assert.ok(commands.some((o) => o.op === 7 && o.flags & LOCAL));
-    assert.ok(commands.some((o) => o.op === 4 && !(o.flags & LOCAL)));
-  },
-);
-check(
-  "cascade",
-  "four_modes",
-  [2, 1],
-  (e) => assert.ok(e.advance_to_stage(4)),
-  ({ overlays, commands }) => {
-    assert.ok(overlays.some((o) => o.op === 1));
-    assert.ok(commands.some((o) => o.op === 2));
-  },
-);
-check(
   "crown_os",
   "banana",
   [1024, 0],
@@ -120,7 +129,7 @@ check(
 );
 check(
   "teleport",
-  "ring_of_eight",
+  "four_modes",
   [0.9, 0.15],
   (e) => {
     for (let i = 0; i < 1000; i++) {
@@ -154,4 +163,77 @@ check(
     assert.equal(decodeScene(e.scene(), { frame: false, path: true }, true).grid, 0);
   },
 );
+// Tempered SMC: a cloud, a ladder that ends at 1, and arched particle moves.
+check(
+  "smc",
+  "four_modes",
+  [256, 0.6],
+  (e) => e.step_draws(1),
+  ({ commands }, plane, e) => {
+    const cloud = commands.find((o) => o.op === 3);
+    assert.equal(cloud.v.length, 3 * 256);
+    const [kind, ...ladder] = e.narration_chart();
+    assert.equal(kind, 2);
+    assert.equal(ladder.at(-2), 1);
+    for (let i = 2; i < ladder.length; i += 2) assert.ok(ladder[i] > ladder[i - 2]);
+    // One step earlier the last sweep has just moved the particles.
+    const before = new Engine("four_modes", 1, "smc", 1710, 256, 0.6);
+    while (before.micro_steps() < e.micro_steps() - 1) before.step_micro();
+    assert.ok(decodeScene(before.scene(), { path: true, frame: true }, true).commands.some((o) => o.op === 7 && o.flags & LINK));
+    before.free();
+  },
+);
+// The water line of a slice passes between the ball and the shore it hits.
+check(
+  "slice_billiards",
+  "banana",
+  [NaN, NaN],
+  (e) => e.step_micro(),
+  ({ commands }, plane, e) => {
+    const [level] = commands.find((o) => o.op === 11).v;
+    const n = 236,
+      k = n + 1;
+    const grid = density_grid("banana", 1, k, k);
+    const top = grid.indexOf(0),
+      [l, r, b, t] = e.bounds();
+    const peak = log_density("banana", 1, l + (((top % k) + 0.5) / k) * (r - l), b + ((Math.floor(top / k) + 0.5) / k) * (t - b));
+    const relative = level - peak;
+    assert.ok(relative < 0);
+    const loops = isolines(grid, n, relative, -1e6);
+    assert.ok(loops.length > 0);
+    const [[[u, v]]] = loops;
+    const near = grid[Math.round(v * k - 0.5) * k + Math.round(u * k - 0.5)];
+    assert.ok(Math.abs(near - relative) < 1.5, `shore at ${near}, level ${relative}`);
+  },
+);
+// Every energy chart point must balance with the dashed starting total.
+check(
+  "hmc",
+  "banana",
+  [0.02, 12],
+  (e) => {
+    for (let i = 0; i < 10; i++) e.step_micro();
+  },
+  ({ commands }, plane, e) => {
+    const [kind, total, ...energy] = e.narration_chart();
+    assert.equal(kind, 1);
+    assert.ok(energy.length > 0);
+    for (let i = 0; i < energy.length; i += 2) assert.ok(Math.abs(energy[i] + energy[i + 1] - total) < 0.05);
+    assert.ok(commands.some((o) => o.op === 11 && Math.abs(o.v[0] + total) < 1e-9));
+  },
+);
+// The catalogue, the engine and the text must list the same entries.
+const same = (a, b) => assert.deepEqual([...a].sort(), [...b].sort());
+const posteriors = target_keys().split(",");
+same(posteriors, Object.keys(POSTERIORS));
+same(posteriors, POSTERIOR_FAMILIES.flatMap(([, keys]) => keys));
+same(METHODS.map((m) => m.key), METHOD_FAMILIES.flatMap(([, keys]) => keys));
+for (const { key, geometry } of METHODS) {
+  const e = new Engine("banana", 1, key, 1, NaN, NaN);
+  assert.equal(e.method(), key);
+  assert.ok(geometry);
+  e.free();
+}
+assert.equal(METHODS[indexOf(METHODS, "sota", "hmc")].key, "cascade_v08");
+assert.equal(METHODS[indexOf(METHODS, "no_such_method", "hmc")].key, "hmc");
 console.log("Spatial geometry checks passed.");

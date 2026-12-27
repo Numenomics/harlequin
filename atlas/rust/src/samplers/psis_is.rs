@@ -1,6 +1,6 @@
 //! Student-t importance sampling. Score one particle at a time and
 //! periodically refit the Pareto tail to all weights.
-use crate::core::{mat, modes, DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{at, mat, modes, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::nmx::{DensityEvaluator, DensityOracle, EvalOutcome, LocalOracle, NmxTarget, OracleDescriptor, OracleError};
 use crate::rng::Rng;
 use crate::scene::{flag, Ink, Scene};
@@ -440,6 +440,49 @@ impl Sampler for PsisIs {
                 None => Phase::new(format!("{} Student-t proposals", self.log_w.len()), Tone::Active),
                 Some(k) => Phase::new(format!("k̂ = {:.2}, {}", k, k_regime(k)), k_tone(k)),
             },
+        }
+    }
+
+    fn narrate(&self) -> Narration {
+        if let Some(e) = &self.engine_error {
+            return Narration::new("Run stopped", e.clone(), "The engine could not complete this step.");
+        }
+        let mean = log_sum_exp(&self.log_w) - (self.log_w.len().max(1) as f64).ln();
+        match (self.stage, self.last) {
+            (Stage::Fitting, _) => match self.start_paths.last() {
+                None => Narration::new(
+                    "Ready to find the mode",
+                    format!("{} grid starts will optimize to locate the highest-density mode.", self.starts.len()),
+                    "The Student-t importance proposal is centered at that mode and shaped by its local Hessian.",
+                ),
+                Some(p) => Narration::new(
+                    "Optimized a starting point",
+                    format!("Climbed from {} to {}.", at([p[0], p[1]]), at([p[2], p[3]])),
+                    "Only the highest mode is kept; a single Student-t proposal cannot closely fit distant secondary modes.",
+                ),
+            },
+            (_, None) => Narration::new(
+                "Fitted the Student-t proposal",
+                format!("Centered a Student-t(ν = {:.0}) proposal at {} using the local negative Hessian.", self.nu, at(self.mu)),
+                "Using heavy Student-t tails instead of a Gaussian helps cover regions where the posterior decays slower than a quadratic approximation.",
+            ),
+            (stage, Some((x, lw))) => {
+                let mut said = Narration::new(
+                    "Sampled and weighted a proposal",
+                    format!("Drew {} and computed its importance weight π(x) / q(x).", at(x)),
+                    if stage == Stage::Smoothing {
+                        "A full batch of draws is ready; the next step refits a generalized Pareto distribution to smooth the largest tail weights."
+                    } else {
+                        "Points in under-covered regions receive large importance weights; PSIS replaces the extreme tail with fitted quantiles to reduce variance."
+                    },
+                )
+                .fact("Weight", format!("{:.2}× mean", (lw - mean).exp()))
+                .fact("Raw ESS", format!("{:.0} of {}", kish_ess_log(&self.log_w), self.log_w.len()));
+                if let Some(k) = self.smoothed.k_hat {
+                    said = said.fact("Pareto k̂", format!("{k:.2} ({})", k_regime(k)));
+                }
+                said
+            }
         }
     }
 

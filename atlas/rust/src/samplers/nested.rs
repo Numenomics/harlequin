@@ -17,7 +17,7 @@
 //! replacement is still correlated with the point it copied, and the volume uses its expected
 //! shrinkage, not a random one.
 
-use crate::core::{mat, DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{at, mat, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
 use crate::scene::{flag, Ink, Scene};
 
@@ -200,6 +200,8 @@ impl Nested {
             self.draws.push([l[0], l[1]], w);
         }
         self.z_runs.push(self.z_run);
+        self.label = format!("Run {} finished", self.run);
+        self.tone = Tone::Good;
     }
 
     /// Mean evidence over finished runs (or the run in progress), as log Z of the density in view.
@@ -257,6 +259,67 @@ impl Sampler for Nested {
 
     fn phase(&self) -> Phase {
         Phase::new(self.label.clone(), self.tone)
+    }
+
+    fn narrate(&self) -> Narration {
+        if self.live.is_empty() {
+            return if self.z_runs.is_empty() {
+                Narration::new(
+                    "Ready to draw live points",
+                    format!("The first steps draw {} live points uniformly across the viewport.", self.n_live),
+                    "Here the prior is uniform over the viewport, so the entire box forms the initial prior volume.",
+                )
+            } else {
+                Narration::new(
+                    "Completed nested sampling run",
+                    "Remaining live points could contribute less than 0.1% to the evidence, so all of them were retired as final weighted draws.",
+                    "A deep mode missed by all live points would still be omitted. The next step starts an independent run.",
+                )
+                .fact("Runs finished", self.z_runs.len().to_string())
+            };
+        }
+        if self.live.len() < self.n_live {
+            return Narration::new(
+                "Sampled a live point from the prior",
+                format!("Placed {} of {} live points uniformly across the viewport.", self.live.len(), self.n_live),
+                "Nested sampling starts from the full prior volume and steadily contracts inward toward high-density regions.",
+            );
+        }
+        let left = (-(self.iter as f64) / self.n_live as f64).exp();
+        let said = if self.left == self.walk_steps {
+            let w = self.live[self.worst];
+            Narration::new(
+                "Selected lowest-density live point",
+                format!("The ringed point at {} has the lowest density among all live points. A copy of another live point begins a constrained walk to replace it.", at([w[0], w[1]])),
+                "Requiring every replacement to stay above the discarded point's density shrinks the active prior volume by roughly e^(−1/N) per iteration.",
+            )
+        } else if self.left > 0 {
+            Narration::new(
+                format!("Constrained walk step {} of {}", self.walk_steps - self.left, self.walk_steps),
+                "Proposed a random-walk step from the surviving live covariance and accepted it only if it stayed inside the density threshold.",
+                "Running several constrained steps decorrelates the replacement from the live point it copied.",
+            )
+        } else if self.iter == 0 {
+            Narration::new(
+                "Live point set ready",
+                format!("All {} live points are drawn from the uniform prior.", self.n_live),
+                "Each live point represents an equal fraction of the remaining prior volume.",
+            )
+        } else {
+            let d = &self.draws.xyw[self.draws.xyw.len() - 3..];
+            Narration::new(
+                "Retired dead point as weighted draw",
+                format!("Recorded the removed point {} with its shell weight and inserted the walked replacement into the live set.", at([d[0], d[1]])),
+                "Each dead point's weight equals its density times the thin prior volume shell it spanned; summing those weights estimates the evidence Z.",
+            )
+        };
+        let mut said = said
+            .fact("Prior volume left", format!("{:.2}%", 100.0 * left))
+            .fact("Replacements", self.iter.to_string());
+        if let Some(z) = self.log_z() {
+            said = said.fact("log Ẑ (viewport)", format!("{z:.2}"));
+        }
+        said
     }
 
     fn draws(&self) -> &Draws {

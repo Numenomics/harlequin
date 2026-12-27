@@ -7,6 +7,21 @@ export const LINK = 8,
   SLICE = 128,
   GRID = 256 | 512;
 
+// Height of the rim on screen, relative to half the width of the ground.
+export const RELIEF = 0.62;
+// Energy that reaches the rim, in nats above the lowest point of the grid.
+const DEPTH = 10;
+
+// The surface is potential energy U = -log pi, so high density is low ground.
+// `v` is log pi minus its peak. The height is U / DEPTH, exact for the first
+// 7 nats. Above that it bends smoothly toward the rim at 1, because U has no
+// upper limit. `density` turns the density itself upside down instead.
+export function valley(v, density = false) {
+  if (density) return 1 - Math.exp(v);
+  const u = -v / DEPTH;
+  return u < 0.7 ? u : 1 - 0.3 * Math.exp((0.7 - u) / 0.3);
+}
+
 export function decodeScene(ops, layers, spatial) {
   let grid = 0;
   const commands = [],
@@ -36,7 +51,7 @@ export function trace(frame, points, flags) {
   if (!points.length) return [];
   const { project, elevation, spacing } = frame;
   // Break the polyline where it leaves the finite grid. No fictitious
-  // zero-density segments between a departing and returning scout.
+  // segments along the rim between a departing and returning scout.
   const result = [];
   const append = (p, h) => {
     if (frame.contains(p)) result.push(project(p, h));
@@ -78,4 +93,59 @@ export function ellipse(frame, v) {
     const a = (i * Math.PI) / 48;
     return frame.project([v[0] + v[2] * Math.cos(a), v[1] + v[3] * Math.cos(a) + v[4] * Math.sin(a)], z);
   });
+}
+
+// Trace a level set on an (n + 1)² grid. Stitch interpolated crossings by
+// grid-edge number. A border of `outside` closes clipped regions. Returns
+// loops of points `[u, v, closure]` with both axes from 0 to 1. `closure` marks a
+// point that only closes a loop at the frame and is not on the level set.
+export function isolines(values, n, level, outside = 0) {
+  const k = n + 1,
+    stride = k + 2,
+    edges = new Map(),
+    pos = new Map(),
+    loops = [];
+  const unit = (v) => Math.max(0, Math.min(1, (v + 0.5) / k));
+  const at = (i, j) => (i < 0 || j < 0 || i > n || j > n ? outside : values[i + j * k]);
+  function link(a, b) {
+    if (!edges.has(a)) edges.set(a, []);
+    edges.get(a).push(b);
+  }
+  for (let j = -1; j <= n; j++)
+    for (let i = -1; i <= n; i++) {
+      const a = at(i, j),
+        b = at(i + 1, j),
+        c = at(i + 1, j + 1),
+        e = at(i, j + 1);
+      if (Math.max(a, b, c, e) < level || Math.min(a, b, c, e) >= level) continue;
+      const h = ((j + 1) * stride + i + 1) * 2,
+        ids = [];
+      const beyond = (x, y) => x < 0 || y < 0 || x > n || y > n;
+      function cross(id, x, y) {
+        ids.push(id);
+        pos.set(id, [unit(x), unit(y), beyond(x, y)]);
+      }
+      if (a >= level !== b >= level) cross(h, i + (level - a) / (b - a), j);
+      if (b >= level !== c >= level) cross(h + 3, i + 1, j + (level - b) / (c - b));
+      if (e >= level !== c >= level) cross(h + 2 * stride, i + (level - e) / (c - e), j + 1);
+      if (a >= level !== e >= level) cross(h + 1, i, j + (level - a) / (e - a));
+      if (ids.length === 4 && (a + b + c + e) / 4 >= level !== a >= level) ids.push(ids.shift());
+      for (let m = 0; m < ids.length; m += 2) {
+        link(ids[m], ids[m + 1]);
+        link(ids[m + 1], ids[m]);
+      }
+    }
+  for (const first of edges.keys()) {
+    let id = first;
+    const loop = [pos.get(id)];
+    while (edges.has(id)) {
+      const links = edges.get(id);
+      edges.delete(id);
+      id = edges.has(links[0]) ? links[0] : links[1];
+      if (!pos.has(id)) break;
+      loop.push(pos.get(id));
+    }
+    loops.push(loop);
+  }
+  return loops;
 }

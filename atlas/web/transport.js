@@ -21,7 +21,8 @@ export function gridLayer(w, h) {
   const fade = new Uint8Array(w * h);
   const coords = new Float32Array(2 * w * h);
   function sample(pixel, u, v, height) {
-    fade[pixel] = 255 * Math.min(1, Math.sqrt(height * 5));
+    // The grid fades out on the rim, where the density vanishes.
+    fade[pixel] = 255 * Math.min(1, Math.max(0, 1 - height) * 4);
     const x = Math.min(n - 1.00001, Math.max(0, u * (n - 1)));
     const y = Math.min(n - 1.00001, Math.max(0, v * (n - 1)));
     const i = Math.floor(x),

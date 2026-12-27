@@ -1,10 +1,12 @@
 import { terrainGL } from "./terrain-gl.js";
-import { decodeScene, trace, ellipse, SLICE, LINK } from "./geometry.js";
-import init, { target_keys, target_info, density_grid, surface_grid } from "./pkg/atlas_core.js";
+import { decodeScene, trace, ellipse, isolines, SLICE, LINK } from "./geometry.js";
+import init, { target_keys, target_info, density_grid, log_density, surface_grid } from "./pkg/atlas_core.js";
 import { surface } from "./surface.js";
 import { empiricalDensity, exactDensity, stripScale } from "./marginals.js";
 import { METHODS as methods } from "./methods.js";
 import { readPalette } from "./palette.js";
+import { POSTERIORS, POSTERIOR_FAMILIES, METHOD_FAMILIES, indexOf } from "./catalog.js";
+import { narrator } from "./narration.js";
 const $ = (id) => document.getElementById(id);
 $("status").textContent = "Loading…";
 try {
@@ -23,12 +25,14 @@ function describe(key) {
   return { key, name, blurb, xl, yl, eq, bounds: bounds.map(Number) };
 }
 const targets = target_keys().split(",").map(describe);
-const index = (items, key, fallback) => {
-  const id = items.findIndex((v) => v.key === key);
-  return id < 0 ? fallback : id;
-};
-let tid = index(targets, hash.get("posterior") || hash.get("target"), 1),
-  mid = index(methods, hash.get("method"), 0);
+// Families hold positions so the catalog and the arrows share one order.
+const byIndex = (groups, items) =>
+  groups.map(([name, keys]) => [name, keys.map((key) => items.findIndex((v) => v.key === key))]);
+const tax = byIndex(POSTERIOR_FAMILIES, targets),
+  families = byIndex(METHOD_FAMILIES, methods);
+const meta = targets.map(({ key }) => POSTERIORS[key][0]);
+let tid = indexOf(targets, hash.get("posterior") || hash.get("target"), "funnel"),
+  mid = indexOf(methods, hash.get("method"), "cascade_v08");
 let state,
   target,
   method,
@@ -44,6 +48,8 @@ const icons = {
   play: "M5 3l11 7-11 7z",
   pause: "M6 4v12M14 4v12",
   step: "M3 4v12M8 5l8 5-8 5z",
+  back: "M17 4v12M12 5l-8 5 8 5z",
+  walk: "M3 15h4v-4h4V7h4V3h3",
   next: "M3 4l9 6-9 6zM16 4v12",
   reset: "M4 4v5h5M4 9a7 7 0 1 1 1 6",
   close: "M4 4l12 12M4 16 16 4",
@@ -67,81 +73,10 @@ function icon(k, size = 18) {
     '"/></svg>'
   );
 }
-for (let id of ["step", "next", "reset", "close", "lens"]) $(id).insertAdjacentHTML("afterbegin", icon(id));
+for (let id of ["back", "step", "next", "walk", "reset", "close", "lens"]) $(id).insertAdjacentHTML("afterbegin", icon(id));
 for (let id of ["posterior", "algorithm"])
   $(id).querySelector("small").insertAdjacentHTML("beforeend", icon("down"));
 for (const el of document.querySelectorAll("[data-step]")) el.innerHTML = icon("down");
-const tax = [
-  ["Curvature & funnels", [0, 1, 11, 26]],
-  ["Multimodal & disconnected", [3, 4, 5, 20, 21, 13, 14, 15, 16]],
-  ["Tails, ridges & multiscale", [7, 6, 8, 9, 12, 17]],
-  ["Empirical & applied", [2, 10, 18, 22, 19, 23, 24, 25]],
-];
-const families = [
-  ["Numenomics lineage", [0, 1, 2, 3, 4, 5]],
-  ["Paper mechanisms", [9, 13, 10, 11, 14, 15, 21, 22, 16, 12]],
-  ["Classical MCMC baselines", [6, 7, 8]],
-  ["Harlequin exploratory ideas", [17, 18, 19, 24, 20, 25, 26, 23]],
-];
-const meta = [
-  "x₂ ≈ 0.45(x₁² − 1)",
-  "σ(x | y) = exp(y/2)",
-  "θ₁ / 10, log τ",
-  "Two arcs · σ = 0.2",
-  "K = 4 · unequal weights",
-  "K = 8 · r = 3",
-  "σ = 0.07, 1.6",
-  "ν = 1.8 · ρ = 0.72",
-  "r ≈ 2.5",
-  "κ = 576",
-  "β₁, β₂ · n = 16",
-  "x₂ ≈ 1.4 sin(1.5x₁)",
-  "logit u, logit v · 7 : 3",
-  "cos 2π(3u + v)",
-  "Two cosine gratings",
-  "K = 7 · central mass 0.30",
-  "K = 3 · aspect 7 : 1",
-  "Three folds",
-  "log ρ, log λ",
-  "BOD · log θ₁, log θ₂",
-  "Mixture · μ₁, μ₂",
-  "f, A · n = 5",
-  "log p, log ℓ",
-  "log M, log gap",
-  "Crossed effects · β, log σ",
-  "Two-moons BNN · w₁, w₂",
-  "Invertible flow · K = 2",
-];
-// A defining relation for each model, in the engine's target order.
-const equations = [
-  "x₁ ∼ N(0, 1.6²),  x₂ | x₁ ∼ N(0.45(x₁² − 1), 0.35²)",
-  "y ∼ N(0, 1.35²),  x | y ∼ N(0, exp y)",
-  "θᵢ | μ, τ ∼ N(μ, τ²),  yᵢ | θᵢ ∼ N(θᵢ, σᵢ²)",
-  "π(x) ∝ exp(−‖x‖²/72) ∑ᵢ exp(−dᵢ(x)²/0.08)",
-  "π(x) = ∑ᵢ wᵢ N(x | μᵢ, σᵢ² I),  ∑ᵢ wᵢ = 1",
-  "μₖ = 3(cos(kπ/4), sin(kπ/4)),  k = 0, …, 7",
-  "π(x) = ½ N(x | 0, 1.6² I) + ½ N(x | (1, −0.8), 0.07² I)",
-  "π(x) ∝ (1 + xᵀΣ⁻¹x / 1.8)^(−1.9),  ρ = 0.72",
-  "log π(x) = −½((‖x‖ − 2.5) / 0.30)² + C",
-  "σ₁ = 2.4,  σ₂ = 0.1,  κ = (σ₁/σ₂)² = 576",
-  "logit P(yᵢ = 1) = β₁aᵢ + β₂bᵢ",
-  "x₂ | x₁ ∼ N(1.4 sin(1.5x₁), 0.32²)",
-  "v ≈ 0.5 ± 0.28 sin(2π(u + 0.08))",
-  "log π(u,v) = 3 cos(2π(3u + v)) − ½((v − u² − 0.1)/0.09)² + C",
-  "log π = −‖x‖²/(2 × 1.4²) + 1.45 cos a₁ + 1.35 cos a₂ + C",
-  "π(x) = ∑ᵢ wᵢ N(x | μᵢ, σᵢ²),  w₀ = 0.30",
-  "π = 0.36 π₁ + 0.34 π₂ + 0.30 π₃",
-  "y ≈ 1.30 | |x| − 1.25 | − 0.85",
-  "Kᵢⱼ = exp(−(tᵢ − tⱼ)²/(2ρ²)) + λ δᵢⱼ",
-  "E[y(t)] = θ₁(1 − exp(−θ₂ t))",
-  "p(y) = ½ N(y | μ₁, σ²) + ½ N(y | μ₂, σ²)",
-  "E[y(t)] = A sin(2πft)",
-  "K(t,s) = exp(−2 sin²(π(t − s)/p) / ℓ²)",
-  "log M ∼ N(0, 0.25²),  log gap ∼ N(log 0.5, 0.25²)",
-  "P(y ≤ k) = Φ(κₖ − βx − uₛ − vᵢ)",
-  "h = tanh(w₁x₁ + w₂x₂ + b)",
-  "π(x) = p(z) / |det J(z)|,  x = f(z)",
-];
 const pi = Math.PI,
   tau = 2 * pi,
   sin = Math.sin,
@@ -161,24 +96,33 @@ const text = (id, value) => {
 const kernel = (m) => (m.engine ? "Cascade · WASM" : "2D kernel");
 const mName = (m) => m.short;
 $("frameKey").innerHTML = icon("mesh") + "Geometry";
+// What `shoreline` needs to trace level sets on a grid whose rows run down.
+// `values` are relative to their peak. `peak` is its absolute log-density.
+function levels2D(values, side, bounds, target) {
+  const [l, r, b, t] = bounds;
+  const top = values.reduce((best, v, i) => (v > values[best] ? i : best), 0);
+  const x = l + (((top % side) + 0.5) / side) * (r - l),
+    y = t - ((Math.floor(top / side) + 0.5) / side) * (t - b);
+  return { values, side, bounds, peak: log_density(target.key, targetSeed, x, y), shores: new Map() };
+}
 function grid(id, small = false) {
   const target = targets[id],
     key = target.key + ":" + small;
   if (cache.has(key)) return cache.get(key);
-  const n = small ? (id === 18 ? 23 : 48) : [18, 24].includes(id) ? 92 : id === 25 ? 135 : 236,
+  const n = small ? 48 : 236,
     k = n + 1;
   const bounds = target.bounds,
     raw = density_grid(target.key, targetSeed, k, k),
     d = new Float64Array(raw.length);
   // WASM enumerates grid cells from the bottom. Canvas starts at the top.
   for (let i = 0; i < k; i++) d.set(raw.subarray(i * k, (i + 1) * k), (n - i) * k);
-  let max = -Infinity;
-  for (let v of d) if (v > max) max = v;
+  // Log-density below the peak. Keep it finite for the tracer.
+  const log = d.map((v) => Math.max(-1e6, v));
   const mx = new Float64Array(k),
     my = new Float64Array(k);
   let total = 0;
   for (let a = 0; a < d.length; a++) {
-    let v = (d[a] = exp(d[a] - max) || 0);
+    let v = (d[a] = exp(d[a]) || 0);
     mx[a % k] += v;
     my[Math.floor(a / k)] += v;
     total += v;
@@ -191,55 +135,14 @@ function grid(id, small = false) {
     while (s < mass * total && j >= 0) s += sorted[j--];
     levels.unshift([mass, sorted[j + 1]]);
   }
-  const g = { n, k, d, mx, my, levels, total, bounds };
+  const g = { n, k, d, log, mx, my, levels, total, bounds, plane: levels2D(log, k, bounds, target) };
   cache.set(key, g);
   return g;
 }
-// Stitch interpolated contour crossings by grid-edge number. A zero border closes clipped regions.
 function contour(g, level) {
-  const { d, n, k } = g,
-    P = new Path2D(),
-    stride = k + 2,
-    edges = new Map(),
-    pos = new Map();
-  const at = (i, j) => (i < 0 || j < 0 || i > n || j > n ? 0 : d[i + j * k]);
-  function link(a, b) {
-    if (!edges.has(a)) edges.set(a, []);
-    edges.get(a).push(b);
-  }
-  for (let j = -1; j <= n; j++)
-    for (let i = -1; i <= n; i++) {
-      const a = at(i, j),
-        b = at(i + 1, j),
-        c = at(i + 1, j + 1),
-        e = at(i, j + 1);
-      if (Math.max(a, b, c, e) < level || Math.min(a, b, c, e) >= level) continue;
-      const h = ((j + 1) * stride + i + 1) * 2,
-        ids = [];
-      function cross(id, x, y) {
-        ids.push(id);
-        pos.set(id, [clamp((x + 0.5) / k, 0, 1), clamp((y + 0.5) / k, 0, 1)]);
-      }
-      if (a >= level !== b >= level) cross(h, i + (level - a) / (b - a), j);
-      if (b >= level !== c >= level) cross(h + 3, i + 1, j + (level - b) / (c - b));
-      if (e >= level !== c >= level) cross(h + 2 * stride, i + (level - e) / (c - e), j + 1);
-      if (a >= level !== e >= level) cross(h + 1, i, j + (level - a) / (e - a));
-      if (ids.length === 4 && (a + b + c + e) / 4 >= level !== a >= level) ids.push(ids.shift());
-      for (let m = 0; m < ids.length; m += 2) {
-        link(ids[m], ids[m + 1]);
-        link(ids[m + 1], ids[m]);
-      }
-    }
-  for (const first of edges.keys()) {
-    let id = first;
-    P.moveTo(...pos.get(id));
-    while (edges.has(id)) {
-      const links = edges.get(id);
-      edges.delete(id);
-      id = edges.has(links[0]) ? links[0] : links[1];
-      if (!pos.has(id)) break;
-      P.lineTo(...pos.get(id));
-    }
+  const P = new Path2D();
+  for (const loop of isolines(g.d, g.n, level)) {
+    loop.forEach((p, i) => (i ? P.lineTo(...p) : P.moveTo(...p)));
     P.closePath();
   }
   return P;
@@ -299,10 +202,7 @@ function glyph(canvas = $("glyph"), id = mid) {
   const key = methods[id].key;
   const type = {
     cascade_v08: "cascade08",
-    sota: "grid",
     cascade_v04: "map",
-    cascade: "ladder",
-    cascade_v02: "fork",
     mams: "orbit",
     nuts: "tree",
     hmc: "flight",
@@ -311,7 +211,6 @@ function glyph(canvas = $("glyph"), id = mid) {
     levy_curl: "curl",
     crown_os: "box",
     psis_is: "tail",
-    krylov_magnus: "orbit",
     reparam_hmc: "map",
     inla: "nested",
     mbar: "ladder",
@@ -322,9 +221,12 @@ function glyph(canvas = $("glyph"), id = mid) {
     coalescence: "couple",
     speculative: "draft",
     fermi_sea: "points",
-    sheaf_atlas: "bridge",
     sticky_zigzag: "zig",
-    enzyme_catalysis: "swap",
+    smc: "cloud",
+    slice_billiards: "pool",
+    svgd: "repel",
+    pathfinder: "climb",
+    flat_histogram: "bars",
   }[key];
   if (type === "cascade08") {
     for (let i = 1; i <= 2; i++) {
@@ -348,13 +250,11 @@ function glyph(canvas = $("glyph"), id = mid) {
       [122, 46],
       [136, 37],
     ]);
-  } else if (type === "grid" || type === "map") {
+  } else if (type === "map") {
     const project = (x, y) =>
       key === "cascade_v04"
         ? [85 + 62 * x + 14 * sin(5 * y), 15 + y * 88]
-        : type === "grid"
-          ? [85 + x * 65 * exp(-1.6 * y), 11 + 98 * y]
-          : [85 + x * 69, 81 - 45 * x * x + (y - 0.5) * 53];
+        : [85 + x * 69, 81 - 45 * x * x + (y - 0.5) * 53];
     for (let i = 0; i < 7; i++) {
       stroke(
         curve((t) => project(i / 3 - 1, t)),
@@ -368,7 +268,7 @@ function glyph(canvas = $("glyph"), id = mid) {
       );
     }
     path(seq(8, (i) => project(0.74 * cos(i * 0.45), 0.12 + 0.093 * i)));
-  } else if (type === "tree" || type === "fork") {
+  } else if (type === "tree") {
     for (let i = 0; i < 3; i++)
       for (let j = 0; j < 2 ** i; j++) {
         const x = 12 + (146 * (j + 0.5)) / 2 ** i,
@@ -382,39 +282,19 @@ function glyph(canvas = $("glyph"), id = mid) {
             j % 2 ? palette.plum : palette.moss,
           );
       }
-    path(
-      type === "tree"
-        ? [
-            [85, 101],
-            [121, 75],
-            [139, 49],
-            [148, 23],
-            [142, 12],
-            [127, 15],
-          ]
-        : [
-            [85, 101],
-            [49, 75],
-            [67, 49],
-            [58, 23],
-          ],
-    );
-  } else if (["bridge", "swap", "ladder"].includes(type)) {
+    path([
+      [85, 101],
+      [121, 75],
+      [139, 49],
+      [148, 23],
+      [142, 12],
+      [127, 15],
+    ]);
+  } else if (type === "swap" || type === "ladder") {
     for (let i = 1; i <= 2; i++) {
       oval(41, 77, i * 18, i * 12, -0.55);
-      oval(129, 43, i * 17, i * 12, key === "enzyme_catalysis" ? 1.05 : -0.55);
+      oval(129, 43, i * 17, i * 12, -0.55);
     }
-    if (key === "cascade")
-      stroke(
-        [
-          [20, 27],
-          [56, 20],
-          [94, 12],
-        ],
-        palette.plum,
-        2.7,
-        [5, 6],
-      );
     if (type === "ladder") for (let i = 1; i < 4; i++) oval(42 + 22 * i, 77 - 8 * i, 24, 14, -0.55, palette.copper);
     if (type === "swap")
       stroke(
@@ -533,6 +413,67 @@ function glyph(canvas = $("glyph"), id = mid) {
         i > 7 ? palette.clay : palette.plum,
         5,
       );
+  } else if (type === "cloud") {
+    // Three temperatures: a wide even cloud that narrows onto two modes.
+    for (let k = 0; k < 3; k++)
+      for (let i = 0; i < 12; i++) {
+        const side = i % 2 ? 1 : -1,
+          spread = 1 - 0.36 * k;
+        const x = 28 + 57 * k + (1 - spread) * side * 14 + spread * 20 * cos(i * 2.4) * sqrt((i + 1) / 12),
+          y = 60 + (1 - spread) * side * 26 + spread * 46 * sin(i * 2.4) * sqrt((i + 1) / 12);
+        dot(c, x, y, 2.6 + (k === 1 ? 2.6 * (i % 3 === 0) : 0), k === 2 ? palette.clay : palette.plum);
+      }
+    for (const x of [56, 113])
+      stroke(
+        [
+          [x, 12],
+          [x, 108],
+        ],
+        palette.copper,
+        1.6,
+        [4, 6],
+      );
+  } else if (type === "pool") {
+    oval(85, 60, 72, 45, -0.2, palette.moss);
+    path([
+      [40, 84],
+      [84, 20],
+      [142, 60],
+      [96, 98],
+      [30, 46],
+    ]);
+  } else if (type === "repel") {
+    for (let i = 1; i <= 2; i++) oval(85, 60, i * 33, i * 22, -0.3);
+    for (let i = 0; i < 8; i++) {
+      const a = (i * pi) / 4 + 0.2,
+        p = [85 + 26 * cos(a), 60 + 18 * sin(a)],
+        q = [85 + 62 * cos(a), 60 + 42 * sin(a)];
+      stroke([p, q], palette.copper, 2.4);
+      dot(c, ...q, 4.4, palette.clay);
+    }
+  } else if (type === "climb") {
+    for (let i = 1; i <= 3; i++) oval(112, 66, i * 17, i * 12, -0.5);
+    for (const [x, y] of [
+      [14, 22],
+      [22, 104],
+      [92, 8],
+    ])
+      path(curve((t) => [x + (112 - x) * (1 - (1 - t) ** 2), y + (66 - y) * t * t]).filter((_, i) => i % 10 === 0));
+  } else if (type === "bars") {
+    for (let i = 0; i < 9; i++) {
+      c.fillStyle = palette.hpd[0.8];
+      c.fillRect(15 + 16 * i, 46, 12, 62);
+      c.fillStyle = palette.plum;
+      c.fillRect(15 + 16 * i, 108 - 62 * exp(-0.42 * i), 12, 62 * exp(-0.42 * i));
+    }
+    stroke(
+      [
+        [12, 44],
+        [158, 44],
+      ],
+      palette.clay,
+      3,
+    );
   } else {
     ring();
     if (key === "inla") {
@@ -551,15 +492,6 @@ function glyph(canvas = $("glyph"), id = mid) {
         oval(x, y, 13, 13, 0, palette.copper);
         dot(c, x, y, 4.2, palette.plum);
       }
-    } else if (key === "krylov_magnus") {
-      path(seq(12, (i) => [85 + 61 * cos(i * 0.49), 60 + 32 * sin(i * 0.49)]));
-      stroke(
-        [
-          [85, 60],
-          [146, 60],
-        ],
-        palette.copper,
-      );
     } else if (key === "levy_curl") {
       path(seq(12, (i) => [85 + cos(i * 0.6) * (10 + i * 5), 60 + sin(i * 0.6) * (8 + i * 3)]));
       stroke(
@@ -661,11 +593,7 @@ function list() {
         "<small>" +
         (post
           ? meta[id]
-          : id < 4
-            ? item.name.split(" · ")[1]
-            : item.name === item.short
-              ? captions[id]
-              : item.name) +
+          : (item.name.split(" · ")[1] ?? (item.name === item.short ? captions[id] : item.name))) +
         "</small></span>";
       if (post) pending.push([b.firstChild, id]);
       else glyph(b.firstChild, id);
@@ -976,6 +904,21 @@ function cells(c, commands) {
   }
   c.globalAlpha = 1;
 }
+// The level set of the density at an absolute log-density, in world
+// coordinates. A sampler keeps one level for many moves, so cache the last few.
+function shoreline({ values, side, bounds, peak, shores }, level) {
+  if (!shores.has(level)) {
+    if (shores.size > 15) shores.delete(shores.keys().next().value);
+    const [l, r, b, t] = bounds;
+    shores.set(
+      level,
+      isolines(values, side - 1, level - peak, -1e6).map((loop) =>
+        [...loop, loop[0]].map(([u, v, closure]) => (closure ? null : [l + u * (r - l), t - v * (t - b)])),
+      ),
+    );
+  }
+  return shores.get(level);
+}
 function machinery(c, scene, frame) {
   const { W } = view;
   const labels = scene.labels;
@@ -1098,6 +1041,15 @@ function machinery(c, scene, frame) {
           size,
         );
     }
+    if (op === 11) {
+      const plane = frame ? field.relief : field.plane;
+      const place = frame ? (p) => frame.project(p, frame.level(v[0] - plane.peak)) : view.xy;
+      for (const shore of shoreline(plane, v[0])) {
+        const points = shore.map((p) => p && place(p));
+        line(c, points, palette.paper + "b0", size + 2, dash);
+        line(c, points, col, size, dash);
+      }
+    }
     if ((op === 8 || op === 9) && (!frame || frame.contains(v)))
       dot(c, ...xy(v), size, op === 9 ? col : "transparent", op === 9 ? palette.paper : col, 1.75);
     if (op === 10) {
@@ -1118,27 +1070,11 @@ function machinery(c, scene, frame) {
   c.globalAlpha = 1;
 }
 
-// The ladder, evidence traces and marginal ticks were authored in the
-// unexpanded 2D viewport. Keep that coordinate system independent of the camera.
+// Captions and marginal ticks were authored in the unexpanded 2D viewport.
+// Keep that coordinate system independent of the camera.
 function diagnostics(c, ops, labels, colors, W, H) {
   const [l, r, b, t] = field.bounds;
   const screen = ([x, y]) => [12 + ((W - 24) * (x - l)) / (r - l), H - 8 - ((H - 16) * (y - b)) / (t - b)];
-  if (ops.some((o) => o.op === 1)) {
-    const evidence = ops.some((o) => o.op === 1 && o.v[1] > b + 0.12 * (t - b));
-    label(
-      c,
-      evidence
-        ? "Temperature β · log Z above · ESS and acceptance below"
-        : "Temperature β · conditional ESS and acceptance",
-      12,
-      H * 0.765,
-      "left",
-      "italic 13px Alegreya",
-      palette.dim,
-    );
-    label(c, "0", 12, H - 12, "left", "12px Alegreya", palette.dim);
-    label(c, "1", W - 12, H - 12, "right", "12px Alegreya", palette.dim);
-  }
   let row = 0;
   for (const { op, k, v, alpha, size } of ops) {
     const col = colors[k];
@@ -1158,7 +1094,6 @@ function diagnostics(c, ops, labels, colors, W, H) {
       c.fillText(text, left, y, W - 24);
     } else {
       const pts = seq(v.length / 2, (i) => screen([v[2 * i], v[2 * i + 1]]));
-      if (op === 1) line(c, pts, col, size);
       if (op === 2) for (const p of pts) dot(c, ...p, size, col);
       if (op === 7) for (let i = 0; i < pts.length; i += 2) line(c, pts.slice(i, i + 2), col, size);
     }
@@ -1166,9 +1101,11 @@ function diagnostics(c, ops, labels, colors, W, H) {
   c.globalAlpha = 1;
 }
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+// Steep enough to see over the near wall and into the valleys.
+const TILT = 0.9;
 let spatial = false,
   yaw = 0.55,
-  tilt = 0.54,
+  tilt = TILT,
   drag,
   lastTurn = 0,
   cameraDirty = false;
@@ -1227,7 +1164,7 @@ function zoomBy(factor, x = 0, y = 0) {
   stopOrbit();
   const next = moveCamera();
   const ratio = scale / next.scale;
-  // Offsets are fractions of the viewport, measured from its centre.
+  // Offsets are fractions of the viewport, measured from its center.
   const limit = Math.max(0, (scale - 1) / 2);
   const anchor = (offset, cursor) => Math.min(limit, Math.max(-limit, cursor + (offset - cursor) * ratio));
   next.x = anchor(next.x, x);
@@ -1239,7 +1176,7 @@ function resetCamera() {
   stopOrbit();
   destination = null;
   yaw = 0.55;
-  tilt = 0.54;
+  tilt = TILT;
   Object.assign(zoom, { scale: 1, x: 0, y: 0 });
   text("resetCamera", "100%");
   cameraDirty = true;
@@ -1271,7 +1208,7 @@ function perspective(on) {
   snapshot = null;
   $("plane").setAttribute("aria-pressed", String(!on));
   $("relief").setAttribute("aria-pressed", String(on));
-  $("camera").hidden = !on;
+  $("camera").hidden = $("heightNote").hidden = !on;
   $("probe").hidden = true;
   $("map").classList.toggle("spatial", on);
   $("map").tabIndex = on ? 0 : -1;
@@ -1279,6 +1216,7 @@ function perspective(on) {
   rotation();
   cameraDirty = false;
   render(false);
+  permalink();
 }
 $("plane").onclick = () => perspective(false);
 $("relief").onclick = () => perspective(true);
@@ -1287,7 +1225,16 @@ $("orbit").onclick = () => {
   rotating = !rotating;
   rotation();
 };
-$("opacity").oninput = $("logHeight").onchange = () => render(false);
+$("opacity").oninput = () => render(false);
+$("wells").onchange = () => {
+  text(
+    "heightNote",
+    $("wells").checked
+      ? "Height is inverted density. Valleys are high-density regions."
+      : "Height is potential energy, U = −log π. Valleys are high-density regions; contours are 1 nat apart.",
+  );
+  render(false);
+};
 function turnBy(x, y) {
   stopOrbit();
   const next = moveCamera();
@@ -1332,23 +1279,29 @@ $("map").onkeydown = (e) => {
   e.preventDefault();
 };
 // Retain the numeric grids with the target cache, but only one raster.
-let activeSurface, activeLog, camera, transport, requestedSurface, gpu;
+let activeSurface, activeWells, camera, transport, requestedSurface, gpu;
 function drawSurface(c, W, H, scene) {
-  const log = $("logHeight").checked;
+  const wells = $("wells").checked;
   const n = Math.min(301, field.k + 32);
-  field.rawSurface ??= surface_grid(target.key, targetSeed, n);
-  if (activeSurface !== field || activeLog !== log) {
-    camera = surface(field.rawSurface, n, target.eq === "1", log);
-    activeSurface = field;
-    activeLog = log;
+  if (!field.rawSurface) {
+    const raw = (field.rawSurface = surface_grid(target.key, targetSeed, n));
+    // The surface reaches past the 2D view, and its rows run up.
+    const flipped = Float64Array.from({ length: n * n }, (_, i) =>
+      Math.max(-1e6, raw[(n - 1 - Math.floor(i / n)) * n + (i % n)]),
+    );
+    field.relief = levels2D(flipped, n, raw.slice(n * n), target);
   }
-  const bottom = scene.overlays.some((o) => o.op === 1) ? Math.ceil(H * 0.27) : 0;
+  if (activeSurface !== field || activeWells !== wells) {
+    camera = surface(field.rawSurface, n, target.eq === "1", wells);
+    activeSurface = field;
+    activeWells = wells;
+  }
   if (scene.grid && !requestedSurface) {
     requestedSurface = true;
     worker.postMessage({ type: "surface", run, n, bounds: field.rawSurface.slice(n * n) });
   }
   const opacity = Number($("opacity").value) / 100;
-  plotHeight = H - bottom;
+  plotHeight = H;
   const percentage = Math.round(zoom.scale * 100) + "%";
   if ($("resetCamera").textContent !== percentage) $("resetCamera").textContent = percentage;
   const frame = camera(
@@ -1373,9 +1326,9 @@ function drawSurface(c, W, H, scene) {
   c.fillStyle = palette.paper;
   c.fillRect(0, 0, W, H);
   c.globalAlpha = opacity;
-  c.drawImage(frame.plate, 0, 0, W, H - bottom);
+  c.drawImage(frame.plate, 0, 0, W, H);
   c.globalAlpha = 1;
-  if (frame.mesh) c.drawImage(frame.mesh, 0, 0, W, H - bottom);
+  if (frame.mesh) c.drawImage(frame.mesh, 0, 0, W, H);
   return frame;
 }
 function sampleDisc(scale, radius, color) {
@@ -1484,11 +1437,13 @@ $("map").onpointermove = (e) => {
     } = field,
     x = e.offsetX,
     y = e.offsetY;
+  const cell = (u) => clamp(Math.floor(u * field.k), 0, field.n);
+  const up = -field.log[cell((y - T) / height) * field.k + cell((x - L) / width)];
   const out = $("probe");
   out.hidden = x < L || x > R || y < T || y > B;
   out.textContent =
-    "(" + (l + ((x - L) / width) * (r - l)).toFixed(2) + ", " + (t - ((y - T) / height) * (t - b)).toFixed(2) + ")";
-  out.style.left = (x > R - 115 ? x - 115 : x + 12) + "px";
+    "(" + (l + ((x - L) / width) * (r - l)).toFixed(2) + ", " + (t - ((y - T) / height) * (t - b)).toFixed(2) + ")" + ` · U ${up < 100 ? up.toFixed(1) : "> 100"}`;
+  out.style.left = (x > R - 165 ? x - 165 : x + 12) + "px";
   out.style.top = y - 32 + "px";
 };
 $("map").onpointerleave = () => ($("probe").hidden = true);
@@ -1508,7 +1463,11 @@ const speed = () => speedSteps[+$("rate").value];
 const tickRate = speedSteps.indexOf(Number(hash.get("speed")));
 if (tickRate >= 0) $("rate").value = tickRate;
 const newSeed = () => crypto.getRandomValues(new Uint32Array(1))[0] || 1;
-let stageCode, frame;
+// One move at this pace, in milliseconds, leaves time to read the panel.
+const WALK = 2200;
+let stageCode,
+  frame,
+  walking = hash.get("walk") === "1";
 
 function permalink() {
   const options = new URLSearchParams({
@@ -1518,6 +1477,8 @@ function permalink() {
     targetSeed,
     speed: speed(),
   });
+  if (spatial) options.set("view", "3d");
+  if (walking) options.set("walk", "1");
   history.replaceState(null, "", "#" + options);
   text("seed", "Seed " + seed);
   text("rateOut", speed() + "×");
@@ -1579,7 +1540,7 @@ function choose() {
   $("reroll").hidden = target.key !== "fuzzed";
   text("targetHeading", target.name);
   text("blurb", target.blurb);
-  text("equation", equations[tid]);
+  text("equation", POSTERIORS[target.key][1]);
   text("methodHeading", method.name);
   text("summary", method.summary);
   $("formula").innerHTML = method.formula;
@@ -1605,10 +1566,15 @@ worker.onmessage = ({ data }) => {
   }
   if (data.run !== run) return;
   if (data.grid) transport = data.grid;
+  // A snapshot from before the last control is stale. Free the worker to send the next.
+  if (data.revision !== revision) {
+    worker.postMessage({ type: "ack", run, serial: data.serial });
+    return;
+  }
   state = data;
   snapshot = null;
   stateDirty = true;
-  if (data.revision === revision && playing && !data.running && !menu && !document.hidden) {
+  if (playing && !data.running && !menu && !document.hidden) {
     setPlayback(false);
   }
   schedule();
@@ -1620,6 +1586,7 @@ function syncPlayback(type = "control", index) {
     revision: ++revision,
     index,
     rate: speed(),
+    pace: walking ? WALK : 0,
     running: playing && !menu && !document.hidden,
     pauseStage: $("pauseStage").checked,
   });
@@ -1678,23 +1645,13 @@ function stages() {
     b.querySelector("span").textContent = name;
   });
 }
-const stageHints = new Map([
-  ["Scout & symmetry", "Phase-0 scouts map modes, prune traps, and fold exact coordinate symmetries."],
-  ["Warmup & basin evidence", "Explorers weigh basins with e-values while warmup adapts funnels and Fisher metrics."],
-  ["Freeze plan", "The routed kernel and target-space geometry are locked before production."],
-  ["Production chains", "Two chains take turns. Dashed arcs mark symmetry spreads or delegated jumps."],
-  ["Pilot & basin discovery", "Each path follows a climb toward a mode."],
-  ["CGTT frame check", "The axes show local curvature at each candidate mode."],
-  ["Freeze geometry", "The two dots mark the chain starts."],
-  ["Live chain stepping", "The chains take turns. The line traces the latest move."],
-]);
+const narrate = narrator($("move"));
+const explain = () => state?.narration && narrate(state, playing && !walking, palette);
 function readout() {
   stages();
   const phase = state.phase;
-  text(
-    "event",
-    method.key === "cascade_v08" || method.key === "sota" ? (stageHints.get(phase) ?? phase) : phase,
-  );
+  text("event", phase);
+  explain();
   text("draws", num(state.count));
   text("evals", num(state.evals));
   const dl = $("draws").closest("dl"),
@@ -1702,38 +1659,7 @@ function readout() {
       .filter(([k]) => k !== "Draws" && k !== "Oracle evaluations")
       .map(([k, v]) => [k === "Mean accept stat" ? "Mean acceptance" : k, v]);
   if (!metrics.some(([k]) => k === "Geometry"))
-    metrics.push([
-      "Geometry",
-      [
-        "Basins & empirical spread",
-        "Local ellipses",
-        "Transport map",
-        "Particle islands",
-        "Frozen map",
-        "Adapted scales",
-        "Trajectory tree",
-        "Leapfrog path",
-        "Gaussian jumps",
-        "Radial probes",
-        "Curl field",
-        "Interval boxes",
-        "Student-t chart",
-        "Harmonic frame",
-        "Coordinate grid",
-        "Conditional slices",
-        "Temperature path",
-        "Linear flights",
-        "Reflections",
-        "Live points",
-        "Laguerre cells",
-        "Coupled paths",
-        "Draft paths",
-        "Probe field",
-        "Local charts",
-        "Velocity flips",
-        "Basin maps",
-      ][mid],
-    ]);
+    metrics.push(["Geometry", method.geometry]);
   while (dl.children.length > metrics.length + 2) dl.lastChild.remove();
   metrics.forEach(([k, v], i) => {
     let row = dl.children[i + 2];
@@ -1753,7 +1679,9 @@ function setPlayback(on) {
   playing = on;
   $("play").innerHTML = playing ? icon("pause") + "Pause" : icon("play") + "Play";
   $("status").classList.toggle("on", playing);
-  text("status", playing ? "Running" : state?.halted ? "Stopped" : "Paused");
+  text("status", playing ? (walking ? "Walking" : "Running") : state?.halted ? "Stopped" : "Paused");
+  $("walk").setAttribute("aria-pressed", String(walking));
+  explain();
 }
 function play(on) {
   setPlayback(on);
@@ -1777,11 +1705,22 @@ $("play").onclick = () => {
   if (state?.halted) restart();
   play(!playing);
 };
-for (const id of ["step", "next"])
+for (const [id, type] of [
+  ["back", "back"],
+  ["step", "step"],
+  ["next", "draw"],
+])
   $(id).onclick = () => {
     setPlayback(false);
-    syncPlayback(id === "step" ? "step" : "draw");
+    syncPlayback(type);
   };
+// Walking is a pace. Pausing keeps it, so Play resumes the walk.
+$("walk").onclick = () => {
+  walking = !walking;
+  if (walking && state?.halted) restart();
+  play(walking || playing);
+  permalink();
+};
 $("pauseStage").onchange = () => syncPlayback();
 document.addEventListener("visibilitychange", () => syncPlayback());
 $("reset").onclick = () => {
@@ -1815,6 +1754,7 @@ document.addEventListener("themechange", () => {
   thumb($("thumbnail"), tid);
   glyph();
   resize();
+  explain();
   if (menu) list();
 });
 document.addEventListener("keydown", (e) => {
@@ -1831,7 +1771,7 @@ document.addEventListener("keydown", (e) => {
     (e.key === " " && e.target.closest("button,summary"))
   )
     return;
-  const control = { " ": "play", s: "step", d: "next", r: "reset" }[e.key.toLowerCase()];
+  const control = { " ": "play", b: "back", s: "step", d: "next", t: "walk", r: "reset" }[e.key.toLowerCase()];
   if (control) {
     e.preventDefault();
     $(control).click();
@@ -1840,4 +1780,5 @@ document.addEventListener("keydown", (e) => {
 choose();
 new ResizeObserver(resize).observe($("map"));
 document.fonts.ready.then(resize);
+if (hash.get("view") === "3d") perspective(true);
 play(true);

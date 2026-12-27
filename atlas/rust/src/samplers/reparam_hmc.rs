@@ -1,14 +1,14 @@
-//! Paper 07: compiler reparameterisation, then NUTS in the flat coordinates z. Engine-backed.
+//! Paper 07: compiler reparameterization, then NUTS in the flat coordinates z. Engine-backed.
 //!
-//! 1. Where the atlas knows the model as a DAG (funnel and banana exactly; eight schools as
-//!    an approximation), `numenomics_algo::compiler_reparam::analyze_dag` reads the white-box
-//!    passes from it: non-centring for scale-location children, shearing for quadratic ridges.
+//! 1. Where the atlas knows the model as a DAG (funnel and banana exactly),
+//!    `numenomics_algo::compiler_reparam::analyze_dag` reads the white-box
+//!    passes from it: non-centering for scale-location children, shearing for quadratic ridges.
 //! 2. `fit_flattening_bijection` freezes the bijection θ = T(z): those passes, then affine
 //!    whitening at the mode, kept only if the score-discrepancy gate ρ_aff allows it.
 //! 3. Step NUTS on the flattened evaluator and map the endpoint back to θ.
 use std::sync::Arc;
 
-use crate::core::{DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{at, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::nmx::NutsChain;
 use crate::nmx::{NmxTarget, OracleError};
 use crate::rng::Rng;
@@ -73,38 +73,6 @@ pub fn declared_dag(id: TargetId) -> Option<(ModelDag, bool)> {
             ],
         )
         .map(|d| (d, true)),
-        // θ₁/10 ~ N(μ̂/10, τ/10), y₁/10 ~ N(θ₁/10, σ₁/10), log τ roughly N(1.5, 1.5). The page's
-        // density integrates μ out and puts a half-Cauchy on τ, so this declaration is only the
-        // structural hint; the bijection is still fitted to the true density.
-        TargetId::EightSchools => ModelDag::new(
-            "eight_schools_slice",
-            2,
-            names("theta1/10", "log_tau"),
-            vec![
-                node("log_tau", 1, DistNode::NormalFixed { loc: 1.5, scale: 1.5 }),
-                node(
-                    "theta1/10",
-                    0,
-                    DistNode::NormalScaleLocation {
-                        loc_parent: None,
-                        loc_offset: 0.44,
-                        scale_parent: 1,
-                        alpha: 1.0,
-                        beta: -(10f64.ln()),
-                    },
-                ),
-                DagNode {
-                    name: "y1/10".into(),
-                    param_index: None,
-                    dist: DistNode::NormalObservation {
-                        target_node: 0,
-                        obs_value: 2.8,
-                        obs_scale: 1.5,
-                    },
-                },
-            ],
-        )
-        .map(|d| (d, false)),
         _ => return None,
     };
     built.ok()
@@ -220,7 +188,7 @@ impl ReparamHmc {
         let Some(bij) = &self.bij else {
             return match &self.plan {
                 Some(p) if p.has_whitebox_structure => format!(
-                    "declared {} DAG: {} non-centring rule(s), {} ridge edge(s)",
+                    "declared {} DAG: {} non-centering rule(s), {} ridge edge(s)",
                     if self.exact_dag { "exact" } else { "approximate" },
                     p.non_center_rules.len(),
                     p.ridge_edges.len()
@@ -232,7 +200,7 @@ impl ReparamHmc {
         let mut parts = Vec::new();
         for r in bij.non_center_rules() {
             parts.push(format!(
-                "non-centre x{} on x{} (λ = {:.2})",
+                "non-center x{} on x{} (λ = {:.2})",
                 r.child + 1,
                 r.scale_parent + 1,
                 r.lambda
@@ -318,6 +286,44 @@ impl Sampler for ReparamHmc {
         matches!(self.stage, Stage::Failed)
     }
 
+    fn narrate(&self) -> Narration {
+        match self.stage {
+            Stage::Analyse => Narration::new(
+                "Ready to analyze model structure",
+                "The first pass inspects the target for a declared dependency graph, such as a hierarchical scale or quadratic ridge.",
+                "Recognizing analytic structure lets the compiler remove funnels and bends before MCMC starts.",
+            ),
+            Stage::Fit => Narration::new(
+                "Analyzed model structure",
+                format!("Compiled plan: {}.", self.pass_summary()),
+                "Funnels and curved ridges are artifacts of the parameterization; an analytic change of variables straightens them before sampling.",
+            ),
+            Stage::Failed => Narration::new(
+                "Run stopped",
+                self.error.clone().unwrap_or_default(),
+                "The engine could not construct a valid reparameterization for this posterior.",
+            ),
+            Stage::Sample => {
+                let Some((&z, th)) = self.tail_z.last().and_then(|z| Some((z, self.map(*z)?))) else {
+                    return Narration::new(
+                        "Froze coordinate transform",
+                        "Fitted the flattening bijection T(z); the warped grid shows straight latent lines mapped into parameter space.",
+                        "In latent coordinates z the posterior is nearly isotropic, so NUTS can use a single step size everywhere.",
+                    );
+                };
+                let mut said = Narration::new(
+                    "Sampled in flattened coordinates",
+                    format!("NUTS moved to latent z = {}, which maps back to θ = {}.", at(z), at(th)),
+                    "Adding the log-Jacobian determinant log |det DT(z)| to the latent target ensures mapped draws follow the exact original posterior.",
+                );
+                if let Some(d) = &self.diag {
+                    said = said.fact("Condition number κ", format!("{:.1} → {:.1}", d.kappa_before, d.kappa_after));
+                }
+                said
+            }
+        }
+    }
+
     fn draws(&self) -> &Draws {
         &self.draws
     }
@@ -340,7 +346,7 @@ impl Sampler for ReparamHmc {
             ),
             None => (None, None),
         };
-        out.push(Metric::new("Non-centring", nc.unwrap_or_else(|| "none".into())));
+        out.push(Metric::new("Non-centering", nc.unwrap_or_else(|| "none".into())));
         out.push(Metric::new("Ridge shear", ridge.unwrap_or_else(|| "none".into())));
         if let Some(d) = &self.diag {
             out.push(Metric::new(
@@ -420,7 +426,6 @@ mod tests {
         for id in [
             TargetId::Funnel,
             TargetId::Banana,
-            TargetId::EightSchools,
             TargetId::StiffGaussian,
         ] {
             let (_, r) = fitted(id);

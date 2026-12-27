@@ -16,7 +16,7 @@
 //! The engine differs from the paper: one Newton-collapsed radial proposal per ray, no
 //! Halley refinement in log-radius and no sinh-arcsinh tails.
 
-use crate::core::{mat, modes, DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{at, mat, modes, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::nmx::NmxTarget;
 use crate::rng::Rng;
 use crate::samplers::psis_is::{
@@ -239,7 +239,7 @@ impl Sampler for JetIs {
         match self.stage {
             Stage::Discover => Phase::new(
                 format!(
-                    "Finding chart centres, start {}/{}, {} found",
+                    "Finding chart centers, start {}/{}, {} found",
                     self.paths.len() + 1,
                     self.starts.len(),
                     self.found.len()
@@ -259,6 +259,43 @@ impl Sampler for JetIs {
                 None => Phase::new(format!("Jet rays from {} charts", self.charts.len()), Tone::Active),
             },
         }
+    }
+
+    fn narrate(&self) -> Narration {
+        if let Some(e) = &self.engine_error {
+            return Narration::new("Run stopped", e.clone(), "The engine could not complete this step.");
+        }
+        if self.stage == Stage::Discover {
+            return match self.paths.last() {
+                None => Narration::new(
+                    "Ready to discover chart centers",
+                    format!("{} grid starts will optimize to locate posterior modes.", self.starts.len()),
+                    "Each mode becomes a chart center from which radial probes are fired.",
+                ),
+                Some(p) => Narration::new(
+                    "Optimized a starting point",
+                    format!("Climbed from {} to {}.", at([p[0], p[1]]), at([p[2], p[3]])),
+                    "Nearby endpoints merge into a single chart center so rays are not duplicated on the same mode.",
+                )
+                .fact("Centers found", self.found.len().to_string()),
+            };
+        }
+        let Some(r) = self.recent.back() else {
+            return Narration::new(
+                "Built weighted charts",
+                format!("Assigned Laplace covariance ellipses and mixture weights to {} chart centers.", self.charts.len()),
+                "Charts receive ray shares proportional to their estimated Laplace mass.",
+            );
+        };
+        let c = self.charts[r.chart.min(self.charts.len() - 1)].center;
+        let mean = log_sum_exp(&self.log_w) - (self.log_w.len() as f64).ln();
+        Narration::new(
+            "Sampled along a radial jet",
+            format!("Fired a ray from {} and drew {} at radius {:.2}.", at(c), at(r.x), (r.x[0] - c[0]).hypot(r.x[1] - c[1])),
+            "Along a random direction, four derivatives of log π predict where radial mass concentrates, fitting a custom Student-t(3) proposal for that ray.",
+        )
+        .fact("Weight", format!("{:.2}× mean", (r.log_w - mean).exp()))
+        .fact("Rays from this chart", self.per_chart.get(r.chart).copied().unwrap_or(0).to_string())
     }
 
     fn draws(&self) -> &Draws {

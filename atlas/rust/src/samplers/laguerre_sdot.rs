@@ -22,7 +22,7 @@
 //! draws. Everything numeric on the sheet (the quadrature, the dual, the fits, the weights) is
 //! computed here from the oracle rather than read from an engine result.
 
-use crate::core::{mat, DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{at, mat, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
 use crate::samplers::psis_is::{kish_ess_log, log_sum_exp, pareto_k, push_log_weighted};
 use crate::scene::{flag, Ink, Scene};
@@ -709,6 +709,47 @@ impl Sampler for LaguerreSdot {
 
     fn phase(&self) -> Phase {
         Phase::new(self.label.clone(), self.tone)
+    }
+
+    fn narrate(&self) -> Narration {
+        let err = format!("{:.3}", self.max_cell_err);
+        match self.stage {
+            Stage::Discover => Narration::new(
+                if self.start_idx == 0 { "Ready to discover support sites" } else { "Optimized a starting point" },
+                format!("Completed {} of {} gradient ascents to find high-density support points.", self.start_idx, self.starts.len()),
+                "Farthest-point filtering spreads the discovered endpoints across the typical set to seed the Laguerre cells.",
+            ),
+            Stage::Dual | Stage::RefineDual if self.dual_iter == 0 => Narration::new(
+                "Initialized Laguerre sites",
+                format!("Placed {} cell centers across the support, though cell masses are not balanced yet.", self.k),
+                "Balancing cell masses to 1/K ensures every local Gaussian carries an equal share of the posterior.",
+            ),
+            Stage::Dual | Stage::RefineDual => Narration::new(
+                "Adjusted cell boundaries",
+                format!("Shifted dual potentials ψ to shrink overweight cells and grow underweight ones (max mass error {err})."),
+                "In semi-discrete optimal transport, lowering a cell's potential shrinks its Laguerre boundary until all cells hold equal posterior mass.",
+            )
+            .fact("Dual step", format!("{} of {}", self.dual_iter, self.dual_total)),
+            Stage::Fit | Stage::RefineFit => Narration::new(
+                "Fitted anisotropic cell Gaussians",
+                format!("Estimated a local mean and covariance inside each of the {} balanced cells.", self.cells.len()),
+                "A mixture of local anisotropic Gaussians can trace curved ridges and separated modes that a single Gaussian misses.",
+            )
+            .fact("Max cell mass error", err),
+            Stage::Draw => match self.draws.xyw.chunks_exact(3).last() {
+                None => Narration::new(
+                    "Froze mixture proposal",
+                    "Locked the cell Gaussians with a small tail inflation factor for importance sampling.",
+                    "A fixed, normalized mixture density yields exact importance weights π(x) / q(x).",
+                ),
+                Some(d) => Narration::new(
+                    "Sampled and weighted a draw",
+                    format!("Selected a cell by its weight and proposed {}.", at([d[0], d[1]])),
+                    "Evaluating the full mixture density q(x) across all cells gives unbiased importance weights.",
+                )
+                .fact("Weight ESS", format!("{:.0} of {}", kish_ess_log(&self.log_w), self.log_w.len())),
+            },
+        }
     }
 
     fn draws(&self) -> &Draws {

@@ -14,7 +14,7 @@
 //! velocity refresh, the end of the window, or a sampling tick. Draws are the position at
 //! regular time intervals.
 
-use crate::core::{DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{at, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
 use crate::scene::{Ink, Scene};
 
@@ -57,6 +57,8 @@ pub struct Bps {
     n_refresh: u64,
     n_violations: u64,
     time: f64,
+    /// `(true rate, bound)` at the last candidate event.
+    test: (f64, f64),
 }
 
 fn dot(a: [f64; 2], b: [f64; 2]) -> f64 {
@@ -102,6 +104,7 @@ impl Bps {
             n_refresh: 0,
             n_violations: 0,
             time: 0.0,
+            test: (0.0, 0.0),
         }
     }
 
@@ -180,6 +183,7 @@ impl Sampler for Bps {
             let g = o.grad(self.x);
             let rate = (-dot(self.v, g)).max(0.0);
             self.n_candidates += 1;
+            self.test = (rate, bound);
             if rate > bound {
                 self.n_violations += 1;
             }
@@ -220,6 +224,47 @@ impl Sampler for Bps {
             Stop::WindowEnd => Phase::new("Window ended with no event: probing the next one", Tone::Active),
             Stop::Tick => Phase::new(format!("Position recorded at t = {:.1}", self.time), Tone::Good),
         }
+    }
+
+    fn narrate(&self) -> Narration {
+        let speed = dot(self.v, self.v).sqrt();
+        let (rate, bound) = self.test;
+        let said = match self.last {
+            Stop::Start => Narration::new(
+                "Ready to fly",
+                format!("The particle starts at {} with a random Gaussian velocity.", at(self.x)),
+                "It flies in straight lines and turns only at Poisson bounce or refresh events, with no accept-reject proposals.",
+            ),
+            Stop::Bounce => Narration::new(
+                "Bounced off the gradient",
+                format!("At {}, the particle was moving into lower density when a bounce fired and reflected its velocity off the gradient.", at(self.x)),
+                "The steeper the drop in log-density, the higher the bounce rate. Reflecting off the gradient preserves speed and steers the particle back toward the bulk.",
+            )
+            .fact("True bounce rate", format!("{rate:.2}"))
+            .fact("Upper bound", format!("{bound:.2}")),
+            Stop::Thinned => Narration::new(
+                "Thinned a candidate event",
+                format!("A candidate event fired at {}, but the true rate was below the window bound so the particle kept flying.", at(self.x)),
+                "Poisson thinning proposes events from an upper bound and keeps each with probability rate / bound, yielding exact event times.",
+            )
+            .fact("Keep probability", format!("{:.0}%", 100.0 * rate / bound.max(1e-300))),
+            Stop::Refresh => Narration::new(
+                "Refreshed velocity",
+                "The refresh clock fired and replaced the velocity with a fresh standard normal draw.",
+                "Without occasional refreshes, pure reflections can trap the particle in periodic orbits that miss parts of the posterior.",
+            ),
+            Stop::WindowEnd => Narration::new(
+                "Completed bound window",
+                "Reached the end of the current thinning window without bouncing.",
+                "Each upper bound is fitted only over a short lookahead segment; the next step probes the gradient ahead to fit a new bound.",
+            ),
+            Stop::Tick => Narration::new(
+                "Recorded a draw",
+                format!("At simulation time t = {:.1}, recorded the position {}.", self.time, at(self.x)),
+                "Samples are taken at fixed time intervals rather than at bounce locations, which are biased toward the tails.",
+            ),
+        };
+        said.fact("Speed", format!("{speed:.2}"))
     }
 
     fn draws(&self) -> &Draws {

@@ -14,7 +14,7 @@
 
 use std::cell::RefCell;
 
-use crate::core::{mat, modes, DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{mat, modes, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::nmx::{NmxEval, NmxTarget};
 use crate::rng::Rng;
 use crate::scene::{flag, Ink, Scene};
@@ -366,6 +366,43 @@ impl Sampler for Speculative {
                 },
                 None => Phase::new("Surrogate frozen", Tone::Idle),
             },
+        }
+    }
+
+    fn narrate(&self) -> Narration {
+        match (self.stage, &self.shown) {
+            (Stage::Failed, _) => Narration::new("Run stopped", self.error.clone(), "The engine could not complete this step."),
+            (Stage::Plan, _) if self.search.as_ref().is_some_and(|s| !s.started()) => Narration::new(
+                "Ready to fit Laplace surrogate",
+                "The setup steps optimize from a grid of starts to locate the highest-density mode.",
+                "Speculative HMC needs a cheap quadratic surrogate around the mode to draft trajectories ahead.",
+            ),
+            (Stage::Plan, _) => Narration::new(
+                "Searching for the mode",
+                "Optimized one starting point to locate a local mode.",
+                "Once the highest mode is found, its Hessian defines the quadratic surrogate.",
+            ),
+            (Stage::Run, None) => Narration::new(
+                "Froze the Laplace surrogate",
+                "Fitted a Gaussian surrogate from the local Hessian at the mode (shown by the dashed ellipses).",
+                "Surrogate gradients cost almost nothing, letting the engine draft K transitions ahead before calling the true density.",
+            ),
+            (Stage::Run, Some(b)) => {
+                let kept = b.accepted.iter().filter(|&&a| a).count();
+                Narration::new(
+                    if b.disagreement.is_some() { "Verified batch with a disagreement" } else { "Committed entire speculative batch" },
+                    match b.disagreement {
+                        Some(j) => format!(
+                            "Draft {} of {} was rejected by the true density, so the remaining {} speculative drafts were discarded.",
+                            j + 1, b.paths.len(), b.paths.len() - j - 1
+                        ),
+                        None => format!("All {} speculative drafts passed verification against the true density.", b.paths.len()),
+                    },
+                    "Drafts assume earlier proposals accept; verifying the whole batch in parallel and truncating at the first rejection reproduces exact sequential HMC.",
+                )
+                .fact("Accepted moves", kept.to_string())
+                .fact("Committed draws", b.states.len().to_string())
+            }
         }
     }
 

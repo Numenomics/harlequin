@@ -2,7 +2,7 @@
 //! each step can show where a new reading would add independent information.
 //! Coordinates inside the algorithm are fractions of the viewport.
 
-use crate::core::{DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{at, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
 use crate::samplers::psis_is::push_log_weighted;
 use crate::scene::{Ink, Scene};
@@ -228,6 +228,54 @@ impl Sampler for FermiSea {
                 )
             })
             .collect()
+    }
+
+    fn narrate(&self) -> Narration {
+        let said = match self.stage() {
+            0 if self.probes.is_empty() => Narration::new(
+                "Ready to survey the viewport",
+                format!("Will evaluate the target density on an initial {GRID} × {GRID} pilot grid."),
+                "The pilot grid gives a coarse map of where probability mass sits before placing adaptive probes.",
+            ),
+            0 => Narration::new(
+                "Evaluated a pilot column",
+                format!("Measured the density at {GRID} grid probes along this column."),
+                "A coarse grid misses narrow ridges; the next stage adds probes where remaining uncertainty is highest.",
+            ),
+            1 => match self.probes.get(GRID * GRID..).and_then(|p| p.last()) {
+                None => Narration::new(
+                    "Finished the pilot survey",
+                    "Interpolated the pilot readings into a priority score for every candidate cell (darker dots score higher).",
+                    "Next, pivoted Cholesky selects high-scoring probes while suppressing neighbors so probes spread out.",
+                ),
+                Some(&(uv, _)) => Narration::new(
+                    "Placed an exclusion probe",
+                    format!("Picked the highest-scoring remaining cell at {} and suppressed nearby scores within the exclusion length.", at(self.world(uv))),
+                    "Like fermions in a Fermi sea, nearby probes exclude one another so each evaluation captures new information.",
+                )
+                .fact("Adaptive probes", format!("{} of {}", self.basis.len(), self.budget)),
+            },
+            2 => Narration::new(
+                "Completed probe placement",
+                format!("Finished evaluating all {} probes across the viewport.", self.probes.len()),
+                "The next step converts the probe values into a piecewise-constant tiled proposal.",
+            ),
+            _ if self.draws.is_empty() => Narration::new(
+                "Froze the tiled proposal",
+                "Assigned each fine grid cell the density of its nearest probe to build a normalized proposal.",
+                "Piecewise-constant tiles are fast to sample, and importance weights correct any local mismatch against the true density.",
+            ),
+            _ => {
+                let d = &self.draws.xyw[self.draws.xyw.len() - 3..];
+                Narration::new(
+                    "Sampled and weighted a draw",
+                    format!("Selected a tile by its mass and drew {} inside it.", at([d[0], d[1]])),
+                    "Each draw is weighted by π(x) / q(x). A 5% defensive Gaussian mixture component guarantees coverage even outside the viewport.",
+                )
+                .fact("Relative weight (max = 1)", format!("{:.3}", d[2]))
+            }
+        };
+        said.fact("Pilot evaluations", self.probes.len().to_string())
     }
 
     fn draws(&self) -> &Draws {

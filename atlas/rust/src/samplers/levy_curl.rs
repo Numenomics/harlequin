@@ -1,8 +1,8 @@
 //! Fit the Lévy-curl plan, then transport one antithetic pair per draw.
-use crate::core::{DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{at, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::nmx::NmxTarget;
 use crate::rng::Rng;
-use crate::samplers::psis_is::{engine_seed, kish_ess_log, pareto_k, push_log_weighted, weighted_particles};
+use crate::samplers::psis_is::{engine_seed, kish_ess_log, log_sum_exp, pareto_k, push_log_weighted, weighted_particles};
 use crate::scene::{flag, Ink, Scene};
 use numenomics_algo::levy_curl::{
     fit_levy_curl_plan, run_levy_curl_with_plan, summarize_levy_curl_evidence, FittedTransportPlan, LevyCurlConfig,
@@ -207,6 +207,35 @@ impl Sampler for LevyCurl {
                 Tone::Active,
             ),
         }
+    }
+
+    fn narrate(&self) -> Narration {
+        if let Some(e) = &self.engine_error {
+            return Narration::new("Run stopped", e.clone(), "The engine could not complete this step.");
+        }
+        let Some(p) = &self.plan else {
+            return Narration::new(
+                "Ready to fit transport plan",
+                "The pilot step fits a base Gaussian and calibrates the tempering schedule and curl matrix.",
+                "Freezing the plan before sampling ensures every antithetic particle pair shares the same transport map.",
+            );
+        };
+        let Some(r) = self.trails.back() else {
+            return Narration::new(
+                "Froze the transport plan",
+                "The ellipses show the base Gaussian at β = 0 and the short segments trace the rotational curl drift J∇log π.",
+                "The non-reversible curl component slides particles along density contours, speeding up mixing without altering the target.",
+            )
+            .fact("Curl J₁₂", format!("{:.2}", p.curl_matrix[1]));
+        };
+        let mean = log_sum_exp(&self.log_w) - (self.log_w.len() as f64).ln();
+        Narration::new(
+            "Transported an antithetic pair",
+            format!("Launched two mirrored particles from opposite sides of the base center; the latest traveled from {} to {}.", at(r.start), at(r.end)),
+            "Heavy-tailed α-stable step lengths allow occasional long jumps across gaps, while antithetic starting points reduce estimator variance.",
+        )
+        .fact("Bridge steps", p.step_sizes.len().to_string())
+        .fact("Latest weight", format!("{:.2}× mean", (r.log_w - mean).exp()))
     }
 
     fn draws(&self) -> &Draws {

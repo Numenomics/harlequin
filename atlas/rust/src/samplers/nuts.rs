@@ -4,7 +4,7 @@
 //! whole tree), a divergence (|ΔH| > 1000) or the maximum depth. One micro-step is one
 //! leapfrog step.
 
-use crate::core::{DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{at, signed, Chart, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
 use crate::scene::{flag, Ink, Scene};
 use crate::targets::log_add_exp;
@@ -75,6 +75,12 @@ pub struct Nuts {
     last_dh: f64,
     fwd: Vec<f64>,
     bwd: Vec<f64>,
+    /// `[U, K]` at the start and along each end of the tree.
+    e0: [f64; 2],
+    e_fwd: Vec<f64>,
+    e_bwd: Vec<f64>,
+    /// The last completed doubling switched the candidate draw.
+    switched: Option<bool>,
     uturn: Option<([f64; 2], [f64; 2])>,
     ghosts: Vec<Vec<f64>>,
 
@@ -125,6 +131,10 @@ impl Nuts {
             last_dh: 0.0,
             fwd: Vec::new(),
             bwd: Vec::new(),
+            e0: [0.0; 2],
+            e_fwd: Vec::new(),
+            e_bwd: Vec::new(),
+            switched: None,
             uturn: None,
             ghosts: Vec::new(),
             transitions: 0,
@@ -158,6 +168,10 @@ impl Nuts {
         self.fwd.extend_from_slice(&self.q);
         self.bwd.clear();
         self.bwd.extend_from_slice(&self.q);
+        self.e0 = [-self.lp, 0.5 * (p[0] * p[0] + p[1] * p[1])];
+        self.e_fwd.clear();
+        self.e_bwd.clear();
+        self.switched = None;
         self.uturn = None;
         self.stage = Stage::Building;
     }
@@ -211,6 +225,16 @@ impl Nuts {
         self.draws.push(self.q, 1.0);
     }
 
+    fn energy_chart(&self) -> Chart {
+        let mut e = Vec::with_capacity(2 + self.e_fwd.len() + self.e_bwd.len());
+        for c in self.e_bwd.chunks_exact(2).rev() {
+            e.extend_from_slice(c);
+        }
+        e.extend_from_slice(&self.e0);
+        e.extend_from_slice(&self.e_fwd);
+        Chart::Energy { start: self.h0, steps: e }
+    }
+
     /// One leapfrog step from the active end. Returns the new state and its log-density.
     fn leapfrog(&mut self, o: &Oracle) -> (End, f64) {
         let e = self.eps * self.dir;
@@ -252,6 +276,12 @@ impl Sampler for Nuts {
             self.bwd.extend_from_slice(&new.q);
         }
 
+        self.switched = None;
+        if lp.is_finite() {
+            let e = if self.dir > 0.0 { &mut self.e_fwd } else { &mut self.e_bwd };
+            e.extend_from_slice(&[-lp, 0.5 * (new.p[0] * new.p[0] + new.p[1] * new.p[1])]);
+        }
+
         let dh = -lp + 0.5 * (new.p[0] * new.p[0] + new.p[1] * new.p[1]) - self.h0;
         self.last_dh = dh;
         self.n_alpha += 1;
@@ -286,9 +316,11 @@ impl Sampler for Nuts {
 
         if k == self.sub_target {
             // Biased progressive sampling: favour the new subtree.
-            if rng.uniform() < (self.sub_log_w - self.tree_log_w).min(0.0).exp() {
+            let switch = rng.uniform() < (self.sub_log_w - self.tree_log_w).min(0.0).exp();
+            if switch {
                 self.prop = self.sub_prop.unwrap();
             }
+            self.switched = Some(switch);
             self.tree_log_w = log_add_exp(self.tree_log_w, self.sub_log_w);
             if is_uturn(self.minus.q, self.minus.p, self.plus.q, self.plus.p, 1.0) {
                 self.uturn = Some((self.minus.q, self.plus.q));
@@ -333,6 +365,68 @@ impl Sampler for Nuts {
         }
     }
 
+    fn narrate(&self) -> Narration {
+        let side = if self.dir > 0.0 { "forward" } else { "backward" };
+        let points = self.fwd.len() / 2 + (self.bwd.len() / 2).saturating_sub(1);
+        let said = match self.stage {
+            Stage::Ready => {
+                return Narration::new(
+                    "Ready to build a trajectory",
+                    format!("The chain starts at {}.", at(self.q)),
+                    "Unlike static HMC, NUTS adjusts trajectory length automatically by growing a binary tree until the path begins to double back.",
+                )
+            }
+            Stage::Building if self.n_alpha == 0 => Narration::new(
+                "Sampled fresh momentum",
+                "Drew standard normal momentum to seed a trajectory that will expand forward and backward.".to_string(),
+                "Randomly choosing forward or backward at each doubling preserves reversibility. The dashed contour marks the energy ceiling H₀.",
+            ),
+            Stage::Building => match self.switched {
+                Some(switched) => Narration::new(
+                    format!("Completed tree doubling {}", self.depth),
+                    format!(
+                        "The tree now spans {points} states with no U-turn; the candidate draw {}.",
+                        if switched { "switched into the new subtree" } else { "remained in the previous tree" }
+                    ),
+                    "Each doubling adds a subtree as large as the existing trajectory and adopts its candidate with probability proportional to subtree weight.",
+                ),
+                None => Narration::new(
+                    format!("Stepped {side} ({} of {})", self.sub_states.len(), self.sub_target),
+                    format!("Extended the {side} end by one leapfrog step inside doubling {}.", self.depth + 1),
+                    "States receive Boltzmann weights exp(−ΔH), and every completed dyadic block is checked for a U-turn.",
+                ),
+            },
+            Stage::Stopped(Stop::UTurn) => Narration::new(
+                "Stopped at a U-turn",
+                format!("The endpoints marked by rings started moving back toward each other after {} leapfrog steps.", self.n_alpha),
+                "Continuing would retrace explored ground and waste gradient evaluations. Any unfinished subtree containing a U-turn is discarded.",
+            ),
+            Stage::Stopped(Stop::Divergence) => Narration::new(
+                "Stopped on divergence",
+                format!("Energy error hit {}, exceeding the {MAX_DELTA_H:.0} divergence threshold.", signed(self.last_dh)),
+                "The step size ε is too large for the local curvature; divergences warn that the chain may fail to explore steep regions.",
+            ),
+            Stage::Stopped(Stop::MaxDepth) => Narration::new(
+                "Reached maximum tree depth",
+                format!("The trajectory doubled {} times without making a U-turn.", self.max_depth),
+                "The depth cap bounds work per draw. Hitting it repeatedly usually means ε is small relative to the posterior width.",
+            ),
+            Stage::Moved => Narration::new(
+                "Selected a draw from the tree",
+                format!("Moved from {} to {} after {} leapfrog steps.", at(self.q0), at(self.q), self.leapfrogs_last),
+                "Multinomial sampling chooses among all valid trajectory states by energy weight, replacing HMC's endpoint accept-reject test.",
+            ),
+            Stage::Stayed => Narration::new(
+                "Remained at the starting point",
+                format!("Multinomial sampling selected the starting state {} again.", at(self.q)),
+                "Because the starting state stays in the candidate pool, it can be re-selected, especially when a trajectory stops early.",
+            ),
+        };
+        said.fact("States in tree", points.to_string())
+            .fact("Last energy error ΔH", signed(self.last_dh))
+            .chart(self.energy_chart())
+    }
+
     fn draws(&self) -> &Draws {
         &self.draws
     }
@@ -353,6 +447,7 @@ impl Sampler for Nuts {
         }
         match self.stage {
             Stage::Building | Stage::Stopped(_) => {
+                s.level(Ink::Focus, -self.h0, 1.4, 0.55, flag::DASHED);
                 s.path(Ink::Primary, &self.fwd, 2.0, 0.95);
                 s.dots(Ink::Primary, &self.fwd, 1.8, 0.8);
                 s.path(Ink::Secondary, &self.bwd, 2.0, 0.95);

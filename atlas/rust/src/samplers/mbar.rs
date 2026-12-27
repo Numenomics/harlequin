@@ -13,7 +13,7 @@
 //! Atlas-side: the MBAR weights at η = 1 (the engine solves the same free energies but keeps
 //! them private; a public `mbar_log_weights(reference, η)` would remove this), and the drawing.
 
-use crate::core::{kish_ess, DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{at, kish_ess, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::nmx::{DensityEvaluator, EvalOutcome, GradEvaluator, NutsChain, OracleError};
 use crate::rng::Rng;
 use crate::scene::{flag, Ink, Scene};
@@ -35,9 +35,6 @@ const TAIL: usize = 24;
 pub enum Split {
     /// Logistic regression: N(0, 2.5²) prior, 16 Bernoulli observations. Natural.
     Logistic(Vec<[f64; 3]>),
-    /// Eight schools slice: school 1's observation y₁ = 28 ± 15 is the likelihood; the
-    /// hierarchy (with μ and the other schools integrated out) and the τ prior are the prior.
-    SchoolOne,
     /// No data on the canvas: a broad Gaussian over the viewport is the prior and the rest of
     /// the density is one pseudo-observation. A placeholder, so η̂* carries no meaning.
     Broad { c: [f64; 2], s: [f64; 2] },
@@ -75,7 +72,6 @@ impl Split {
     pub fn for_target(o: &Oracle) -> Self {
         match o.target.id {
             TargetId::Logistic => Split::Logistic(logistic_data()),
-            TargetId::EightSchools => Split::SchoolOne,
             _ => {
                 let b = o.target.bounds();
                 Split::Broad {
@@ -102,7 +98,6 @@ impl Split {
         match self {
             Split::Logistic(_) => Some([1.0 / 6.25; 2]),
             Split::Broad { s, .. } => Some([1.0 / (s[0] * s[0]), 1.0 / (s[1] * s[1])]),
-            Split::SchoolOne => None,
         }
     }
 
@@ -126,14 +121,6 @@ impl Split {
                 h[1][0] = h[0][1];
                 Some((ll, sc, h))
             }
-            Split::SchoolOne => {
-                let r = 28.0 - 10.0 * x[0];
-                Some((
-                    vec![-0.5 * (r / 15.0).powi(2)],
-                    vec![10.0 * r / 225.0, 0.0],
-                    [[100.0 / 225.0, 0.0], [0.0, 0.0]],
-                ))
-            }
             Split::Broad { .. } => None,
         }
     }
@@ -146,7 +133,6 @@ impl Split {
                 let u = [(x[0] - c[0]) / s[0], (x[1] - c[1]) / s[1]];
                 Some((-0.5 * (u[0] * u[0] + u[1] * u[1]), [-u[0] / s[0], -u[1] / s[1]]))
             }
-            Split::SchoolOne => None,
         }
     }
 
@@ -550,6 +536,37 @@ impl Sampler for Mbar {
         matches!(self.stage, Stage::Failed)
     }
 
+    fn narrate(&self) -> Narration {
+        match self.stage {
+            Stage::Failed => Narration::new("Run stopped", self.error.clone().unwrap_or_default(), "Either an anchor chain or the MBAR pooling solve failed."),
+            Stage::Ready if self.next == 0 => Narration::new(
+                "Ready to run tempered chains",
+                format!("{} NUTS chains will sample a ladder of inverse temperatures η up to η = 1.", self.etas.len()),
+                "Lower-η targets flatten the likelihood so chains cross barriers easily; MBAR later combines every anchor.",
+            ),
+            Stage::Ready => {
+                let k = (self.next - 1) % self.etas.len();
+                let x = *self.chains[k].last().unwrap_or(&[0.0; 2]);
+                Narration::new(
+                    format!("Stepped anchor chain at η = {:.2}", self.etas[k]),
+                    format!("Moved to {}.", at(x)),
+                    if k + 1 == self.etas.len() {
+                        "At η = 1, this anchor targets the full posterior directly."
+                    } else {
+                        "Downweighting the likelihood lowers energy barriers so this anchor explores more broadly."
+                    },
+                )
+                .fact("Anchor draws collected", format!("{} of {}", self.next, self.total()))
+            }
+            Stage::Pooled => Narration::new(
+                "Pooled anchor chains with MBAR",
+                format!("Solved the MBAR free energies and published all {} draws weighted for η = 1.", self.total()),
+                "MBAR treats all anchors as a single mixture, letting broad draws from lower η contribute wherever they overlap the full posterior.",
+            )
+            .fact("Pooled ESS", format!("{:.0}%", 100.0 * self.ess_frac)),
+        }
+    }
+
     fn draws(&self) -> &Draws {
         &self.draws
     }
@@ -567,7 +584,6 @@ impl Sampler for Mbar {
             "Prior / likelihood split",
             match &self.split {
                 Split::Logistic(_) => "N(0, 2.5²) prior, 16 observations".to_string(),
-                Split::SchoolOne => "hierarchy prior, school 1 observed".to_string(),
                 Split::Broad { .. } => "placeholder: broad prior, 1 pseudo-observation".to_string(),
             },
         ));

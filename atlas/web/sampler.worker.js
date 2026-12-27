@@ -7,9 +7,10 @@ self.onunhandledrejection = () => {
   self.postMessage({ error: true });
 };
 
-let engine, run, method, bins, timer, due, surface, gridKind;
+let engine, args, replay, run, method, bins, timer, due, surface, gridKind;
 let running = false,
   rate = 1,
+  pace = 0,
   pauseStage = false,
   revision = 0;
 let sent = 0,
@@ -55,6 +56,8 @@ function publish(force = false, skipped = false) {
       stages: engine.stages(),
       phase: engine.phase_label(),
       evals: engine.evals(),
+      narration: engine.narration(),
+      chart: engine.narration_chart(),
       metrics: engine.metrics(),
       halted: engine.halted(),
     },
@@ -63,6 +66,34 @@ function publish(force = false, skipped = false) {
   lastPublication = now;
 }
 
+// Back replays the run from its seed and stops one step earlier. Work in short
+// slices, so a restart, a checkpoint or another Back can cut in.
+function rewind() {
+  const start = performance.now();
+  const { next, target } = replay;
+  while (next.micro_steps() < target && !next.halted()) {
+    if (performance.now() - start > 12) {
+      timer = setTimeout(rewind, 0);
+      return;
+    }
+    next.step_micro();
+  }
+  engine.free();
+  engine = next;
+  gridKind = 0;
+  const { then } = replay;
+  replay = null;
+  if (then) control(then);
+  else publish(true);
+}
+function cancelReplay() {
+  replay?.next.free();
+  replay = null;
+}
+
+// The time between two moves, and the hold on a new stage.
+const beat = () => pace || (engine.sample_count() ? 34 : 54) / rate;
+
 function advance() {
   const start = performance.now();
   const before = engine.stages();
@@ -70,7 +101,7 @@ function advance() {
   // Catch up to the sampler clock in short bursts. Slow kernels must yield
   // to pause/reset messages and never accumulate unbounded time debt.
   do {
-    const pilot = method === "mbar" || (!engine.sample_count() && ["cascade_v04", "sheaf_atlas"].includes(method));
+    const pilot = !pace && (method === "mbar" || (!engine.sample_count() && method === "cascade_v04"));
     for (let i = 0; i < (pilot ? 24 : 1); i++) {
       const drew = engine.step_micro();
       changed = engine.stages() !== before;
@@ -78,10 +109,12 @@ function advance() {
     }
     if (changed || engine.halted()) {
       if (pauseStage || engine.halted()) running = false;
-      due = performance.now() + 620 / Math.min(rate, 2);
+      // Hold a new stage for a moment. These two change stage all the time.
+      const cyclic = method === "smc" || method === "sticky_zigzag";
+      due = performance.now() + (pace || 620 / (cyclic ? rate : Math.min(rate, 2)));
       break;
     }
-    due += (engine.sample_count() ? 34 : 54) / rate;
+    due += beat();
   } while (due <= performance.now() && performance.now() - start < 6);
   publish(changed || !running);
   if (running) {
@@ -95,13 +128,15 @@ self.onmessage = async ({ data: m }) => {
   await ready;
   if (m.type === "start") {
     clearTimeout(timer);
+    cancelReplay();
     engine?.free();
     run = m.run;
     method = m.args[2];
     bins = m.bins;
     surface = null;
     gridKind = 0;
-    engine = new Engine(...m.args);
+    args = m.args;
+    engine = new Engine(...args);
     running = false;
     revision = 0;
     publish(true);
@@ -118,9 +153,34 @@ self.onmessage = async ({ data: m }) => {
     return;
   }
   clearTimeout(timer);
+  control(m);
+};
+
+function control(m) {
   revision = m.revision;
   pauseStage = m.pauseStage;
+  if (m.type === "back") {
+    running = false;
+    // A second Back during a replay goes one step further.
+    const target = (replay?.target ?? engine.micro_steps()) - 1;
+    if (target < 0) return replay ? rewind() : publish(true);
+    if (replay && replay.next.micro_steps() <= target) replay = { next: replay.next, target };
+    else {
+      cancelReplay();
+      replay = { next: new Engine(...args), target };
+    }
+    return rewind();
+  }
+  if (m.type === "checkpoint") cancelReplay();
+  if (replay) {
+    // Finish the replay first. A plain control must not replace a queued step.
+    const queued = replay.then?.type;
+    replay.then = queued && m.type === "control" ? { ...m, type: queued } : m;
+    return rewind();
+  }
+  const wasRunning = running;
   rate = m.rate;
+  pace = m.pace;
   let skipped = false;
   if (m.type === "checkpoint") {
     skipped = !engine.advance_to_stage(m.index);
@@ -130,7 +190,9 @@ self.onmessage = async ({ data: m }) => {
   running = m.running && !engine.halted();
   publish(true, skipped);
   if (running) {
-    due = performance.now();
-    timer = setTimeout(advance, 0);
+    // A changed setting keeps the current move on screen for its full time.
+    const now = performance.now();
+    due = wasRunning ? Math.min(due, now + beat()) : now;
+    timer = setTimeout(advance, Math.max(0, due - now));
   }
-};
+}

@@ -13,7 +13,7 @@
 //! conditional; the engine draws φ rather than placing a fixed quadrature grid) and the
 //! exact conditional slice p(x | φ) through the newest particle, from the unmetered density.
 
-use crate::core::{kish_ess, markov_ess, DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{kish_ess, markov_ess, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::nmx::{NmxTarget, OracleError};
 use crate::rng::Rng;
 use crate::scene::{flag, Ink, Scene};
@@ -74,10 +74,10 @@ impl Inla {
         } else {
             5.0
         };
-        // Funnel and eight schools have a natural hyperparameter on the y axis (a log scale);
+        // The funnel has a natural hyperparameter on the y axis (a log scale);
         // elsewhere the engine's black-box heuristic chooses. In 2D its coupling score ties,
         // so it picks the first coordinate.
-        let natural = matches!(o.target.id, TargetId::Funnel | TargetId::EightSchools);
+        let natural = o.target.id == TargetId::Funnel;
         let partition = if natural {
             PartitionMode::UserSupplied {
                 latent_indices: vec![0],
@@ -256,6 +256,36 @@ impl Sampler for Inla {
 
     fn halted(&self) -> bool {
         matches!(self.stage, Stage::Failed)
+    }
+
+    fn narrate(&self) -> Narration {
+        if self.stage == Stage::Failed {
+            return Narration::new(
+                "Run stopped",
+                self.error.clone().unwrap_or_default(),
+                "INLA requires a locally positive-definite conditional Hessian, which this posterior does not satisfy.",
+            );
+        }
+        let (h, l) = (Self::axis(self.hyper), Self::axis(1 - self.hyper));
+        if self.batches == 0 {
+            return Narration::new(
+                "Ready to factorize the posterior",
+                format!("The first call treats {h} as the hyperparameter and {l} as the latent coordinate."),
+                "Factoring q({h}, {l}) = q({h}) q({l} | {h}) turns a 2D problem into a marginal fit plus conditional slices.",
+            );
+        }
+        let phi = self.particles[2 * (self.next - 1) + self.hyper];
+        Narration::new(
+            "Published a conditional batch",
+            format!("Drew {} points: {h} from the Student-t marginal and {l} from the Laplace conditional. Highlighted slice sits at {h} = {phi:.2}.", self.n),
+            if self.polished {
+                "Because Pareto k̂ reached 0.7 or higher, the engine polished the batch with an independence Metropolis pass to remove heavy-weight bias."
+            } else {
+                "INLA approximates each conditional slice with a Student-t around its mode, and PSIS importance weights correct the remaining discrepancy."
+            },
+        )
+        .fact("Pareto k̂", self.k_hat.map_or("undefined".to_string(), |k| format!("{k:.2}")))
+        .fact("Batch", self.batches.to_string())
     }
 
     fn draws(&self) -> &Draws {

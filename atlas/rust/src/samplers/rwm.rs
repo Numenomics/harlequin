@@ -1,6 +1,6 @@
 //! Random-walk Metropolis with a Gaussian proposal. One micro-step proposes; the next decides.
 
-use crate::core::{DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{at, chance, signed, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
 use crate::scene::{flag, Ink, Scene};
 
@@ -11,6 +11,9 @@ pub struct Rwm {
     draws: Draws,
     proposal: Option<[f64; 2]>,
     last: Option<([f64; 2], bool)>,
+    /// `log π(y) − log π(x)` of the last decision.
+    log_ratio: f64,
+    from: [f64; 2],
     accepted: u64,
     proposed: u64,
     recent: Vec<f64>,
@@ -31,6 +34,8 @@ impl Rwm {
             draws,
             proposal: None,
             last: None,
+            log_ratio: 0.0,
+            from: q,
             accepted: 0,
             proposed: 0,
             recent: q.to_vec(),
@@ -51,6 +56,8 @@ impl Sampler for Rwm {
             Some(y) => {
                 let ly = o.lp(y);
                 self.proposed += 1;
+                self.log_ratio = ly - self.lp;
+                self.from = self.q;
                 let ok = ly.is_finite() && rng.uniform().ln() < ly - self.lp;
                 if ok {
                     self.q = y;
@@ -75,6 +82,40 @@ impl Sampler for Rwm {
             (None, Some((_, false))) => Phase::new("Rejected", Tone::Bad),
             _ => Phase::new("Ready", Tone::Idle),
         }
+    }
+
+    fn narrate(&self) -> Narration {
+        if let Some(y) = self.proposal {
+            return Narration::new(
+                "Proposed a Gaussian jump",
+                format!("From {}, the sampler proposed {} without evaluating the target density yet.", at(self.q), at(y)),
+                "Random-walk proposals ignore the gradient; the dashed circle encloses 86% of where a jump can land.",
+            )
+            .fact("Jump distance", format!("{:.2}", (y[0] - self.q[0]).hypot(y[1] - self.q[1])));
+        }
+        let Some((y, ok)) = self.last else {
+            return Narration::new(
+                "Ready to propose",
+                format!("The chain starts at {}.", at(self.q)),
+                "Random-walk Metropolis needs only target density evaluations, never gradients.",
+            );
+        };
+        let higher_density = self.log_ratio >= 0.0;
+        Narration::new(
+            if ok { "Accepted the proposal" } else { "Rejected the proposal" },
+            match (higher_density, ok) {
+                (true, _) => format!("{} has higher density (lower energy U) than {}, so the move is accepted automatically.", at(y), at(self.from)),
+                (false, true) => format!("{} has lower density (higher energy U). Acceptance probability was {}, and the random draw succeeded.", at(y), chance(self.log_ratio)),
+                (false, false) => format!("{} has lower density (higher energy U). Acceptance probability was {}, and the random draw failed.", at(y), chance(self.log_ratio)),
+            },
+            if ok {
+                "Occasionally accepting moves into lower density lets the chain explore the full posterior instead of getting stuck at a peak."
+            } else {
+                "The chain stays at its current position and records it again, giving high-density regions their proper frequency."
+            },
+        )
+        .fact("Energy change ΔU", signed(-self.log_ratio))
+        .fact("Acceptance probability", chance(self.log_ratio))
     }
 
     fn draws(&self) -> &Draws {

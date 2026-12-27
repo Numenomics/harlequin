@@ -1,14 +1,14 @@
 import { gridLayer } from "./transport.js";
+import { RELIEF, valley } from "./geometry.js";
 // Orthographic camera. Both the rasterizer and sampler use the same bilinear
 // height field. Coordinates on the plate run from -1 to 1 along each axis.
-export function surface(raw, n, equal, log) {
+// Low ground is high density. A height of 1 is the rim.
+export function surface(raw, n, equal, density) {
   const [l, r, b, t] = raw.subarray(n * n);
   const span = Math.max(r - l, t - b);
   const dx = equal ? (r - l) / span : 1,
     dy = equal ? (t - b) / span : 1;
-  const z = Float32Array.from(raw.subarray(0, n * n), (v) =>
-    log ? Math.log1p(1000 * Math.exp(v)) / Math.log1p(1000) : Math.exp(v),
-  );
+  const z = Float32Array.from(raw.subarray(0, n * n), (v) => valley(v, density));
   const gx = n / (2 * dx),
     gy = n / (2 * dy);
   function height(x, y) {
@@ -24,17 +24,19 @@ export function surface(raw, n, equal, log) {
   const plate = document.createElement("canvas");
   const ctx = plate.getContext("2d");
   const spacing = [(r - l) / n, (t - b) / n];
-  // The farthest point at each height bounds how high the scene can reach on
-  // screen. It holds at every azimuth, so turning never moves the frame.
+  // The farthest point at each height bounds how far the scene can reach on
+  // screen, up and down. It holds at every azimuth, so turning never moves the frame.
   const reach = new Float64Array(33);
   for (let j = 0; j < n; j++)
     for (let i = 0; i < n; i++) {
-      const level = Math.ceil(32 * Math.min(1, z[j * n + i]));
+      const level = Math.round(32 * Math.min(1, z[j * n + i]));
       reach[level] = Math.max(reach[level], Math.hypot((i + 0.5) / gx - dx, (j + 0.5) / gy - dy));
     }
+  // The height of a level set, `v` nats of log-density below the peak.
+  const level = (v) => valley(v, density);
   const contains = ([a, beta]) => a >= l && a <= r && beta >= b && beta <= t;
   function elevation([a, beta]) {
-    if (a < l || a > r || beta < b || beta > t) return 0;
+    if (a < l || a > r || beta < b || beta > t) return 1;
     return height((((a - l) * 2) / (r - l) - 1) * dx, (((beta - b) * 2) / (t - b) - 1) * dy);
   }
   let previous,
@@ -99,13 +101,18 @@ export function surface(raw, n, equal, log) {
       u = Math.sin(tilt),
       v = Math.cos(tilt);
     const radius = Math.hypot(dx, dy),
-      lift = 0.86 * v;
-    // Fit the ground and the highest reach of the relief, with more room below.
-    let top = radius * u;
-    reach.forEach((r, level) => (top = r ? Math.max(top, r * u + (lift * level) / 32) : top));
-    const scale = zoom.scale * 0.92 * Math.min(W / (2 * radius), H / (radius * u + top));
+      lift = RELIEF * v;
+    // Fit the far rim above and the near rim or floor below.
+    let top = 0,
+      bottom = 0;
+    reach.forEach((r, level) => {
+      if (!r) return;
+      top = Math.max(top, r * u + (lift * level) / 32);
+      bottom = Math.max(bottom, r * u - (lift * level) / 32);
+    });
+    const scale = zoom.scale * 0.94 * Math.min(W / (2 * radius), H / (bottom + top));
     const center = W * (0.5 + zoom.x);
-    const base = H * (0.485 + zoom.y) + (scale * (top - radius * u)) / 2;
+    const base = H * (0.5 + zoom.y) + (scale * (top - bottom)) / 2;
     const project = ([a, beta], h = elevation([a, beta])) => {
       const x = (((a - l) * 2) / (r - l) - 1) * dx,
         y = (((beta - b) * 2) / (t - b) - 1) * dy;
@@ -133,7 +140,7 @@ export function surface(raw, n, equal, log) {
         }
       }
       gpu({ z, n, dx, dy, c, s, u, v, base, center, scale, W, H, colors, grid, opacity, moving, cloud, mask });
-      frame = { project, elevation, spacing, contains, width: W, cloud };
+      frame = { project, elevation, level, spacing, contains, width: W, cloud };
       return frame;
     }
     // Bound the pixel cost while turning. A stationary camera gets a
@@ -154,40 +161,39 @@ export function surface(raw, n, equal, log) {
     const layer = grid?.length === 2 * n * n ? (meshLayer ??= gridLayer(w, h)) : null;
     layer?.reset(grid, n, ratio);
     const steps = Math.max(n, Math.ceil(2 * radius * scale * ratio * u));
-    // Scan front to back in each column. Only paint above the visible horizon.
+    // Scan back to front in each column. Ground that falls away from the viewer
+    // is a near wall seen from outside. Skip it, and let the near rim fill only
+    // empty pixels, so the valley floor stays in view.
     for (let i = 0; i < w; i++) {
       const across = (i - center * ratio) / (scale * ratio);
-      let edge = h,
-        last = 0,
-        lastRow = 0;
-      for (let j = 0; j <= steps; j++) {
+      let last = 0,
+        lastRow = NaN;
+      for (let j = steps; j >= 0; j--) {
         const depth = radius * (1 - (2 * j) / steps);
         const x = across * c + depth * s,
           y = across * s - depth * c;
         if (Math.abs(x) > dx || Math.abs(y) > dy) continue;
         const z0 = height(x, y);
-        const floor = (base + scale * depth * u) * ratio;
-        const exactRow = floor - scale * ratio * lift * z0;
-        const row = Math.max(0, Math.round(exactRow));
-        if (row < edge) {
+        const row = (base + scale * (depth * u - lift * z0)) * ratio;
+        if (row > lastRow) {
           const ax = (height(x + 1 / gx, y) - z0) * gx,
             ay = (height(x, y + 1 / gy) - z0) * gy;
           const light = (0.8 + 0.53 * (ax * c + ay * s) + 0.3 * (ax * s - ay * c)) / Math.sqrt(1 + ax * ax + ay * ay);
           // Slopes turned from the light take the moss shadow, not grey.
           const lit = Math.min(1, Math.max(0, (0.24 + 0.3 * light) / 0.45));
-          const first = edge === h;
-          const end = first ? Math.min(h, Math.round(floor) + 1) : edge;
-          for (let k = row; k < end; k++) {
-            const fraction = first ? 0 : Math.min(1, Math.max(0, (k + 0.5 - exactRow) / (lastRow - exactRow)));
+          for (let k = Math.max(0, Math.round(lastRow)); k < Math.min(h, Math.round(row)); k++) {
+            const p = 4 * (k * w + i);
+            const fraction = Math.min(1, Math.max(0, (row - k - 0.5) / (row - lastRow)));
             const q = z0 + (last - z0) * fraction;
+            if (q > 0.93 && pixels[p + 3]) continue;
             if (layer) {
               const d = (fraction * 2 * radius) / steps;
-              layer.sample(k * w + i, ((x + d * s) / dx + 1) / 2, ((y - d * c) / dy + 1) / 2, q);
+              layer.sample(k * w + i, ((x - d * s) / dx + 1) / 2, ((y + d * c) / dy + 1) / 2, q);
             }
-            const band = q > 0.03 && Math.abs(q * 10 - Math.round(q * 10)) < 0.055;
-            const tone = band ? 0.72 : 1,
-              p = 4 * (k * w + i);
-            const m = Math.sqrt(q);
+            const band = q > 0.03 && q < 0.93 && Math.abs(q * 10 - Math.round(q * 10)) < 0.055;
+            const tone = band ? 0.72 : 1;
+            // Deep ground takes the strong tint. The rim fades to paper.
+            const m = Math.max(0, 1 - q);
             for (let j = 0; j < 3; j++) {
               const base = low[j] + (high[j] - low[j]) * m;
               pixels[p + j] = (shadow[j] + (base - shadow[j]) * lit) * tone;
@@ -200,15 +206,14 @@ export function surface(raw, n, equal, log) {
               for (let j = 0; j < 3; j++) pixels[p + j] += (cell[j] - pixels[p + j]) * a;
             }
           }
-          edge = row;
         }
-        lastRow = exactRow;
+        lastRow = row;
         last = z0;
       }
     }
     const mesh = layer?.paint(colors.grid);
     ctx.putImageData(image, 0, 0);
-    frame = { plate, mesh, project, elevation, spacing, contains };
+    frame = { plate, mesh, project, elevation, level, spacing, contains };
     return frame;
   };
 }

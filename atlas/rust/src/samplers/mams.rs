@@ -1,5 +1,5 @@
 //! Adapt the MAMS metric once. Each subsequent transition starts at the last endpoint.
-use crate::core::{DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{at, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::nmx::NmxTarget;
 use crate::rng::Rng;
 use crate::scene::{flag, Ink, Scene};
@@ -16,6 +16,8 @@ pub struct Mams {
     seed: u64,
     chain: u32,
     start: [f64; 2],
+    /// Where the last production move began.
+    from: [f64; 2],
     warm: Option<MamsWarmupState>,
     last: Option<MamsChainOutput>,
     path: Vec<f64>,
@@ -47,6 +49,7 @@ impl Mams {
             seed: rng.next_u64(),
             chain: 0,
             start: o.target.init_point(),
+            from: o.target.init_point(),
             warm: None,
             last: None,
             path: Vec::new(),
@@ -67,6 +70,7 @@ impl Sampler for Mams {
             match run_mams_warmup(&mut eval, &self.start, &self.config, self.seed, 0) {
                 Ok(w) => {
                     self.start = [w.theta[0], w.theta[1]];
+                    self.path = self.start.to_vec();
                     self.config = w.production_config(&self.config);
                     self.label = format!("Metric frozen at ε = {:.3}", w.step_size);
                     self.warm = Some(w);
@@ -92,6 +96,7 @@ impl Sampler for Mams {
             }
         };
         let th = [out.draws[0], out.draws[1]];
+        self.from = self.start;
         self.last = Some(out);
         self.path.extend_from_slice(&th);
         if self.path.len() > 2 * RECENT {
@@ -116,6 +121,39 @@ impl Sampler for Mams {
                 },
             ),
         }
+    }
+
+    fn narrate(&self) -> Narration {
+        if let Some(e) = &self.error {
+            return Narration::new("Run stopped", e.clone(), "The engine could not continue from this state.");
+        }
+        let Some(warm) = &self.warm else {
+            return Narration::new(
+                "Ready for warmup",
+                "The first step runs the engine's warmup to tune the step size and diagonal metric.",
+                "Adapting per-axis scales before sampling keeps microcanonical trajectories well conditioned.",
+            );
+        };
+        let Some(c) = &self.last else {
+            return Narration::new(
+                "Warmup complete",
+                format!("Froze the step size at ε = {:.3} and locked the diagonal metric.", warm.step_size),
+                "Warmup states are discarded so production draws come from a fixed, valid kernel.",
+            );
+        };
+        let to = self.start;
+        let moved = self.from != to;
+        Narration::new(
+            if moved { "Completed a microcanonical move" } else { "Rejected the microcanonical move" },
+            if moved {
+                format!("The engine integrated {} steps from {} to {} (the plot connects the endpoints).", c.n_leapfrog, at(self.from), at(to))
+            } else {
+                format!("The engine integrated a {}-step trajectory, rejected it, and stayed at {}.", c.n_leapfrog, at(to))
+            },
+            "Microcanonical dynamics keep speed constant while the score steers the direction toward higher density, preventing the particle from stalling in flat regions.",
+        )
+        .fact("Step size ε", format!("{:.3}", c.step_size))
+        .fact("Steps", c.n_leapfrog.to_string())
     }
 
     fn draws(&self) -> &Draws {

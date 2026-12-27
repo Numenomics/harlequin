@@ -9,7 +9,7 @@
 //!
 //! The averaging window and the full meeting trace appear together.
 
-use crate::core::{DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::nmx::NmxTarget;
 use crate::rng::Rng;
 use crate::scene::{flag, Ink, Scene};
@@ -221,6 +221,32 @@ impl Sampler for Coalescence {
             Stage::Done => match self.trace.as_ref().and_then(|t| t.meeting_time) {
                 Some(tau) => Phase::new(format!("Pair done, met at t = {tau}"), Tone::Good),
                 None => Phase::new(format!("Pair censored at {} steps", self.cfg.max_steps), Tone::Bad),
+            },
+        }
+    }
+
+    fn narrate(&self) -> Narration {
+        match (self.stage, self.trace.as_ref()) {
+            (Stage::Failed, _) => Narration::new("Run stopped", self.error.clone(), "The engine refused this configuration."),
+            (Stage::NeedPair, _) | (_, None) => Narration::new(
+                "Ready to run a coupled pair",
+                format!("Two chains will start independently, with the second trailing by a lag of {} steps.", self.cfg.lag),
+                "Coupling their randomness pulls the chains onto the exact same trajectory so finite-run bias cancels out.",
+            ),
+            (Stage::Done, Some(tr)) => match tr.meeting_time {
+                Some(tau) => Narration::new(
+                    "Coupled chains coalesced",
+                    format!("At step {tau}, both chains landed on the exact same point and stayed locked together afterward."),
+                    "Summing the differences before meeting yields a Glynn–Rhee correction that removes burn-in bias from expectation estimates.",
+                )
+                .fact("Meeting time τ", tau.to_string())
+                .fact("Completed pairs", self.pairs.to_string()),
+                None => Narration::new(
+                    "Coupled pair timed out",
+                    format!("The two chains had not met by the {}-step limit, so this pair was censored.", self.cfg.max_steps),
+                    "Excluding censored pairs breaks strict unbiasedness, signaling that coupling is slow on this target.",
+                )
+                .fact("Censored pairs", self.censored.to_string()),
             },
         }
     }

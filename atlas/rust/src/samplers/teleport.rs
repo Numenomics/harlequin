@@ -6,7 +6,7 @@
 //! the acceptance is the plain density ratio) or a short HMC move. One micro-step is one
 //! transition.
 
-use crate::core::{modes, DrawKind, Draws, Metric, Oracle, Phase, Sampler, Tone};
+use crate::core::{at, chance, modes, signed, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
 use crate::scene::{flag, Ink, Scene};
 
@@ -36,6 +36,8 @@ pub struct Teleport {
     jumps: (u64, u64),
     hmc: (u64, u64),
     switches: u64,
+    /// `log π` ratio of the last teleport, or `−ΔH` of the last local move.
+    log_ratio: f64,
 }
 
 impl Teleport {
@@ -66,6 +68,7 @@ impl Teleport {
             jumps: (0, 0),
             hmc: (0, 0),
             switches: 0,
+            log_ratio: 0.0,
         }
     }
 
@@ -92,7 +95,8 @@ impl Teleport {
         let j = (i + 1 + (rng.uniform() * (k - 1) as f64) as usize % (k - 1)) % k;
         let y = self.reflect(self.q, i, j);
         let ly = o.lp(y);
-        let ok = ly.is_finite() && rng.uniform().ln() < ly - self.lp;
+        self.log_ratio = ly - self.lp;
+        let ok = ly.is_finite() && rng.uniform().ln() < self.log_ratio;
         self.jumps.0 += 1;
         self.last = Last::Jump(self.q, y, (i, j), ok);
         if ok {
@@ -129,7 +133,8 @@ impl Teleport {
             }
         }
         let h1 = -lp + 0.5 * (p[0] * p[0] + p[1] * p[1]);
-        let ok = fine && rng.uniform().ln() < h0 - h1;
+        self.log_ratio = if fine { h0 - h1 } else { f64::NEG_INFINITY };
+        let ok = fine && rng.uniform().ln() < self.log_ratio;
         self.hmc.0 += 1;
         if ok {
             self.hmc.1 += 1;
@@ -181,7 +186,7 @@ impl Sampler for Teleport {
                 Phase::new("One mode found: nothing to teleport between", Tone::Warning)
             }
             Last::None => Phase::new(
-                format!("{} mode centres found and frozen", self.centres.len()),
+                format!("{} mode centers found and frozen", self.centres.len()),
                 Tone::Secondary,
             ),
             Last::Jump(_, _, (i, j), true) => Phase::new(
@@ -201,6 +206,49 @@ impl Sampler for Teleport {
         }
     }
 
+    fn narrate(&self) -> Narration {
+        if self.search.as_ref().is_some_and(|s| !s.started()) {
+            return Narration::new(
+                "Ready to locate modes",
+                "The setup steps optimize from a grid of starting points to find the posterior modes.",
+                "Mode teleportation fixes these centers before sampling so every reflection between modes is reversible.",
+            );
+        }
+        if self.search.is_some() {
+            return Narration::new(
+                "Searching for modes",
+                "Ran one grid start uphill in density to locate a nearby mode.",
+                "All mode centers are discovered and frozen before sampling starts so detailed balance holds.",
+            );
+        }
+        match &self.last {
+            Last::None => Narration::new(
+                "Froze mode centers",
+                format!("Located {} distinct mode centers.", self.centres.len()),
+                "Keeping the centers fixed guarantees every mirror reflection across their midplane is its own exact inverse.",
+            ),
+            Last::Jump(from, to, (i, j), ok) => Narration::new(
+                if *ok { "Accepted mode teleport" } else { "Rejected mode teleport" },
+                format!(
+                    "Reflected {} across the midplane between modes {} and {}, landing at {} with acceptance probability {}.",
+                    at(*from), i + 1, j + 1, at(*to), chance(self.log_ratio)
+                ),
+                if *ok {
+                    "Because reflection is involutive and volume-preserving, the density ratio alone gives an exact move across the barrier."
+                } else {
+                    "The reflected point landed in low density. Isometric reflections accept most readily when modes have similar shapes and orientations."
+                },
+            )
+            .fact("Energy change ΔU", signed(-self.log_ratio)),
+            Last::Hmc(path, ok) => Narration::new(
+                if *ok { "Accepted local HMC move" } else { "Rejected local HMC move" },
+                format!("Simulated a {}-step HMC path with acceptance probability {}.", path.len() / 2 - 1, chance(self.log_ratio)),
+                "Local HMC moves explore within a mode while mirror teleports jump between separated modes.",
+            )
+            .fact("Energy error ΔH", signed(-self.log_ratio)),
+        }
+    }
+
     fn draws(&self) -> &Draws {
         &self.draws
     }
@@ -213,7 +261,7 @@ impl Sampler for Teleport {
                 "–".to_string()
             }
         };
-        out.push(Metric::new("Mode centres found", self.centres.len().to_string()));
+        out.push(Metric::new("Mode centers found", self.centres.len().to_string()));
         out.push(Metric::new("Teleports accepted", pct(self.jumps)));
         out.push(Metric::new("HMC moves accepted", pct(self.hmc)));
         out.push(Metric::new("Mode switches", self.switches.to_string()));
@@ -271,15 +319,15 @@ mod tests {
 
     #[test]
     fn reflection_is_an_involution_that_swaps_the_centres() {
-        let o = Oracle::new(Target::new(TargetId::RingOfEight, 1));
+        let o = Oracle::new(Target::new(TargetId::FourModes, 1));
         let mut t = Teleport::new(&o, [f64::NAN, f64::NAN]);
         while t.search.is_some() {
             t.step(&o, &mut Rng::new(1));
         }
-        assert_eq!(t.centres.len(), 8, "ring of eight: found {}", t.centres.len());
+        assert_eq!(t.centres.len(), 4, "four modes: found {}", t.centres.len());
         let x = [0.7, -1.3];
-        for i in 0..8 {
-            for j in 0..8 {
+        for i in 0..4 {
+            for j in 0..4 {
                 if i == j {
                     continue;
                 }
@@ -292,16 +340,16 @@ mod tests {
     }
 
     #[test]
-    fn visits_every_mode_of_the_ring() {
-        let o = Oracle::new(Target::new(TargetId::RingOfEight, 1));
+    fn visits_every_mode() {
+        let o = Oracle::new(Target::new(TargetId::FourModes, 1));
         let mut rng = Rng::new(3);
         let mut t = Teleport::new(&o, [f64::NAN, f64::NAN]);
-        let mut seen = [0u32; 8];
+        let mut seen = [0u32; 4];
         for _ in 0..4000 {
             t.step(&o, &mut rng);
             seen[t.nearest(t.q)] += 1;
         }
-        // Eight equal modes: each should hold about 500 of 4,000 states.
-        assert!(seen.iter().all(|&n| n > 250 && n < 800), "{seen:?}");
+        // The mode weights run from 0.20 to 0.30, so 800 to 1,200 of 4,000 states.
+        assert!(seen.iter().all(|&n| n > 500 && n < 1600), "{seen:?}");
     }
 }
