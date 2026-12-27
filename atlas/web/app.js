@@ -4,37 +4,8 @@ import init, { target_keys, target_info, density_grid, surface_grid } from "./pk
 import { surface } from "./surface.js";
 import { empiricalDensity, exactDensity, stripScale } from "./marginals.js";
 import { METHODS as methods } from "./methods.js";
+import { readPalette } from "./palette.js";
 const $ = (id) => document.getElementById(id);
-const systemTheme = matchMedia("(prefers-color-scheme: dark)");
-let ink, pen, wine, gold, pine, paper, violet, dim, contourInk, fills;
-function theme(dark) {
-  const root = document.documentElement;
-  root.dataset.theme = dark ? "dark" : "light";
-  const symbol = dark
-    ? "M6 10a4 4 0 1 1 8 0a4 4 0 1 1-8 0M10 1v2m0 14v2M1 10h2m14 0h2M4 4l1 1m10 10l1 1M4 16l1-1M15 5l1-1"
-    : "M17 13A8 8 0 0 1 7 3a8 8 0 1 0 10 10Z";
-  $("theme").innerHTML = `<svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor"
-    stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="${symbol}"/></svg>${dark ? "Daylight" : "Torchlight"}`;
-  const style = getComputedStyle(root);
-  const color = (k) => style.getPropertyValue("--" + k).trim();
-  [ink, pen, wine, gold, pine, paper, violet, dim, contourInk] = [
-    "ink",
-    "pen",
-    "red",
-    "ochre",
-    "pine",
-    "plate",
-    "violet",
-    "dim",
-    "contour",
-  ].map(color);
-  fills = { 0.99: color("outer"), 0.95: color("third"), 0.8: color("second"), 0.5: color("inner") };
-}
-let preference;
-try {
-  preference = localStorage.getItem("atlas-theme");
-} catch {}
-theme(preference ? preference === "dark" : systemTheme.matches);
 $("status").textContent = "Loading…";
 try {
   await init();
@@ -43,6 +14,7 @@ try {
   $("event").textContent = "The sampler could not load. Reload the page to try again.";
   throw error;
 }
+let palette = readPalette();
 const hash = new URLSearchParams(location.hash.slice(1));
 let targetSeed = Number(hash.get("targetSeed")) >>> 0 || 1,
   seed = Number(hash.get("seed")) >>> 0 || 1710;
@@ -273,17 +245,17 @@ function contour(g, level) {
   return P;
 }
 function terrain(ctx, g, x, y, width, height, small = false) {
-  g.lines ??= g.levels.filter(([mass]) => !small || fills[mass]).map(([m, v]) => [m, contour(g, v)]);
+  g.lines ??= g.levels.filter(([mass]) => !small || palette.hpd[mass]).map(([m, v]) => [m, contour(g, v)]);
   const transform = new DOMMatrix([width, 0, 0, height, x, y]);
   for (let [m, line] of g.lines) {
     const p = new Path2D();
     p.addPath(line, transform);
-    if (fills[m]) {
-      ctx.fillStyle = fills[m];
+    if (palette.hpd[m]) {
+      ctx.fillStyle = palette.hpd[m];
       ctx.fill(p, "evenodd");
     }
-    ctx.strokeStyle = fills[m] ? (small ? contourInk : m === 0.5 ? pine : contourInk) : contourInk + "65";
-    ctx.lineWidth = small ? 1.85 : fills[m] ? 1.12 : 0.64;
+    ctx.strokeStyle = palette.hpd[m] ? (small ? palette.contour : m === 0.5 ? palette.moss : palette.contour) : palette.contour + "65";
+    ctx.lineWidth = small ? 1.85 : palette.hpd[m] ? 1.12 : 0.64;
     ctx.stroke(p);
   }
 }
@@ -307,18 +279,18 @@ function glyph(canvas = $("glyph"), id = mid) {
   c.clearRect(0, 0, 170, 120);
   c.lineJoin = "round";
   c.lineCap = "round";
-  const oval = (x, y, a, b, angle = 0, col = contourInk) => {
+  const oval = (x, y, a, b, angle = 0, col = palette.contour) => {
     c.beginPath();
     c.ellipse(x, y, a, b, angle, 0, tau);
     c.lineWidth = 2.6;
     c.strokeStyle = col;
     c.stroke();
   };
-  const stroke = (p, col = pine, width = 3, dash = []) => line(c, p, col, width, dash);
-  const path = (p, col = wine) => {
+  const stroke = (p, col = palette.moss, width = 3, dash = []) => line(c, p, col, width, dash);
+  const path = (p, col = palette.clay) => {
     stroke(p, col, 3.8);
-    p.forEach((q) => dot(c, ...q, 3.7, col, paper, 0.8));
-    dot(c, ...p.at(-1), 6, col, paper, 1.3);
+    p.forEach((q) => dot(c, ...q, 3.7, col, palette.paper, 0.8));
+    dot(c, ...p.at(-1), 6, col, palette.paper, 1.3);
   };
   const curve = (f) => seq(51, (i) => f(i / 50)),
     ring = () => {
@@ -364,7 +336,7 @@ function glyph(canvas = $("glyph"), id = mid) {
         [85, 10],
         [85, 110],
       ],
-      gold,
+      palette.copper,
       2,
       [5, 5],
     );
@@ -386,12 +358,12 @@ function glyph(canvas = $("glyph"), id = mid) {
     for (let i = 0; i < 7; i++) {
       stroke(
         curve((t) => project(i / 3 - 1, t)),
-        contourInk,
+        palette.contour,
         2.4,
       );
       stroke(
         curve((t) => project(t * 2 - 1, i / 6)),
-        contourInk,
+        palette.contour,
         2.4,
       );
     }
@@ -407,7 +379,7 @@ function glyph(canvas = $("glyph"), id = mid) {
               [x, y],
               [x + (s * 36) / 2 ** i, y - 26],
             ],
-            j % 2 ? pen : pine,
+            j % 2 ? palette.plum : palette.moss,
           );
       }
     path(
@@ -439,31 +411,31 @@ function glyph(canvas = $("glyph"), id = mid) {
           [56, 20],
           [94, 12],
         ],
-        pen,
+        palette.plum,
         2.7,
         [5, 6],
       );
-    if (type === "ladder") for (let i = 1; i < 4; i++) oval(42 + 22 * i, 77 - 8 * i, 24, 14, -0.55, gold);
+    if (type === "ladder") for (let i = 1; i < 4; i++) oval(42 + 22 * i, 77 - 8 * i, 24, 14, -0.55, palette.copper);
     if (type === "swap")
       stroke(
         [
           [72, 10],
           [101, 109],
         ],
-        gold,
+        palette.copper,
         2,
         [5, 6],
       );
     stroke(
       curve((t) => [41 + 88 * t, 77 - 34 * t - (type === "swap" ? 0 : 38 * sin(t * pi))]),
-      wine,
+      palette.clay,
       3.6,
       [7, 5],
     );
-    dot(c, 41, 77, 5, pen);
-    dot(c, 129, 43, 6, wine);
+    dot(c, 41, 77, 5, palette.plum);
+    dot(c, 129, 43, 6, palette.clay);
   } else if (type === "box" || type === "cells") {
-    c.strokeStyle = pine;
+    c.strokeStyle = palette.moss;
     c.lineWidth = 2.5;
     c.strokeRect(17, 11, 136, 98);
     if (type === "box") {
@@ -493,8 +465,8 @@ function glyph(canvas = $("glyph"), id = mid) {
           [84, 31],
         ],
       ])
-        stroke(p, pine, 2);
-      c.fillStyle = fills[0.8];
+        stroke(p, palette.moss, 2);
+      c.fillStyle = palette.hpd[0.8];
       c.fillRect(85, 55, 34, 25);
     } else
       for (let p of [
@@ -514,8 +486,8 @@ function glyph(canvas = $("glyph"), id = mid) {
         ],
       ])
         stroke(p);
-    dot(c, 102, 67, 5, wine);
-    dot(c, 37, 42, 4, pen);
+    dot(c, 102, 67, 5, palette.clay);
+    dot(c, 37, 42, 4, palette.plum);
   } else if (type === "couple" || type === "draft") {
     path(
       [
@@ -526,7 +498,7 @@ function glyph(canvas = $("glyph"), id = mid) {
         [117, 35],
         [152, 43],
       ],
-      pen,
+      palette.plum,
     );
     path([
       [12, 32],
@@ -543,14 +515,14 @@ function glyph(canvas = $("glyph"), id = mid) {
           [99, 96],
           [146, 76],
         ],
-        gold,
+        palette.copper,
         3,
         [5, 5],
       );
   } else if (type === "tail") {
     stroke(
       curve((t) => [12 + 146 * t, 104 - 86 * exp(-((t - 0.35) ** 2) / 0.049)]),
-      pine,
+      palette.moss,
     );
     for (let i = 1; i < 12; i++)
       stroke(
@@ -558,13 +530,13 @@ function glyph(canvas = $("glyph"), id = mid) {
           [13 + i * 12, 105],
           [13 + i * 12, 100 - 65 * exp(-((i - 4) ** 2) / 8) - i * 1.3],
         ],
-        i > 7 ? wine : pen,
+        i > 7 ? palette.clay : palette.plum,
         5,
       );
   } else {
     ring();
     if (key === "inla") {
-      oval(83, 60, 30, 18, 0.63, gold);
+      oval(83, 60, 30, 18, 0.63, palette.copper);
       path([
         [29, 81],
         [65, 43],
@@ -576,8 +548,8 @@ function glyph(canvas = $("glyph"), id = mid) {
       for (let i = 0; i < 9; i++) {
         let x = 26 + 55 * (i % 3),
           y = 20 + 38 * Math.floor(i / 3);
-        oval(x, y, 13, 13, 0, gold);
-        dot(c, x, y, 4.2, pen);
+        oval(x, y, 13, 13, 0, palette.copper);
+        dot(c, x, y, 4.2, palette.plum);
       }
     } else if (key === "krylov_magnus") {
       path(seq(12, (i) => [85 + 61 * cos(i * 0.49), 60 + 32 * sin(i * 0.49)]));
@@ -586,7 +558,7 @@ function glyph(canvas = $("glyph"), id = mid) {
           [85, 60],
           [146, 60],
         ],
-        gold,
+        palette.copper,
       );
     } else if (key === "levy_curl") {
       path(seq(12, (i) => [85 + cos(i * 0.6) * (10 + i * 5), 60 + sin(i * 0.6) * (8 + i * 3)]));
@@ -595,15 +567,15 @@ function glyph(canvas = $("glyph"), id = mid) {
           [42, 57],
           [134, 28],
         ],
-        pen,
+        palette.plum,
         3,
         [4, 5],
       );
     } else if (type === "jet")
       for (let i = 0; i < 11; i++) {
         let p = [84 + cos(i * 2.4) * (30 + i * 4), 60 + sin(i * 2.4) * (19 + i * 3)];
-        stroke([[84, 60], p], i === 8 ? wine : gold, 2.5);
-        dot(c, ...p, 4, pen);
+        stroke([[84, 60], p], i === 8 ? palette.clay : palette.copper, 2.5);
+        dot(c, ...p, 4, palette.plum);
       }
     else if (type === "nested" || type === "points") {
       for (let i = 0; i < 18; i++)
@@ -612,7 +584,7 @@ function glyph(canvas = $("glyph"), id = mid) {
           84 + cos(i * 2.4) * 14 * sqrt(i),
           60 + sin(i * 2.4) * 8 * sqrt(i) - cos(i * 2.4) * 4 * sqrt(i),
           i === 17 ? 6 : 3.5,
-          i === 17 ? wine : pen,
+          i === 17 ? palette.clay : palette.plum,
         );
     } else if (type === "orbit" || type === "curl")
       path(seq(16, (i) => [85 + cos(i * 0.49) * (64 - i * 2), 60 + sin(i * 0.49) * (40 - i * 1.7)]));
@@ -739,7 +711,7 @@ function openMenu(id) {
   $("catalog").hidden = false;
   text("menuTitle", post ? "Posterior index" : "Algorithm index");
   $("query").value = "";
-  $("query").placeholder = post ? "Search 27 posteriors" : "Search 26 algorithms";
+  $("query").placeholder = post ? `Search ${targets.length} posteriors` : `Search ${methods.length} algorithms`;
   $("filters").replaceChildren();
   ["All", ...(post ? tax : families).map((g) => g[0])].forEach((label, i) => {
     const b = document.createElement("button");
@@ -791,7 +763,7 @@ function line(c, points, color, width = 1, dash = []) {
   c.stroke();
   c.setLineDash([]);
 }
-function label(c, value, x, y, align = "center", style = "15px Alegreya", color = ink) {
+function label(c, value, x, y, align = "center", style = "15px Alegreya", color = palette.ink) {
   c.fillStyle = color;
   c.textAlign = align;
   c.textBaseline = "middle";
@@ -811,7 +783,7 @@ function resize() {
     strip = layers.strips ? (small ? 36 : 64) : 10;
   const [l, r, b, t] = field.bounds,
     space = W - margin - strip - 19,
-    avail = H - strip - (small ? 44 : 57);
+    avail = H - strip - (small ? 52 : 57);
   const width = target.eq === "1" ? Math.min(space, (avail * (r - l)) / (t - b)) : space;
   const height = target.eq === "1" ? Math.min(avail, (width * (t - b)) / (r - l)) : avail;
   const L = margin + (space - width) / 2,
@@ -844,7 +816,7 @@ function resize() {
     base,
     exact: [exactDensity(field.mx, field.total), exactDensity(field.my, field.total)],
   };
-  g.fillStyle = paper;
+  g.fillStyle = palette.paper;
   g.fillRect(0, 0, W, H);
   if (layers.hpd) terrain(g, field, L, T, width, height);
   const ticks = (a, z, n) => {
@@ -863,7 +835,7 @@ function resize() {
         [X(x), T],
         [X(x), B],
       ],
-      dim + "38",
+      palette.dim + "38",
       0.8,
       [2, 4],
     );
@@ -873,9 +845,9 @@ function resize() {
         [X(x), B],
         [X(x), B + 4],
       ],
-      contourInk,
+      palette.contour,
     );
-    label(g, String(x).replace("-", "−"), X(x), B + 15, "center", small ? "12px Alegreya" : "14px Alegreya", pine);
+    label(g, String(x).replace("-", "−"), X(x), B + 15, "center", small ? "12px Alegreya" : "14px Alegreya", palette.dim);
   }
   for (let y of ticks(b, t, small ? 5 : 9)) {
     line(
@@ -884,7 +856,7 @@ function resize() {
         [L, Y(y)],
         [R, Y(y)],
       ],
-      dim + "38",
+      palette.dim + "38",
       0.8,
       [2, 4],
     );
@@ -894,62 +866,69 @@ function resize() {
         [L - 4, Y(y)],
         [L, Y(y)],
       ],
-      contourInk,
+      palette.contour,
     );
-    label(g, String(y).replace("-", "−"), L - 8, Y(y), "right", small ? "12px Alegreya" : "14px Alegreya", pine);
+    label(g, String(y).replace("-", "−"), L - 8, Y(y), "right", small ? "12px Alegreya" : "14px Alegreya", palette.dim);
   }
-  g.strokeStyle = contourInk;
+  g.strokeStyle = palette.contour;
   g.lineWidth = 0.85;
   g.strokeRect(L, T, width, height);
   const font = small ? "italic 14px Alegreya" : "italic 18px Alegreya";
   label(g, target.xl, (L + R) / 2, B + (small ? 30 : 36), "center", font);
   g.save();
-  g.translate(small ? 9 : 15, (T + B) / 2);
+  g.translate(L - (small ? 27 : 40), (T + B) / 2);
   g.rotate(-pi / 2);
   label(g, target.yl, 0, 0, "center", font);
   g.restore();
 
-  if (layers.hpd && !small) {
-    // Pick a point on the right edge of each actual level set. Stagger
-    // the labels even for very narrow funnels and isolated peaks.
-    [0.5, 0.8, 0.95, 0.99].forEach((mass, i) => {
-      const cutoff = field.levels.find(([m]) => m === mass)[1];
-      let best = Infinity,
-        x,
-        y;
-      const tx = L + width * 0.84,
-        ty = T + height * 0.62 + i * Math.min(24, height * 0.074);
-      for (let j = 0; j < field.k; j++) {
-        let k = field.n;
-        while (k >= 0 && field.d[j * field.k + k] < cutoff) k--;
-        if (k < 0) continue;
-        const px = L + (width * (k + 0.5)) / field.k,
-          py = T + (height * (j + 0.5)) / field.k;
-        const cost = Math.abs(py - ty) + 0.22 * Math.abs(px - tx);
-        if (cost < best) {
-          best = cost;
-          x = px;
-          y = py;
-        }
-      }
-      if (!Number.isFinite(best)) return;
-      line(
-        g,
-        [
-          [x, y],
-          [tx - 18, ty],
-          [tx - 4, ty],
-        ],
-        pine + "b0",
-        0.85,
-      );
-      dot(g, x, y, 1.8, pine);
-      g.fillStyle = paper + "d5";
-      g.fillRect(tx - 2, ty - 9, 31, 18);
-      label(g, round(mass * 100) + "%", tx, ty, "left", "italic 15px Alegreya", pine);
-    });
-  }
   render();
+}
+// Pick a point on the right edge of each actual level set. Stagger the labels
+// even for very narrow funnels and isolated peaks.
+function massMarks() {
+  const { L, R, T, width, height } = view;
+  const { d, k: side, n, levels } = field;
+  const rows = (mass) => {
+    const cutoff = levels.find(([m]) => m === mass)[1];
+    return seq(side, (j) => {
+      let k = n;
+      while (k >= 0 && d[j * side + k] < cutoff) k--;
+      return k < 0 ? null : [L + (width * (k + 0.5)) / side, T + (height * (j + 0.5)) / side];
+    }).filter(Boolean);
+  };
+  const masses = [0.5, 0.8, 0.95, 0.99];
+  const gap = Math.min(24, height * 0.074),
+    top = T + height * 0.62;
+  // Clear the outer contour beside the labels when the margin allows it.
+  const beside = rows(0.99).filter(([, y]) => y > top - 12 && y < top + 3 * gap + 12);
+  const edge = Math.max(L, ...beside.map(([x]) => x));
+  const tx = Math.max(L + width * 0.84, Math.min(R - 32, edge + 22));
+  return masses.flatMap((mass, i) => {
+    const ty = top + i * gap;
+    let best = Infinity,
+      anchor;
+    for (const [x, y] of rows(mass)) {
+      const cost = Math.abs(y - ty) + 0.22 * Math.abs(x - tx);
+      if (cost < best) {
+        best = cost;
+        anchor = [x, y];
+      }
+    }
+    return anchor ? [{ text: round(mass * 100) + "%", anchor, tx, ty }] : [];
+  });
+}
+// Drawn last, on opaque paper, so neither draws nor geometry can cover them.
+function massLabels(c) {
+  view.marks ??= massMarks();
+  for (const { anchor, tx, ty } of view.marks) {
+    line(c, [anchor, [tx - 18, ty], [tx - 4, ty]], palette.moss, 0.85);
+    dot(c, ...anchor, 1.8, palette.moss);
+  }
+  for (const { text, tx, ty } of view.marks) {
+    c.fillStyle = palette.paper;
+    c.fillRect(tx - 4, ty - 9, 34, 18);
+    label(c, text, tx, ty, "left", "italic 15px Alegreya", palette.moss);
+  }
 }
 // Both curves use densities per unit viewport and a shared linear pixel scale
 // accommodating both curves without clamping. Extend the first and last half-cells
@@ -979,24 +958,38 @@ function strips(c) {
     for (const q of p) c.lineTo(...q);
     c.lineTo(...(a ? [R + 5, B] : [R, T - 5]));
     c.closePath();
-    c.fillStyle = fills[0.8];
+    c.fillStyle = palette.hpd[0.8];
     c.fill();
-    line(c, p, pine, 1.25);
-    if (emp) line(c, stripPoints(a, emp, scale), pen, 1.7);
+    line(c, p, palette.moss, 1.25);
+    if (emp) line(c, stripPoints(a, emp, scale), palette.plum, 1.7);
   }
 }
-const sceneColors = () => [wine, violet, dim, pine, wine, gold, gold, pine];
+// CROWN-OS cells sit under the draws, light enough that dense cells stay quiet.
+const isCell = ({ op, flags }) => op === 5 && flags & 4;
+function cells(c, commands) {
+  c.fillStyle = palette.copper;
+  for (const { alpha, v } of commands.filter(isCell)) {
+    const [a, b] = view.xy(v),
+      [u, z] = view.xy([v[2], v[3]]);
+    c.globalAlpha = 0.45 * alpha;
+    c.fillRect(a, b, u - a, z - b);
+  }
+  c.globalAlpha = 1;
+}
 function machinery(c, scene, frame) {
   const { W } = view;
   const labels = scene.labels;
-  const colors = sceneColors();
+  const colors = palette.scene;
   const xy = frame ? frame.project : view.xy;
   const pairs = (v) => seq(Math.floor(v.length / 2), (i) => [v[i * 2], v[i * 2 + 1]]);
   const path = (p, flags) => (frame ? trace(frame, p, flags) : p.map(view.xy));
-  for (const { op, k, alpha, size, flags, v } of scene.commands) {
+  for (const command of scene.commands) {
+    if (isCell(command)) continue;
+    const { op, k, alpha, size, flags, v } = command;
     const col = colors[k],
       dash = flags & 1 ? [5, 4] : [];
-    c.globalAlpha = alpha;
+    // Fitted geometry is soft ink. Its labels keep full strength.
+    c.globalAlpha = alpha * (k >= 6 && op !== 10 ? 0.6 : 1);
     const history = frame && flags & LINK && (op === 7 || (op === 1 && v.length > 4));
     if (history) c.globalAlpha *= 0.38;
     if (op === 1 || op === 6) {
@@ -1008,13 +1001,14 @@ function machinery(c, scene, frame) {
         c.beginPath();
         for (const p of [...points, ...floor.slice().reverse()]) if (p) c.lineTo(...p);
         c.closePath();
-        c.fillStyle = gold + "65";
+        c.fillStyle = palette.copper + "50";
         c.fill();
-        line(c, floor, gold, 1, dash);
+        line(c, floor, palette.ink, 1, dash);
         c.globalAlpha = 1;
-        line(c, points, pine, 2.4);
+        line(c, points, palette.moss, 2.4);
       } else {
-        if (frame && k < 6 && !history) line(c, points, paper + "cc", size + 2, dash);
+        // The halo separates a path from the draws. In 2D only the active move needs it.
+        if ((frame ? k < 6 : k < 2) && !history) line(c, points, palette.paper + "cc", size + 2, dash);
         line(c, points, col, size, dash);
       }
       if (op === 6 && points.length > 1 && points.at(-1) && points.at(-2)) {
@@ -1051,7 +1045,7 @@ function machinery(c, scene, frame) {
             xy([v[0] + v[2] * cos((i * pi) / 30), v[1] + v[3] * cos((i * pi) / 30) + v[4] * sin((i * pi) / 30)]),
           );
       if (frame) {
-        line(c, points, paper + "a0", 3, dash);
+        line(c, points, palette.paper + "a0", 3, dash);
         // A short set of ties makes the difference from a density contour visible.
         for (const i of [0, 24, 48, 72]) {
           const a = (i * pi) / 48;
@@ -1083,10 +1077,9 @@ function machinery(c, scene, frame) {
       else {
         const [a, b] = xy([x, y]),
           [u, z] = xy([r, t]);
-        c.fillStyle = c.strokeStyle = col;
+        c.strokeStyle = col;
         c.setLineDash(dash);
-        if (flags & 4) c.fillRect(a, b, u - a, z - b);
-        else c.strokeRect(a, b, u - a, z - b);
+        c.strokeRect(a, b, u - a, z - b);
         c.setLineDash([]);
       }
     }
@@ -1106,7 +1099,7 @@ function machinery(c, scene, frame) {
         );
     }
     if ((op === 8 || op === 9) && (!frame || frame.contains(v)))
-      dot(c, ...xy(v), size, op === 9 ? col : "transparent", op === 9 ? paper : col, 1.75);
+      dot(c, ...xy(v), size, op === 9 ? col : "transparent", op === 9 ? palette.paper : col, 1.75);
     if (op === 10) {
       const [x, y] = xy(v);
       const text = labels[v[2]];
@@ -1116,7 +1109,7 @@ function machinery(c, scene, frame) {
         const width = c.measureText(text).width;
         const left = Math.max(4, Math.min(x + 7, W - width - 6));
         const top = Math.max(12, y - 10);
-        c.fillStyle = paper + "c9";
+        c.fillStyle = palette.paper + "c9";
         c.fillRect(left - 2, top - 8, width + 4, 16);
         label(c, text, left, top, "left", "italic 14px Alegreya", col);
       } else label(c, text, x + 7, y - 10, "left", "italic 14px Alegreya", col);
@@ -1141,10 +1134,10 @@ function diagnostics(c, ops, labels, colors, W, H) {
       H * 0.765,
       "left",
       "italic 13px Alegreya",
-      dim,
+      palette.dim,
     );
-    label(c, "0", 12, H - 12, "left", "12px Alegreya", dim);
-    label(c, "1", W - 12, H - 12, "right", "12px Alegreya", dim);
+    label(c, "0", 12, H - 12, "left", "12px Alegreya", palette.dim);
+    label(c, "1", W - 12, H - 12, "right", "12px Alegreya", palette.dim);
   }
   let row = 0;
   for (const { op, k, v, alpha, size } of ops) {
@@ -1157,7 +1150,7 @@ function diagnostics(c, ops, labels, colors, W, H) {
       c.font = "italic 14px Alegreya";
       const width = Math.min(W - 24, c.measureText(text).width);
       const left = Math.max(12, Math.min(x, W - 12 - width));
-      c.fillStyle = paper + "eb";
+      c.fillStyle = palette.paper + "eb";
       c.fillRect(left - 3, y - 9, width + 6, 18);
       c.fillStyle = col;
       c.textBaseline = "middle";
@@ -1363,7 +1356,7 @@ function drawSurface(c, W, H, scene) {
     plotHeight,
     yaw,
     tilt,
-    document.documentElement.dataset.theme === "dark",
+    palette,
     scene.cells,
     scene.grid ? transport : null,
     rotating || !!drag || !!destination,
@@ -1377,7 +1370,7 @@ function drawSurface(c, W, H, scene) {
     c.clearRect(0, 0, W, H);
     return frame;
   }
-  c.fillStyle = paper;
+  c.fillStyle = palette.paper;
   c.fillRect(0, 0, W, H);
   c.globalAlpha = opacity;
   c.drawImage(frame.plate, 0, 0, W, H - bottom);
@@ -1391,7 +1384,7 @@ function sampleDisc(scale, radius, color) {
   const c = disc.getContext("2d");
   c.scale(scale, scale);
   const center = disc.width / (2 * scale);
-  dot(c, center, center, radius, color, paper + "ad", 0.65);
+  dot(c, center, center, radius, color, palette.paper + "ad", 0.65);
   return disc;
 }
 // Camera motion does not change the chain. Retain the last WASM snapshot
@@ -1423,9 +1416,10 @@ function render(update = true) {
   c.lineJoin = "round";
   c.lineCap = "round";
 
+  if (!frame) cells(c, scene.commands);
   if (layers.dots && !frame?.cloud && max > 0) {
     const radius = small ? 1.65 : 2.4;
-    const color = pen + (spatial ? "b0" : "c9");
+    const color = palette.plum + (spatial ? "b0" : "c9");
     // Uniform draws share a prepainted disc. Keep individual alpha blending
     // at overlaps, and exact radii for importance-weighted samples.
     const key = spatial ? "spatialDot" : "planarDot";
@@ -1439,42 +1433,38 @@ function render(update = true) {
       const [x, y] = xy(p);
       if (w === max)
         c.drawImage(disc, round(x * scale) / scale - side / 2, round(y * scale) / scale - side / 2, side, side);
-      else dot(c, x, y, radius * (0.4 + 0.6 * sqrt(w / max)), color, paper + "ad", 0.65);
+      else dot(c, x, y, radius * (0.4 + 0.6 * sqrt(w / max)), color, palette.paper + "ad", 0.65);
     }
   }
   if (layers.path || layers.frame) machinery(c, scene, frame);
   c.restore();
+  if (!spatial && layers.hpd && !small) massLabels(c);
   if (scene.overlays.length) {
     c.save();
-    diagnostics(c, scene.overlays, scene.labels, sceneColors(), W, H);
+    diagnostics(c, scene.overlays, scene.labels, palette.scene, W, H);
     c.restore();
   }
   if (!spatial && layers.strips) {
     strips(c);
     if (!small) {
       const x = L > 100 ? L - 97 : L;
-      c.fillStyle = paper + "ed";
-      c.fillRect(x - 4, T - 56, 96, 42);
-      label(c, "Exact", x + 25, T - 45, "left", "italic 15px Alegreya", pine);
-      label(c, "Empirical", x + 25, T - 25, "left", "italic 15px Alegreya", pen);
-      line(
-        c,
-        [
-          [x + 3, T - 45],
-          [x + 19, T - 45],
-        ],
-        contourInk,
-        5,
-      );
-      line(
-        c,
-        [
-          [x + 3, T - 25],
-          [x + 19, T - 25],
-        ],
-        pen,
-        1.8,
-      );
+      const entries = [["Target", palette.moss, palette.contour, 5]];
+      if (state.marginals) entries.push(["Draws", palette.plum, palette.plum, 1.8]);
+      c.fillStyle = palette.paper + "ed";
+      c.fillRect(x - 4, T - 56, 96, 2 + 20 * entries.length);
+      entries.forEach(([name, color, swatch, size], i) => {
+        const y = T - 45 + 20 * i;
+        label(c, name, x + 25, y, "left", "italic 15px Alegreya", color);
+        line(
+          c,
+          [
+            [x + 3, y],
+            [x + 19, y],
+          ],
+          swatch,
+          size,
+        );
+      });
     }
   }
   if (update) readout();
@@ -1708,7 +1698,9 @@ function readout() {
   text("draws", num(state.count));
   text("evals", num(state.evals));
   const dl = $("draws").closest("dl"),
-    metrics = records(state.metrics).filter(([k]) => k !== "Draws" && k !== "Oracle evaluations");
+    metrics = records(state.metrics)
+      .filter(([k]) => k !== "Draws" && k !== "Oracle evaluations")
+      .map(([k, v]) => [k === "Mean accept stat" ? "Mean acceptance" : k, v]);
   if (!metrics.some(([k]) => k === "Geometry"))
     metrics.push([
       "Geometry",
@@ -1816,24 +1808,15 @@ for (const button of document.querySelectorAll("[data-step]"))
     else mid = (mid + delta + methods.length) % methods.length;
     choose();
   };
-function repaint(dark) {
-  theme(dark);
+// theme.js fires this for the control, another tab and the system setting.
+document.addEventListener("themechange", () => {
+  palette = readPalette();
   previews.clear();
   thumb($("thumbnail"), tid);
   glyph();
   resize();
   if (menu) list();
-}
-$("theme").onclick = () => {
-  preference = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-  try {
-    localStorage.setItem("atlas-theme", preference);
-  } catch {}
-  repaint(preference === "dark");
-};
-systemTheme.onchange = (e) => {
-  if (!preference) repaint(e.matches);
-};
+});
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     closeMenu();

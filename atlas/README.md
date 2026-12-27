@@ -4,7 +4,7 @@
 
 ## Read the plot
 
-The contour labels give the share of posterior mass inside each boundary. Atlas ranks cells by density and adds their mass until it reaches 50%, 80%, 95% or 99%. The green strips show the target marginals on this grid. The blue lines show smoothed histograms of the draws. For weighted samples, larger dots carry more weight.
+The contour labels give the share of posterior mass inside each boundary. Atlas ranks cells by density and adds their mass until it reaches 50%, 80%, 95% or 99%. The green strips show the target marginals on this grid. The plum lines show smoothed histograms of the draws. For weighted samples, larger dots carry more weight.
 
 Switch between **2D** and **3D** without changing the chain or its playback state. In 3D the vertical axis is density relative to the peak. **Log height** uses `log(1 + 1000 × relative density) / log(1001)` to lift low ridges while keeping zero at the base. The bands are equally spaced in displayed height. The surface grid extends beyond the 2D viewport where tails are still visible. Draws and move geometry use the same height field and remain visible through peaks. **Opacity** controls only the surface.
 
@@ -81,6 +81,8 @@ node --check web/terrain-gl.js
 node scripts/check-geometry.mjs
 node --check web/marginals.js
 node --check web/methods.js
+node --check web/palette.js
+node --check web/theme.js
 python3 -m http.server 8787 --directory web
 ```
 

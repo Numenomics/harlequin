@@ -39,7 +39,14 @@ in vec2 grid;
 in vec2 uv;
 uniform sampler2D partitionMap;
 uniform bool cells;
-uniform bool dark;
+// Colours are 0 to 255, set from the active palette.
+uniform vec3 low;
+uniform vec3 high;
+uniform vec3 shadow;
+uniform vec3 lines;
+uniform vec3 cell;
+uniform vec3 draw;
+uniform vec3 paper;
 uniform bool dots;
 uniform bool showGrid;
 uniform vec4 viewport;
@@ -57,22 +64,20 @@ float coverage(float z) {
 void main(){
   if(dots){
     float edge=(length(gl_PointCoord-.5)-.5)*shade+1.;
-    vec3 pen=dark?vec3(164.,205.,242.):vec3(32.,78.,121.);
-    vec3 paper=dark?vec3(20.,39.,49.):vec3(255.);
     float a=.69*(1.-smoothstep(-.25,.85,edge));
-    color=vec4(mix(pen,paper,smoothstep(-.85,.1,edge))*a/255.,a);
+    color=vec4(mix(draw,paper,smoothstep(-.85,.1,edge))*a/255.,a);
     return;
   }
   float m=sqrt(max(0.,height));
-  vec3 base=dark?vec3(42.,82.,75.)+m*vec3(78.,136.,109.):vec3(211.,231.,219.)-m*vec3(198.,126.,130.);
+  vec3 base=mix(low,high,m);
   float delta=abs(height*10.-round(height*10.));
   float aa=clamp(fwidth(height)*5.,.001,.25);
-  float band=1.-.35*smoothstep(.02,.04,height)*(1.-smoothstep(.055-aa,.055+aa,delta));
-  float a=showGrid?max(coverage(grid.x),coverage(grid.y))*min(1.,m*sqrt(5.))*.647:0.;
-  vec3 ink=dark?vec3(255.,192.,87.):vec3(142.,73.,4.);
-  vec3 surface=base*shade*band;
-  if(cells)surface=mix(surface,vec3(225.,153.,44.),texture(partitionMap,uv).a);
-  color=vec4(mix(surface*opacity,ink,a)/255.,a+(1.-a)*opacity);
+  float band=1.-.28*smoothstep(.02,.04,height)*(1.-smoothstep(.055-aa,.055+aa,delta));
+  float a=showGrid?max(coverage(grid.x),coverage(grid.y))*min(1.,m*sqrt(5.))*.5:0.;
+  // The same tint as the raster in surface.js.
+  vec3 surface=mix(shadow,base,clamp((shade-.55)/.45,0.,1.))*band;
+  if(cells)surface=mix(surface,cell,texture(partitionMap,uv).a);
+  color=vec4(mix(surface*opacity,lines,a)/255.,a+(1.-a)*opacity);
 }`;
 
 function program(gl) {
@@ -173,7 +178,15 @@ export function terrainGL(canvas, onLoss) {
   const offsetX = uniform("offsetX"),
     camera = uniform("camera"),
     viewport = uniform("viewport"),
-    theme = uniform("dark"),
+    inks = [
+      ["low", "low"],
+      ["high", "high"],
+      ["shadow", "shadow"],
+      ["grid", "lines"],
+      ["cell", "cell"],
+      ["draw", "draw"],
+      ["paper", "paper"],
+    ].map(([key, name]) => [key, uniform(name)]),
     alpha = uniform("opacity"),
     showGrid = uniform("showGrid");
   let previous, previousGrid, previousMotion, count, previousCloud, pointCount;
@@ -191,7 +204,7 @@ export function terrainGL(canvas, onLoss) {
     scale,
     W,
     H,
-    dark,
+    colors,
     grid,
     opacity,
     moving,
@@ -262,7 +275,7 @@ export function terrainGL(canvas, onLoss) {
     gl.uniform1f(offsetX, (2 * center) / W - 1);
     gl.uniform4f(camera, c, s, u, v);
     gl.uniform4f(viewport, (2 * scale) / W, (2 * scale) / H, 1 - (2 * base) / H, ratio);
-    gl.uniform1i(theme, dark);
+    for (const [name, at] of inks) gl.uniform3fv(at, colors[name]);
     gl.uniform1i(showGrid, show);
     gl.uniform1f(alpha, opacity);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
