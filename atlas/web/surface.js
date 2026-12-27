@@ -24,12 +24,21 @@ export function surface(raw, n, equal, log) {
   const plate = document.createElement("canvas");
   const ctx = plate.getContext("2d");
   const spacing = [(r - l) / n, (t - b) / n];
+  // The farthest point at each height bounds how high the scene can reach on
+  // screen. It holds at every azimuth, so turning never moves the frame.
+  const reach = new Float64Array(33);
+  for (let j = 0; j < n; j++)
+    for (let i = 0; i < n; i++) {
+      const level = Math.ceil(32 * Math.min(1, z[j * n + i]));
+      reach[level] = Math.max(reach[level], Math.hypot((i + 0.5) / gx - dx, (j + 0.5) / gy - dy));
+    }
   const contains = ([a, beta]) => a >= l && a <= r && beta >= b && beta <= t;
   function elevation([a, beta]) {
     if (a < l || a > r || beta < b || beta > t) return 0;
     return height((((a - l) * 2) / (r - l) - 1) * dx, (((beta - b) * 2) / (t - b) - 1) * dy);
   }
   let previous,
+    previousPalette,
     previousGrid,
     previousSamples = null,
     cloud,
@@ -55,37 +64,48 @@ export function surface(raw, n, equal, log) {
         y = ((v[1] - b) * side) / (t - b);
       const w = ((v[2] - v[0]) * side) / (r - l),
         h = ((v[3] - v[1]) * side) / (t - b);
-      texture.globalAlpha = alpha * 0.72;
+      texture.globalAlpha = alpha * 0.42;
       texture.fillRect(x, y, w, h);
-      texture.globalAlpha = 0.6;
+      texture.globalAlpha = 0.4;
       texture.strokeRect(x, y, w, h);
     }
     return texture.getImageData(0, 0, side, side);
   }
-  return function camera(W, H, yaw, tilt, dark, cells, grid, moving, gpu, opacity, draws, zoom) {
+  return function camera(W, H, yaw, tilt, palette, cells, grid, moving, gpu, opacity, draws, zoom) {
     const samples = gpu && moving && draws?.max > 0 ? draws.samples : null;
-    const key = [W, H, yaw, tilt, dark, moving, !!gpu, opacity, zoom.scale, zoom.x, zoom.y].join();
+    const key = [W, H, yaw, tilt, moving, !!gpu, opacity, zoom.scale, zoom.x, zoom.y].join();
     const sameCells =
       cells === previousCells ||
       (cells.length === previousCells.length &&
         cells.every(
           ({ v, alpha }, i) => alpha === previousCells[i].alpha && v.every((x, j) => x === previousCells[i].v[j]),
         ));
-    if (previous === key && previousGrid === grid && previousSamples === samples && sameCells) return frame;
+    if (
+      previous === key &&
+      previousPalette === palette &&
+      previousGrid === grid &&
+      previousSamples === samples &&
+      sameCells
+    )
+      return frame;
     if (!sameCells) mask = partition(cells);
     previousCells = cells;
     previousGrid = grid;
     previous = key;
+    previousPalette = palette;
+    const colors = palette.surface;
     const c = Math.cos(yaw),
       s = Math.sin(yaw),
       u = Math.sin(tilt),
       v = Math.cos(tilt);
-    // Fit the whole bounding cylinder, including the peak, at every azimuth.
     const radius = Math.hypot(dx, dy),
       lift = 0.86 * v;
-    const scale = zoom.scale * 0.94 * Math.min(W / (2 * radius), H / (2 * radius * u + lift));
+    // Fit the ground and the highest reach of the relief, with more room below.
+    let top = radius * u;
+    reach.forEach((r, level) => (top = r ? Math.max(top, r * u + (lift * level) / 32) : top));
+    const scale = zoom.scale * 0.92 * Math.min(W / (2 * radius), H / (radius * u + top));
     const center = W * (0.5 + zoom.x);
-    const base = H * (0.5 + zoom.y) + (scale * lift) / 2;
+    const base = H * (0.485 + zoom.y) + (scale * (top - radius * u)) / 2;
     const project = ([a, beta], h = elevation([a, beta])) => {
       const x = (((a - l) * 2) / (r - l) - 1) * dx,
         y = (((beta - b) * 2) / (t - b) - 1) * dy;
@@ -112,7 +132,7 @@ export function surface(raw, n, equal, log) {
           cloud = data.subarray(0, at);
         }
       }
-      gpu({ z, n, dx, dy, c, s, u, v, base, center, scale, W, H, dark, grid, opacity, moving, cloud, mask });
+      gpu({ z, n, dx, dy, c, s, u, v, base, center, scale, W, H, colors, grid, opacity, moving, cloud, mask });
       frame = { project, elevation, spacing, contains, width: W, cloud };
       return frame;
     }
@@ -130,6 +150,7 @@ export function surface(raw, n, equal, log) {
     image ??= ctx.createImageData(w, h);
     const pixels = image.data;
     pixels.fill(0);
+    const { low, high, shadow, cell } = colors;
     const layer = grid?.length === 2 * n * n ? (meshLayer ??= gridLayer(w, h)) : null;
     layer?.reset(grid, n, ratio);
     const steps = Math.max(n, Math.ceil(2 * radius * scale * ratio * u));
@@ -152,7 +173,8 @@ export function surface(raw, n, equal, log) {
           const ax = (height(x + 1 / gx, y) - z0) * gx,
             ay = (height(x, y + 1 / gy) - z0) * gy;
           const light = (0.8 + 0.53 * (ax * c + ay * s) + 0.3 * (ax * s - ay * c)) / Math.sqrt(1 + ax * ax + ay * ay);
-          const shade = 0.79 + 0.3 * light;
+          // Slopes turned from the light take the moss shadow, not grey.
+          const lit = Math.min(1, Math.max(0, (0.24 + 0.3 * light) / 0.45));
           const first = edge === h;
           const end = first ? Math.min(h, Math.round(floor) + 1) : edge;
           for (let k = row; k < end; k++) {
@@ -163,20 +185,19 @@ export function surface(raw, n, equal, log) {
               layer.sample(k * w + i, ((x + d * s) / dx + 1) / 2, ((y - d * c) / dy + 1) / 2, q);
             }
             const band = q > 0.03 && Math.abs(q * 10 - Math.round(q * 10)) < 0.055;
-            const ink = shade * (band ? 0.65 : 1),
+            const tone = band ? 0.72 : 1,
               p = 4 * (k * w + i);
             const m = Math.sqrt(q);
-            pixels[p] = (dark ? 42 + 78 * m : 211 - 198 * m) * ink;
-            pixels[p + 1] = (dark ? 82 + 136 * m : 231 - 126 * m) * ink;
-            pixels[p + 2] = (dark ? 75 + 109 * m : 219 - 130 * m) * ink;
+            for (let j = 0; j < 3; j++) {
+              const base = low[j] + (high[j] - low[j]) * m;
+              pixels[p + j] = (shadow[j] + (base - shadow[j]) * lit) * tone;
+            }
             pixels[p + 3] = 255;
             if (mask) {
               const u0 = Math.min(mask.width - 1, Math.floor(((x / dx + 1) * mask.width) / 2));
               const v0 = Math.min(mask.height - 1, Math.floor(((y / dy + 1) * mask.height) / 2));
               const a = mask.data[4 * (v0 * mask.width + u0) + 3] / 255;
-              pixels[p] += (225 - pixels[p]) * a;
-              pixels[p + 1] += (153 - pixels[p + 1]) * a;
-              pixels[p + 2] += (44 - pixels[p + 2]) * a;
+              for (let j = 0; j < 3; j++) pixels[p + j] += (cell[j] - pixels[p + j]) * a;
             }
           }
           edge = row;
@@ -185,7 +206,7 @@ export function surface(raw, n, equal, log) {
         last = z0;
       }
     }
-    const mesh = layer?.paint(dark);
+    const mesh = layer?.paint(colors.grid);
     ctx.putImageData(image, 0, 0);
     frame = { plate, mesh, project, elevation, spacing, contains };
     return frame;

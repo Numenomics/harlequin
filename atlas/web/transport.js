@@ -55,8 +55,7 @@ export function gridLayer(w, h) {
     const width = ratio * (line === 0 ? 0.85 : 0.58);
     return Math.max(0, Math.min(1, width + 0.5 - distance)) * strength;
   }
-  function paint(dark) {
-    const ink = dark ? [255, 192, 87] : [142, 73, 4];
+  function paint(ink) {
     for (let i = w + 1; i < w * (h - 1) - 1; i++) {
       if (!fade[i]) continue;
       const a = (Math.max(coverage(2 * i), coverage(2 * i + 1)) * fade[i]) / 255;
@@ -64,7 +63,7 @@ export function gridLayer(w, h) {
       pixels[4 * i] = ink[0];
       pixels[4 * i + 1] = ink[1];
       pixels[4 * i + 2] = ink[2];
-      pixels[4 * i + 3] = Math.round(165 * a);
+      pixels[4 * i + 3] = Math.round(128 * a);
     }
     ctx.putImageData(image, 0, 0);
     return canvas;
