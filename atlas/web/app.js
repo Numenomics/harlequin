@@ -49,7 +49,6 @@ const icons = {
   pause: "M6 4v12M14 4v12",
   step: "M3 4v12M8 5l8 5-8 5z",
   back: "M17 4v12M12 5l-8 5 8 5z",
-  walk: "M3 15h4v-4h4V7h4V3h3",
   next: "M3 4l9 6-9 6zM16 4v12",
   reset: "M4 4v5h5M4 9a7 7 0 1 1 1 6",
   close: "M4 4l12 12M4 16 16 4",
@@ -73,7 +72,7 @@ function icon(k, size = 18) {
     '"/></svg>'
   );
 }
-for (let id of ["back", "step", "next", "walk", "reset", "close", "lens"]) $(id).insertAdjacentHTML("afterbegin", icon(id));
+for (let id of ["back", "step", "next", "reset", "close", "lens"]) $(id).insertAdjacentHTML("afterbegin", icon(id));
 for (let id of ["posterior", "algorithm"])
   $(id).querySelector("small").insertAdjacentHTML("beforeend", icon("down"));
 for (const el of document.querySelectorAll("[data-step]")) el.innerHTML = icon("down");
@@ -1230,7 +1229,7 @@ $("wells").onchange = () => {
   text(
     "heightNote",
     $("wells").checked
-      ? "Height is inverted density. Valleys are high-density regions."
+      ? "Height is linear inverted density, 1 − π / π_max. Deep valleys are density peaks."
       : "Height is potential energy, U = −log π. Valleys are high-density regions; contours are 1 nat apart.",
   );
   render(false);
@@ -1463,11 +1462,7 @@ const speed = () => speedSteps[+$("rate").value];
 const tickRate = speedSteps.indexOf(Number(hash.get("speed")));
 if (tickRate >= 0) $("rate").value = tickRate;
 const newSeed = () => crypto.getRandomValues(new Uint32Array(1))[0] || 1;
-// One move at this pace, in milliseconds, leaves time to read the panel.
-const WALK = 2200;
-let stageCode,
-  frame,
-  walking = hash.get("walk") === "1";
+let stageCode, frame;
 
 function permalink() {
   const options = new URLSearchParams({
@@ -1478,7 +1473,6 @@ function permalink() {
     speed: speed(),
   });
   if (spatial) options.set("view", "3d");
-  if (walking) options.set("walk", "1");
   history.replaceState(null, "", "#" + options);
   text("seed", "Seed " + seed);
   text("rateOut", speed() + "×");
@@ -1586,7 +1580,6 @@ function syncPlayback(type = "control", index) {
     revision: ++revision,
     index,
     rate: speed(),
-    pace: walking ? WALK : 0,
     running: playing && !menu && !document.hidden,
     pauseStage: $("pauseStage").checked,
   });
@@ -1646,7 +1639,7 @@ function stages() {
   });
 }
 const narrate = narrator($("move"));
-const explain = () => state?.narration && narrate(state, playing && !walking, palette);
+const explain = () => state?.narration && narrate(state, playing && speed() > 1, palette);
 function readout() {
   stages();
   const phase = state.phase;
@@ -1679,8 +1672,7 @@ function setPlayback(on) {
   playing = on;
   $("play").innerHTML = playing ? icon("pause") + "Pause" : icon("play") + "Play";
   $("status").classList.toggle("on", playing);
-  text("status", playing ? (walking ? "Walking" : "Running") : state?.halted ? "Stopped" : "Paused");
-  $("walk").setAttribute("aria-pressed", String(walking));
+  text("status", playing ? "Running" : state?.halted ? "Stopped" : "Paused");
   explain();
 }
 function play(on) {
@@ -1708,19 +1700,12 @@ $("play").onclick = () => {
 for (const [id, type] of [
   ["back", "back"],
   ["step", "step"],
-  ["next", "draw"],
+  ["next", "phase"],
 ])
   $(id).onclick = () => {
     setPlayback(false);
     syncPlayback(type);
   };
-// Walking is a pace. Pausing keeps it, so Play resumes the walk.
-$("walk").onclick = () => {
-  walking = !walking;
-  if (walking && state?.halted) restart();
-  play(walking || playing);
-  permalink();
-};
 $("pauseStage").onchange = () => syncPlayback();
 document.addEventListener("visibilitychange", () => syncPlayback());
 $("reset").onclick = () => {
@@ -1729,6 +1714,7 @@ $("reset").onclick = () => {
 };
 $("rate").oninput = () => {
   permalink();
+  explain();
   syncPlayback();
 };
 $("reroll").onclick = () => {
@@ -1771,7 +1757,7 @@ document.addEventListener("keydown", (e) => {
     (e.key === " " && e.target.closest("button,summary"))
   )
     return;
-  const control = { " ": "play", b: "back", s: "step", d: "next", t: "walk", r: "reset" }[e.key.toLowerCase()];
+  const control = { " ": "play", b: "back", s: "step", n: "next", d: "next", r: "reset" }[e.key.toLowerCase()];
   if (control) {
     e.preventDefault();
     $(control).click();

@@ -51,6 +51,7 @@ uniform vec3 paper;
 uniform bool dots;
 uniform bool showGrid;
 uniform bool rim;
+uniform float rimCut;
 uniform vec4 viewport;
 uniform float opacity;
 out vec4 color;
@@ -71,15 +72,17 @@ void main(){
     return;
   }
   // Look through the near walls and the near rim, onto the valley floor.
-  if(rim!=(height>.93) || !gl_FrontFacing)discard;
+  if(rim!=(height>rimCut) || !gl_FrontFacing)discard;
   // Deep ground takes the strong tint. The rim fades to paper.
   float m=clamp(1.-height,0.,1.);
   vec3 base=mix(low,high,m);
-  // One contour per nat of energy, with a constant width in pixels.
+  // One contour per nat of energy (or per 10% density step), with a constant width in pixels.
   float delta=abs(height*10.-round(height*10.))/max(1e-5,fwidth(height*10.));
   float ends=smoothstep(.03,.05,height)*(1.-smoothstep(.9,.96,height));
   float band=1.-.3*ends*(1.-smoothstep(.5*viewport.w,.5*viewport.w+1.,delta));
-  float a=showGrid?max(coverage(grid.x),coverage(grid.y))*min(1.,m*4.)*.5:0.;
+  float edgeFade=smoothstep(0.,.06,min(min(uv.x,1.-uv.x),min(uv.y,1.-uv.y)));
+  float gridFade=rimCut>.96?edgeFade:min(1.,m*4.);
+  float a=showGrid?max(coverage(grid.x),coverage(grid.y))*gridFade*.5:0.;
   // The same tint as the raster in surface.js.
   vec3 surface=mix(shadow,base,clamp((shade-.55)/.45,0.,1.))*band;
   if(cells)surface=mix(surface,cell,texture(partitionMap,uv).a);
@@ -195,7 +198,8 @@ export function terrainGL(canvas, onLoss) {
     ].map(([key, name]) => [key, uniform(name)]),
     alpha = uniform("opacity"),
     showGrid = uniform("showGrid"),
-    rim = uniform("rim");
+    rim = uniform("rim"),
+    rimCut = uniform("rimCut");
   let previous, previousGrid, previousMotion, count, previousCloud, pointCount;
   return function paint({
     z,
@@ -217,6 +221,7 @@ export function terrainGL(canvas, onLoss) {
     moving,
     cloud,
     mask,
+    density,
   }) {
     if (mask && mask !== previousMask) {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, mask);
@@ -285,6 +290,7 @@ export function terrainGL(canvas, onLoss) {
     for (const [name, at] of inks) gl.uniform3fv(at, colors[name]);
     gl.uniform1i(showGrid, show);
     gl.uniform1f(alpha, opacity);
+    gl.uniform1f(rimCut, density ? 0.999 : 0.93);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     // The rim goes first and leaves no depth, so the valleys draw over it.
     for (const pass of [1, 0]) {

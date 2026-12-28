@@ -139,7 +139,7 @@ export function surface(raw, n, equal, density) {
           cloud = data.subarray(0, at);
         }
       }
-      gpu({ z, n, dx, dy, c, s, u, v, base, center, scale, W, H, colors, grid, opacity, moving, cloud, mask });
+      gpu({ z, n, dx, dy, c, s, u, v, base, center, scale, W, H, colors, grid, opacity, moving, cloud, mask, density });
       frame = { project, elevation, level, spacing, contains, width: W, cloud };
       return frame;
     }
@@ -185,10 +185,11 @@ export function surface(raw, n, equal, density) {
             const p = 4 * (k * w + i);
             const fraction = Math.min(1, Math.max(0, (row - k - 0.5) / (row - lastRow)));
             const q = z0 + (last - z0) * fraction;
-            if (q > 0.93 && pixels[p + 3]) continue;
+            const rimCut = density ? 0.999 : 0.93;
+            if (q > rimCut && pixels[p + 3]) continue;
             if (layer) {
               const d = (fraction * 2 * radius) / steps;
-              layer.sample(k * w + i, ((x - d * s) / dx + 1) / 2, ((y + d * c) / dy + 1) / 2, q);
+              layer.sample(k * w + i, ((x - d * s) / dx + 1) / 2, ((y + d * c) / dy + 1) / 2, density ? 0 : q);
             }
             const band = q > 0.03 && q < 0.93 && Math.abs(q * 10 - Math.round(q * 10)) < 0.055;
             const tone = band ? 0.72 : 1;

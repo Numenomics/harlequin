@@ -10,7 +10,6 @@ self.onunhandledrejection = () => {
 let engine, args, replay, run, method, bins, timer, due, surface, gridKind;
 let running = false,
   rate = 1,
-  pace = 0,
   pauseStage = false,
   revision = 0;
 let sent = 0,
@@ -92,26 +91,28 @@ function cancelReplay() {
 }
 
 // The time between two moves, and the hold on a new stage.
-const beat = () => pace || (engine.sample_count() ? 34 : 54) / rate;
+const beat = () => (engine.sample_count() ? 34 : 54) / rate;
 
 function advance() {
   const start = performance.now();
   const before = engine.stages();
   let changed = false;
+  let drew = false;
   // Catch up to the sampler clock in short bursts. Slow kernels must yield
   // to pause/reset messages and never accumulate unbounded time debt.
   do {
-    const pilot = !pace && (method === "mbar" || (!engine.sample_count() && method === "cascade_v04"));
+    const pilot = method === "mbar" || (!engine.sample_count() && method === "cascade_v04");
     for (let i = 0; i < (pilot ? 24 : 1); i++) {
-      const drew = engine.step_micro();
+      drew = engine.step_micro();
       changed = engine.stages() !== before;
       if (changed || drew || engine.halted() || performance.now() - start >= 6) break;
     }
-    if (changed || engine.halted()) {
-      if (pauseStage || engine.halted()) running = false;
-      // Hold a new stage for a moment. These two change stage all the time.
-      const cyclic = method === "smc" || method === "sticky_zigzag";
-      due = performance.now() + (pace || 620 / (cyclic ? rate : Math.min(rate, 2)));
+    const cyclic = method === "smc" || method === "sticky_zigzag";
+    if (changed || engine.halted() || (pauseStage && cyclic && drew)) {
+      // Cyclic methods change stage on almost every step; only stop for
+      // `pauseStage` when they finish a full cycle and publish draws.
+      if (engine.halted() || (pauseStage && (!cyclic || drew))) running = false;
+      due = performance.now() + 620 / (cyclic ? rate : Math.min(rate, 2));
       break;
     }
     due += beat();
@@ -180,12 +181,12 @@ function control(m) {
   }
   const wasRunning = running;
   rate = m.rate;
-  pace = m.pace;
   let skipped = false;
   if (m.type === "checkpoint") {
     skipped = !engine.advance_to_stage(m.index);
     if (!skipped) gridKind = 0;
   } else if (m.type === "step") engine.step_micro();
+  else if (m.type === "phase") engine.step_next_phase();
   else if (m.type === "draw") engine.step_draws(1);
   running = m.running && !engine.halted();
   publish(true, skipped);
