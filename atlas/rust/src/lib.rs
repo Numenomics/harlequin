@@ -94,6 +94,46 @@ impl Engine {
         completed
     }
 
+    /// Advance to the next stage change, algorithmic phase shift, or completed draw.
+    ///
+    /// For multi-stage samplers, steps until the active stage changes (so preparation
+    /// stages are visited one by one rather than skipped). Once no further stage changes
+    /// remain, or for single-stage samplers, steps until a phase change or the next draw.
+    pub fn step_next_phase(&mut self) -> bool {
+        if self.sampler.halted() {
+            return false;
+        }
+        let start_stages = self.sampler.stages();
+        let has_stages = !start_stages.is_empty();
+        let has_ahead_stage = start_stages.iter().any(|(_, state)| *state == 0);
+        let start_phase = phase_family(&self.sampler.phase().label);
+        let start_had_draws = !self.sampler.draws().is_empty();
+
+        for _ in 0..MAX_MICRO_STEPS_PER_DRAW {
+            if self.sampler.halted() {
+                return false;
+            }
+            let drew = self.step_micro();
+            if has_stages {
+                if self.sampler.stages() != start_stages {
+                    return true;
+                }
+                if !has_ahead_stage && drew {
+                    return true;
+                }
+            } else {
+                if drew {
+                    return true;
+                }
+                let now_phase = phase_family(&self.sampler.phase().label);
+                if !start_had_draws && now_phase != start_phase && !is_substep_phase(&now_phase) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     pub fn halted(&self) -> bool {
         self.sampler.halted()
     }
@@ -456,8 +496,51 @@ fn grid_in(t: &Target, b: [f64; 4], nx: usize, ny: usize) -> Vec<f64> {
         .collect()
 }
 
+/// Normalize a phase label by stripping numeric counters so transitions between
+/// genuinely different phases (e.g. `Locating modes` -> `Local MCMC`) are detected
+/// while ignoring intra-step counters (`Leapfrog 1/12` -> `Leapfrog 2/12`).
+fn phase_family(label: &str) -> String {
+    label
+        .chars()
+        .filter(|c| !c.is_ascii_digit())
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn is_substep_phase(family: &str) -> bool {
+    let lower = family.to_ascii_lowercase();
+    lower.starts_with("leapfrog")
+        || lower.starts_with("forward")
+        || lower.starts_with("backward")
+        || lower.starts_with("momentum")
+}
+
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn step_next_phase_visits_stages_before_draws() {
+    let mut cascade = Engine::new("funnel", 1, "cascade_v08", 1710, f64::NAN, f64::NAN);
+    assert!(cascade.step_next_phase());
+    assert_eq!(cascade.sample_count(), 0, "first Next phase should stop at an intermediate stage");
+    let mut visited = vec![cascade.phase_label()];
+    for _ in 0..4 {
+        assert!(cascade.step_next_phase());
+        visited.push(cascade.phase_label());
+    }
+    assert!(cascade.sample_count() > 0, "subsequent Next phase calls should reach draws: {visited:?}");
+
+    let mut smc = Engine::new("funnel", 1, "smc", 1710, f64::NAN, f64::NAN);
+    assert!(smc.step_next_phase());
+    let first = smc.stages();
+    assert!(smc.step_next_phase());
+    assert_ne!(smc.stages(), first, "SMC Next phase should advance to the next stage");
+
+    let mut hmc = Engine::new("banana", 1, "hmc", 42, f64::NAN, f64::NAN);
+    assert!(hmc.step_next_phase());
+    assert_eq!(hmc.draws_done(), 1.0, "single-stage HMC Next phase should complete one draw");
+}
 
 #[test]
 fn no_method_precomputes_draws_in_new() {

@@ -16,7 +16,7 @@ export function narrator(root) {
     if (text !== shown) {
       shown = text;
       el("title").textContent = live ? "Running at full speed" : title;
-      el("what").textContent = live ? "Pause to inspect a move, or use Walk through to read step by step." : what;
+      el("what").textContent = live ? "Pause to inspect a move, or lower the speed to read step by step." : what;
       el("why").textContent = live ? "" : why;
       el("facts").replaceChildren(
         ...(live ? [] : facts).map(([name, value]) => {

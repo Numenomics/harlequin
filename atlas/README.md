@@ -1,12 +1,12 @@
 # Inference Atlas
 
-[Inference Atlas](https://atlas.numenomics.com) runs 26 Bayesian samplers on 19 two-dimensional posteriors. Pick a posterior and an algorithm, then pause or walk through the run to inspect individual moves. Rust computes the target densities, draws, and sampler geometry in WebAssembly; JavaScript renders the plot and handles the controls.
+[Inference Atlas](https://atlas.numenomics.com) runs 26 Bayesian samplers on 19 two-dimensional posteriors. Pick a posterior and an algorithm, then pause or slow down the run to inspect individual moves. Rust computes the target densities, draws, and sampler geometry in WebAssembly; JavaScript renders the plot and handles the controls.
 
 ## Reading the plot
 
 Each contour encloses the labeled share of posterior mass. Atlas ranks grid cells by density and accumulates mass until it reaches 50%, 80%, 95%, or 99%. Along the top and right edges, green strips show the exact target marginals on this grid and plum lines trace smoothed histograms of the draws. For weighted samples, larger dots carry more weight.
 
-Switch between **2D** and **3D** at any time without resetting the chain or its playback state. In 3D, height represents potential energy U = −log π measured from the lowest point. High-density regions form valleys, so an HMC trajectory rolls downhill and slows as it climbs. Height is linear up to 7 nats with contours 1 nat apart, then bends smoothly into a flat rim. The renderer cuts away outer-facing walls so the near rim never hides a valley floor. Toggle **Density wells** to plot inverted density instead. The 3D surface extends beyond the 2D viewport wherever tails remain visible, and draws and sampler geometry stay visible through ridges. **Opacity** controls only the surface.
+Switch between **2D** and **3D** at any time without resetting the chain or its playback state. In 3D, height represents potential energy U = −log π measured from the lowest point. High-density regions form valleys, so an HMC trajectory rolls downhill and slows as it climbs. Height is linear up to 7 nats with contours 1 nat apart, then bends smoothly into a flat rim. The renderer cuts away outer-facing walls so the near rim never hides a valley floor. Toggle **Linear density** to plot linear inverted density instead. The 3D surface extends beyond the 2D viewport wherever tails remain visible, and draws and sampler geometry stay visible through ridges. **Opacity** controls only the surface.
 
 Continuous trajectories hug the surface between recorded vertices. For fitted transport maps in 3D, the grid evaluates the inverse transform over the expanded viewport so each line holds one latent coordinate constant, adapting spacing by powers of two across steep slopes and fading on the rim. The 2D plot keeps the fixed lattice. Raised arcs connect discrete proposals or recorded states without implying the sampler visited the space between them. Horizontal ellipses display fitted scales at the center's elevation with dotted drop lines to the surface. CROWN-OS* cells shade the surface, INLA draws a vertical section at the active hyperparameter, and slice billiards, HMC, NUTS, and the flat-histogram walk trace target level sets (the slice boundary, total energy, or energy-band walls). Captions and marginal ticks stay fixed as the camera orbits.
 
@@ -16,21 +16,20 @@ Sampling runs in a Web Worker on its own clock. **Speed** defaults to 5× and ra
 
 The 3D view uses WebGL 2 when available and falls back to 2D Canvas. While rotating, the renderer simplifies the mesh while preserving extra detail near sharp peaks, then restores the full grid when motion stops.
 
-Click any stage in **Run stages** to replay from the same seed and pause there. **Reseed** picks a new random stream for the sampler; **Reroll** generates a new fuzzed posterior (a warped mixture in the style of Paper 03). The URL hash saves both seeds, the posterior, the method, and the speed. Links to posteriors or methods removed from the catalog redirect to the closest remaining entry. Try [HMC rolling through the banana](https://atlas.numenomics.com/#posterior=banana&method=hmc&view=3d&walk=1).
+Click any stage in **Run stages** to replay from the same seed and pause there. **Reseed** picks a new random stream for the sampler; **Reroll** generates a new fuzzed posterior (a warped mixture in the style of Paper 03). The URL hash saves both seeds, the posterior, the method, and the speed. Links to posteriors or methods removed from the catalog redirect to the closest remaining entry. Try [HMC rolling through the banana](https://atlas.numenomics.com/#posterior=banana&method=hmc&view=3d&speed=0.5).
 
 ## Stepping through a run
 
 The **This move** panel explains the latest micro-step directly from the sampler's live state, including relevant numbers and a chart where applicable: leapfrog potential and kinetic energy for HMC and NUTS, effective sample size across temperatures for SMC, and energy-band visit counts for the flat-histogram walk.
 
-**Walk through** advances one move every 2.2 seconds so you can read along. **Step** advances a single move and **Back** undoes it by replaying deterministically from the seed. During normal playback, the panel hides the move text because moves pass too fast to read.
+**Step** advances a single move, **Next phase** jumps to the next stage change or draw, and **Back** undoes a move by replaying deterministically from the seed. When paused or running at 1× or slower, the panel updates live on every move; at higher speeds it stays quiet until you pause or slow down.
 
 | Key | Action |
 | --- | --- |
 | Space | Play or pause |
-| T | Toggle Walk through |
 | S | Advance one micro-step |
 | B | Undo the last micro-step |
-| D | Run to the next draw or particle batch |
+| N | Advance to the next phase or draw |
 | R | Reseed |
 | Escape | Close the catalog |
 

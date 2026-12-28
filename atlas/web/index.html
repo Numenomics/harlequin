@@ -103,17 +103,13 @@
             <button id="step" class="action" aria-keyshortcuts="S" title="Advance one step (S)">
               Step
             </button>
-            <button id="next" class="action" aria-keyshortcuts="D" title="Run to the next draw (D)">
-              Next draw
-            </button>
             <button
-              id="walk"
+              id="next"
               class="action"
-              aria-pressed="false"
-              aria-keyshortcuts="T"
-              title="Step slowly with move explanations (T)"
+              aria-keyshortcuts="N"
+              title="Advance to the next phase or draw (N)"
             >
-              Walk through
+              Next phase
             </button>
             <button
               id="reset"
@@ -140,8 +136,8 @@
             <button id="relief" aria-pressed="false">3D</button>
             <div id="camera" hidden>
               <button id="orbit" aria-pressed="false">Rotate</button>
-              <label title="Plot inverted density instead of potential energy"
-                ><input id="wells" type="checkbox" /> Density wells</label
+              <label title="Plot linear inverted density (1 − π / π_max) instead of potential energy"
+                ><input id="wells" type="checkbox" /> Linear density</label
               >
               <label>Opacity <input id="opacity" type="range" min="0" max="100" value="60" /></label>
               <div class="zoom" role="group" aria-label="Camera zoom">
@@ -250,14 +246,14 @@
             the exact marginal densities and plum lines trace the empirical draws. Larger dots carry more weight, and
             clicking any run stage replays the chain from its seed and pauses there.<br />
             In 3D, height plots potential energy U = −log π, so high-density regions form valleys that trajectories roll
-            into. Contours sit 1 nat apart, and walls flatten into a rim above 7 nats. Toggle Density wells to view
-            inverted density instead. Continuous paths hug the surface, while raised arcs connect discrete jumps without
+            into. Contours sit 1 nat apart, and walls flatten into a rim above 7 nats. Toggle Linear density to view
+            linear inverted density instead. Continuous paths hug the surface, while raised arcs connect discrete jumps without
             implying the sampler visited the space between them. Horizontal ellipses show fitted scales at the center’s
             height, and draws remain visible through ridges. Drag or use the arrow keys to orbit, scroll or press + and
             − to zoom, and click the zoom readout or press 0 to reset. Switch back to 2D for probability contours,
             coordinates, and marginals.<br />
-            Shortcuts: Space plays or pauses, T toggles Walk through, S steps forward, B steps back, D runs to the next
-            draw, and R picks a new seed.
+            Shortcuts: Space plays or pauses, S steps forward, B steps back, N advances to the next phase or draw, and R
+            picks a new seed.
           </p>
         </details>
       </footer>
