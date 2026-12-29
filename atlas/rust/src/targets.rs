@@ -325,6 +325,9 @@ fn gp_periodic_log_prob(log_period: f64, log_ell: f64) -> f64 {
     -0.5 * log_det - (1.0 + 0.5 * N as f64) * (1.0 + 0.5 * quad).ln() + prior
 }
 
+/// Share of the posterior that `Target::support` may leave outside.
+pub const SUPPORT_TAIL: f64 = 1e-6;
+
 #[derive(Clone, Debug)]
 pub struct Target {
     pub id: TargetId,
@@ -419,9 +422,88 @@ impl Target {
         )
     }
 
-    /// Viewport [xmin, xmax, ymin, ymax].
+    /// The 2D viewport [xmin, xmax, ymin, ymax]. It frames the bulk of the mass, sets the scale
+    /// of starts and steps, and holds the mass contours and marginals. It is not an edge of the
+    /// posterior: geometry clipped to it would stop short of the 3D surface. See `domain`.
     pub fn bounds(&self) -> [f64; 4] {
         self.bounds
+    }
+
+    /// The box that everything drawn over parameter space must cover: the ground of the 3D
+    /// surface, on either height scale. It is the viewport, grown edge by edge while the density
+    /// on that edge is within 8 nats of the peak. Growth stops after ten steps of an eighth of the
+    /// view, so heavy tails don't use up all the resolution at the mode.
+    pub fn domain(&self) -> [f64; 4] {
+        let view = self.bounds;
+        let (peak, _) = self.scale_in_view();
+        self.grow(view, 10, |edge, _| edge > peak - 8., |_| [(view[1] - view[0]) / 8., (view[3] - view[2]) / 8.])
+    }
+
+    /// A box around `domain` that holds the posterior up to about `SUPPORT_TAIL` of its mass, for
+    /// samplers that can only work on a bounded region. Each edge moves out until its density
+    /// times the area of the box is negligible, which also bounds a power-law tail. Steps grow
+    /// with the box, so heavy tails take tens of steps, not thousands.
+    pub fn support(&self) -> [f64; 4] {
+        let (_, log_mass) = self.scale_in_view();
+        let limit = log_mass + SUPPORT_TAIL.ln();
+        self.grow(
+            self.domain(),
+            200,
+            |edge, b| edge + ((b[1] - b[0]) * (b[3] - b[2])).ln() > limit,
+            |b| [(b[1] - b[0]) / 8., (b[3] - b[2]) / 8.],
+        )
+    }
+
+    /// Push out every edge of `b` whose largest log-density is still `heavy`, one step at a time.
+    fn grow(
+        &self,
+        mut b: [f64; 4],
+        rounds: usize,
+        heavy: impl Fn(f64, [f64; 4]) -> bool,
+        step: impl Fn([f64; 4]) -> [f64; 2],
+    ) -> [f64; 4] {
+        for _ in 0..rounds {
+            let old = b;
+            let step = step(old);
+            for side in 0..4 {
+                if heavy(self.edge_max(old, side), old) {
+                    b[side] += if side % 2 == 0 { -step[side / 2] } else { step[side / 2] };
+                }
+            }
+            if old == b {
+                break;
+            }
+        }
+        b
+    }
+
+    /// Largest log-density and rough log-mass on a 25 x 25 lattice over the viewport.
+    fn scale_in_view(&self) -> (f64, f64) {
+        let b = self.bounds;
+        let (dx, dy) = ((b[1] - b[0]) / 24., (b[3] - b[2]) / 24.);
+        let (mut peak, mut mass) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for i in 0..=24 {
+            for j in 0..=24 {
+                let lp = self.log_prob([b[0] + dx * i as f64, b[2] + dy * j as f64]);
+                peak = peak.max(lp);
+                mass = log_add_exp(mass, lp);
+            }
+        }
+        (peak, mass + (dx * dy).ln())
+    }
+
+    /// Largest log-density at 49 points along one side of `b`.
+    fn edge_max(&self, b: [f64; 4], side: usize) -> f64 {
+        let (axis, other) = (side / 2, 1 - side / 2);
+        let (lo, hi) = (b[2 * other], b[2 * other + 1]);
+        (0..=48)
+            .map(|i| {
+                let mut p = [0.; 2];
+                p[axis] = b[side];
+                p[other] = lo + (hi - lo) * i as f64 / 48.;
+                self.log_prob(p)
+            })
+            .fold(f64::NEG_INFINITY, f64::max)
     }
 
     fn compute_bounds(&self) -> [f64; 4] {
@@ -845,5 +927,40 @@ mod tests {
             let (z2, _) = f.inverse(f.forward(z));
             assert!((z[0] - z2[0]).abs() < 1e-8 && (z[1] - z2[1]).abs() < 1e-8);
         }
+    }
+
+    #[test]
+    fn boxes_nest_and_support_holds_the_whole_posterior() {
+        let mut targets = all();
+        targets.extend((10..30).map(|seed| Target::new(TargetId::Fuzzed, seed)));
+        std::thread::scope(|scope| {
+            for t in targets {
+                scope.spawn(move || {
+                    let (v, d, s) = (t.bounds(), t.domain(), t.support());
+                    for k in 0..4 {
+                        let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
+                        assert!(sign * (v[k] - d[k]) >= 0.0 && sign * (d[k] - s[k]) >= 0.0, "{:?}: {v:?} {d:?} {s:?}", t.id);
+                    }
+                    if t.id == TargetId::StudentT {
+                        // P(xᵀΣ⁻¹x > q) = (1 + q/ν)^(−ν/2), and the box holds the ellipse q = R².
+                        let r = s.iter().map(|x| x.abs()).fold(f64::INFINITY, f64::min);
+                        assert!((1.0 + r * r / 1.8).powf(-0.9) < 1e-6);
+                        return;
+                    }
+                    // Everything within 1.5x the box, on a grid that resolves the narrowest spike.
+                    let n = 1000;
+                    let (w, h) = (s[1] - s[0], s[3] - s[2]);
+                    let (mut inside, mut outside) = (0.0, 0.0);
+                    for i in 0..n {
+                        for j in 0..n {
+                            let u = [i, j].map(|k| 1.5 * ((k as f64 + 0.5) / n as f64 - 0.5));
+                            let p = t.log_prob([0.5 * (s[0] + s[1]) + w * u[0], 0.5 * (s[2] + s[3]) + h * u[1]]).exp();
+                            if u.iter().all(|u| u.abs() <= 0.5) { inside += p } else { outside += p }
+                        }
+                    }
+                    assert!(outside < 5e-6 * inside, "{:?} seed {}: {:.1e} outside {s:?}", t.id, t.seed, outside / inside);
+                });
+            }
+        });
     }
 }

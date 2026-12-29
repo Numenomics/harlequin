@@ -37,6 +37,8 @@ pub struct Inla {
     cfg: PolishedInlaConfig,
     n: usize,
     bounds: [f64; 4],
+    /// How far the drawn slice reaches: across the whole surface, not just the 2D view.
+    domain: [f64; 4],
     /// Index of the hyperparameter axis.
     hyper: usize,
     user_partition: bool,
@@ -94,6 +96,7 @@ impl Inla {
             },
             n,
             bounds: o.target.bounds(),
+            domain: o.target.domain(),
             hyper: if natural { 1 } else { 0 },
             user_partition: natural,
             stage: Stage::Ready,
@@ -348,11 +351,12 @@ impl Sampler for Inla {
             let x = [self.particles[2 * i], self.particles[2 * i + 1]];
             let mut a = x;
             let mut b = x;
-            a[l] = self.bounds[2 * l];
-            b[l] = self.bounds[2 * l + 1];
+            a[l] = self.domain[2 * l];
+            b[l] = self.domain[2 * l + 1];
             s.with_role(flag::SLICE, |s| s.dashed(Ink::Frame, &[a[0], a[1], b[0], b[1]], 1.0, 0.5));
             s.with_role(flag::PROFILE, |s| s.path(Ink::Field, &self.slice, 1.6, 0.85));
             s.ring(Ink::Focus, x, 6.0, 0.95);
+            a[l] = self.bounds[2 * l];
             s.label(Ink::Focus, a, format!("{} = {:.2}", Self::axis(h), x[h]));
         }
     }

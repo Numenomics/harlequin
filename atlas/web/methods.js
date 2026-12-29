@@ -251,7 +251,7 @@ export const METHODS = [
       },
     ],
     summary:
-      "Maintains a set of live points, repeatedly replacing the lowest-density point with a new point inside its density contour. Each discarded point weights a shrinking shell of prior volume, yielding both posterior draws and an evidence estimate.",
+      "Draws live points uniformly over the box under the 3D surface, then repeatedly replaces the lowest-density point with a new point inside its density contour. Each discarded point weights a shrinking shell of prior volume, yielding both posterior draws and an evidence estimate.",
     formula:
       "w<sub>i</sub> = L<sub>i</sub> (X<sub>i−1</sub> − X<sub>i</sub>),  X<sub>i</sub> = e<sup>−i/N</sup>,  Z ≈ A Σ w<sub>i</sub>",
   },
@@ -479,7 +479,7 @@ export const METHODS = [
   },
   {
     key: "crown_os",
-    geometry: "Interval boxes",
+    geometry: "Interval cells",
     name: "CROWN-OS*",
     short: "CROWN-OS*",
     engine: true,
@@ -498,9 +498,9 @@ export const METHODS = [
       },
     ],
     summary:
-      "Splits the viewport into boxes and uses interval arithmetic to prove upper and lower density bounds on each one. Rejection sampling under the certified upper envelope produces exact, independent draws.",
+      "Splits a box around the whole posterior into cells and uses interval arithmetic to prove upper and lower density bounds on each cell. Rejection sampling under the certified upper envelope produces exact, independent draws.",
     formula:
-      "π(x) ≤ e<sup>aᵀx + c</sup> on each box B<sub>k</sub>,  Z ∈ [Σ Z<sub>k</sub><sup>lo</sup>, Σ Z<sub>k</sub><sup>hi</sup>]",
+      "π(x) ≤ e<sup>aᵀx + c</sup> on each cell B<sub>k</sub>,  Z ∈ [Σ Z<sub>k</sub><sup>lo</sup>, Σ Z<sub>k</sub><sup>hi</sup>]",
   },
   {
     key: "cascade_v08",

@@ -6,9 +6,19 @@
 
 Each contour encloses the labeled share of posterior mass. Atlas ranks grid cells by density and accumulates mass until it reaches 50%, 80%, 95%, or 99%. Along the top and right edges, green strips show the exact target marginals on this grid and plum lines trace smoothed histograms of the draws. For weighted samples, larger dots carry more weight.
 
-Switch between **2D** and **3D** at any time without resetting the chain or its playback state. In 3D, height represents potential energy U = −log π measured from the lowest point. High-density regions form valleys, so an HMC trajectory rolls downhill and slows as it climbs. Height is linear up to 7 nats with contours 1 nat apart, then bends smoothly into a flat rim. The renderer cuts away outer-facing walls so the near rim never hides a valley floor. Toggle **Linear density** to plot linear inverted density instead. The 3D surface extends beyond the 2D viewport wherever tails remain visible, and draws and sampler geometry stay visible through ridges. **Opacity** controls only the surface.
+Switch between **2D** and **3D** at any time without resetting the chain or its playback state. In 3D, height represents potential energy U = −log π measured from the lowest point. High-density regions form valleys, so an HMC trajectory rolls downhill and slows as it climbs. Height is linear up to 7 nats with contours 1 nat apart, then bends smoothly into a flat rim. The renderer cuts away outer-facing walls so the near rim never hides a valley floor. Toggle **Linear density** to plot linear inverted density instead. The 3D surface extends beyond the 2D viewport wherever tails remain visible and covers the same ground on both height scales. Draws and sampler geometry stay visible through ridges. **Opacity** controls only the surface.
 
 Continuous trajectories hug the surface between recorded vertices. For fitted transport maps in 3D, the grid evaluates the inverse transform over the expanded viewport so each line holds one latent coordinate constant, adapting spacing by powers of two across steep slopes and fading on the rim. The 2D plot keeps the fixed lattice. Raised arcs connect discrete proposals or recorded states without implying the sampler visited the space between them. Horizontal ellipses display fitted scales at the center's elevation with dotted drop lines to the surface. CROWN-OS* cells shade the surface, INLA draws a vertical section at the active hyperparameter, and slice billiards, HMC, NUTS, and the flat-histogram walk trace target level sets (the slice boundary, total energy, or energy-band walls). Captions and marginal ticks stay fixed as the camera orbits.
+
+Each posterior defines three nested boxes in `rust/src/targets.rs`:
+
+| Box | Extent | Used for |
+|---|---|---|
+| `bounds()` | The 2D viewport | Axes, contours, marginals, starting points, and proposal scales |
+| `domain()` | The ground under the 3D surface, on both height scales | Overlays that fill space, the Fermi Sea tiles, and the uniform prior in nested sampling |
+| `support()` | Everything except about one millionth of the posterior mass | The CROWN-OS* partition, which needs a finite box |
+
+A sampler must not restrict its draws to `bounds()`: that box leaves out 1.6% of Neal's funnel and 4.7% of the Student-t. Nested sampling reports the evidence inside `domain()`, which still leaves out 1.3% of the Student-t.
 
 Drag or focus the plot and use the arrow keys to orbit. Scroll over the 3D surface to zoom toward the pointer, or use the **+** and **−** buttons for centered zoom (50% to 500%). Click the zoom percentage or press **0** to reset the camera. **Rotate** toggles automatic orbiting independently of sampler playback and starts off when reduced motion is enabled. Switch back to 2D to inspect probability contours, coordinates, and marginals.
 

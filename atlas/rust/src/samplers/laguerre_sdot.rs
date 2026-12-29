@@ -18,7 +18,7 @@
 //!    normalized log-density `log q`, and weighted by `log π - log q`. The result is a strictly
 //!    normalized, asymptotically exact importance sampler.
 //!
-//! The picture shows the clipped power diagram, the sites, the fitted ellipses and the weighted
+//! The picture shows the power diagram up to the edges of the domain, the sites, the fitted ellipses and the weighted
 //! draws. Everything numeric on the sheet (the quadrature, the dual, the fits, the weights) is
 //! computed here from the oracle rather than read from an engine result.
 
@@ -31,7 +31,6 @@ const N_FIT1: usize = 2048;
 const N_FIT2: usize = 2048;
 const ASCENT_STEPS: usize = 30;
 const RECENT: usize = 64;
-const EDGE_SUB: usize = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
@@ -79,6 +78,8 @@ pub struct LaguerreSdot {
     /// Number of dual subgradient iterations in the first solve.
     dual_iters: usize,
     bounds: [f64; 4],
+    /// Where the diagram ends. The cells themselves tile the plane.
+    domain: [f64; 4],
     span: f64,
     stage: Stage,
     // Site discovery.
@@ -140,6 +141,7 @@ impl LaguerreSdot {
             k,
             dual_iters,
             bounds: b,
+            domain: _o.target.domain(),
             span,
             stage: Stage::Discover,
             starts,
@@ -541,79 +543,52 @@ impl LaguerreSdot {
 
     // -- The power diagram picture -----------------------------------------------------------
 
-    fn argmin_site(&self, x: [f64; 2]) -> usize {
-        let mut best = 0;
-        let mut bv = f64::INFINITY;
-        for (k, site) in self.sites.iter().enumerate() {
-            let v = (x[0] - site[0]).powi(2) + (x[1] - site[1]).powi(2) - self.psi.get(k).copied().unwrap_or(0.0);
-            if v < bv {
-                bv = v;
-                best = k;
-            }
-        }
-        best
-    }
-
-    /// Clip the bisector of two weighted sites to the viewport (Liang–Barsky).
-    fn bisector_clipped(yi: [f64; 2], pi: f64, yj: [f64; 2], pj: f64, b: [f64; 4]) -> Option<([f64; 2], [f64; 2])> {
-        let nx = yj[0] - yi[0];
-        let ny = yj[1] - yi[1];
-        let n2 = nx * nx + ny * ny;
+    /// The shared edge of power cells `i` and `j` inside the domain. On the bisector every other
+    /// cell and every side of the box is a half-line, so the edge is one exact interval.
+    fn edge(&self, i: usize, j: usize) -> Option<[f64; 4]> {
+        let psi = |k: usize| self.psi.get(k).copied().unwrap_or(0.0);
+        // |x − y_k|² − ψ_k = |x|² − 2 x·y_k + h_k, so site i beats k where 2 x·(y_k − y_i) ≤ h_k − h_i.
+        let h = |k: usize| self.sites[k][0].powi(2) + self.sites[k][1].powi(2) - psi(k);
+        let (a, c) = (self.sites[i], self.sites[j]);
+        let n = [c[0] - a[0], c[1] - a[1]];
+        let n2 = n[0] * n[0] + n[1] * n[1];
         if n2 < 1e-18 {
             return None;
         }
-        let c = 0.5 * (yj[0] * yj[0] + yj[1] * yj[1] - yi[0] * yi[0] - yi[1] * yi[1] + pi - pj);
-        let px = nx * c / n2;
-        let py = ny * c / n2;
-        let len = n2.sqrt();
-        let dx = -ny / len;
-        let dy = nx / len;
+        let s = 0.5 * (h(j) - h(i)) / n2;
+        let p = [n[0] * s, n[1] * s];
+        let d = [-n[1] / n2.sqrt(), n[0] / n2.sqrt()];
         let (mut t0, mut t1) = (f64::NEG_INFINITY, f64::INFINITY);
-        for (p, q) in [(-dx, px - b[0]), (dx, b[1] - px), (-dy, py - b[2]), (dy, b[3] - py)] {
-            if p.abs() < 1e-15 {
-                if q < 0.0 {
-                    return None;
-                }
-            } else {
-                let r = q / p;
-                if p < 0.0 {
-                    t0 = t0.max(r);
-                } else {
-                    t1 = t1.min(r);
-                }
+        // Keep the part with q·(p + t d) ≤ r.
+        let mut keep = |q: [f64; 2], r: f64| {
+            let (slope, room) = (q[0] * d[0] + q[1] * d[1], r - q[0] * p[0] - q[1] * p[1]);
+            if slope > 1e-12 {
+                t1 = t1.min(room / slope);
+            } else if slope < -1e-12 {
+                t0 = t0.max(room / slope);
+            } else if room < 0.0 {
+                t1 = f64::NEG_INFINITY;
             }
+        };
+        let b = self.domain;
+        keep([-1.0, 0.0], -b[0]);
+        keep([1.0, 0.0], b[1]);
+        keep([0.0, -1.0], -b[2]);
+        keep([0.0, 1.0], b[3]);
+        for k in (0..self.sites.len()).filter(|&k| k != i && k != j) {
+            let y = self.sites[k];
+            keep([2.0 * (y[0] - a[0]), 2.0 * (y[1] - a[1])], h(k) - h(i));
         }
-        if t0 > t1 || !t0.is_finite() || !t1.is_finite() {
-            return None;
-        }
-        Some(([px + t0 * dx, py + t0 * dy], [px + t1 * dx, py + t1 * dy]))
+        (t0 < t1).then(|| [p[0] + t0 * d[0], p[1] + t0 * d[1], p[0] + t1 * d[0], p[1] + t1 * d[1]])
     }
 
     fn draw_edges(&self, s: &mut Scene) {
         let k = self.sites.len();
-        for i in 0..k {
-            for j in (i + 1)..k {
-                let pi = self.psi.get(i).copied().unwrap_or(0.0);
-                let pj = self.psi.get(j).copied().unwrap_or(0.0);
-                if let Some((a, c)) = Self::bisector_clipped(self.sites[i], pi, self.sites[j], pj, self.bounds) {
-                    let mut segs = Vec::with_capacity(4 * EDGE_SUB);
-                    for t in 0..EDGE_SUB {
-                        let u0 = t as f64 / EDGE_SUB as f64;
-                        let u1 = (t + 1) as f64 / EDGE_SUB as f64;
-                        let p0 = [a[0] + (c[0] - a[0]) * u0, a[1] + (c[1] - a[1]) * u0];
-                        let p1 = [a[0] + (c[0] - a[0]) * u1, a[1] + (c[1] - a[1]) * u1];
-                        let mid = [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1])];
-                        let lab = self.argmin_site(mid);
-                        if lab == i || lab == j {
-                            segs.extend_from_slice(&[p0[0], p0[1], p1[0], p1[1]]);
-                        }
-                    }
-                    if !segs.is_empty() {
-                        s.segments(Ink::Frame, &segs, 1.2, 0.65);
-                    }
-                }
-            }
-        }
+        let segs: Vec<f64> = (0..k)
+            .flat_map(|i| (i + 1..k).filter_map(move |j| self.edge(i, j)))
+            .flatten()
+            .collect();
+        s.segments(Ink::Frame, &segs, 1.2, 0.65);
     }
 }
 
@@ -856,5 +831,42 @@ mod tests {
         let ess = s.draws.ess();
         assert!(ess > 150.0, "IS ESS {ess:.0} of 1500 draws");
         assert!(s.log_w.iter().all(|v| v.is_finite()));
+    }
+
+    /// Along every drawn edge its two cells tie and no other cell is closer, and each end is
+    /// either on the edge of the domain or at a corner where a third cell joins.
+    #[test]
+    fn edges_are_the_exact_power_diagram() {
+        for id in [TargetId::Funnel, TargetId::FourModes, TargetId::StudentT] {
+            let o = Oracle::new(Target::new(id, 1));
+            let mut rng = Rng::new(5);
+            let mut s = LaguerreSdot::new(&o, [f64::NAN, f64::NAN], &mut rng);
+            while s.stage != Stage::Draw {
+                s.step(&o, &mut rng);
+            }
+            let power = |k: usize, x: [f64; 2]| {
+                (x[0] - s.sites[k][0]).powi(2) + (x[1] - s.sites[k][1]).powi(2) - s.psi[k]
+            };
+            let d = o.target.domain();
+            let tol = 1e-6 * (1.0 + (d[1] - d[0]).powi(2) + (d[3] - d[2]).powi(2));
+            let mut edges = 0;
+            for i in 0..s.k {
+                for j in i + 1..s.k {
+                    let Some([ax, ay, cx, cy]) = s.edge(i, j) else { continue };
+                    edges += 1;
+                    for (t, end) in [(0.0, true), (0.3, false), (0.7, false), (1.0, true)] {
+                        let x = [ax + (cx - ax) * t, ay + (cy - ay) * t];
+                        let tie = power(i, x);
+                        assert!((power(j, x) - tie).abs() < tol);
+                        let others: Vec<f64> =
+                            (0..s.k).filter(|&k| k != i && k != j).map(|k| power(k, x) - tie).collect();
+                        assert!(others.iter().all(|&v| v > -tol), "{id:?}: another cell owns an edge");
+                        let border = (0..4).any(|side| (x[side / 2] - d[side]).abs() < 1e-6);
+                        assert!(!end || border || others.iter().any(|&v| v.abs() < tol), "{id:?}: edge ends in mid-air");
+                    }
+                }
+            }
+            assert!(edges >= s.k - 1, "{id:?}: {edges} edges");
+        }
     }
 }

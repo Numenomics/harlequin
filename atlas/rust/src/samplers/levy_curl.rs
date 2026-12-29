@@ -14,6 +14,7 @@ use std::collections::VecDeque;
 
 /// Particles per engine call (one antithetic pair).
 const CHUNK: usize = 2;
+/// Arrows across one viewport. A wider domain gets more arrows at the same spacing.
 const FIELD_GRID: usize = 9;
 /// How many pairs keep their start-to-end trail on screen.
 const TRAILS: usize = 24;
@@ -116,14 +117,14 @@ impl LevyCurl {
         if j01 == 0.0 {
             return;
         }
-        let b = o.target.bounds();
-        let cell = ((b[1] - b[0]) / FIELD_GRID as f64).min((b[3] - b[2]) / FIELD_GRID as f64);
-        for i in 0..FIELD_GRID {
-            for k in 0..FIELD_GRID {
-                let x = [
-                    b[0] + (i as f64 + 0.5) * (b[1] - b[0]) / FIELD_GRID as f64,
-                    b[2] + (k as f64 + 0.5) * (b[3] - b[2]) / FIELD_GRID as f64,
-                ];
+        let (v, b) = (o.target.bounds(), o.target.domain());
+        let count = |size: f64, view: f64| (FIELD_GRID as f64 * size / view).round();
+        let (nx, ny) = (count(b[1] - b[0], v[1] - v[0]), count(b[3] - b[2], v[3] - v[2]));
+        let (dx, dy) = ((b[1] - b[0]) / nx, (b[3] - b[2]) / ny);
+        let cell = dx.min(dy);
+        for i in 0..nx as usize {
+            for k in 0..ny as usize {
+                let x = [b[0] + (i as f64 + 0.5) * dx, b[2] + (k as f64 + 0.5) * dy];
                 let g = o.target.grad_log_prob(x);
                 let v = [j01 * g[1], -j01 * g[0]];
                 let n = (v[0] * v[0] + v[1] * v[1]).sqrt();

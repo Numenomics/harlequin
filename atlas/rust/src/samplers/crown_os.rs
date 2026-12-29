@@ -13,9 +13,10 @@
 //! `Num`; evaluated on intervals it gives the natural enclosure, evaluated on interval duals it
 //! also gives an enclosure of the gradient, and the mean-value form log π(m) + ∇log π(B)·(x − m)
 //! tightens both the enclosure and the bound on log π − aᵀx that tilted envelopes need. The
-//! target is the posterior truncated to the viewport, so the mass outside the box is zero by
+//! target is the posterior truncated to `Target::support`, so the mass outside the box is zero by
 //! definition: the draws are exact for the truncated posterior, and the Z bounds are bounds on
-//! the mass inside the viewport.
+//! the mass inside the box. The box covers the whole 3D surface and leaves out only about 1e-6 of
+//! the posterior, so the truncation is far below what any number of draws on the page can show.
 
 use crate::core::{at, chance, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
@@ -543,7 +544,7 @@ fn flow_params(seed: u32) -> FlowParams {
 // The verifier-trusted target
 // ---------------------------------------------------------------------------
 
-/// An atlas posterior truncated to its viewport, shifted by a constant so Z is O(1), with
+/// An atlas posterior truncated to its support box, shifted by a constant so Z is O(1), with
 /// sound interval enclosures. Counts the engine's point and interval evaluations.
 #[derive(Debug)]
 pub struct AtlasBox {
@@ -559,7 +560,7 @@ pub struct AtlasBox {
 
 impl AtlasBox {
     pub fn new(target: Target) -> Self {
-        let b = target.bounds();
+        let b = target.support();
         let shift = 0.0;
         Self {
             lo: [b[0], b[2]],
@@ -796,11 +797,13 @@ impl AtlasBox {
     /// Check the enclosure against the target at a grid of points. Guards the rebuilt private
     /// data (logistic set, flow) against drift in `targets.rs`.
     pub fn self_check(&self) -> bool {
+        // In the viewport, where the density depends on the data most.
+        let [l, r, b, t] = self.target.bounds();
         for i in 0..7 {
             for j in 0..7 {
                 let x = [
-                    self.lo[0] + (self.hi[0] - self.lo[0]) * (i as f64 + 0.37) / 7.0,
-                    self.lo[1] + (self.hi[1] - self.lo[1]) * (j as f64 + 0.61) / 7.0,
+                    l + (r - l) * (i as f64 + 0.37) / 7.0,
+                    b + (t - b) * (j as f64 + 0.61) / 7.0,
                 ];
                 let v = self.target.log_prob(x);
                 let e = Self::pad(self.logp(pt(x[0]), pt(x[1])));
@@ -845,7 +848,7 @@ impl IntervalBoundTarget for AtlasBox {
     }
 
     fn exterior_tail_upper_bound(&self, _lo: &[f64], _hi: &[f64]) -> Option<f64> {
-        // The target is truncated to the viewport box, so nothing lies outside it.
+        // The target is truncated to the support box, so nothing lies outside it.
         Some(0.0)
     }
 
@@ -1165,7 +1168,7 @@ impl Sampler for CrownOs {
             ),
             Stage::Refine => {
                 let mut said = Narration::new(
-                    if self.cells.is_empty() { "Completed scale check".to_string() } else { format!("Partitioned viewport into {} cells", self.cells.len()) },
+                    if self.cells.is_empty() { "Completed scale check".to_string() } else { format!("Partitioned the domain into {} cells", self.cells.len()) },
                     "Outward-rounded interval arithmetic proves upper and lower density bounds inside every box.",
                     "Splitting the boxes with the largest mass gap tightens both the evidence interval and rejection acceptance.",
                 );
@@ -1259,9 +1262,10 @@ impl Sampler for CrownOs {
         }
         if let Some((lo, hi)) = self.z {
             s.with_role(flag::SCREEN, |s| {
+                let [left, _, _, top] = self.target.target.bounds();
                 s.label(
                     Ink::Frame,
-                    [self.target.lo[0], self.target.hi[1]],
+                    [left, top],
                     format!("log Z ∈ [{:.3}, {:.3}]", lo, hi),
                 );
             });
@@ -1374,7 +1378,7 @@ mod tests {
             assert!(s.stage != Stage::Failed, "{:?}", s.error);
         }
         assert_eq!(s.certificate, "certified");
-        let b = o.target.bounds();
+        let b = o.target.support();
         let n = 600;
         let (dx, dy) = ((b[1] - b[0]) / n as f64, (b[3] - b[2]) / n as f64);
         let mut z = 0.0;
@@ -1408,5 +1412,95 @@ mod tests {
         for (got, want) in q.iter().zip([0.30, 0.25, 0.25, 0.20]) {
             assert!((got - want).abs() < 0.04, "quadrant shares {q:?}");
         }
+    }
+
+    fn run_until(id: TargetId, draws: usize) -> CrownOs {
+        let o = Oracle::new(Target::new(id, 1));
+        let mut rng = Rng::new(11);
+        let mut s = CrownOs::new(&o, [f64::NAN, f64::NAN]);
+        while s.draws().len() < draws {
+            s.step(&o, &mut rng);
+            assert!(s.stage != Stage::Failed, "{}: {:?}", id.key(), s.error);
+        }
+        s
+    }
+
+    /// The cells must tile a box that contains the whole 3D surface, without gaps or overlaps.
+    #[test]
+    fn cells_tile_the_whole_surface() {
+        for id in [TargetId::Funnel, TargetId::Banana, TargetId::StudentT, TargetId::FourModes, TargetId::CrossingTraces] {
+            let s = run_until(id, 1);
+            let d = Target::new(id, 1).domain();
+            assert!((0..2).all(|j| s.target.lo[j] <= d[2 * j] && s.target.hi[j] >= d[2 * j + 1]), "{}", id.key());
+            // Every point of an off-lattice grid over the surface lies in exactly one cell.
+            for i in 0..90 {
+                for j in 0..90 {
+                    let u = [i, j].map(|k| (k as f64 + 0.503) / 90.0);
+                    let x = [d[0] + (d[1] - d[0]) * u[0], d[2] + (d[3] - d[2]) * u[1]];
+                    let n = s.cells.iter().filter(|c| (0..2).all(|k| x[k] >= c.lower[k] && x[k] < c.upper[k])).count();
+                    assert_eq!(n, 1, "{} at {x:?}", id.key());
+                }
+            }
+        }
+    }
+
+    /// With the box around the whole posterior, the certified interval holds the closed-form
+    /// evidence of the untruncated density.
+    #[test]
+    fn certified_bounds_hold_the_evidence_of_the_whole_plane() {
+        for (id, z) in [
+            (TargetId::Funnel, 2.0 * PI * 1.35),
+            (TargetId::Banana, 2.0 * PI * 1.6 * 0.35),
+            (TargetId::StudentT, 2.0 * PI * (1.0f64 - 0.72 * 0.72).sqrt()),
+            (TargetId::StiffGaussian, 2.0 * PI * 2.4 * 0.1),
+        ] {
+            let s = run_until(id, 1);
+            let (lo, hi) = s.z.unwrap();
+            assert_eq!(s.certificate, "certified");
+            assert!(lo <= z.ln() && z.ln() <= hi, "{}: log Z {} not in [{lo}, {hi}]", id.key(), z.ln());
+        }
+    }
+
+    /// Draws must follow the untruncated posterior, tails included. Each probability transform
+    /// below is uniform under the exact target; the old viewport box cut 1.6% of the funnel and
+    /// 4.7% of the Student-t.
+    #[test]
+    fn draws_follow_the_untruncated_posterior() {
+        let n = 40_000;
+        let normal_cdf = |z: f64| {
+            // Midpoint rule on the density, accurate far beyond the test's tolerance.
+            let m = 400;
+            0.5 + (0..m).map(|i| (-0.5 * (z * (i as f64 + 0.5) / m as f64).powi(2)).exp()).sum::<f64>() * z
+                / m as f64 / (2.0 * PI).sqrt()
+        };
+        let ks = |mut u: Vec<f64>| {
+            u.sort_by(f64::total_cmp);
+            u.iter().enumerate().map(|(i, v)| ((i as f64 + 0.5) / n as f64 - v).abs()).fold(0.0, f64::max)
+        };
+        let check = |name: &str, u: Vec<f64>| {
+            let d = ks(u);
+            // The 0.1% point of the Kolmogorov distribution.
+            assert!(d < 1.95 / (n as f64).sqrt(), "{name}: KS distance {d:.4}");
+        };
+        let outside = |s: &CrownOs, id: TargetId| {
+            let v = Target::new(id, 1).bounds();
+            let out = |c: &&[f64]| c[0] < v[0] || c[0] > v[1] || c[1] < v[2] || c[1] > v[3];
+            s.draws().xyw.chunks_exact(3).filter(out).count() as f64 / n as f64
+        };
+
+        let s = run_until(TargetId::Funnel, n);
+        let xy = || s.draws().xyw.chunks_exact(3);
+        check("funnel y", xy().map(|c| normal_cdf(c[1] / 1.35)).collect());
+        check("funnel x | y", xy().map(|c| normal_cdf(c[0] * (-0.5 * c[1]).exp())).collect());
+        let share = outside(&s, TargetId::Funnel);
+        assert!((share - 0.0161).abs() < 0.0025, "funnel: {share} outside the view");
+
+        let s = run_until(TargetId::StudentT, n);
+        let xy = || s.draws().xyw.chunks_exact(3);
+        let quad = |c: &[f64]| (c[0] * c[0] - 1.44 * c[0] * c[1] + c[1] * c[1]) / (1.0 - 0.72 * 0.72);
+        check("student_t radius", xy().map(|c| (1.0 + quad(c) / 1.8).powf(-0.9)).collect());
+        // Beyond radius 30 the exact share is (1 + 900 / 1.8)^-0.9 = 0.37%.
+        let far = xy().filter(|c| quad(c) > 900.0).count() as f64 / n as f64;
+        assert!((far - 0.00371).abs() < 0.0012, "student_t: {far} beyond radius 30");
     }
 }

@@ -4,7 +4,8 @@ import { RELIEF, valley } from "./geometry.js";
 // height field. Coordinates on the plate run from -1 to 1 along each axis.
 // Low ground is high density. A height of 1 is the rim.
 export function surface(raw, n, equal, density) {
-  const [l, r, b, t] = raw.subarray(n * n);
+  const bounds = raw.subarray(n * n);
+  const [l, r, b, t] = bounds;
   const span = Math.max(r - l, t - b);
   const dx = equal ? (r - l) / span : 1,
     dy = equal ? (t - b) / span : 1;
@@ -140,7 +141,7 @@ export function surface(raw, n, equal, density) {
         }
       }
       gpu({ z, n, dx, dy, c, s, u, v, base, center, scale, W, H, colors, grid, opacity, moving, cloud, mask, density });
-      frame = { project, elevation, level, spacing, contains, width: W, cloud };
+      frame = { project, elevation, level, spacing, bounds, contains, width: W, cloud };
       return frame;
     }
     // Bound the pixel cost while turning. A stationary camera gets a
@@ -214,7 +215,7 @@ export function surface(raw, n, equal, density) {
     }
     const mesh = layer?.paint(colors.grid);
     ctx.putImageData(image, 0, 0);
-    frame = { plate, mesh, project, elevation, level, spacing, contains };
+    frame = { plate, mesh, project, elevation, level, spacing, bounds, contains };
     return frame;
   };
 }

@@ -49,6 +49,7 @@ assert.ok(moving.every((i) => i < heights.length));
 
 const frame = {
   spacing: [0.05, 0.05],
+  bounds: [-1, 1, -1, 1],
   contains: ([x, y]) => Math.max(Math.abs(x), Math.abs(y)) <= 1,
   elevation: ([x]) => 1 - x * x,
   project: (p, z = frame.elevation(p)) => [...p, z],
@@ -79,6 +80,28 @@ assert.ok(
     0,
   ).includes(null),
 );
+
+// A segment far wider than the surface still follows it at full resolution,
+// and enters and leaves exactly at the edges.
+{
+  const wide = trace(
+    frame,
+    [
+      [-4000, 0.5],
+      [4000, 0.5],
+    ],
+    0,
+  ).filter(Boolean);
+  assert.equal(wide[0][0], -1);
+  assert.equal(wide.at(-1)[0], 1);
+  assert.ok(wide.length > 35);
+  for (const [x, , z] of wide) assert.ok(Math.abs(z - (1 - x * x)) < 1e-12);
+  const beside = [
+    [-4000, 2],
+    [4000, 2],
+  ];
+  assert.deepEqual(trace(frame, beside, 0), []);
+}
 
 await init({ module_or_path: await readFile(new URL("../web/pkg/atlas_core_bg.wasm", import.meta.url)) });
 function check(method, target, params, advance, verify) {
@@ -116,6 +139,27 @@ check(
     assert.ok(commands.some((o) => o.op === 5));
   },
 );
+// The partition must cover the whole surface, on the wide posteriors most of all.
+// It once stopped at the 2D viewport.
+for (const target of ["funnel", "banana", "student_t", "four_modes"])
+  check(
+    "crown_os",
+    target,
+    [NaN, NaN],
+    (e) => e.step_draws(1),
+    ({ cells }, plane, e) => {
+      const n = 60;
+      const [l, r, b, t] = surface_grid(target, 1, n).subarray(n * n);
+      const view = e.bounds();
+      assert.ok(l <= view[0] && r >= view[1] && b <= view[2] && t >= view[3]);
+      for (let i = 0; i < n * n; i++) {
+        const x = l + ((r - l) * ((i % n) + 0.503)) / n,
+          y = b + ((t - b) * (Math.floor(i / n) + 0.503)) / n;
+        const owners = cells.filter(({ v }) => x >= v[0] && x < v[2] && y >= v[1] && y < v[3]);
+        assert.equal(owners.length, 1, `${target}: ${owners.length} cells at ${x}, ${y}`);
+      }
+    },
+  );
 check(
   "inla",
   "banana",

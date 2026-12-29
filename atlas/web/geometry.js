@@ -45,19 +45,37 @@ export function decodeScene(ops, layers, spatial) {
   return { commands, overlays, cells, grid };
 }
 
+// The part [t0, t1] of the segment from `a` to `b` inside the box, or null.
+export function clip(a, b, [l, r, lo, hi]) {
+  let t0 = 0,
+    t1 = 1;
+  for (const [from, to, min, max] of [
+    [a[0], b[0], l, r],
+    [a[1], b[1], lo, hi],
+  ]) {
+    const d = to - from;
+    if (!d) {
+      if (from < min || from > max) return null;
+      continue;
+    }
+    const u = (min - from) / d,
+      v = (max - from) / d;
+    t0 = Math.max(t0, Math.min(u, v));
+    t1 = Math.min(t1, Math.max(u, v));
+  }
+  return t0 <= t1 ? [t0, t1] : null;
+}
+
 // A link says only where a move started and ended. Give it a smooth arch
 // clearing the terrain, without turning intermediate positions into draws.
 export function trace(frame, points, flags) {
   if (!points.length) return [];
-  const { project, elevation, spacing } = frame;
+  const { project, elevation, spacing, bounds } = frame;
+  const [l, r, lo, hi] = bounds;
   // Break the polyline where it leaves the finite grid. No fictitious
   // segments along the rim between a departing and returning scout.
   const result = [];
-  const append = (p, h) => {
-    if (frame.contains(p)) result.push(project(p, h));
-    else if (result.length && result.at(-1)) result.push(null);
-  };
-  append(points[0]);
+  if (frame.contains(points[0])) result.push(project(points[0], elevation(points[0])));
   for (let i = 1; i < points.length; i++) {
     const a = points[i - 1],
       b = points[i];
@@ -69,18 +87,33 @@ export function trace(frame, points, flags) {
     }
     const length = Math.hypot(dx / spacing[0], dy / spacing[1]);
     if (!length) continue;
+    // Follow only the part over the surface. A cell or a tail excursion can be
+    // many times wider than the grid, and must not dilute the steps on it.
+    const inside = clip(a, b, bounds);
+    if (!inside) {
+      if (result.length && result.at(-1)) result.push(null);
+      continue;
+    }
+    const [t0, t1] = inside;
     const link = flags & LINK;
-    const steps = Math.min(512, Math.max(link ? 12 : 1, Math.ceil(length)));
+    const steps = Math.min(512, Math.max(link ? 12 : 1, Math.ceil(length * (t1 - t0))));
     const from = elevation(a),
       to = elevation(b);
     const lift = Math.min(0.35, 0.03 + length * 0.002);
-    for (let j = 1; j <= steps; j++) {
-      const t = j / steps;
-      const p = j === steps ? b : [a[0] + dx * t, a[1] + dy * t];
+    // A segment that starts inside continues from the last point.
+    if (t0 > 0 && result.length && result.at(-1)) result.push(null);
+    for (let j = t0 > 0 ? 0 : 1; j <= steps; j++) {
+      const t = t0 + ((t1 - t0) * j) / steps;
+      // Rounding must not push an entry or exit point off the grid.
+      const p =
+        t === 1
+          ? b
+          : [Math.min(r, Math.max(l, a[0] + dx * t)), Math.min(hi, Math.max(lo, a[1] + dy * t))];
       const z = elevation(p);
       const h = link ? Math.max(z, from + (to - from) * t) + 4 * t * (1 - t) * lift : z;
-      append(p, h);
+      result.push(project(p, h));
     }
+    if (t1 < 1) result.push(null);
   }
   return result;
 }
