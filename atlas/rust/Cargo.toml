@@ -1,7 +1,7 @@
 [package]
 name = "atlas-core"
 version = "0.2.0"
-edition = "2021"
+edition = "2024"
 description = "Rust/WASM simulation core for the Inference Atlas: 2D posteriors, samplers, and draw lists"
 publish = false
 
@@ -10,19 +10,20 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 wasm-bindgen = "0.2.130"
-# The real engine. Pinned so the page and the engine move together; bump deliberately.
-# Rev c4965a9 (v0.8.0) exposes Cascade v0.8 (Layer-1 Adaptive-WALNUTS, coordinate symmetry
-# folding/spreading, basin-evidence screening, FrozenStudentImh, MultiChartBridge, RowMhmc)
-# alongside v0.5 SotaPlan, v0.4, v0.3 TCE, and v0.2.
-numenomics-core = { git = "https://github.com/Numenomics/numenomics", rev = "c4965a99ba85e19eaaab6e9a09f8cbab34bbd897" }
-numenomics-diag = { git = "https://github.com/Numenomics/numenomics", rev = "c4965a99ba85e19eaaab6e9a09f8cbab34bbd897" }
-numenomics-algo = { git = "https://github.com/Numenomics/numenomics", rev = "c4965a99ba85e19eaaab6e9a09f8cbab34bbd897", default-features = false }
-numenomics-gpu = { git = "https://github.com/Numenomics/numenomics", rev = "c4965a99ba85e19eaaab6e9a09f8cbab34bbd897" }
-numenomics-ir = { git = "https://github.com/Numenomics/numenomics", rev = "c4965a99ba85e19eaaab6e9a09f8cbab34bbd897", default-features = false }
-cascade-next = { git = "https://github.com/Numenomics/numenomics", rev = "c4965a99ba85e19eaaab6e9a09f8cbab34bbd897", default-features = false }
-# Cascade vNext: Cascade v0.8 (`cascade::v06`), v0.5 (`cascade::plan`), and v0.3 (`tce`).
+# The real engine. Pinned to the released Numenomics v0.8.0 crates on crates.io
+# (tag `v0.8.0` / `bcc1771`), exposing Cascade v0.8 (Layer-1 Adaptive-WALNUTS,
+# coordinate symmetry folding/spreading, basin-evidence screening, FrozenStudentImh,
+# MultiChartBridge, RowMhmc) alongside v0.5 CascadePlan and v0.3 TCE.
+numenomics-core = "0.8.0"
+numenomics-diag = "0.8.0"
+numenomics-algo = { version = "0.8.0", default-features = false }
+numenomics-gpu = "0.8.0"
+numenomics-ir = { version = "0.8.0", default-features = false }
+# Cascade v0.8 (`cascade::engine`), v0.5 (`cascade::plan`), and v0.3 (`tce`).
 # `default-features = false` keeps the build WASM-clean (no Rayon threads, no filesystem, no clock).
-numenomics-vnext = { git = "https://github.com/Numenomics/numenomics", rev = "c4965a99ba85e19eaaab6e9a09f8cbab34bbd897", default-features = false }
+numenomics-cascade = { version = "0.8.0", default-features = false }
+faer = { version = "0.24.4", default-features = false, features = ["std", "linalg"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [profile.release]

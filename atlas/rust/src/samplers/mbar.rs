@@ -18,7 +18,7 @@ use crate::nmx::{DensityEvaluator, EvalOutcome, GradEvaluator, NutsChain, Oracle
 use crate::rng::Rng;
 use crate::scene::{flag, Ink, Scene};
 use crate::targets::TargetId;
-use numenomics_algo::genbayes::{
+use crate::vendored::genbayes::{
     run_genbayes, GenBayesConfig, GenBayesReferenceData, GenBayesStatus, PointwiseEval, PointwiseLogLikOracle,
 };
 use numenomics_algo::nuts::NutsConfig;

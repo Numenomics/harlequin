@@ -14,7 +14,7 @@ use crate::nmx::{NmxTarget, OracleError};
 use crate::rng::Rng;
 use crate::scene::{flag, Ink, Scene};
 use crate::targets::TargetId;
-use numenomics_algo::compiler_reparam::{
+use crate::vendored::compiler_reparam::{
     analyze_dag, fit_flattening_bijection, CompilerDiagnostics, CompilerReparamConfig, DagNode, DistNode,
     FlattenedEvaluator, FlatteningBijection, ModelDag, ReparamPlan,
 };

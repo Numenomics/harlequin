@@ -47,17 +47,17 @@ A single micro-step may finish a library call that requires several evaluations.
 
 | Group | Method | Source | Code executed |
 | :-- | :-- | :-- | :-- |
-| Engine | Cascade v0.8 | [Paper 23](https://papers.numenomics.com/html/23-cascade.html) | `numenomics_vnext::cascade::v06::run_cascade_v06` |
-| Engine | Cascade v0.4 · Frozen Transport | `cascade-next` | `cascade_next::shell_plan` |
+| Engine | Cascade v0.8 | [Paper 23](https://papers.numenomics.com/html/23-cascade.html) | `numenomics_cascade::cascade::engine::run_cascade` |
+| Engine | Cascade v0.4 · Frozen Transport | Historical v0.4 | `cascade_v04::shell_plan` (`numenomics_core`) |
 | Engine | Microcanonical sampler (MAMS) | `numenomics` | `numenomics_algo::mams` |
 | Paper 01 | Jet-IS | [Paper 01](https://papers.numenomics.com/html/01-jet-sheaf-atlas.html) | `numenomics_algo::jet_sheaf` |
-| Paper 04 | Lévy-curl transport | [Paper 04](https://papers.numenomics.com/html/04-levy-curl-transport.html) | `numenomics_algo::levy_curl` |
+| Paper 04 | Lévy-curl transport | [Paper 04](https://papers.numenomics.com/html/04-levy-curl-transport.html) | `vendored::levy_curl` (`numenomics_core`) |
 | Paper 05 | CROWN-OS\* | [Paper 05](https://papers.numenomics.com/html/05-crown-os-star.html) | `numenomics_algo::crown_os` |
-| Paper 07 | Compiler reparameterization + NUTS | [Paper 07](https://papers.numenomics.com/html/07-compiler-reparam-hmc.html) | `numenomics_algo::compiler_reparam` |
+| Paper 07 | Compiler reparameterization + NUTS | [Paper 07](https://papers.numenomics.com/html/07-compiler-reparam-hmc.html) | `vendored::compiler_reparam`, `numenomics_algo::nuts` |
 | Paper 08 | Polished black-box INLA | [Paper 08](https://papers.numenomics.com/html/08-polished-blackbox-inla.html) | `numenomics_algo::polished_inla` |
 | Paper 10 | Coalescence unbiased HMC | [Paper 10](https://papers.numenomics.com/html/10-coalescence-unbiased-hmc.html) | `numenomics_algo::coalescence` |
 | Paper 11 | Speculative parallel-in-time HMC | [Paper 11](https://papers.numenomics.com/html/11-speculative-parallel-hmc.html) | `numenomics_gpu::speculative_hmc` (CPU path) |
-| Paper 13 | MBAR path bridge | [Paper 13](https://papers.numenomics.com/html/13-single-pass-genbayes.html) | `numenomics_algo::genbayes` |
+| Paper 13 | MBAR path bridge | [Paper 13](https://papers.numenomics.com/html/13-single-pass-genbayes.html) | `vendored::genbayes`, `numenomics_algo::nuts` |
 | Paper 14 | Hurwitz-debiased PSIS | [Paper 14](https://papers.numenomics.com/html/14-psis-hurwitz-concentration.html) | `numenomics_algo::importance`, `numenomics_diag::psis` |
 | Harlequin 01 | Bouncy particle sampler | [`projects/01`](../projects/01_auto_bounding_pdmp) | 2D kernel |
 | Harlequin 02 | Stein variational gradient descent | [`projects/02`](../projects/02_highd_svgd) | 2D kernel |
@@ -73,7 +73,7 @@ A single micro-step may finish a library call that requires several evaluations.
 
 ## Build and preview
 
-Install Python 3, Node 22+, Rust with the `wasm32-unknown-unknown` target, and `wasm-bindgen-cli` 0.2.130. [Cargo.toml](rust/Cargo.toml) pins [Numenomics `c4965a9`](https://github.com/Numenomics/numenomics/tree/c4965a99ba85e19eaaab6e9a09f8cbab34bbd897).
+Install Python 3, Node 22+, Rust with the `wasm32-unknown-unknown` target, and `wasm-bindgen-cli` 0.2.130. [Cargo.toml](rust/Cargo.toml) pins [Numenomics `v0.8.0`](https://github.com/Numenomics/numenomics/releases/tag/v0.8.0).
 
 ```bash
 ./build.sh
