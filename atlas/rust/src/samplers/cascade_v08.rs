@@ -1,4 +1,4 @@
-//! Cascade v0.8 (Layer-1 black-box two-layer engine: `numenomics_vnext::cascade::v06`).
+//! Cascade v0.8 (Layer-1 black-box two-layer engine: `numenomics_cascade::cascade::engine`).
 //!
 //! Runs the real Cascade v0.8 engine with an in-memory [`TraceSink`] capturing Phase-0
 //! mode scouting, coordinate-symmetry discovery, warmup basin-evidence screening, and
@@ -7,13 +7,13 @@
 use crate::core::{at, mat, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
 use crate::scene::{flag, Ink, Scene};
-use numenomics_vnext::{
-    cascade::v06::{
-        run_cascade_v06,
+use numenomics_cascade::{
+    cascade::engine::{
+        run_cascade,
         trace::{Trace, TraceSink},
-        OutputContract, V06Diagnostics, V06Kernel, V06RunConfig,
+        CascadeConfig, CascadeDiagnostics, CascadeKernel, OutputContract,
     },
-    target::Target as VNextTarget,
+    target::Target as CascadeTarget,
 };
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
@@ -33,7 +33,7 @@ struct AtlasTarget<'a> {
     o: &'a Oracle,
 }
 
-impl VNextTarget for AtlasTarget<'_> {
+impl CascadeTarget for AtlasTarget<'_> {
     fn dim(&self) -> usize {
         2
     }
@@ -163,12 +163,12 @@ impl TraceSink for AtlasTraceSink {
     }
 }
 
-fn kernel_name(k: Option<V06Kernel>) -> &'static str {
+fn kernel_name(k: Option<CascadeKernel>) -> &'static str {
     match k {
-        Some(V06Kernel::AdaptiveWalnuts) => "Adaptive WALNUTS",
-        Some(V06Kernel::FrozenStudentImh) => "Frozen Student-t IMH",
-        Some(V06Kernel::MultiChartBridge) => "Multi-Chart Bridge",
-        Some(V06Kernel::RowMhmc) => "Split-Harmonic ROW-MHMC",
+        Some(CascadeKernel::AdaptiveWalnuts) => "Adaptive WALNUTS",
+        Some(CascadeKernel::FrozenStudentImh) => "Frozen Student-t IMH",
+        Some(CascadeKernel::MultiChartBridge) => "Multi-Chart Bridge",
+        Some(CascadeKernel::RowMhmc) => "Split-Harmonic ROW-MHMC",
         None => "n/a",
     }
 }
@@ -184,11 +184,11 @@ enum Stage {
 pub struct CascadeV08 {
     stage: Stage,
     seed: u64,
-    force_kernel: Option<V06Kernel>,
+    force_kernel: Option<CascadeKernel>,
     enable_symmetry_and_funnel: bool,
     solved: bool,
     skipped_warmup: bool,
-    diag: Option<V06Diagnostics>,
+    diag: Option<CascadeDiagnostics>,
     total_divergences: u64,
     basins: Vec<TracedBasin>,
     warmup_paths: Vec<Vec<[f64; 2]>>,
@@ -212,10 +212,10 @@ impl CascadeV08 {
     /// conditioning; 0 disables both.
     pub fn new(_o: &Oracle, params: [f64; 2], rng: &mut Rng) -> Self {
         let force_kernel = match params[0].is_finite().then(|| params[0].round() as i64) {
-            Some(1) => Some(V06Kernel::AdaptiveWalnuts),
-            Some(2) => Some(V06Kernel::FrozenStudentImh),
-            Some(3) => Some(V06Kernel::MultiChartBridge),
-            Some(4) => Some(V06Kernel::RowMhmc),
+            Some(1) => Some(CascadeKernel::AdaptiveWalnuts),
+            Some(2) => Some(CascadeKernel::FrozenStudentImh),
+            Some(3) => Some(CascadeKernel::MultiChartBridge),
+            Some(4) => Some(CascadeKernel::RowMhmc),
             _ => None,
         };
         let enable_symmetry_and_funnel = !params[1].is_finite() || params[1] >= 0.5;
@@ -247,7 +247,7 @@ impl CascadeV08 {
     fn run_batch(&mut self, o: &Oracle, draws_per_chain: usize, seed: u64, initial: bool) {
         let cap = Arc::new(Mutex::new(CapturedTrace::default()));
         let trace = Some(Trace::new(AtlasTraceSink { inner: Arc::clone(&cap) }));
-        let cfg = V06RunConfig {
+        let cfg = CascadeConfig {
             max_evals: 0,
             max_seconds: None,
             n_chains: N_CHAINS,
@@ -260,10 +260,10 @@ impl CascadeV08 {
             enable_symmetry: self.enable_symmetry_and_funnel,
             force_kernel: self.force_kernel,
             trace,
-            ..V06RunConfig::default()
+            ..CascadeConfig::default()
         };
         let t = AtlasTarget { o };
-        let out = run_cascade_v06(&t, &cfg);
+        let out = run_cascade(&t, &cfg);
         if out.abstained || out.chains.is_empty() || out.chains.iter().all(Vec::is_empty) {
             self.error = Some(
                 out.abstain_reason
@@ -302,7 +302,7 @@ impl CascadeV08 {
         }
         if initial {
             self.skipped_warmup = captured.warmup_paths.is_empty()
-                && out.diagnostics.kernel != Some(V06Kernel::AdaptiveWalnuts);
+                && out.diagnostics.kernel != Some(CascadeKernel::AdaptiveWalnuts);
         }
         self.total_divergences += out.diagnostics.n_divergent;
         self.fit_ellipse = Self::empirical_ellipse(&new_chains);
@@ -379,7 +379,7 @@ impl CascadeV08 {
         d.symmetry_spread
             || matches!(
                 d.kernel,
-                Some(V06Kernel::FrozenStudentImh | V06Kernel::MultiChartBridge)
+                Some(CascadeKernel::FrozenStudentImh | CascadeKernel::MultiChartBridge)
             )
     }
 }
@@ -541,7 +541,7 @@ impl Sampler for CascadeV08 {
             let order = d.symmetry_ln_order.exp().round().max(2.0) as u64;
             let mode = if d.symmetry_spread {
                 "spread"
-            } else if d.kernel == Some(V06Kernel::FrozenStudentImh) {
+            } else if d.kernel == Some(CascadeKernel::FrozenStudentImh) {
                 "unfolded"
             } else {
                 "folded"
@@ -554,7 +554,7 @@ impl Sampler for CascadeV08 {
             "Cond-Gaussian"
         } else if d.subspace_funnel_active {
             "Subspace funnel"
-        } else if d.kernel != Some(V06Kernel::AdaptiveWalnuts) {
+        } else if d.kernel != Some(CascadeKernel::AdaptiveWalnuts) {
             "Delegated"
         } else if d.metric_dense {
             "Dense Fisher"
@@ -564,7 +564,7 @@ impl Sampler for CascadeV08 {
             "Diag Fisher"
         };
         out.push(Metric::new("Conditioning", cond));
-        if d.kernel == Some(V06Kernel::AdaptiveWalnuts) {
+        if d.kernel == Some(CascadeKernel::AdaptiveWalnuts) {
             out.push(Metric::new(
                 "WALNUTS",
                 if d.walnuts_active {
@@ -586,7 +586,7 @@ impl Sampler for CascadeV08 {
         out.push(Metric::new(
             "Geometry",
             match d.kernel {
-                Some(V06Kernel::MultiChartBridge | V06Kernel::FrozenStudentImh) => "Mode charts",
+                Some(CascadeKernel::MultiChartBridge | CascadeKernel::FrozenStudentImh) => "Mode charts",
                 _ => "Empirical ellipse",
             },
         ));
@@ -601,7 +601,7 @@ impl Sampler for CascadeV08 {
         }
         let multimodal_charts = matches!(
             self.diag.as_ref().and_then(|d| d.kernel),
-            Some(V06Kernel::MultiChartBridge | V06Kernel::FrozenStudentImh)
+            Some(CascadeKernel::MultiChartBridge | CascadeKernel::FrozenStudentImh)
         );
         // Basin rings and local scales during Scout, or as mode charts for delegated multimodal kernels.
         if self.stage == Stage::Scout || multimodal_charts {

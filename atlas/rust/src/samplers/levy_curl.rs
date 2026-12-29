@@ -4,7 +4,7 @@ use crate::nmx::NmxTarget;
 use crate::rng::Rng;
 use crate::samplers::psis_is::{engine_seed, kish_ess_log, log_sum_exp, pareto_k, push_log_weighted, weighted_particles};
 use crate::scene::{flag, Ink, Scene};
-use numenomics_algo::levy_curl::{
+use crate::vendored::levy_curl::{
     fit_levy_curl_plan, run_levy_curl_with_plan, summarize_levy_curl_evidence, FittedTransportPlan, LevyCurlConfig,
 };
 use numenomics_core::oracle::CapabilitySet;

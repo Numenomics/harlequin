@@ -7,6 +7,7 @@ pub mod rng;
 pub mod samplers;
 pub mod scene;
 pub mod targets;
+pub(crate) mod vendored;
 
 use crate::core::{Chart, DrawKind, Metric, Oracle, Sampler};
 use crate::rng::Rng;

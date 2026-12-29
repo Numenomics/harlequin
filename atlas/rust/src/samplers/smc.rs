@@ -524,7 +524,7 @@ impl Sampler for Smc {
                 .before
                 .iter()
                 .zip(&self.copies)
-                .filter(|(_, &c)| c == 0)
+                .filter(|&(_, &c)| c == 0)
                 .flat_map(|(x, _)| *x)
                 .collect();
             s.dots(Ink::Ghost, &dropped, 1.8, 0.5);
@@ -533,7 +533,7 @@ impl Sampler for Smc {
                 .before
                 .iter()
                 .zip(&self.copies)
-                .filter(|(_, &c)| c > 0)
+                .filter(|&(_, &c)| c > 0)
                 .flat_map(|(x, &c)| [x[0], x[1], c as f64])
                 .collect();
             s.weighted_dots(Ink::Accept, &kept, 9.0, 0.95);

@@ -6,13 +6,14 @@ version = 4
 name = "atlas-core"
 version = "0.2.0"
 dependencies = [
- "cascade-next",
+ "faer",
  "numenomics-algo",
+ "numenomics-cascade",
  "numenomics-core",
  "numenomics-diag",
  "numenomics-gpu",
  "numenomics-ir",
- "numenomics-vnext",
+ "serde",
  "serde_json",
  "wasm-bindgen",
 ]
@@ -60,15 +61,6 @@ name = "byteorder"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
-
-[[package]]
-name = "cascade-next"
-version = "0.0.0"
-source = "git+https://github.com/Numenomics/numenomics?rev=c4965a99ba85e19eaaab6e9a09f8cbab34bbd897#c4965a99ba85e19eaaab6e9a09f8cbab34bbd897"
-dependencies = [
- "numenomics-core",
- "numenomics-ir",
-]
 
 [[package]]
 name = "cfg-if"
@@ -505,8 +497,9 @@ dependencies = [
 
 [[package]]
 name = "numenomics-algo"
-version = "0.5.3"
-source = "git+https://github.com/Numenomics/numenomics?rev=c4965a99ba85e19eaaab6e9a09f8cbab34bbd897#c4965a99ba85e19eaaab6e9a09f8cbab34bbd897"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aaf95aa1b4f83ed6cd8969221ee7f37a6b3bfa3eb2ae007739328124e36057be"
 dependencies = [
  "faer",
  "numenomics-core",
@@ -516,22 +509,28 @@ dependencies = [
 ]
 
 [[package]]
-name = "numenomics-cert-pdmp"
-version = "0.5.3"
-source = "git+https://github.com/Numenomics/numenomics?rev=c4965a99ba85e19eaaab6e9a09f8cbab34bbd897#c4965a99ba85e19eaaab6e9a09f8cbab34bbd897"
+name = "numenomics-cascade"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb222f4c558c929bc5c7dab0c3ee66d7364b52249e645da493cece75d31e72db"
 dependencies = [
  "faer",
  "numenomics-algo",
  "numenomics-core",
+ "numenomics-diag",
  "numenomics-ir",
+ "numenomics-kernels",
+ "numenomics-sbi",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "numenomics-core"
-version = "0.5.3"
-source = "git+https://github.com/Numenomics/numenomics?rev=c4965a99ba85e19eaaab6e9a09f8cbab34bbd897#c4965a99ba85e19eaaab6e9a09f8cbab34bbd897"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67b3a0ae41d750ed2597c2f3efae46d138e6f83a72899467eecbdb5777cc498f"
 dependencies = [
  "numenomics-kernels",
  "serde",
@@ -540,8 +539,9 @@ dependencies = [
 
 [[package]]
 name = "numenomics-diag"
-version = "0.5.3"
-source = "git+https://github.com/Numenomics/numenomics?rev=c4965a99ba85e19eaaab6e9a09f8cbab34bbd897#c4965a99ba85e19eaaab6e9a09f8cbab34bbd897"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02333bdd005aa862852b22cfe4735138c481f821c3e8320c324453d46ce27544"
 dependencies = [
  "numenomics-core",
  "serde",
@@ -550,8 +550,9 @@ dependencies = [
 
 [[package]]
 name = "numenomics-gpu"
-version = "0.5.3"
-source = "git+https://github.com/Numenomics/numenomics?rev=c4965a99ba85e19eaaab6e9a09f8cbab34bbd897#c4965a99ba85e19eaaab6e9a09f8cbab34bbd897"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c873594f046080672fe7ff6cd5483836b6a3a20ba098962c5b06399fc999605b"
 dependencies = [
  "numenomics-core",
  "numenomics-diag",
@@ -563,9 +564,11 @@ dependencies = [
 
 [[package]]
 name = "numenomics-ir"
-version = "0.5.3"
-source = "git+https://github.com/Numenomics/numenomics?rev=c4965a99ba85e19eaaab6e9a09f8cbab34bbd897#c4965a99ba85e19eaaab6e9a09f8cbab34bbd897"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "61f5bb96607ef2a8cf4dfbc332f10bb9682cae2dd14bbbb8dfcbbf208a132654"
 dependencies = [
+ "faer",
  "numenomics-core",
  "numenomics-kernels",
  "serde",
@@ -575,38 +578,21 @@ dependencies = [
 
 [[package]]
 name = "numenomics-kernels"
-version = "0.5.3"
-source = "git+https://github.com/Numenomics/numenomics?rev=c4965a99ba85e19eaaab6e9a09f8cbab34bbd897#c4965a99ba85e19eaaab6e9a09f8cbab34bbd897"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f2821e6c5d3971ec6f74cb7ac7a1f49f5b7785921969a061934d309dbc83646"
 
 [[package]]
 name = "numenomics-sbi"
-version = "0.5.3"
-source = "git+https://github.com/Numenomics/numenomics?rev=c4965a99ba85e19eaaab6e9a09f8cbab34bbd897#c4965a99ba85e19eaaab6e9a09f8cbab34bbd897"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3b37f49b6d1c919be794eebf27c13f3746c0819503e340d06fea8e17a140fe7"
 dependencies = [
  "faer",
- "libm",
  "numenomics-core",
  "numenomics-diag",
  "numenomics-kernels",
  "serde",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "numenomics-vnext"
-version = "0.5.3"
-source = "git+https://github.com/Numenomics/numenomics?rev=c4965a99ba85e19eaaab6e9a09f8cbab34bbd897#c4965a99ba85e19eaaab6e9a09f8cbab34bbd897"
-dependencies = [
- "faer",
- "numenomics-algo",
- "numenomics-cert-pdmp",
- "numenomics-core",
- "numenomics-diag",
- "numenomics-ir",
- "numenomics-kernels",
- "numenomics-sbi",
- "serde",
- "serde_json",
  "thiserror 2.0.21",
 ]
 

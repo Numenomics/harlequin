@@ -1,14 +1,338 @@
-//! Cascade v0.4. Fit cascade-next's transport shell to a live NUTS pilot.
+//! Cascade v0.4. Fit a frozen transport shell to a live NUTS pilot.
 //! A ShellPlan contains proposals and random uniforms, never evaluated draws.
 //! Apply the independence correction one oracle call at a time, refilling
 //! proposal batches from the same frozen pilot cloud so the chain runs continuously.
+//!
+//! The historical `cascade-next` crate was retired in Numenomics v0.8.0; the
+//! `shell_plan` transport kernel is retained self-contained here using
+//! `numenomics_core::{rng, simd}`.
 use super::nuts::Nuts;
 use crate::core::{at, chance, mat, signed, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
 use crate::scene::{flag, Ink, Scene};
-use cascade_next::{shell_plan, ShellFit, ShellPlan};
+use numenomics_core::rng::{PhaseDomain, Substream};
+use numenomics_core::simd;
 
+const WIDTH: f64 = 0.75;
 const DISCARD: usize = 32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShellFit {
+    Affine,
+    Conditional,
+    Cloud,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ShellFailure {
+    InvalidSize,
+    Numerical,
+}
+
+#[derive(Debug)]
+struct ShellPlan {
+    mean: Vec<f64>,
+    covariance: Vec<f64>,
+    curvature: f64,
+    proposals: Vec<Vec<f64>>,
+    scores: Vec<f64>,
+    log_uniforms: Vec<f64>,
+}
+
+fn transform(lower: &[f64], z: &[f64]) -> Vec<f64> {
+    let mut out = vec![0.0; z.len()];
+    simd::lower_tri_matvec(lower, z.len(), z, &mut out);
+    out
+}
+
+fn reflect(x: &mut [f64], normal: &[f64]) {
+    let c = -2.0 * simd::dot(x, normal);
+    simd::axpy(x, c, normal);
+}
+
+struct Warp {
+    normal: Vec<f64>,
+    shift: Vec<f64>,
+    slope: f64,
+}
+
+impl Warp {
+    fn fit(rows_flat: &mut [f64], d: usize, conditional: bool) -> Self {
+        let n_usize = rows_flat.len() / d;
+        let n = n_usize as f64;
+        let mut axis = vec![0.0; d];
+        for row in rows_flat.chunks_exact(d) {
+            let contrast = simd::norm_sq(row) - (d as f64) - 2.0;
+            simd::axpy(&mut axis, contrast, row);
+        }
+        let length = simd::norm_sq(&axis).sqrt();
+        if length == 0.0 {
+            axis[0] = 1.0;
+        }
+        axis[0] += length.copysign(axis[0]);
+        let inv_length = 1.0 / simd::norm_sq(&axis).sqrt();
+        for x in &mut axis {
+            *x *= inv_length;
+        }
+        let mut shift = vec![0.0; d];
+        if !conditional || d == 1 {
+            return Self {
+                normal: axis,
+                shift,
+                slope: 0.0,
+            };
+        }
+        let mut denom = n / 4.0;
+        let mut mean = 0.0;
+        for row in rows_flat.chunks_exact_mut(d) {
+            reflect(row, &axis);
+            let f = row[0] * row[0] - 1.0;
+            mean += row[0] / n;
+            denom += f * f;
+            simd::axpy(&mut shift[1..], f, &row[1..]);
+        }
+        let divisor = denom.max(simd::norm_sq(&shift).sqrt() / 0.75);
+        for c in &mut shift {
+            *c /= divisor;
+        }
+        let mut xy = 0.0;
+        let mut xx = n / 4.0;
+        for row in rows_flat.chunks_exact(d) {
+            let a = row[0];
+            let f = a * a - 1.0;
+            let ss: f64 = row[1..]
+                .iter()
+                .zip(&shift[1..])
+                .map(|(x, c)| (x - f * c).powi(2))
+                .sum();
+            xy += (a - mean) * 0.5 * (ss / ((d - 1) as f64)).max(1e-12).ln();
+            xx += (a - mean).powi(2);
+        }
+        Self {
+            normal: axis,
+            shift,
+            slope: (xy / xx).clamp(-0.65, 0.65),
+        }
+    }
+
+    fn forward(&self, z: &mut [f64]) -> f64 {
+        let log_scale = self.slope * (z[0] - self.slope);
+        let f = z[0] * z[0] - 1.0;
+        let scale = log_scale.exp();
+        for (u, c) in z[1..].iter_mut().zip(&self.shift[1..]) {
+            *u = f * c + scale * *u;
+        }
+        reflect(z, &self.normal);
+        ((z.len() - 1) as f64) * log_scale
+    }
+}
+
+fn choose(rng: &mut Substream, size: u32) -> usize {
+    let threshold = size.wrapping_neg() % size;
+    loop {
+        let x = rng.next_u32();
+        if x >= threshold {
+            return (x % size) as usize;
+        }
+    }
+}
+
+fn cloud_scores_batch(z_flat: &[f64], m: usize, c_flat: &[f64], n: usize, d: usize) -> Vec<f64> {
+    let inv_2w2 = -0.5 / (WIDTH * WIDTH);
+    let cutoff = -(45.0 + ((n as f64) / 4096.0).max(1.0).ln());
+    let mut scores = Vec::with_capacity(m);
+    let mut terms = vec![0.0; n];
+    for z in z_flat.chunks_exact(d) {
+        let mut peak = f64::NEG_INFINITY;
+        for (slot, c) in terms.iter_mut().zip(c_flat.chunks_exact(d)) {
+            let mut d2 = 0.0;
+            for (&zi, &ci) in z.iter().zip(c) {
+                let diff = zi - ci;
+                d2 += diff * diff;
+            }
+            let term = inv_2w2 * d2;
+            *slot = term;
+            if term > peak {
+                peak = term;
+            }
+        }
+        let mut sum = 0.0;
+        for &term in &terms {
+            let diff = term - peak;
+            if diff > cutoff || diff.is_nan() {
+                sum += diff.exp();
+            }
+        }
+        scores.push(peak + sum.ln());
+    }
+    scores
+}
+
+struct Frame {
+    mean: Vec<f64>,
+    lower: Vec<f64>,
+    covariance: Vec<f64>,
+    rows_flat: Vec<f64>,
+}
+
+impl Frame {
+    fn fit(pilot: &[Vec<f64>], cloud: bool) -> Result<Self, ShellFailure> {
+        let n_usize = pilot.len();
+        let n = n_usize as f64;
+        let d = pilot[0].len();
+        let mut mean = vec![0.0; d];
+        for x in pilot {
+            for (m, v) in mean.iter_mut().zip(x) {
+                *m += v / n;
+            }
+        }
+        let mut rows_flat = vec![0.0; n_usize * d];
+        for (dst_row, x) in rows_flat.chunks_exact_mut(d).zip(pilot) {
+            for ((dst, &v), &m) in dst_row.iter_mut().zip(x).zip(&mean) {
+                *dst = v - m;
+            }
+        }
+        let mut covariance = vec![0.0; d * d];
+        let inv_nm1 = 1.0 / (n - 1.0);
+        for row in rows_flat.chunks_exact(d) {
+            for i in 0..d {
+                let ri = row[i] * inv_nm1;
+                for j in 0..d {
+                    covariance[i * d + j] += ri * row[j];
+                }
+            }
+        }
+        let ridge = 1e-8 + 0.001 * (0..d).map(|i| covariance[i * d + i]).sum::<f64>() / (d as f64);
+        let mut lower = covariance.clone();
+        for i in 0..d {
+            lower[i * d + i] += ridge;
+        }
+        if cloud {
+            for (v, base) in covariance.iter_mut().zip(&lower) {
+                *v = WIDTH * WIDTH * base + (1.0 - WIDTH * WIDTH) * (n - 1.0) / n * *v;
+            }
+        } else {
+            covariance.clone_from(&lower);
+        }
+        simd::cholesky_in_place(&mut lower, d).map_err(|_| ShellFailure::Numerical)?;
+        let cloud_scale = (1.0 - WIDTH * WIDTH).sqrt();
+        for row in rows_flat.chunks_exact_mut(d) {
+            simd::solve_lower_in_place(&lower, d, row);
+            if cloud {
+                for x in row {
+                    *x *= cloud_scale;
+                }
+            }
+        }
+        Ok(Self {
+            mean,
+            lower,
+            covariance,
+            rows_flat,
+        })
+    }
+}
+
+fn shell_plan(pilot: &[Vec<f64>], seed: u64, fit: ShellFit) -> Result<ShellPlan, ShellFailure> {
+    let d = pilot.first().map_or(0, Vec::len);
+    let n = pilot.len();
+    if !(1..=128).contains(&d)
+        || !(2..=4096).contains(&n)
+        || pilot.iter().any(|x| x.len() != d || !simd::all_finite(x))
+    {
+        return Err(ShellFailure::InvalidSize);
+    }
+    let cloud = fit == ShellFit::Cloud;
+    let Frame {
+        mean,
+        lower,
+        mut covariance,
+        mut rows_flat,
+    } = Frame::fit(pilot, cloud)?;
+    let warp = if cloud {
+        None
+    } else {
+        Some(Warp::fit(&mut rows_flat, d, fit == ShellFit::Conditional))
+    };
+    let curvature = if let Some(w) = &warp {
+        let mut c = w.shift.clone();
+        reflect(&mut c, &w.normal);
+        let delta = transform(&lower, &c);
+        for i in 0..d {
+            for j in 0..d {
+                covariance[i * d + j] += 2.0 * delta[i] * delta[j];
+            }
+        }
+        simd::norm_sq(&w.shift).sqrt()
+    } else {
+        0.0
+    };
+    let mut noise = Substream::new(seed, PhaseDomain::Production, 17, 0);
+    let mut select = Substream::new(seed, PhaseDomain::Production, 17, 1);
+    let mut accept = Substream::new(seed, PhaseDomain::Production, 17, 2);
+    let total = n + DISCARD + 1;
+    let mut proposals = Vec::with_capacity(total);
+    let mut log_uniforms = Vec::with_capacity(total);
+
+    let scores = if let Some(w) = &warp {
+        let mut scores = Vec::with_capacity(total);
+        let mut z = vec![0.0; d];
+        for _ in 0..total {
+            for v in &mut z {
+                *v = noise.normal_f64();
+            }
+            let score = -0.5 * simd::norm_sq(&z) - w.forward(&mut z);
+            let mut x = transform(&lower, &z);
+            for (v, m) in x.iter_mut().zip(&mean) {
+                *v += m;
+            }
+            if !score.is_finite() || !simd::all_finite(&x) {
+                return Err(ShellFailure::Numerical);
+            }
+            proposals.push(x);
+            scores.push(score);
+            log_uniforms.push(accept.uniform_f64().ln());
+        }
+        scores
+    } else {
+        let n_u32 = u32::try_from(n).map_err(|_| ShellFailure::InvalidSize)?;
+        let mut z_flat = vec![0.0; total * d];
+        for row in z_flat.chunks_exact_mut(d) {
+            for v in row.iter_mut() {
+                *v = noise.normal_f64();
+            }
+            let idx = choose(&mut select, n_u32);
+            let center = &rows_flat[idx * d..(idx + 1) * d];
+            for (v, &c) in row.iter_mut().zip(center) {
+                *v = c + WIDTH * *v;
+            }
+            log_uniforms.push(accept.uniform_f64().ln());
+        }
+        let scores = cloud_scores_batch(&z_flat, total, &rows_flat, n, d);
+        for (z_row, &score) in z_flat.chunks_exact(d).zip(&scores) {
+            let mut x = transform(&lower, z_row);
+            for (v, m) in x.iter_mut().zip(&mean) {
+                *v += m;
+            }
+            if !score.is_finite() || !simd::all_finite(&x) {
+                return Err(ShellFailure::Numerical);
+            }
+            proposals.push(x);
+        }
+        scores
+    };
+    if !simd::all_finite(&covariance) {
+        return Err(ShellFailure::Numerical);
+    }
+    Ok(ShellPlan {
+        mean,
+        covariance,
+        curvature,
+        proposals,
+        scores,
+        log_uniforms,
+    })
+}
 
 pub struct CascadeV04 {
     pilot_len: usize,
