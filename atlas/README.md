@@ -18,6 +18,10 @@ The 3D view uses WebGL 2 when available and falls back to 2D Canvas. While rotat
 
 Click any stage in **Run stages** to replay from the same seed and pause there. **Reseed** picks a new random stream for the sampler; **Reroll** generates a new fuzzed posterior (a warped mixture in the style of Paper 03). The URL hash saves both seeds, the posterior, the method, and the speed. Links to posteriors or methods removed from the catalog redirect to the closest remaining entry. Try [HMC rolling through the banana](https://atlas.numenomics.com/#posterior=banana&method=hmc&view=3d&speed=0.5).
 
+## Layout
+
+From 1240×600 up, the atlas is one screen: the plot fills whatever the bars leave, and the rail beside it holds the algorithm, its parameters, and what it is doing. The rail shows one panel at a time. The rail opens **Readout** during fast runs and **This move** when you pause, step, or slow down, until you pick a tab yourself. From 1800×1050 up, every panel shows together. Windows below 1240×600 scroll.
+
 ## Stepping through a run
 
 The **This move** panel explains the latest micro-step directly from the sampler's live state, including relevant numbers and a chart where applicable: leapfrog potential and kinetic energy for HMC and NUTS, effective sample size across temperatures for SMC, and energy-band visit counts for the flat-histogram walk.
@@ -31,7 +35,7 @@ The **This move** panel explains the latest micro-step directly from the sampler
 | B | Undo the last micro-step |
 | N | Advance to the next phase or draw |
 | R | Reseed |
-| Escape | Close the catalog |
+| Escape | Close the catalog or the guide |
 
 ## How stepping works
 

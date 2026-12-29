@@ -659,6 +659,12 @@ $("query").oninput = list;
 $("close").onclick = closeMenu;
 document.addEventListener("pointerdown", (e) => {
   if (menu && !e.target.closest("#catalog,.chooser")) closeMenu();
+  if (!e.target.closest("#guide")) $("guide").open = false;
+});
+// The guide must not cover a focused control. Watch where focus lands: tabbing
+// forward from the guide, the last control, leaves the page before it returns.
+document.addEventListener("focusin", (e) => {
+  if (!e.target.closest("#guide")) $("guide").open = false;
 });
 function dot(c, x, y, r, color, border, size = 1) {
   c.beginPath();
@@ -707,7 +713,7 @@ function resize() {
   canvas.height = round(H * scale);
   const small = W < 490,
     margin = small ? 36 : 55,
-    strip = layers.strips ? (small ? 36 : 64) : 10;
+    strip = layers.strips ? (small ? 36 : round(clamp(H * 0.12, 50, 64))) : 10;
   const [l, r, b, t] = field.bounds,
     space = W - margin - strip - 19,
     avail = H - strip - (small ? 52 : 57);
@@ -1530,7 +1536,6 @@ function choose() {
   text("methodName", mName(method));
   text("targetMeta", familyOf(tax, tid) + " · " + target.xl + " × " + target.yl);
   text("methodMeta", method.name.includes(" · ") ? method.name.split(" · ")[1] : familyOf(families, mid));
-  text("source", kernel(method));
   $("reroll").hidden = target.key !== "fuzzed";
   text("targetHeading", target.name);
   text("blurb", target.blurb);
@@ -1639,23 +1644,39 @@ function stages() {
   });
 }
 const narrate = narrator($("move"));
-const explain = () => state?.narration && narrate(state, playing && speed() > 1, palette);
+// Words cannot keep up with a fast run. Where the rail has room for one panel,
+// it shows the numbers then and the move otherwise, until the reader picks one.
+let chosenView;
+function showView(name) {
+  const rail = $("move").closest("aside");
+  if (rail.dataset.view === name) return;
+  rail.dataset.view = name;
+  for (const el of rail.querySelectorAll(".views button"))
+    el.setAttribute("aria-pressed", String(el.dataset.view === name));
+}
+function explain() {
+  const live = playing && speed() > 1;
+  showView(chosenView ?? (live ? "readout" : "move"));
+  if (state?.narration) narrate(state, live, palette);
+}
 function readout() {
   stages();
   const phase = state.phase;
   text("event", phase);
+  $("event").title = phase;
   explain();
   text("draws", num(state.count));
   text("evals", num(state.evals));
-  const dl = $("draws").closest("dl"),
+  const dl = $("metrics"),
     metrics = records(state.metrics)
       .filter(([k]) => k !== "Draws" && k !== "Oracle evaluations")
       .map(([k, v]) => [k === "Mean accept stat" ? "Mean acceptance" : k, v]);
   if (!metrics.some(([k]) => k === "Geometry"))
     metrics.push(["Geometry", method.geometry]);
-  while (dl.children.length > metrics.length + 2) dl.lastChild.remove();
+  metrics.push(["Code", kernel(method)]);
+  while (dl.children.length > metrics.length) dl.lastChild.remove();
   metrics.forEach(([k, v], i) => {
-    let row = dl.children[i + 2];
+    let row = dl.children[i];
     if (!row) {
       row = document.createElement("div");
       row.className = "line";
@@ -1725,6 +1746,11 @@ $("reroll").onclick = () => {
   targets[tid] = describe("fuzzed");
   choose();
 };
+for (const button of document.querySelectorAll(".views button"))
+  button.onclick = () => {
+    chosenView = button.dataset.view;
+    showView(chosenView);
+  };
 for (const button of document.querySelectorAll("[data-step]"))
   button.onclick = () => {
     closeMenu();
@@ -1746,6 +1772,10 @@ document.addEventListener("themechange", () => {
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     closeMenu();
+    if ($("guide").open) {
+      $("guide").open = false;
+      $("guide").querySelector("summary").focus({ preventScroll: true });
+    }
     return;
   }
   if (
