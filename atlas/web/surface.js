@@ -74,7 +74,7 @@ export function surface(raw, n, equal, density) {
     return texture.getImageData(0, 0, side, side);
   }
   return function camera(W, H, yaw, tilt, palette, cells, grid, moving, gpu, opacity, draws, zoom) {
-    const samples = gpu && moving && draws?.max > 0 ? draws.samples : null;
+    const samples = gpu && draws?.max > 0 ? draws.samples : null;
     const key = [W, H, yaw, tilt, moving, !!gpu, opacity, zoom.scale, zoom.x, zoom.y].join();
     const sameCells =
       cells === previousCells ||

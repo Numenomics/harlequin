@@ -448,10 +448,12 @@ impl Sampler for Nuts {
         match self.stage {
             Stage::Building | Stage::Stopped(_) => {
                 s.level(Ink::Focus, -self.h0, 1.4, 0.55, flag::DASHED);
-                s.path(Ink::Primary, &self.fwd, 2.0, 0.95);
-                s.dots(Ink::Primary, &self.fwd, 1.8, 0.8);
-                s.path(Ink::Secondary, &self.bwd, 2.0, 0.95);
-                s.dots(Ink::Secondary, &self.bwd, 1.8, 0.8);
+                for (side, ink, points) in [(1.0, Ink::Primary, &self.fwd), (-1.0, Ink::Secondary, &self.bwd)] {
+                    s.with_role(if side == self.dir { flag::ROLL } else { 0 }, |s| {
+                        s.path(ink, points, 2.0, 0.95);
+                        s.dots(ink, points, 1.8, 0.8);
+                    });
+                }
                 if let Some((a, b)) = self.uturn {
                     s.with_role(flag::LINK, |s| s.dashed(Ink::Focus, &[a[0], a[1], b[0], b[1]], 1.6, 0.95));
                     s.ring(Ink::Focus, a, 5.0, 0.9);
@@ -463,13 +465,8 @@ impl Sampler for Nuts {
                 } else if self.stage == Stage::Building {
                     let end = if self.dir > 0.0 { self.plus } else { self.minus };
                     let v = [self.dir * end.p[0], self.dir * end.p[1]];
-                    s.arrow(
-                        Ink::Focus,
-                        end.q,
-                        [end.q[0] + 0.25 * v[0], end.q[1] + 0.25 * v[1]],
-                        1.6,
-                        0.9,
-                    );
+                    let to = [end.q[0] + 0.25 * v[0], end.q[1] + 0.25 * v[1]];
+                    s.rolling(|s| s.arrow(Ink::Focus, end.q, to, 1.6, 0.9));
                 }
                 s.ring(Ink::Accept, self.prop.0, 6.0, 0.8);
                 s.ring(Ink::Frame, self.q0, 4.0, 0.7);
@@ -484,7 +481,13 @@ impl Sampler for Nuts {
             }
             Stage::Ready => {}
         }
-        s.marker(Ink::Primary, self.q, 5.0);
+        let end = if self.dir > 0.0 { &self.fwd } else { &self.bwd };
+        match (self.stage, end.last_chunk::<4>()) {
+            (Stage::Building | Stage::Stopped(_), Some(step)) if self.n_alpha > 0 => {
+                s.head(Ink::Primary, step, 5.0);
+            }
+            _ => s.marker(Ink::Primary, self.q, 5.0),
+        }
     }
 }
 

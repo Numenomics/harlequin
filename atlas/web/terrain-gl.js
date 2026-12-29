@@ -145,6 +145,30 @@ export function meshIndices(z, n, moving) {
   return faces;
 }
 
+// Pixels per CSS pixel while the camera moves. A software renderer or a weak
+// GPU cannot fill a Retina plot 60 times a second, so give up resolution until
+// the motion is smooth. A still camera always gets the full `best`.
+export function pacer(slow = 26, floor = 0.75) {
+  let share = 1,
+    last = 0,
+    gaps = [];
+  return function ratio(best, moving, now) {
+    if (!moving) {
+      last = 0;
+      gaps = [];
+      return best;
+    }
+    if (last) gaps.push(now - last);
+    last = now;
+    // The median ignores a lone hitch, such as a new posterior or a hidden tab.
+    if (gaps.length === 7) {
+      if (gaps.sort((a, b) => a - b)[3] > slow) share *= 0.7;
+      gaps = [];
+    }
+    return Math.max(Math.min(best, floor), best * share);
+  };
+}
+
 export function terrainGL(canvas, onLoss) {
   const gl = canvas.getContext("webgl2", { failIfMajorPerformanceCaveat: true, antialias: true });
   if (!gl) return null;
@@ -174,7 +198,10 @@ export function terrainGL(canvas, onLoss) {
   let previousMask;
   const position = gl.createBuffer(),
     latent = gl.createBuffer(),
-    indices = gl.createBuffer();
+    // One index buffer for the still camera and one for the moving camera, so
+    // starting or stopping a turn never rebuilds the mesh.
+    meshes = [gl.createBuffer(), gl.createBuffer()],
+    counts = [0, 0];
   gl.bindBuffer(gl.ARRAY_BUFFER, position);
   gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 20, 0);
   gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 12);
@@ -182,7 +209,6 @@ export function terrainGL(canvas, onLoss) {
   gl.enableVertexAttribArray(1);
   gl.bindBuffer(gl.ARRAY_BUFFER, latent);
   gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 0, 0);
-  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indices);
   gl.enable(gl.DEPTH_TEST);
   const offsetX = uniform("offsetX"),
     camera = uniform("camera"),
@@ -200,7 +226,8 @@ export function terrainGL(canvas, onLoss) {
     showGrid = uniform("showGrid"),
     rim = uniform("rim"),
     rimCut = uniform("rimCut");
-  let previous, previousGrid, previousMotion, count, previousCloud, pointCount;
+  const pace = pacer();
+  let previous, previousGrid, previousCloud, pointCount;
   return function paint({
     z,
     n,
@@ -243,12 +270,16 @@ export function terrainGL(canvas, onLoss) {
       gl.bindBuffer(gl.ARRAY_BUFFER, position);
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
     }
-    if (previous !== z || previousMotion !== moving) {
+    if (previous !== z) {
+      counts.fill(0);
+      previous = z;
+    }
+    const mesh = +moving;
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, meshes[mesh]);
+    if (!counts[mesh]) {
       const faces = meshIndices(z, n, moving);
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, faces, gl.STATIC_DRAW);
-      count = faces.length;
-      previousMotion = moving;
-      previous = z;
+      counts[mesh] = faces.length;
     }
     const show = grid?.length === n * n * 2;
     if (show && previousGrid !== grid) {
@@ -275,7 +306,7 @@ export function terrainGL(canvas, onLoss) {
     }
     if (show) gl.enableVertexAttribArray(2);
     else gl.disableVertexAttribArray(2);
-    const ratio = Math.min(2, window.devicePixelRatio || 1);
+    const ratio = pace(Math.min(2, window.devicePixelRatio || 1), moving, performance.now());
     const width = Math.round(W * ratio),
       height = Math.round(H * ratio);
     if (canvas.width !== width || canvas.height !== height) {
@@ -296,7 +327,7 @@ export function terrainGL(canvas, onLoss) {
     for (const pass of [1, 0]) {
       gl.uniform1i(rim, pass);
       gl.depthMask(!pass);
-      gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, 0);
+      gl.drawElements(gl.TRIANGLES, counts[mesh], gl.UNSIGNED_INT, 0);
     }
     if (!cloud) return;
     gl.bindVertexArray(particles);

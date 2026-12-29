@@ -6,6 +6,9 @@ export const LINK = 8,
   PROFILE = 64,
   SLICE = 128,
   GRID = 256 | 512;
+// The marble. Flagged commands move with it. See `roll`.
+export const ROLL = 1024,
+  HEAD = 12;
 
 // Height of the rim on screen, relative to half the width of the ground.
 export const RELIEF = 0.62;
@@ -20,6 +23,32 @@ export function valley(v, density = false) {
   if (density) return 1 - Math.exp(v);
   const u = -v / DEPTH;
   return u < 0.7 ? u : 1 - 0.3 * Math.exp((0.7 - u) / 0.3);
+}
+
+// The marble covers its last step in the time that the step has on screen. The
+// engine gives the curve of that step, so every place in between is on the true
+// path. `t` runs from 0 to 1. A path ends at the marble, its newest dot waits
+// for it, and an arrow travels with it.
+export function roll(commands, t) {
+  const head = t < 1 && commands.find(({ op }) => op === HEAD);
+  if (!head) return commands;
+  const legs = head.v.length / 2 - 1,
+    leg = Math.floor(t * legs),
+    rest = t * legs - leg;
+  const [ax, ay, cx, cy] = head.v.slice(2 * leg, 2 * leg + 4),
+    [bx, by] = head.v.slice(-2);
+  const x = ax + (cx - ax) * rest,
+    y = ay + (cy - ay) * rest;
+  const done = [...head.v.slice(0, 2 * leg + 2), x, y];
+  return commands.map((command) => {
+    const { op, flags, v } = command;
+    if (command === head) return { ...command, v: done };
+    if (!(flags & ROLL)) return command;
+    if (op === 1) return { ...command, v: [...v.slice(0, -head.v.length), ...done] };
+    if (op === 2) return { ...command, v: v.slice(0, -2) };
+    if (op === 6) return { ...command, v: [v[0] + x - bx, v[1] + y - by, v[2] + x - bx, v[3] + y - by] };
+    return command;
+  });
 }
 
 export function decodeScene(ops, layers, spatial) {
@@ -107,34 +136,47 @@ export function isolines(values, n, level, outside = 0) {
     loops = [];
   const unit = (v) => Math.max(0, Math.min(1, (v + 0.5) / k));
   const at = (i, j) => (i < 0 || j < 0 || i > n || j > n ? outside : values[i + j * k]);
+  const beyond = (x, y) => x < 0 || y < 0 || x > n || y > n;
   function link(a, b) {
-    if (!edges.has(a)) edges.set(a, []);
-    edges.get(a).push(b);
+    const links = edges.get(a);
+    if (links) links.push(b);
+    else edges.set(a, [b]);
   }
-  for (let j = -1; j <= n; j++)
+  for (let j = -1; j <= n; j++) {
+    // Slide the cell along the row. Most cells do not meet the level, and a new
+    // trajectory asks for a new level, so a miss must cost only two reads.
+    let b = at(-1, j),
+      c = at(-1, j + 1);
+    const inner = j >= 0 && j < n;
     for (let i = -1; i <= n; i++) {
-      const a = at(i, j),
-        b = at(i + 1, j),
-        c = at(i + 1, j + 1),
-        e = at(i, j + 1);
-      if (Math.max(a, b, c, e) < level || Math.min(a, b, c, e) >= level) continue;
+      const a = b,
+        e = c;
+      if (inner && i < n) {
+        b = values[i + 1 + j * k];
+        c = values[i + 1 + (j + 1) * k];
+      } else {
+        b = at(i + 1, j);
+        c = at(i + 1, j + 1);
+      }
+      const above = a >= level;
+      if (above === b >= level && above === c >= level && above === e >= level) continue;
       const h = ((j + 1) * stride + i + 1) * 2,
         ids = [];
-      const beyond = (x, y) => x < 0 || y < 0 || x > n || y > n;
-      function cross(id, x, y) {
+      const cross = (id, x, y) => {
         ids.push(id);
         pos.set(id, [unit(x), unit(y), beyond(x, y)]);
-      }
-      if (a >= level !== b >= level) cross(h, i + (level - a) / (b - a), j);
+      };
+      if (above !== b >= level) cross(h, i + (level - a) / (b - a), j);
       if (b >= level !== c >= level) cross(h + 3, i + 1, j + (level - b) / (c - b));
       if (e >= level !== c >= level) cross(h + 2 * stride, i + (level - e) / (c - e), j + 1);
-      if (a >= level !== e >= level) cross(h + 1, i, j + (level - a) / (e - a));
-      if (ids.length === 4 && (a + b + c + e) / 4 >= level !== a >= level) ids.push(ids.shift());
+      if (above !== e >= level) cross(h + 1, i, j + (level - a) / (e - a));
+      if (ids.length === 4 && (a + b + c + e) / 4 >= level !== above) ids.push(ids.shift());
       for (let m = 0; m < ids.length; m += 2) {
         link(ids[m], ids[m + 1]);
         link(ids[m + 1], ids[m]);
       }
     }
+  }
   for (const first of edges.keys()) {
     let id = first;
     const loop = [pos.get(id)];

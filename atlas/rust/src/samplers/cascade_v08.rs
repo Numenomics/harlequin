@@ -2,35 +2,39 @@
 //!
 //! Runs the real Cascade v0.8 engine with an in-memory [`TraceSink`] capturing Phase-0
 //! mode scouting, coordinate-symmetry discovery, warmup basin-evidence screening, and
-//! per-stage chain histories, then publishes production draws live across two chains
-//! and refills with independent batches for continuous stepping.
-use crate::core::{at, mat, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
+//! per-stage chain histories. It then plays production back one leapfrog step at a time
+//! (see [`crate::orbits`]) and refills with independent batches for continuous stepping.
+//!
+//! Like every Markov method in the atlas it runs one chain, so that draws, evaluations and
+//! mixing compare directly. The engine's own default is four, for its R-hat check.
+use crate::core::{at, mat, signed, Chart, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
+use crate::orbits::{self, Eval, Move, Orbit, Visit};
 use crate::rng::Rng;
 use crate::scene::{flag, Ink, Scene};
 use numenomics_cascade::{
     cascade::engine::{
         run_cascade,
         trace::{Trace, TraceSink},
-        CascadeConfig, CascadeDiagnostics, CascadeKernel, OutputContract,
+        CascadeConfig, CascadeDiagnostics, CascadeKernel, OutputContract, SubspaceFunnel,
     },
     target::Target as CascadeTarget,
 };
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 
-const N_CHAINS: usize = 2;
-const INITIAL_DRAWS_PER_CHAIN: usize = 250;
-const REFILL_DRAWS_PER_CHAIN: usize = 500;
-const CHAIN_INKS: [Ink; N_CHAINS] = [Ink::Primary, Ink::Secondary];
+const INITIAL_DRAWS: usize = 500;
+const REFILL_DRAWS: usize = 1000;
 const NAMES: [&str; 4] = [
     "Scout & symmetry",
     "Warmup & basin evidence",
     "Freeze plan",
-    "Production chains",
+    "Production chain",
 ];
 
 struct AtlasTarget<'a> {
     o: &'a Oracle,
+    /// Every gradient call in order, after the number of evaluations that came before it.
+    log: Mutex<Vec<(u64, Eval)>>,
 }
 
 impl CascadeTarget for AtlasTarget<'_> {
@@ -49,12 +53,15 @@ impl CascadeTarget for AtlasTarget<'_> {
         if x.len() != 2 || grad.len() != 2 || !(x[0].is_finite() && x[1].is_finite()) {
             return f64::NEG_INFINITY;
         }
+        let before = self.o.evals();
         let (lp, g) = self.o.lp_grad([x[0], x[1]]);
-        grad[0] = g[0];
-        grad[1] = g[1];
-        if !(g[0].is_finite() && g[1].is_finite()) {
-            return f64::NEG_INFINITY;
-        }
+        grad.copy_from_slice(&g);
+        let lp = if g[0].is_finite() && g[1].is_finite() {
+            lp
+        } else {
+            f64::NEG_INFINITY
+        };
+        self.log.lock().unwrap().push((before, Eval { x: [x[0], x[1]], lp, g }));
         lp
     }
 }
@@ -70,10 +77,12 @@ struct TracedBasin {
 #[derive(Default)]
 struct CapturedTrace {
     basins: Vec<TracedBasin>,
-    /// Separate strided polylines per `(stage, chain)` so stage transitions never draw false jumps.
+    /// Separate strided polylines per stage so stage transitions never draw false jumps.
     warmup_paths: Vec<Vec<[f64; 2]>>,
-    /// Final recorded warmup position per chain (in sampling coordinates).
-    warmup_ends: [Option<[f64; 2]>; N_CHAINS],
+    /// Final recorded warmup position (in sampling coordinates).
+    warmup_end: Option<[f64; 2]>,
+    /// The funnel maps that the engine fits to each stage it reports, in order.
+    funnels: Vec<Vec<SubspaceFunnel>>,
     tournament_explorers: usize,
     tournament_dropped: usize,
 }
@@ -89,7 +98,8 @@ impl TraceSink for AtlasTraceSink {
             // Reset per-attempt state so symmetry-refutation retries never concatenate stale data.
             cap.basins.clear();
             cap.warmup_paths.clear();
-            cap.warmup_ends = [None; N_CHAINS];
+            cap.warmup_end = None;
+            cap.funnels.clear();
             cap.tournament_explorers = 0;
             cap.tournament_dropped = 0;
             let n_pruned = data.get("pruned_traps").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -130,11 +140,18 @@ impl TraceSink for AtlasTraceSink {
         }
     }
 
-    fn history(&self, _stage: &str, chain: usize, positions: &[Vec<f64>], _grads: &[Vec<f64>]) {
+    fn history(&self, stage: &str, _chain: usize, positions: &[Vec<f64>], grads: &[Vec<f64>]) {
         if positions.is_empty() {
             return;
         }
         let mut cap = self.inner.lock().unwrap();
+        // The engine looks for a funnel after these two stages, with this fit on these draws.
+        if stage == "stage1" || stage == "stage2" {
+            let found = SubspaceFunnel::fit(&[(positions, grads)]);
+            if !found.is_empty() {
+                cap.funnels.push(found);
+            }
+        }
         let stride = (positions.len() / 64).max(1);
         let mut path = Vec::with_capacity((positions.len() / stride) + 1);
         for p in positions.iter().step_by(stride) {
@@ -148,9 +165,7 @@ impl TraceSink for AtlasTraceSink {
                 if path.last().copied() != Some(end) {
                     path.push(end);
                 }
-                if chain < N_CHAINS {
-                    cap.warmup_ends[chain] = Some(end);
-                }
+                cap.warmup_end = Some(end);
             }
         }
         if path.len() >= 2 {
@@ -192,15 +207,17 @@ pub struct CascadeV08 {
     total_divergences: u64,
     basins: Vec<TracedBasin>,
     warmup_paths: Vec<Vec<[f64; 2]>>,
-    warmup_ends: [Option<[f64; 2]>; N_CHAINS],
+    warmup_end: Option<[f64; 2]>,
     tournament_explorers: usize,
     tournament_dropped: usize,
     fit_ellipse: Option<([f64; 2], [f64; 3])>,
-    chains: [Vec<[f64; 2]>; N_CHAINS],
-    cursor: [usize; N_CHAINS],
-    heads: [Option<[f64; 2]>; N_CHAINS],
-    prev_head: Option<[f64; 2]>,
-    last_chain: usize,
+    /// The draws of the current batch, and the trajectory behind each if the kernel integrates.
+    chain: Vec<[f64; 2]>,
+    orbits: Vec<Orbit>,
+    /// The transition on screen, how many of its moves are done, and whether it has drawn.
+    cursor: usize,
+    shown: usize,
+    landed: bool,
     draws: Draws,
     error: Option<String>,
 }
@@ -230,27 +247,30 @@ impl CascadeV08 {
             total_divergences: 0,
             basins: Vec::new(),
             warmup_paths: Vec::new(),
-            warmup_ends: [None; N_CHAINS],
+            warmup_end: None,
             tournament_explorers: 0,
             tournament_dropped: 0,
             fit_ellipse: None,
-            chains: [Vec::new(), Vec::new()],
-            cursor: [0; N_CHAINS],
-            heads: [None; N_CHAINS],
-            prev_head: None,
-            last_chain: 0,
+            chain: Vec::new(),
+            orbits: Vec::new(),
+            cursor: 0,
+            shown: 0,
+            landed: false,
             draws: Draws::new(DrawKind::Markov),
             error: None,
         }
     }
 
     fn run_batch(&mut self, o: &Oracle, draws_per_chain: usize, seed: u64, initial: bool) {
+        let first_eval = o.evals();
         let cap = Arc::new(Mutex::new(CapturedTrace::default()));
-        let trace = Some(Trace::new(AtlasTraceSink { inner: Arc::clone(&cap) }));
+        let trace = Some(Trace::new(AtlasTraceSink {
+            inner: Arc::clone(&cap),
+        }));
         let cfg = CascadeConfig {
             max_evals: 0,
             max_seconds: None,
-            n_chains: N_CHAINS,
+            n_chains: 1,
             draws_per_chain,
             warmup_frac: 0.30,
             seed,
@@ -262,8 +282,12 @@ impl CascadeV08 {
             trace,
             ..CascadeConfig::default()
         };
-        let t = AtlasTarget { o };
+        let t = AtlasTarget {
+            o,
+            log: Mutex::default(),
+        };
         let out = run_cascade(&t, &cfg);
+        let evals = t.log.into_inner().unwrap();
         if out.abstained || out.chains.is_empty() || out.chains.iter().all(Vec::is_empty) {
             self.error = Some(
                 out.abstain_reason
@@ -271,22 +295,18 @@ impl CascadeV08 {
             );
             return;
         }
-        let mut new_chains: [Vec<[f64; 2]>; N_CHAINS] = [Vec::new(), Vec::new()];
-        for (c, raw) in out.chains.iter().take(N_CHAINS).enumerate() {
-            new_chains[c] = raw
-                .iter()
-                .filter(|p| p.len() >= 2 && p[0].is_finite() && p[1].is_finite())
-                .map(|p| [p[0], p[1]])
-                .collect();
-        }
-        if new_chains.iter().all(Vec::is_empty) {
+        let chain: Vec<[f64; 2]> = out.chains[0]
+            .iter()
+            .filter(|p| p.len() >= 2 && p[0].is_finite() && p[1].is_finite())
+            .map(|p| [p[0], p[1]])
+            .collect();
+        if chain.is_empty() {
             self.error = Some("No finite draws returned".into());
             return;
         }
         // Refresh diagnostics, basins, and empirical target-space geometry on every batch so
         // independent refills never display stale routing or connect unrelated chains.
-        let transformed_warmup =
-            out.diagnostics.cond_gaussian_active || out.diagnostics.subspace_funnel_active;
+        let transformed_warmup = out.diagnostics.cond_gaussian_active || out.diagnostics.subspace_funnel_active;
         let captured = cap.lock().unwrap();
         self.basins = captured.basins.clone();
         self.tournament_explorers = captured.tournament_explorers;
@@ -295,29 +315,45 @@ impl CascadeV08 {
             // `TraceSink::history` records sampling coordinates; omit overlay when a funnel
             // bijection was active so we never plot transformed coordinates in target space.
             self.warmup_paths.clear();
-            self.warmup_ends = [None; N_CHAINS];
+            self.warmup_end = None;
         } else {
             self.warmup_paths = captured.warmup_paths.clone();
-            self.warmup_ends = captured.warmup_ends;
+            self.warmup_end = captured.warmup_end;
         }
         if initial {
-            self.skipped_warmup = captured.warmup_paths.is_empty()
-                && out.diagnostics.kernel != Some(CascadeKernel::AdaptiveWalnuts);
+            self.skipped_warmup =
+                captured.warmup_paths.is_empty() && out.diagnostics.kernel != Some(CascadeKernel::AdaptiveWalnuts);
         }
-        self.total_divergences += out.diagnostics.n_divergent;
-        self.fit_ellipse = Self::empirical_ellipse(&new_chains);
-        self.diag = Some(out.diagnostics);
-        self.chains = new_chains;
-        self.cursor = [0; N_CHAINS];
-        // Clear chain heads on batch boundaries so production never draws a zero-length move
-        // on draw 0 or connects the end of one independent run to the start of the next.
-        self.heads = [None; N_CHAINS];
-        self.prev_head = None;
+        let d = out.diagnostics;
+        self.orbits = if d.kernel == Some(CascadeKernel::AdaptiveWalnuts) {
+            // With a funnel, the kernel integrates in the coordinates of one of the maps or of
+            // both composed. Only the right one explains the evaluations.
+            let charts = if d.subspace_funnel_active {
+                let mut charts = captured.funnels.clone();
+                charts.push(captured.funnels.concat());
+                charts
+            } else {
+                vec![Vec::new()]
+            };
+            let cut = evals.partition_point(|(n, _)| n - first_eval < d.warmup_evals);
+            let evals: Vec<Eval> = evals.into_iter().map(|(_, e)| e).collect();
+            let (warmup, production) = evals.split_at(cut);
+            orbits::recover(warmup, production, &chain, d.walnuts_max_halvings as u8, &charts).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        drop(captured);
+        self.total_divergences += d.n_divergent;
+        self.fit_ellipse = Self::empirical_ellipse(&chain);
+        self.diag = Some(d);
+        self.chain = chain;
+        self.cursor = 0;
+        self.shown = 0;
+        self.landed = false;
         self.solved = true;
     }
 
-    fn empirical_ellipse(chains: &[Vec<[f64; 2]>; N_CHAINS]) -> Option<([f64; 2], [f64; 3])> {
-        let pts: Vec<[f64; 2]> = chains.iter().flatten().copied().collect();
+    fn empirical_ellipse(pts: &[[f64; 2]]) -> Option<([f64; 2], [f64; 3])> {
         if pts.len() < 4 {
             return None;
         }
@@ -327,7 +363,7 @@ impl CascadeV08 {
         let mut cxx = 0.0;
         let mut cxy = 0.0;
         let mut cyy = 0.0;
-        for p in &pts {
+        for p in pts {
             let dx = p[0] - mx;
             let dy = p[1] - my;
             cxx += dx * dx;
@@ -339,49 +375,106 @@ impl CascadeV08 {
         Some(([mx, my], chol))
     }
 
-    fn emit_draw(&mut self, o: &Oracle, rng: &mut Rng) -> bool {
-        let mut chosen = None;
-        let start = self.draws.len() % N_CHAINS;
-        for offset in 0..N_CHAINS {
-            let c = (start + offset) % N_CHAINS;
-            if self.cursor[c] < self.chains[c].len() {
-                chosen = Some(c);
-                break;
-            }
-        }
-        let c = match chosen {
-            Some(c) => c,
-            None => {
-                let next_seed = rng.next_u64();
-                self.run_batch(o, REFILL_DRAWS_PER_CHAIN, next_seed, false);
+    /// The next move of the current trajectory, or its draw once every move is done. A kernel
+    /// without trajectories draws on every step.
+    fn advance(&mut self, o: &Oracle, rng: &mut Rng) -> bool {
+        if self.landed {
+            self.landed = false;
+            self.shown = 0;
+            self.cursor += 1;
+            if self.cursor == self.chain.len() {
+                let seed = rng.next_u64();
+                self.run_batch(o, REFILL_DRAWS, seed, false);
                 if self.error.is_some() {
                     return false;
                 }
-                (0..N_CHAINS).find(|&i| self.cursor[i] < self.chains[i].len()).unwrap_or(0)
             }
-        };
-        if self.cursor[c] >= self.chains[c].len() {
+        }
+        if self
+            .orbits
+            .get(self.cursor)
+            .is_some_and(|orbit| self.shown < orbit.moves.len())
+        {
+            self.shown += 1;
             return false;
         }
-        let pt = self.chains[c][self.cursor[c]];
-        self.cursor[c] += 1;
-        self.prev_head = self.heads[c];
-        self.heads[c] = Some(pt);
-        self.last_chain = c;
-        self.draws.push(pt, 1.0);
+        self.landed = true;
+        self.draws.push(self.chain[self.cursor], 1.0);
         true
     }
 
-    fn is_jump_kernel(&self) -> bool {
-        let Some(d) = &self.diag else {
-            return false;
+    /// The trajectory on screen, up to the last move made.
+    fn flight(&self) -> Option<Flight<'_>> {
+        let orbit = self.orbits.get(self.cursor)?;
+        let side = || Side {
+            visits: vec![orbit.start],
+            path: orbit.start.x.to_vec(),
         };
-        d.symmetry_spread
-            || matches!(
-                d.kernel,
-                Some(CascadeKernel::FrozenStudentImh | CascadeKernel::MultiChartBridge)
-            )
+        let mut f = Flight {
+            orbit,
+            front: side(),
+            back: side(),
+            last: None,
+        };
+        for m in &orbit.moves[..self.shown] {
+            if let Move::Step { forward, to, drift, .. } = m {
+                let side = if *forward { &mut f.front } else { &mut f.back };
+                side.visits.push(*to);
+                side.path.extend(drift.as_flattened());
+            }
+            f.last = Some(m);
+        }
+        Some(f)
     }
+
+    /// The draw before the current one in this batch. Batches are independent.
+    fn previous(&self) -> Option<[f64; 2]> {
+        self.cursor.checked_sub(1).map(|i| self.chain[i])
+    }
+}
+
+struct Flight<'a> {
+    orbit: &'a Orbit,
+    front: Side,
+    back: Side,
+    last: Option<&'a Move>,
+}
+
+/// One end of the trajectory, from the starting state outwards.
+struct Side {
+    visits: Vec<Visit>,
+    path: Vec<f64>,
+}
+
+impl Flight<'_> {
+    fn states(&self) -> usize {
+        self.front.visits.len() + self.back.visits.len() - 1
+    }
+
+    fn energy_chart(&self) -> Chart {
+        let steps = self.back.visits[1..]
+            .iter()
+            .rev()
+            .chain(&self.front.visits)
+            .flat_map(|v| [v.u, v.k])
+            .collect();
+        Chart::Energy {
+            start: self.orbit.start.u + self.orbit.start.k,
+            steps,
+        }
+    }
+}
+
+/// The size of a leapfrog step at a WALNUTS level.
+fn step_size(level: u8) -> String {
+    match level {
+        0 => "h".into(),
+        _ => format!("h/{}", 1u32 << level),
+    }
+}
+
+fn kernel_integrates(d: &CascadeDiagnostics) -> bool {
+    d.kernel == Some(CascadeKernel::AdaptiveWalnuts)
 }
 
 impl Sampler for CascadeV08 {
@@ -390,7 +483,7 @@ impl Sampler for CascadeV08 {
             return false;
         }
         if !self.solved {
-            self.run_batch(o, INITIAL_DRAWS_PER_CHAIN, self.seed, true);
+            self.run_batch(o, INITIAL_DRAWS, self.seed, true);
             return false;
         }
         match self.stage {
@@ -410,7 +503,7 @@ impl Sampler for CascadeV08 {
                 self.stage = Stage::Chain;
                 false
             }
-            Stage::Chain => self.emit_draw(o, rng),
+            Stage::Chain => self.advance(o, rng),
         }
     }
 
@@ -421,12 +514,30 @@ impl Sampler for CascadeV08 {
         if !self.solved {
             return Phase::new("Running Phase-0 scout & routing", Tone::Secondary);
         }
+        if self.stage == Stage::Chain && !self.landed {
+            if let Some(f) = self.flight() {
+                return match f.last {
+                    Some(Move::Step { level: 0, .. }) => Phase::new("WALNUTS step", Tone::Active),
+                    Some(Move::Step { level, .. }) => {
+                        Phase::new(format!("WALNUTS step at {}", step_size(*level)), Tone::Active)
+                    }
+                    Some(Move::Coarse { level, .. }) => {
+                        Phase::new(format!("{} too coarse, halving", step_size(*level)), Tone::Warning)
+                    }
+                    None => Phase::new(NAMES[Stage::Chain as usize], Tone::Active),
+                };
+            }
+        }
         Phase::new(NAMES[self.stage as usize], Tone::Active)
     }
 
     fn narrate(&self) -> Narration {
         if let Some(e) = &self.error {
-            return Narration::new("Run stopped", e.clone(), "The engine could not continue from this state.");
+            return Narration::new(
+                "Run stopped",
+                e.clone(),
+                "The engine could not continue from this state.",
+            );
         }
         let Some(d) = &self.diag else {
             return Narration::new(
@@ -457,31 +568,75 @@ impl Sampler for CascadeV08 {
             )
             .fact("Kernel", kernel),
             Stage::Chain => {
-                let Some(q) = self.heads[self.last_chain] else {
+                let flight = self.flight();
+                if !self.landed && flight.as_ref().is_none_or(|f| f.last.is_none()) {
                     return Narration::new(
                         "Ready for production draws",
-                        "Both chains start from their converged warmup endpoints.",
-                        "Running two independent chains lets you compare convergence and mixing directly.",
+                        "The chain starts from where warmup ended.",
+                        "Warmup fixed the metric and the step size, so from here on the chain keeps the posterior exactly.",
                     );
-                };
-                let mut said = Narration::new(
-                    format!("Chain {} emitted a draw", self.last_chain + 1),
-                    match self.prev_head {
-                        Some(p) if p == q => format!("Chain stayed at {}, recording it again.", at(q)),
-                        Some(p) => format!("Chain moved from {} to {}.", at(p), at(q)),
-                        None => format!("First draw of this batch landed at {}.", at(q)),
-                    },
-                    if self.is_jump_kernel() {
-                        "The dashed arc connects consecutive draws across a nonlocal jump without traversing the space between them."
-                    } else {
-                        "The line connects consecutive chain draws; the underlying trajectory followed curved local dynamics between them."
-                    },
-                )
-                .fact("Kernel", kernel);
-                if let (Some(p), false) = (self.prev_head, self.is_jump_kernel()) {
-                    said = said.fact("Displacement", format!("{:.2}", (q[0] - p[0]).hypot(q[1] - p[1])));
                 }
-                said
+                let q = self.chain[self.cursor];
+                let Some(f) = flight else {
+                    return Narration::new(
+                        "Recorded a draw",
+                        match self.previous() {
+                            Some(p) if p == q => format!("The chain stayed at {} and records it again.", at(q)),
+                            Some(p) => format!("The chain moved from {} to {}.", at(p), at(q)),
+                            None => format!("The first draw of this batch landed at {}.", at(q)),
+                        },
+                        if kernel_integrates(d) {
+                            "The dashed arc connects consecutive draws. It does not show the trajectory between them."
+                        } else {
+                            "This kernel jumps to a proposal without visiting the space in between, which the dashed arc spans."
+                        },
+                    )
+                    .fact("Kernel", kernel);
+                };
+                let said = match f.last {
+                    _ if self.landed => {
+                        let chosen = f.orbit.chosen;
+                        let n = f.states();
+                        if chosen == q {
+                            Narration::new(
+                                "Drew a state from the trajectory",
+                                format!("Selected {} from {n} states.", at(q)),
+                                "States with less energy error are more likely. Then the chain draws a new momentum and rolls on from here.",
+                            )
+                        } else {
+                            Narration::new(
+                                "Drew a state and moved it to a mirror image",
+                                format!("Selected {} from {n} states and recorded its image {}.", at(chosen), at(q)),
+                                "Scouting found that the density has this symmetry. Sending each draw to a random copy covers all copies equally.",
+                            )
+                        }
+                    }
+                    Some(Move::Coarse { level, .. }) => Narration::new(
+                        "Turned down a coarse step",
+                        format!("A trial at {} failed the energy check for this curvature.", step_size(*level)),
+                        "WALNUTS tries the same stretch again with half the step size. The chain can pass a narrow neck and still take long steps elsewhere.",
+                    ),
+                    Some(Move::Step { level, .. }) if *level > 0 => Narration::new(
+                        format!("Took a leapfrog step at {}", step_size(*level)),
+                        format!("One of {} short steps that replace a whole step here.", 1u32 << level),
+                        "The step size follows the local curvature. Trials back from the end correct for how likely this choice was.",
+                    ),
+                    _ => Narration::new(
+                        "Took a leapfrog step",
+                        "Extended one end of the trajectory by a full step.",
+                        "The trajectory doubles in length until it starts to turn back on itself, as in NUTS.",
+                    ),
+                };
+                let end = match f.last {
+                    Some(Move::Step { to, .. }) => Some(to.u + to.k - f.orbit.start.u - f.orbit.start.k),
+                    _ => None,
+                };
+                let said = said.fact("Trajectory states", f.states().to_string());
+                match end.filter(|_| !self.landed) {
+                    Some(dh) => said.fact("Energy error ΔH", signed(dh)),
+                    None => said,
+                }
+                .chart(f.energy_chart())
             }
         }
     }
@@ -633,14 +788,7 @@ impl Sampler for CascadeV08 {
         if !multimodal_charts && matches!(self.stage, Stage::Warmup | Stage::Freeze | Stage::Chain) {
             if let Some((mean, chol)) = self.fit_ellipse {
                 for r in [1.0, 2.0] {
-                    s.ellipse(
-                        Ink::Frame,
-                        mean,
-                        chol,
-                        r,
-                        0.75,
-                        if r == 1.0 { 0 } else { flag::DASHED },
-                    );
+                    s.ellipse(Ink::Frame, mean, chol, r, 0.75, if r == 1.0 { 0 } else { flag::DASHED });
                 }
             }
         }
@@ -648,31 +796,135 @@ impl Sampler for CascadeV08 {
         // Genuine warmup endpoints in Freeze (when available in target coordinates); live chain
         // markers and intra-batch moves during Production.
         if self.stage == Stage::Freeze {
-            for end in self.warmup_ends.iter().flatten() {
-                s.marker(Ink::Frame, *end, 5.0);
+            if let Some(end) = self.warmup_end {
+                s.marker(Ink::Frame, end, 5.0);
             }
         } else if self.stage == Stage::Chain {
-            for (c, head) in self.heads.iter().enumerate() {
-                if let Some(p) = *head {
-                    s.marker(CHAIN_INKS[c], p, 5.0);
+            match self.flight() {
+                Some(f) => self.draw_flight(&f, s),
+                None if self.landed => {
+                    let q = self.chain[self.cursor];
+                    if let Some(p) = self.previous() {
+                        arc(s, Ink::Primary, p, q);
+                    }
+                    s.marker(Ink::Primary, q, 5.0);
                 }
+                None => {}
             }
-            if let (Some(prev), Some(curr)) = (self.prev_head, self.heads[self.last_chain]) {
-                let ink = CHAIN_INKS[self.last_chain];
-                let seg = [prev[0], prev[1], curr[0], curr[1]];
-                if self.is_jump_kernel() {
-                    s.with_role(flag::LINK, |s| s.dashed(ink, &seg, 1.5, 0.85));
-                } else {
-                    s.path(ink, &seg, 1.85, 0.92);
-                }
+        }
+    }
+}
+
+/// A jump. The arc is not a path.
+fn arc(s: &mut Scene, ink: Ink, from: [f64; 2], to: [f64; 2]) {
+    s.with_role(flag::LINK, |s| {
+        s.dashed(ink, &[from[0], from[1], to[0], to[1]], 1.5, 0.85)
+    });
+}
+
+impl CascadeV08 {
+    fn draw_flight(&self, f: &Flight, s: &mut Scene) {
+        let start = f.orbit.start;
+        if self.landed {
+            let q = self.chain[self.cursor];
+            for side in [&f.front, &f.back] {
+                s.path(Ink::Accept, &side.path, 2.0, 0.7);
             }
+            s.ring(Ink::Accept, f.orbit.chosen, 9.0, 0.9);
+            if f.orbit.chosen != q {
+                arc(s, Ink::Focus, f.orbit.chosen, q);
+            }
+            s.marker(Ink::Primary, q, 5.0);
+            return;
+        }
+        // The total energy bounds the trajectory. With a funnel map it also counts the map's
+        // volume, which is not a level of the density.
+        if self.diag.as_ref().is_some_and(|d| !d.subspace_funnel_active) {
+            s.level(Ink::Focus, -(start.u + start.k), 1.4, 0.55, flag::DASHED);
+        }
+        let grown = match f.last {
+            Some(Move::Step { forward, .. }) => Some(*forward),
+            _ => None,
+        };
+        for (forward, ink, side) in [(true, Ink::Primary, &f.front), (false, Ink::Secondary, &f.back)] {
+            s.with_role(if grown == Some(forward) { flag::ROLL } else { 0 }, |s| {
+                s.path(ink, &side.path, 2.0, 0.95);
+                s.dots(
+                    ink,
+                    &side.visits.iter().flat_map(|v| v.x).collect::<Vec<f64>>(),
+                    1.8,
+                    0.8,
+                );
+            });
+        }
+        s.ring(Ink::Frame, start.x, 6.0, 0.7);
+        match f.last {
+            Some(Move::Step { forward, drift, .. }) => {
+                let path = if *forward { &f.front.path } else { &f.back.path };
+                s.head(Ink::Primary, &path[path.len() - 2 * (drift.len() + 1)..], 5.0);
+            }
+            Some(Move::Coarse { path, .. }) => {
+                s.dashed(Ink::Reject, path.as_flattened(), 1.6, 0.8);
+                s.ring(Ink::Reject, path[path.len() - 1], 5.0, 0.9);
+                s.marker(Ink::Primary, path[0], 5.0);
+            }
+            None => s.marker(Ink::Primary, start.x, 5.0),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::Engine;
+
+    /// Every WALNUTS batch plays back as real leapfrog steps, through the funnel maps as well,
+    /// and each trajectory begins where the one before it selected a state.
+    #[test]
+    fn walnuts_draws_come_from_recovered_trajectories() {
+        let (mut mapped, mut halved, mut mirrored) = (0, 0, 0);
+        for id in crate::targets::ALL_TARGETS {
+            for seed in 0..6 {
+                let o = Oracle::new(crate::targets::Target::new(id, 1));
+                let mut s = CascadeV08::new(&o, [f64::NAN; 2], &mut Rng::new(seed));
+                s.run_batch(&o, 250, 77 * seed + 5, true);
+                let d = s.diag.as_ref().unwrap();
+                if d.kernel != Some(CascadeKernel::AdaptiveWalnuts) {
+                    assert!(s.orbits.is_empty());
+                    continue;
+                }
+                assert_eq!(s.orbits.len(), s.chain.len(), "{} seed {seed}: not recovered", id.key());
+                mapped += usize::from(d.subspace_funnel_active);
+                for (i, orbit) in s.orbits.iter().enumerate() {
+                    if i > 0 {
+                        assert_eq!(orbit.start.x, s.orbits[i - 1].chosen);
+                    }
+                    let mut visited = vec![orbit.start];
+                    let mut ends = [orbit.start.x; 2];
+                    for m in &orbit.moves {
+                        match m {
+                            Move::Step { forward, to, drift, .. } => {
+                                visited.push(*to);
+                                let from = std::mem::replace(&mut ends[usize::from(*forward)], to.x);
+                                assert_eq!(drift.last(), Some(&to.x));
+                                assert_eq!(drift.len() > 1, d.subspace_funnel_active);
+                                // A curve through the wrong map would jump at one of its ends.
+                                let curve: Vec<_> = std::iter::once(&from).chain(drift).collect();
+                                let pieces = curve.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]));
+                                let (longest, sum) = pieces.fold((0.0, 0.0), |(m, s), l| (l.max(m), s + l));
+                                assert!(drift.len() == 1 || longest < 0.6 * sum, "{curve:?}");
+                            }
+                            Move::Coarse { .. } => halved += 1,
+                        }
+                    }
+                    assert!(visited.iter().any(|v| v.x == orbit.chosen));
+                    assert!(visited.iter().all(|v| v.k >= 0.0));
+                    mirrored += usize::from(orbit.chosen != s.chain[i]);
+                }
+            }
+        }
+        assert!(mapped > 0 && halved > 0 && mirrored > 0, "{mapped} {halved} {mirrored}");
+    }
 
     #[test]
     fn cascade_v08_runs_and_approaches_key_geometries() {
