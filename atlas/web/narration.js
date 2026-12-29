@@ -44,7 +44,7 @@ function chart(canvas, [kind, ...data], palette) {
   const draw = [null, energy, ladder, bands][kind];
   if (!draw || !data.length) return "";
   const W = 300,
-    H = 92,
+    H = 74,
     scale = Math.max(2, window.devicePixelRatio || 1);
   canvas.width = W * scale;
   canvas.height = H * scale;

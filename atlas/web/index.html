@@ -24,7 +24,7 @@
     <script defer src="./theme.js"></script>
     <script type="module" src="./app.js"></script>
   </head>
-  <body>
+  <body class="atlas">
     <header class="num-header">
       <div class="num-nav">
         <a class="num-brand" href="https://numenomics.com/">
@@ -128,7 +128,7 @@
               >5×</output
             ></label
           >
-          <span id="status" class="status">Paused</span><span id="seed"></span>
+          <span id="status" class="status">Paused</span>
         </div>
         <figure>
           <div class="perspective">
@@ -156,11 +156,11 @@
               aria-label="Posterior density with sampled points, marginal distributions, and current move"
             ></canvas>
             <output id="probe" hidden></output>
-          </div>
-          <figcaption aria-label="Visible layers">
             <p id="heightNote" hidden>
               Height is potential energy, U = −log π. Valleys are high-density regions; contours are 1 nat apart.
             </p>
+          </div>
+          <figcaption aria-label="Visible layers">
             <button class="key" data-layer="hpd" aria-pressed="true">
               <i class="band"></i>HPD 50 · 80 · 95 · 99%
             </button>
@@ -185,26 +185,22 @@
             </button>
           </figcaption>
         </figure>
-        <aside>
-          <section id="move" aria-live="polite">
-            <h2 class="section-title">This move</h2>
-            <h3 data-move="title"></h3>
-            <p data-move="what"></p>
-            <p data-move="why" class="why"></p>
-            <div data-move="figure" class="chart" hidden>
-              <canvas data-move="chart" width="300" height="92" aria-hidden="true"></canvas>
-              <p data-move="caption"></p>
-            </div>
-            <dl data-move="facts"></dl>
-          </section>
-          <section>
-            <h2 class="section-title">Run stages <span class="tag" id="source"></span></h2>
-            <ol id="pipeline"></ol>
-            <p id="event"></p>
+        <section id="stages">
+          <h2 class="section-title">Run stages</h2>
+          <ol id="pipeline"></ol>
+          <p id="event"></p>
+        </section>
+        <aside data-view="readout">
+          <section class="parameters">
+            <h2 class="section-title">Parameters <span id="seed"></span></h2>
+            <div id="inputs"></div>
+            <label class="setting pause-stage"
+              ><input type="checkbox" id="pauseStage" />Pause at stage changes</label
+            >
           </section>
           <section>
             <h2 class="section-title">Live readout</h2>
-            <dl>
+            <dl class="counts">
               <div class="line">
                 <dt>Draws</dt>
                 <dd id="draws"></dd>
@@ -215,46 +211,77 @@
               </div>
             </dl>
           </section>
-          <section class="parameters">
-            <h2 class="section-title">Parameters</h2>
-            <div id="inputs"></div>
-            <label class="setting pause-stage"
-              ><input type="checkbox" id="pauseStage" />Pause at stage changes</label
-            >
+          <div class="views" role="group" aria-label="Side panel">
+            <button data-view="readout" aria-pressed="true">Readout</button>
+            <button data-view="move" aria-pressed="false">This move</button>
+            <button data-view="about" aria-pressed="false">Background</button>
+          </div>
+          <dl id="metrics"></dl>
+          <section id="move" aria-live="polite">
+            <h2 class="section-title">This move</h2>
+            <h3 data-move="title"></h3>
+            <p data-move="what"></p>
+            <p data-move="why" class="why"></p>
+            <div data-move="figure" class="chart" hidden>
+              <canvas data-move="chart" width="300" height="74" aria-hidden="true"></canvas>
+              <p data-move="caption"></p>
+            </div>
+            <dl data-move="facts"></dl>
+          </section>
+          <section class="notes">
+            <article>
+              <h2 id="methodHeading"></h2>
+              <p id="summary"></p>
+              <p id="formula" class="formula"></p>
+            </article>
+            <article>
+              <h2 id="targetHeading"></h2>
+              <p id="blurb"></p>
+              <p id="equation" class="formula"></p>
+            </article>
           </section>
         </aside>
       </main>
-      <section class="notes">
-        <article>
-          <h2 id="targetHeading"></h2>
-          <p id="blurb"></p>
-          <p id="equation" class="formula"></p>
-        </article>
-        <article>
-          <h2 id="methodHeading"></h2>
-          <p id="summary"></p>
-          <p id="formula" class="formula"></p>
-        </article>
-      </section>
       <footer>
         <span>For benchmarks, see <a href="https://apin.numenomics.com">apin</a>.</span>
         <span>Logo painted by my <a href="https://www.artandfun.net/">lovely&nbsp;mom</a>.</span>
-        <details>
-          <summary>Plot guide and keyboard shortcuts</summary>
-          <p>
-            Each contour encloses the labeled share of posterior mass. Along the top and right edges, green strips show
-            the exact marginal densities and plum lines trace the empirical draws. Larger dots carry more weight, and
-            clicking any run stage replays the chain from its seed and pauses there.<br />
-            In 3D, height plots potential energy U = −log π, so high-density regions form valleys that trajectories roll
-            into. Contours sit 1 nat apart, and walls flatten into a rim above 7 nats. Toggle Linear density to view
-            linear inverted density instead. Continuous paths hug the surface, while raised arcs connect discrete jumps without
-            implying the sampler visited the space between them. Horizontal ellipses show fitted scales at the center’s
-            height, and draws remain visible through ridges. Drag or use the arrow keys to orbit, scroll or press + and
-            − to zoom, and click the zoom readout or press 0 to reset. Switch back to 2D for probability contours,
-            coordinates, and marginals.<br />
-            Shortcuts: Space plays or pauses, S steps forward, B steps back, N advances to the next phase or draw, and R
-            picks a new seed.
-          </p>
+        <details id="guide">
+          <summary>Guide and shortcuts</summary>
+          <div class="guide">
+            <section>
+              <h2>In 2D</h2>
+              <p>
+                Each contour encloses the labeled share of posterior mass. Along the top and right edges, green strips
+                show the exact marginal densities and plum lines trace the empirical draws. Larger dots carry more
+                weight, and clicking any run stage replays the chain from its seed and pauses there.
+              </p>
+              <h2>Keyboard shortcuts</h2>
+              <dl>
+                <div><dt><kbd>Space</kbd></dt><dd>Play or pause</dd></div>
+                <div><dt><kbd>S</kbd></dt><dd>Step forward</dd></div>
+                <div><dt><kbd>B</kbd></dt><dd>Step back</dd></div>
+                <div><dt><kbd>N</kbd></dt><dd>Next phase or draw</dd></div>
+                <div><dt><kbd>R</kbd></dt><dd>New seed</dd></div>
+              </dl>
+            </section>
+            <section>
+              <h2>In 3D</h2>
+              <p>
+                Height plots potential energy U = −log π, so high-density regions form valleys that trajectories roll
+                into. Contours sit 1 nat apart, and walls flatten into a rim above 7 nats. Toggle Linear density to view
+                linear inverted density instead.
+              </p>
+              <p>
+                Continuous paths hug the surface, while raised arcs connect discrete jumps without implying the sampler
+                visited the space between them. Horizontal ellipses show fitted scales at the center’s height, and draws
+                remain visible through ridges.
+              </p>
+              <p>
+                Drag or use the arrow keys to orbit, scroll or press + and − to zoom, and click the zoom readout or press
+                0 to reset. Switch back to 2D for probability contours, coordinates, and marginals.
+              </p>
+            </section>
+          </div>
         </details>
       </footer>
     </div>

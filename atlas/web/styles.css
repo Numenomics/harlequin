@@ -372,7 +372,6 @@ svg {
 .action,
 .line,
 .key,
-.tag,
 .section-title,
 .setting,
 .menu-top,
@@ -449,7 +448,7 @@ h1 {
 }
 main {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(282px, 26vw, 350px);
+  grid-template: auto auto 1fr / minmax(0, 1fr) clamp(282px, 26vw, 350px);
   column-gap: 24px;
   align-items: start;
   border-top: 1px solid var(--num-line);
@@ -546,9 +545,8 @@ input[type="range"]::-moz-range-thumb {
   box-shadow: 0 0 0 3px var(--num-moss-wash);
 }
 #seed {
-  padding-left: 14px;
-  border-left: 1px solid var(--num-line);
-  font-size: 15px;
+  order: 1;
+  font: 400 15px/1.15 var(--num-sans);
   color: var(--num-body);
 }
 figure {
@@ -632,9 +630,15 @@ figcaption {
   height: 14px;
 }
 aside {
+  grid-column: 2;
+  grid-row: 2 / span 2;
   min-width: 0;
   display: grid;
+  align-content: start;
   gap: 17px;
+}
+#stages {
+  margin-top: 16px;
 }
 .section-title {
   font: 550 20px/1.15 var(--num-serif);
@@ -647,14 +651,6 @@ aside {
   height: 1px;
   background: var(--num-line);
   flex: 1;
-}
-.tag {
-  font: 500 13px/1.45 var(--num-sans);
-  border: 1px solid var(--num-line);
-  color: var(--num-plum);
-  border-radius: 4px;
-  padding: 0 6px;
-  order: 1;
 }
 ol {
   list-style: none;
@@ -708,7 +704,15 @@ li.current b {
   box-shadow: 0 0 0 3px var(--num-plum-wash);
 }
 #heightNote {
-  flex-basis: 100%;
+  position: absolute;
+  inset: auto 0 8px;
+  width: fit-content;
+  max-width: calc(100% - 24px);
+  margin-inline: auto;
+  padding: 1px 8px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--num-sheet) 85%, transparent);
+  pointer-events: none;
   text-align: center;
   font: italic 16px/1.3 var(--num-serif);
   color: var(--num-body);
@@ -816,21 +820,11 @@ input[type="checkbox"] {
 }
 .notes {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 4%;
-  margin-top: 21px;
-  border-top: 1px solid var(--num-line);
-  padding: 18px 0 17px;
+  gap: 14px;
 }
 .notes h2 {
-  font: 550 23px/1.15 var(--num-serif);
-  margin-bottom: 6px;
-}
-.notes h2 small {
-  font: 500 16px var(--num-sans);
-  margin-left: 9px;
-  color: var(--num-body);
-  white-space: nowrap;
+  font: 550 19px/1.2 var(--num-serif);
+  margin-bottom: 4px;
 }
 .notes p {
   line-height: 1.4;
@@ -862,15 +856,61 @@ summary {
   color: var(--num-plum);
   white-space: nowrap;
 }
-details p {
-  z-index: 1;
+/* The guide opens over the plot, never past the top of the window. */
+.guide {
+  z-index: 4;
   position: absolute;
   right: 0;
-  bottom: 30px;
+  bottom: calc(100% + 10px);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 28px;
+  width: min(720px, 89vw);
+  max-height: calc(100dvh - 60px);
+  overflow-y: auto;
+  padding: 18px 20px;
   background: var(--num-sheet);
-  padding: 15px;
-  width: min(300px, 78vw);
-  border: 1px solid var(--num-line);
+  border: 1px solid var(--num-edge);
+  border-radius: 4px;
+  box-shadow: 0 13px 28px light-dark(#2c1a3426, #0008);
+  color: var(--num-ink);
+  font-size: 16px;
+  white-space: normal;
+}
+.guide h2 {
+  font: 550 19px/1.2 var(--num-serif);
+}
+.guide :is(p, dl) + h2 {
+  margin-top: 14px;
+}
+.guide p {
+  margin-top: 6px;
+  color: var(--num-body);
+}
+.guide dl {
+  margin-top: 6px;
+}
+.guide dl div {
+  display: flex;
+  gap: 12px;
+  padding: 3px 0;
+}
+.guide dt {
+  width: 4.5rem;
+}
+.guide dd {
+  font-weight: 400;
+  text-align: left;
+}
+kbd {
+  display: inline-block;
+  min-width: 26px;
+  padding: 0 7px;
+  border: 1px solid var(--num-edge);
+  border-radius: 4px;
+  color: var(--num-plum);
+  font: 500 14px/20px var(--num-sans);
+  text-align: center;
 }
 /* Both catalogues share a bounded sheet anchored below the title. */
 #catalog {
@@ -1009,9 +1049,6 @@ details p {
   .action {
     padding: 0 9px;
   }
-  .notes {
-    gap: 24px;
-  }
   figcaption {
     gap: 4px 12px;
   }
@@ -1063,9 +1100,6 @@ details p {
   .speed input {
     width: 62px;
   }
-  #seed {
-    display: none;
-  }
   .status {
     margin-left: 0;
   }
@@ -1076,6 +1110,15 @@ details p {
     margin-top: 21px;
     grid-template-columns: 1fr 1fr;
     gap: 15px 26px;
+  }
+  /* The move explains the plot, so it comes first, with the numbers beside it. */
+  #move {
+    order: -2;
+    grid-row: span 2;
+  }
+  aside > section:has(.counts),
+  #metrics {
+    order: -1;
   }
   .parameters {
     grid-column: 1/-1;
@@ -1106,13 +1149,14 @@ details p {
     font-size: 18px;
   }
   .notes {
-    margin-top: 16px;
+    grid-column: 1/-1;
+    grid-template-columns: 1fr 1fr;
+    gap: 24px;
+    border-top: 1px solid var(--num-line);
+    padding-top: 14px;
   }
   .notes p {
     font-size: 16px;
-  }
-  .tag {
-    font-size: 12px;
   }
 }
 @media (max-width: 755px) {
@@ -1183,8 +1227,7 @@ details p {
     border: 0;
     padding-left: 0;
   }
-  .speed span,
-  #seed {
+  .speed span {
     display: inline;
   }
   .speed input {
@@ -1195,7 +1238,7 @@ details p {
   }
   aside,
   .notes {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 18px;
   }
   .parameters {
@@ -1204,9 +1247,6 @@ details p {
   }
   .setting input[type="range"] {
     max-width: 135px;
-  }
-  .parameters h2 {
-    display: none;
   }
   #results section {
     grid-template-columns: 1fr;
@@ -1223,9 +1263,11 @@ details p {
   footer details {
     margin: 6px 0 0;
   }
-  details p {
+  .guide {
     right: auto;
     left: 0;
+    grid-template-columns: 1fr;
+    gap: 14px;
   }
 }
 @media (max-width: 480px) {
@@ -1252,10 +1294,6 @@ details p {
   }
   .speed input {
     width: 56px;
-  }
-  #seed {
-    padding-left: 5px;
-    font-size: 13px;
   }
   .section-title {
     font-size: 17px;
@@ -1603,4 +1641,263 @@ dt {
 
 @media (prefers-reduced-motion: no-preference) {
   a, button, select { transition: color 0.14s, background-color 0.14s, border-color 0.14s; }
+}
+
+/* Run stages read left to right under the plot, and down the page on a phone. */
+.views { display: none; }
+@media (width >= 666px) {
+  #stages {
+    grid-column: 1;
+    align-self: start;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 18px;
+  }
+  #stages .section-title { margin: 0; white-space: nowrap; }
+  #stages .section-title::after { display: none; }
+  #pipeline {
+    display: flex;
+    flex-wrap: wrap;
+    padding: 0;
+  }
+  #pipeline li { min-height: 32px; font-size: 16px; white-space: nowrap; }
+  #pipeline li + li { padding-left: 22px; }
+  #pipeline li + li::before {
+    inset: 50% auto auto 4px;
+    width: 14px;
+    height: 0;
+    border-left: 0;
+    border-top: 1px solid var(--num-edge);
+  }
+  #pipeline button { gap: 7px; min-height: 30px; padding: 0 7px 0 4px; }
+  #pipeline button > svg { display: none; }
+  #pipeline b { width: 21px; height: 21px; }
+  #event {
+    flex: 1 1 130px;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    text-align: right;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+/*
+ * Desktop: the atlas is one screen. The plot takes whatever the bars leave, and
+ * the rail beside it holds the algorithm, its settings, and what it is doing.
+ * Fixed whole-pixel bars keep the plot canvas on the pixel grid.
+ * Smaller windows keep the scrolling page above.
+ */
+@media (width >= 1240px) and (height >= 600px) {
+  .atlas {
+    --rail: 332px;
+    display: grid;
+    grid-template-rows: 49px minmax(0, 1fr);
+    height: 100dvh;
+  }
+  .atlas .num-nav,
+  .atlas .atlas-sheet { width: calc(100% - 48px); margin-block: 0; }
+  .atlas .num-nav { min-height: 48px; }
+  .atlas .num-brand { font-size: 1.25rem; }
+  .atlas .num-brand img { width: 32px; height: 32px; }
+
+  .atlas .atlas-sheet {
+    display: grid;
+    grid-template:
+      "title posterior algorithm" 64px
+      "transport transport rail" 48px
+      "stages stages rail" 36px
+      "figure figure rail" minmax(0, 1fr)
+      "figure figure footer" 38px
+      / auto minmax(0, 1fr) var(--rail);
+    column-gap: 24px;
+    padding-bottom: 12px;
+  }
+  .atlas :is(.head, .choices, main) { display: contents; }
+
+  .atlas .title { grid-area: title; max-width: none; align-self: center; }
+  .atlas h1 { font-size: 32px; white-space: nowrap; }
+  .atlas .target-card { grid-area: posterior; }
+  .atlas .method-card { grid-area: algorithm; margin-left: -12px; }
+  .atlas .chooser { min-height: 0; align-items: center; padding-block: 4px; }
+  .atlas .chooser canvas { width: 62px; height: 44px; }
+  .atlas .chooser strong { font-size: 22px; line-height: 1.1; margin: 0; }
+  .atlas .chooser :is(strong, em) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .atlas .browse { grid-auto-flow: column; grid-template-columns: none; }
+  .atlas .browse button { width: 30px; min-height: 30px; }
+  .atlas #reroll { grid-column: auto; width: auto; padding-inline: 9px; font-size: 15px; }
+
+  .atlas .transport { grid-area: transport; min-height: 0; border-top: 1px solid var(--num-line); }
+  /* The phase wraps out of sight when long stage names leave it no room. */
+  .atlas #stages {
+    grid-area: stages;
+    align-items: start;
+    height: 32px;
+    margin: 0;
+    overflow: hidden;
+  }
+  .atlas #stages .section-title { display: none; }
+  .atlas #pipeline { flex: none; flex-wrap: nowrap; }
+  .atlas #event { line-height: 32px; }
+
+  .atlas figure {
+    grid-area: figure;
+    display: grid;
+    grid-template: "plot plot" minmax(0, 1fr) "view keys" 43px / auto minmax(0, 1fr);
+  }
+  .atlas .plot { grid-area: plot; min-height: 0; }
+  .atlas #map { height: 100%; }
+  .atlas .perspective {
+    grid-area: view;
+    flex-wrap: nowrap;
+    padding: 0 0 0 10px;
+    border: 0;
+    border-top: 1px solid var(--num-line);
+  }
+  .atlas #camera { flex-wrap: nowrap; gap: 14px; margin-left: 8px; }
+  .atlas .zoom {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    border-radius: 4px;
+    background: var(--num-sheet);
+  }
+  .atlas figcaption {
+    grid-area: keys;
+    flex-wrap: nowrap;
+    justify-content: flex-end;
+    min-height: 0;
+    padding: 0 10px;
+  }
+  .atlas .key { min-height: 30px; padding: 3px 9px; white-space: nowrap; }
+
+  .atlas aside {
+    grid-area: rail;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    margin: 0;
+    padding-top: 10px;
+    border-top: 1px solid var(--num-line);
+  }
+  .atlas aside > * { flex: none; }
+  .atlas .section-title { font-size: 18px; margin-bottom: 4px; }
+  .atlas .setting { margin: 0; min-height: 28px; }
+  .atlas .setting input[type="range"] { flex: none; width: 104px; max-width: none; margin-left: auto; }
+  .atlas .line { min-height: 0; padding: 2px 0; }
+  .atlas aside > section > h2:has(+ .counts) { display: none; }
+  .atlas .counts { display: grid; grid-template-columns: 2fr 3fr; gap: 16px; }
+  .atlas .counts .line {
+    display: flex;
+    flex-direction: column-reverse;
+    justify-content: flex-end;
+    align-items: flex-start;
+    gap: 2px;
+    padding: 0;
+    border: 0;
+  }
+  .atlas .counts :is(#draws, #evals) { font: 550 26px/1 var(--num-serif); color: var(--num-plum); }
+  .atlas .counts dt { font-size: 15px; line-height: 1.2; }
+
+  .atlas .views button {
+    margin-bottom: -1px;
+    padding: 2px 0 5px;
+    border-bottom: 2px solid transparent;
+    color: var(--num-body);
+    font: 550 18px/1.15 var(--num-serif);
+  }
+  .atlas .views button[aria-pressed="true"] { border-color: var(--num-plum); color: var(--num-plum); }
+  .atlas .views button:hover { color: var(--num-plum); }
+  .atlas :is(#metrics, #move, .notes) {
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--num-edge) transparent;
+  }
+  .atlas #move p { line-height: 1.3; margin-bottom: 4px; }
+  .atlas #move .chart p { margin: 2px 0; line-height: 1.25; }
+  /* Short facts share a line. */
+  .atlas #move dl { display: flex; flex-wrap: wrap; column-gap: 20px; }
+  .atlas #move .line { flex: 1 0 auto; max-width: 100%; padding: 2px 0; border: 0; }
+  .atlas .notes { gap: 10px; }
+  .atlas .notes p { max-width: none; font-size: 16px; line-height: 1.3; margin-bottom: 4px; }
+
+  .atlas footer {
+    grid-area: footer;
+    flex-wrap: nowrap;
+    justify-content: space-between;
+    align-self: end;
+    gap: 12px;
+    font-size: 14.5px;
+    height: 30px;
+    padding: 8px 0 0;
+    white-space: nowrap;
+  }
+  .atlas footer > span:first-child { display: none; }
+
+  /* Every family gets a column, so the whole index is in view. */
+  .atlas #catalog {
+    top: 64px;
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100dvh - 49px - 64px - 12px);
+    padding: 12px 18px;
+  }
+  .atlas #results {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 14px;
+    max-height: none;
+    min-height: 0;
+  }
+  .atlas #results section { grid-template-columns: minmax(0, 1fr); align-content: start; padding: 0; }
+  .atlas #results h3 { padding: 2px 0; }
+  .atlas .option { padding: 5px 6px; }
+  .atlas .option small {
+    margin-top: 1px;
+    font-size: 14.5px;
+    line-height: 1.15;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+  }
+  .atlas #filters { margin: 8px 0 6px; padding-bottom: 8px; }
+  .atlas #results section:only-child { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (width >= 1400px) and (height >= 600px) {
+  .atlas { --rail: 380px; }
+}
+/* Too short for every panel, so tabs show one at a time. app.js follows the run
+   until the reader picks one. */
+@media (width >= 1240px) and (600px <= height < 960px) {
+  .atlas .views {
+    display: flex;
+    gap: 18px;
+    border-bottom: 1px solid var(--num-line);
+  }
+  .atlas #move .section-title { display: none; }
+  .atlas aside:not([data-view="readout"]) #metrics,
+  .atlas aside:not([data-view="move"]) #move,
+  .atlas aside:not([data-view="about"]) .notes { display: none; }
+}
+@media (width >= 1240px) and (600px <= height < 800px) {
+  .atlas .notes { gap: 6px; }
+  .atlas .notes p { font-size: 15px; line-height: 1.25; margin-bottom: 2px; }
+}
+@media (width >= 1240px) and (height >= 960px) {
+  .atlas aside { gap: 12px; }
+  .atlas .chart canvas { max-width: 320px; }
+  .atlas :is(#metrics, #move) { flex: none; }
+}
+@media (width >= 1800px) and (height >= 600px) {
+  .atlas { --rail: 500px; }
 }
