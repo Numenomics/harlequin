@@ -26,6 +26,10 @@ faer = { version = "0.24.4", default-features = false, features = ["std", "linal
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+[profile.test]
+opt-level = 2
+debug = "line-tables-only"
+
 [profile.release]
 opt-level = 3
 lto = true
