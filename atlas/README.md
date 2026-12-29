@@ -20,7 +20,7 @@ Click any stage in **Run stages** to replay from the same seed and pause there. 
 
 ## Layout
 
-From 1240×600 up, the atlas is one screen: the plot fills whatever the bars leave, and the rail beside it holds the algorithm, its parameters, and what it is doing. Windows shorter than 960 pixels show one rail panel at a time. The rail opens **Readout** during fast runs and **This move** when you pause, step, or slow down, until you pick a tab yourself. Taller windows show every panel together, and smaller ones scroll.
+From 1240×600 up, the atlas is one screen: the plot fills whatever the bars leave, and the rail beside it holds the algorithm, its parameters, and what it is doing. The rail shows one panel at a time. The rail opens **Readout** during fast runs and **This move** when you pause, step, or slow down, until you pick a tab yourself. From 1800×1050 up, every panel shows together. Windows below 1240×600 scroll.
 
 ## Stepping through a run
 

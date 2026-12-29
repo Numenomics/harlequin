@@ -1693,6 +1693,7 @@ dt {
 @media (width >= 1240px) and (height >= 600px) {
   .atlas {
     --rail: 332px;
+    --phase: 135px;
     display: grid;
     grid-template-rows: 49px minmax(0, 1fr);
     height: 100dvh;
@@ -1734,17 +1735,26 @@ dt {
   .atlas #reroll { grid-column: auto; width: auto; padding-inline: 9px; font-size: 15px; }
 
   .atlas .transport { grid-area: transport; min-height: 0; border-top: 1px solid var(--num-line); }
-  /* The phase wraps out of sight when long stage names leave it no room. */
+  /* One line. Long stage names give way so the phase always has room. */
   .atlas #stages {
     grid-area: stages;
+    flex-wrap: nowrap;
+    gap: 10px;
     align-items: start;
     height: 32px;
     margin: 0;
     overflow: hidden;
   }
   .atlas #stages .section-title { display: none; }
-  .atlas #pipeline { flex: none; flex-wrap: nowrap; }
-  .atlas #event { line-height: 32px; }
+  .atlas #pipeline { flex: 0 1 auto; flex-wrap: nowrap; min-width: 0; }
+  .atlas #pipeline :is(li, button, span) { min-width: 0; }
+  .atlas #pipeline li { font-size: 15px; }
+  .atlas #pipeline li + li { padding-left: 12px; }
+  .atlas #pipeline li + li::before { left: 1px; width: 8px; }
+  .atlas #pipeline button { gap: 5px; padding: 0 3px 0 1px; }
+  .atlas #pipeline b { width: 20px; height: 20px; font-size: 13px; }
+  .atlas #pipeline span { overflow: hidden; text-overflow: ellipsis; }
+  .atlas #event { flex: 1 0 var(--phase); font-size: 16px; line-height: 32px; }
 
   .atlas figure {
     grid-area: figure;
@@ -1763,6 +1773,7 @@ dt {
   .atlas #camera { flex-wrap: nowrap; gap: 14px; margin-left: 8px; }
   .atlas .zoom {
     position: absolute;
+    z-index: 1;
     top: 10px;
     right: 10px;
     border-radius: 4px;
@@ -1878,7 +1889,7 @@ dt {
 }
 /* Too short for every panel, so tabs show one at a time. app.js follows the run
    until the reader picks one. */
-@media (width >= 1240px) and (600px <= height < 960px) {
+@media (width >= 1240px) and (height >= 600px) and ((width < 1800px) or (height < 1050px)) {
   .atlas .views {
     display: flex;
     gap: 18px;
@@ -1893,7 +1904,7 @@ dt {
   .atlas .notes { gap: 6px; }
   .atlas .notes p { font-size: 15px; line-height: 1.25; margin-bottom: 2px; }
 }
-@media (width >= 1240px) and (height >= 960px) {
+@media (width >= 1800px) and (height >= 1050px) {
   .atlas aside { gap: 12px; }
   .atlas .chart canvas { max-width: 320px; }
   .atlas :is(#metrics, #move) { flex: none; }

@@ -661,6 +661,11 @@ document.addEventListener("pointerdown", (e) => {
   if (menu && !e.target.closest("#catalog,.chooser")) closeMenu();
   if (!e.target.closest("#guide")) $("guide").open = false;
 });
+// The guide must not cover a focused control. Watch where focus lands: tabbing
+// forward from the guide, the last control, leaves the page before it returns.
+document.addEventListener("focusin", (e) => {
+  if (!e.target.closest("#guide")) $("guide").open = false;
+});
 function dot(c, x, y, r, color, border, size = 1) {
   c.beginPath();
   c.arc(x, y, r, 0, tau);
@@ -1767,7 +1772,10 @@ document.addEventListener("themechange", () => {
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     closeMenu();
-    $("guide").open = false;
+    if ($("guide").open) {
+      $("guide").open = false;
+      $("guide").querySelector("summary").focus({ preventScroll: true });
+    }
     return;
   }
   if (
