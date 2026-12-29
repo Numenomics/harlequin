@@ -17,6 +17,11 @@
 //! definition: the draws are exact for the truncated posterior, and the Z bounds are bounds on
 //! the mass inside the box. The box covers the whole 3D surface and leaves out only about 1e-6 of
 //! the posterior, so the truncation is far below what any number of draws on the page can show.
+//!
+//! Most of that box is empty tail, so three things keep a budget of 16 cells useful. The engine
+//! partitions the coordinates of `Axis`, in which cells widen geometrically outside the view.
+//! A wide cell gets its bounds from many small pieces. And tilted envelopes are used only where
+//! they beat flat ones.
 
 use crate::core::{at, chance, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
@@ -544,11 +549,98 @@ fn flow_params(seed: u32) -> FlowParams {
 // The verifier-trusted target
 // ---------------------------------------------------------------------------
 
-/// An atlas posterior truncated to its support box, shifted by a constant so Z is O(1), with
-/// sound interval enclosures. Counts the engine's point and interval evaluations.
+/// Length of the view in partition coordinates, on both axes. The engine splits the side with the
+/// largest width · (1 + |slope|), so this unit sets how much a tilt counts against a width.
+const VIEW: f64 = 8.0;
+/// How fast cells widen outside the view: their width in x grows by e over a distance 1 / RATE.
+const RATE: f64 = 6.0;
+/// Longest piece of a cell inside the view that gets one enclosure. The cells of a fine partition
+/// are smaller than this.
+const PIECE: f64 = VIEW / 16.0;
+
+/// One axis of the coordinates that the engine partitions. Across the view, u runs linearly from
+/// 0 to `VIEW`. Outside, x runs away from the edge as (e^{RATE·d} − 1) / RATE for a distance d in
+/// u, so equal steps in u are geometric steps in x. The engine cuts cells at their midpoint: in u
+/// a few cuts isolate a tail that is hundreds of views long, and in x they would spend the whole
+/// cell budget on it.
+#[derive(Clone, Copy, Debug)]
+struct Axis {
+    lo: f64,
+    /// dx/du in the view.
+    unit: f64,
+}
+
+impl Axis {
+    fn new([lo, hi]: [f64; 2]) -> Self {
+        Self { lo, unit: (hi - lo) / VIEW }
+    }
+
+    /// Which side of the view `u` lies on (−1, 0, 1), and the nearest point of the view.
+    fn side(u: f64) -> (f64, f64) {
+        if u < 0.0 {
+            (-1.0, 0.0)
+        } else if u > VIEW {
+            (1.0, VIEW)
+        } else {
+            (0.0, u)
+        }
+    }
+
+    /// x and log dx/du.
+    fn x(&self, u: f64) -> (f64, f64) {
+        let (side, edge) = Self::side(u);
+        let d = (u - edge).abs() * RATE;
+        (self.lo + self.unit * (edge + side * d.exp_m1() / RATE), d + self.unit.ln())
+    }
+
+    fn u(&self, x: f64) -> f64 {
+        let v = (x - self.lo) / self.unit;
+        let (side, edge) = Self::side(v);
+        edge + side * ((v - edge).abs() * RATE).ln_1p() / RATE
+    }
+
+    /// `x` and log dx/du on an interval that does not cross an edge of the view.
+    fn enclose<N: Num>(&self, u: N) -> (N, N) {
+        let (side, edge) = Self::side(0.5 * (u.val().lo + u.val().hi));
+        let (v, d) = if side == 0.0 {
+            (u, N::c(0.0))
+        } else {
+            let d = u.sub(N::c(edge)).mul(N::c(side * RATE));
+            (N::c(edge).add(d.exp().sub(N::c(1.0)).k(side / RATE)), d)
+        };
+        (N::c(self.lo).add(v.k(self.unit)), d.add(N::civ(near(self.unit.ln()))))
+    }
+
+    /// Cut `[lo, hi]` at the edges of the view and into pieces short enough for a tight enclosure.
+    fn pieces(lo: f64, hi: f64) -> Vec<[f64; 2]> {
+        if lo == hi {
+            return vec![[lo, hi]];
+        }
+        let mut out = Vec::new();
+        for (from, to, long) in [
+            (f64::NEG_INFINITY, 0.0, 1.0 / RATE),
+            (0.0, VIEW, PIECE),
+            (VIEW, f64::INFINITY, 1.0 / RATE),
+        ] {
+            let (a, b) = (lo.max(from), hi.min(to));
+            if a < b {
+                let n = ((b - a) / long).ceil().max(1.0) as usize;
+                let cut = |i: usize| if i == n { b } else { a + (b - a) * i as f64 / n as f64 };
+                out.extend((0..n).map(|i| [cut(i), cut(i + 1)]));
+            }
+        }
+        out
+    }
+}
+
+/// An atlas posterior truncated to its support box and written in the coordinates of `Axis`,
+/// Jacobian included, so Z is unchanged. Shifted by a constant so that Z is O(1). Gives sound
+/// interval enclosures, and counts the engine's point and interval evaluations.
 #[derive(Debug)]
 pub struct AtlasBox {
     target: Target,
+    axes: [Axis; 2],
+    /// The support box, in partition coordinates.
     lo: [f64; 2],
     hi: [f64; 2],
     shift: f64,
@@ -560,11 +652,13 @@ pub struct AtlasBox {
 
 impl AtlasBox {
     pub fn new(target: Target) -> Self {
-        let b = target.support();
+        let (v, b) = (target.bounds(), target.support());
+        let axes = [Axis::new([v[0], v[1]]), Axis::new([v[2], v[3]])];
         let shift = 0.0;
         Self {
-            lo: [b[0], b[2]],
-            hi: [b[1], b[3]],
+            axes,
+            lo: [axes[0].u(b[0]), axes[1].u(b[2])],
+            hi: [axes[0].u(b[1]), axes[1].u(b[3])],
             shift,
             logistic: logistic_data(),
             flow: flow_params(target.seed),
@@ -574,8 +668,20 @@ impl AtlasBox {
         }
     }
 
-    fn inside(&self, x: &[f64]) -> bool {
-        x.len() == 2 && (0..2).all(|j| x[j] >= self.lo[j] && x[j] <= self.hi[j])
+    fn inside(&self, u: &[f64]) -> bool {
+        u.len() == 2 && (0..2).all(|j| u[j] >= self.lo[j] && u[j] <= self.hi[j])
+    }
+
+    /// The point of parameter space at `u`, and the log-Jacobian there.
+    fn x(&self, u: [f64; 2]) -> ([f64; 2], f64) {
+        let ((x, a), (y, b)) = (self.axes[0].x(u[0]), self.axes[1].x(u[1]));
+        ([x, y], a + b)
+    }
+
+    /// The rectangle `[x0, y0, x1, y1]` that a cell covers in parameter space.
+    fn rect(&self, c: &CrownOsCell) -> [f64; 4] {
+        let ([l, b], [r, t]) = (self.x([c.lower[0], c.lower[1]]).0, self.x([c.upper[0], c.upper[1]]).0);
+        [l, b, r, t]
     }
 
     /// The (unshifted) log-density, written once for intervals and interval duals. Each arm
@@ -761,22 +867,29 @@ impl AtlasBox {
         }
     }
 
-    /// Sound enclosure of the shifted log-density on the box, and of g(x) = log π(x) − aᵀx − c.
-    /// Natural interval form, intersected with the mean-value form around the box centre.
+    /// Sound enclosure of log π − aᵀu − c on the box, for the shifted log-density in partition
+    /// coordinates. Interval arithmetic overestimates on a wide box, so this is the hull over
+    /// small pieces of it.
     fn bounds_on(&self, lo: &[f64], hi: &[f64], slope: [f64; 2], intercept: f64) -> Iv {
-        let bx = [Iv { lo: lo[0], hi: hi[0] }, Iv { lo: lo[1], hi: hi[1] }];
-        let m = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])];
-        let affine = |b: [Iv; 2]| pt(intercept).add(mul(pt(slope[0]), b[0])).add(mul(pt(slope[1]), b[1]));
-        let natural = self.logp(bx[0], bx[1]).sub(pt(self.shift)).sub(affine(bx));
-        let d = self.logp(D::var(bx[0], 0), D::var(bx[1], 1));
-        let at_m = self
-            .logp(pt(m[0]), pt(m[1]))
-            .sub(pt(self.shift))
-            .sub(affine([pt(m[0]), pt(m[1])]));
-        let mut mv = at_m;
+        let [across, up] = [0, 1].map(|j| Axis::pieces(lo[j], hi[j]));
+        self.intervals.fetch_add((across.len() * up.len()) as u64, Ordering::Relaxed);
+        across
+            .iter()
+            .flat_map(|&a| up.iter().map(move |&b| [a, b]))
+            .map(|piece| self.bounds_on_piece(piece, slope, intercept))
+            .reduce(hull_iv)
+            .unwrap_or(ALL)
+    }
+
+    /// Natural interval form, intersected with the mean-value form around the centre.
+    fn bounds_on_piece(&self, piece: [[f64; 2]; 2], slope: [f64; 2], intercept: f64) -> Iv {
+        let bx = piece.map(|[lo, hi]| Iv { lo, hi });
+        let m = piece.map(|[lo, hi]| pt(0.5 * (lo + hi)));
+        let natural = self.residual(bx, slope, intercept);
+        let d = self.residual([D::var(bx[0], 0), D::var(bx[1], 1)], slope, intercept);
+        let mut mv = self.residual(m, slope, intercept);
         for j in 0..2 {
-            let gj = d.g[j].sub(pt(slope[j]));
-            mv = mv.add(mul(gj, bx[j].sub(pt(m[j]))));
+            mv = mv.add(mul(d.g[j], bx[j].sub(m[j])));
         }
         let e = if mv.lo.is_nan() || mv.hi.is_nan() {
             natural
@@ -784,6 +897,14 @@ impl AtlasBox {
             meet(natural, mv)
         };
         Self::pad(e)
+    }
+
+    fn residual<N: Num>(&self, u: [N; 2], slope: [f64; 2], intercept: f64) -> N {
+        let ((x, a), (y, b)) = (self.axes[0].enclose(u[0]), self.axes[1].enclose(u[1]));
+        let affine = N::c(intercept)
+            .add(N::c(slope[0]).mul(u[0]))
+            .add(N::c(slope[1]).mul(u[1]));
+        self.logp(x, y).add(a).add(b).sub(N::c(self.shift)).sub(affine)
     }
 
     pub fn point_evals(&self) -> u64 {
@@ -834,7 +955,8 @@ impl IntervalBoundTarget for AtlasBox {
             return None;
         }
         self.points.fetch_add(1, Ordering::Relaxed);
-        let v = self.target.log_prob([x[0], x[1]]) - self.shift;
+        let (x, jacobian) = self.x([x[0], x[1]]);
+        let v = self.target.log_prob(x) + jacobian - self.shift;
         v.is_finite().then_some(v)
     }
 
@@ -842,7 +964,6 @@ impl IntervalBoundTarget for AtlasBox {
         if lo.len() != 2 || hi.len() != 2 {
             return None;
         }
-        self.intervals.fetch_add(1, Ordering::Relaxed);
         let e = self.bounds_on(lo, hi, [0.0; 2], 0.0);
         (e.lo <= e.hi && e.hi < f64::INFINITY).then_some(e)
     }
@@ -862,7 +983,6 @@ impl IntervalBoundTarget for AtlasBox {
         if lo.len() != 2 || hi.len() != 2 || slope.len() != 2 {
             return None;
         }
-        self.intervals.fetch_add(1, Ordering::Relaxed);
         let d = self.bounds_on(lo, hi, [slope[0], slope[1]], intercept).hi;
         if !d.is_finite() {
             return None;
@@ -890,7 +1010,8 @@ enum Stage {
 pub struct CrownOs {
     max_cells: usize,
     tilted: bool,
-    tilt_failed: bool,
+    /// The tilted envelope was the tighter one in the last refinement.
+    tilt_kept: bool,
     target: Arc<AtlasBox>,
     budgets: Vec<usize>,
     next_budget: usize,
@@ -908,6 +1029,22 @@ pub struct CrownOs {
     trial: Option<([f64; 2], f64, bool)>,
     draws: Draws,
     error: Option<String>,
+}
+
+/// Log of the integral of the envelope exp(aᵀu + c) over each cell. The verifier's
+/// outward-rounded mass bounds are unsuitable as sampling probabilities.
+fn log_masses(cells: &[CrownOsCell]) -> impl Iterator<Item = f64> + '_ {
+    cells.iter().map(|cell| {
+        let side = |j: usize| {
+            let (l, r, a) = (cell.lower[j], cell.upper[j], cell.linear_slope[j]);
+            if a == 0.0 {
+                (r - l).ln()
+            } else {
+                (a * l).max(a * r) + (-(-a.abs() * (r - l)).exp_m1()).ln() - a.abs().ln()
+            }
+        };
+        cell.linear_intercept + side(0) + side(1)
+    })
 }
 
 impl CrownOs {
@@ -929,7 +1066,7 @@ impl CrownOs {
         Self {
             max_cells,
             tilted: params[1].is_finite() && params[1] >= 0.5,
-            tilt_failed: false,
+            tilt_kept: false,
             target,
             budgets,
             next_budget: 0,
@@ -975,20 +1112,9 @@ impl CrownOs {
         }
     }
 
-    // Integrate exp(a x + c) over each cell in log space. The verifier's
-    // outward-rounded mass bounds are unsuitable as sampling probabilities.
     fn freeze(&mut self) {
         let mut sum = 0.0;
-        for cell in &self.cells {
-            let mut log_mass = cell.linear_intercept;
-            for j in 0..2 {
-                let (l, r, a) = (cell.lower[j], cell.upper[j], cell.linear_slope[j]);
-                log_mass += if a == 0.0 {
-                    (r - l).ln()
-                } else {
-                    (a * l).max(a * r) + (-(-a.abs() * (r - l)).exp_m1()).ln() - a.abs().ln()
-                };
-            }
+        for log_mass in log_masses(&self.cells) {
             sum += log_mass.exp();
             self.cdf.push(sum);
         }
@@ -1007,19 +1133,20 @@ impl CrownOs {
         let u = rng.uniform();
         let cell = &self.cells[self.cdf.partition_point(|&p| p < u).min(self.cells.len() - 1)];
         let mut bound = cell.linear_intercept;
-        let mut x = [0.0; 2];
+        let mut at = [0.0; 2];
         for j in 0..2 {
             let (l, r, a) = (cell.lower[j], cell.upper[j], cell.linear_slope[j]);
             let u = rng.uniform();
-            x[j] = if a == 0.0 {
+            at[j] = if a == 0.0 {
                 l + (r - l) * u
             } else {
                 let offset = (u * (-a.abs() * (r - l)).exp_m1()).ln_1p() / a;
                 (if a > 0.0 { r + offset } else { l + offset }).clamp(l, r)
             };
-            bound += a * x[j];
+            bound += a * at[j];
         }
-        let log_accept = o.lp(x) - self.target.shift - bound;
+        let (x, jacobian) = self.target.x(at);
+        let log_accept = o.lp(x) + jacobian - self.target.shift - bound;
         let ok = rng.uniform().ln() <= log_accept;
         self.trial = Some((x, log_accept, ok));
         if ok {
@@ -1035,7 +1162,8 @@ impl CrownOs {
         ok
     }
 
-    fn run(&mut self, o: &Oracle, max_cells: usize, n_samples: usize, seed: u64) -> Option<CrownOsRunOutput> {
+    /// Partition into at most `max_cells` cells, with a certified envelope on each.
+    fn partition(&self, max_cells: usize, tilted: bool) -> Result<(CrownOsRunOutput, Vec<CrownOsCell>), String> {
         let spec = CrownOsTargetSpec {
             domain_lower: self.target.lo.to_vec(),
             domain_upper: self.target.hi.to_vec(),
@@ -1043,32 +1171,44 @@ impl CrownOs {
         };
         let config = CrownOsConfig {
             max_cells,
-            n_exact_samples: n_samples,
-            use_tilted_envelopes: self.tilted,
-            seed,
+            n_exact_samples: 0,
+            use_tilted_envelopes: tilted,
             ..CrownOsConfig::default()
         };
+        let out = run_crown_os(&spec, &config).map_err(|e| e.to_string())?;
+        match &out.proof_artifact.proof_inputs {
+            ProofInputs::CrownOs(p) => {
+                let cells = p.cells.clone();
+                Ok((out, cells))
+            }
+            _ => Err("The engine returned no partition.".into()),
+        }
+    }
+
+    /// Refine to `max_cells` and keep the tighter envelope. Every certified envelope gives exact
+    /// draws, but the engine takes a tilt from the slope at the centre of a cell, and on a wide
+    /// cell that can be far looser than no tilt, or overflow.
+    fn refine(&mut self, o: &Oracle, max_cells: usize) -> bool {
         let before = self.target.point_evals();
-        let mut res = run_crown_os(&spec, &config);
-        if res.is_err() && self.tilted {
-            // The engine's midpoint slope can make exp(c + max aᵀx) overflow on a large cell.
-            self.tilted = false;
-            self.tilt_failed = true;
-            res = run_crown_os(
-                &spec,
-                &CrownOsConfig {
-                    use_tilted_envelopes: false,
-                    ..config
-                },
-            );
+        let mut best = self.partition(max_cells, false);
+        self.tilt_kept = false;
+        if self.tilted {
+            let mass = |cells: &[CrownOsCell]| log_masses(cells).map(f64::exp).sum::<f64>();
+            if let Ok(tilted) = self.partition(max_cells, true) {
+                let certified = matches!(tilted.0.evidence_result.guarantee(), GuaranteeLevel::Certified(_));
+                if certified && best.as_ref().map_or(true, |flat| mass(&tilted.1) < mass(&flat.1)) {
+                    best = Ok(tilted);
+                    self.tilt_kept = true;
+                }
+            }
         }
         o.tick(self.target.point_evals() - before);
-        let out = match res {
-            Ok(out) => out,
+        let (out, cells) = match best {
+            Ok(best) => best,
             Err(e) => {
-                self.error = Some(e.to_string());
+                self.error = Some(e);
                 self.stage = Stage::Failed;
-                return None;
+                return false;
             }
         };
         let old: Vec<[f64; 4]> = self
@@ -1076,9 +1216,7 @@ impl CrownOs {
             .iter()
             .map(|c| [c.lower[0], c.lower[1], c.upper[0], c.upper[1]])
             .collect();
-        if let ProofInputs::CrownOs(p) = &out.proof_artifact.proof_inputs {
-            self.cells = p.cells.clone();
-        }
+        self.cells = cells;
         self.new_cells = self
             .cells
             .iter()
@@ -1100,7 +1238,7 @@ impl CrownOs {
         };
         self.z = Some((lo.ln() + shift, hi.ln() + shift));
         self.certificate = cert;
-        Some(out)
+        true
     }
 }
 
@@ -1114,7 +1252,7 @@ impl Sampler for CrownOs {
             }
             Stage::Refine => {
                 let b = self.budgets.get(self.next_budget).copied().unwrap_or(self.max_cells);
-                if self.run(o, b, 0, 0).is_some() && b == self.max_cells {
+                if self.refine(o, b) && b == self.max_cells {
                     self.freeze();
                 }
                 self.next_budget += 1;
@@ -1219,10 +1357,10 @@ impl Sampler for CrownOs {
                 format!("{:.1}% of {}", 100.0 * a, self.proposals),
             ));
         }
-        let env = match (self.tilted, self.tilt_failed) {
-            (true, _) => "tilted",
-            (false, true) => "flat (tilted overflowed)",
-            (false, false) => "flat",
+        let env = match (self.tilted, self.tilt_kept) {
+            (true, true) => "tilted",
+            (true, false) => "flat (tighter than tilted)",
+            (false, _) => "flat",
         };
         out.push(Metric::new("Envelopes", env.to_string()));
         out.push(Metric::new(
@@ -1238,7 +1376,7 @@ impl Sampler for CrownOs {
         let total: f64 = self.cells.iter().map(|c| c.claimed_cell_mass_upper).sum();
         let n = self.cells.len().max(1) as f64;
         for (c, &fresh) in self.cells.iter().zip(&self.new_cells) {
-            let r = [c.lower[0], c.lower[1], c.upper[0], c.upper[1]];
+            let r = self.target.rect(c);
             let share = if total > 0.0 {
                 c.claimed_cell_mass_upper / total
             } else {
@@ -1251,12 +1389,9 @@ impl Sampler for CrownOs {
             }
         }
         if let Some(x) = self.last {
-            if let Some(c) = self
-                .cells
-                .iter()
-                .find(|c| (0..2).all(|j| x[j] >= c.lower[j] && x[j] <= c.upper[j]))
-            {
-                s.rect(Ink::Focus, [c.lower[0], c.lower[1], c.upper[0], c.upper[1]], 0.9, 0);
+            let holds = |r: &[f64; 4]| (0..2).all(|j| x[j] >= r[j] && x[j] <= r[j + 2]);
+            if let Some(r) = self.cells.iter().map(|c| self.target.rect(c)).find(holds) {
+                s.rect(Ink::Focus, r, 0.9, 0);
             }
             s.ring(Ink::Accept, x, 6.0, 0.95);
         }
@@ -1306,7 +1441,7 @@ mod tests {
                         lo[0] + (hi[0] - lo[0]) * rng.uniform(),
                         lo[1] + (hi[1] - lo[1]) * rng.uniform(),
                     ];
-                    let v = t.target.log_prob(x) - t.shift;
+                    let v = t.eval_log_density_point(&x).unwrap_or(f64::NEG_INFINITY);
                     assert!(
                         e.lo <= v && v <= e.hi,
                         "{}: {v} outside [{}, {}] on {lo:?}..{hi:?}",
@@ -1341,7 +1476,7 @@ mod tests {
                         lo[0] + (hi[0] - lo[0]) * rng.uniform(),
                         lo[1] + (hi[1] - lo[1]) * rng.uniform(),
                     ];
-                    let v = t.target.log_prob(x) - t.shift - (a[0] * x[0] + a[1] * x[1] + c);
+                    let v = t.eval_log_density_point(&x).unwrap_or(f64::NEG_INFINITY) - (a[0] * x[0] + a[1] * x[1] + c);
                     assert!(
                         v <= bound,
                         "{}: residual {v} above bound {bound} on {lo:?}..{hi:?}",
@@ -1350,20 +1485,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    /// Tilted envelopes overflow on the funnel's wide first cell; the sampler falls back to
-    /// flat envelopes and still draws.
-    #[test]
-    fn tilted_overflow_falls_back_to_flat() {
-        let o = Oracle::new(Target::new(TargetId::Funnel, 1));
-        let mut rng = Rng::new(5);
-        let mut s = CrownOs::new(&o, [256.0, 1.0]);
-        while s.draws().len() < 50 {
-            s.step(&o, &mut rng);
-            assert!(s.stage != Stage::Failed, "{:?}", s.error);
-        }
-        assert!(s.tilt_failed && !s.tilted);
     }
 
     /// The certified interval must contain the box mass (from a fine Riemann sum), and the
@@ -1415,9 +1536,14 @@ mod tests {
     }
 
     fn run_until(id: TargetId, draws: usize) -> CrownOs {
-        let o = Oracle::new(Target::new(id, 1));
+        run_with(Target::new(id, 1), [f64::NAN, f64::NAN], draws)
+    }
+
+    fn run_with(t: Target, params: [f64; 2], draws: usize) -> CrownOs {
+        let id = t.id;
+        let o = Oracle::new(t);
         let mut rng = Rng::new(11);
-        let mut s = CrownOs::new(&o, [f64::NAN, f64::NAN]);
+        let mut s = CrownOs::new(&o, params);
         while s.draws().len() < draws {
             s.step(&o, &mut rng);
             assert!(s.stage != Stage::Failed, "{}: {:?}", id.key(), s.error);
@@ -1431,17 +1557,71 @@ mod tests {
         for id in [TargetId::Funnel, TargetId::Banana, TargetId::StudentT, TargetId::FourModes, TargetId::CrossingTraces] {
             let s = run_until(id, 1);
             let d = Target::new(id, 1).domain();
-            assert!((0..2).all(|j| s.target.lo[j] <= d[2 * j] && s.target.hi[j] >= d[2 * j + 1]), "{}", id.key());
+            let cells: Vec<_> = s.cells.iter().map(|c| s.target.rect(c)).collect();
             // Every point of an off-lattice grid over the surface lies in exactly one cell.
             for i in 0..90 {
                 for j in 0..90 {
                     let u = [i, j].map(|k| (k as f64 + 0.503) / 90.0);
                     let x = [d[0] + (d[1] - d[0]) * u[0], d[2] + (d[3] - d[2]) * u[1]];
-                    let n = s.cells.iter().filter(|c| (0..2).all(|k| x[k] >= c.lower[k] && x[k] < c.upper[k])).count();
+                    let n = cells.iter().filter(|c| (0..2).all(|k| x[k] >= c[k] && x[k] < c[k + 2])).count();
                     assert_eq!(n, 1, "{} at {x:?}", id.key());
                 }
             }
         }
+    }
+
+    /// The smallest budgets on the slider must still draw on every posterior, with either kind of
+    /// envelope. Partitioning x itself spent all 16 cells on the empty tails of the funnel and the
+    /// Student-t and never reached the mass.
+    #[test]
+    fn the_smallest_budgets_draw_on_every_target() {
+        let mut targets: Vec<_> = ALL_TARGETS
+            .into_iter()
+            .filter(|&id| id != TargetId::GpPeriodic) // no interval model, refused at any budget
+            .map(|id| Target::new(id, 1))
+            .collect();
+        assert_eq!(targets.len(), ALL_TARGETS.len() - 1);
+        targets.extend((2..8).map(|seed| Target::new(TargetId::Fuzzed, seed)));
+        std::thread::scope(|scope| {
+            for t in targets {
+                scope.spawn(move || {
+                    for cells in [16.0, 32.0] {
+                        let mut mass = [0.0; 2];
+                        for tilted in [0, 1] {
+                            let s = run_with(t.clone(), [cells, tilted as f64], 40);
+                            assert_eq!(s.certificate, "certified");
+                            assert!(s.cells.len() <= cells as usize);
+                            assert!(
+                                s.proposals <= 8_000,
+                                "{} seed {}, {cells} cells, tilted {tilted}: 40 draws took {} proposals",
+                                t.id.key(),
+                                t.seed,
+                                s.proposals
+                            );
+                            mass[tilted] = log_masses(&s.cells).map(f64::exp).sum();
+                        }
+                        assert!(mass[1] <= mass[0], "{}: the tilted option loosened the envelope", t.id.key());
+                    }
+                });
+            }
+        });
+    }
+
+    /// The partition coordinates must be increasing, invertible and carry the right Jacobian.
+    #[test]
+    fn partition_coordinates_are_a_change_of_variables() {
+        let axis = Axis::new([-3.0, 5.0]);
+        let mut last = f64::NEG_INFINITY;
+        for i in 0..=400 {
+            let u = -1.5 + (VIEW + 3.0) * i as f64 / 400.0;
+            let (x, log_dx) = axis.x(u);
+            assert!(x > last && (axis.u(x) - u).abs() < 1e-9);
+            let h = 1e-6;
+            let slope = (axis.x(u + h).0 - axis.x(u - h).0) / (2.0 * h);
+            assert!((slope.ln() - log_dx).abs() < 1e-4, "at {u}");
+            last = x;
+        }
+        assert_eq!((axis.x(0.0).0, axis.x(VIEW).0), (-3.0, 5.0));
     }
 
     /// With the box around the whole posterior, the certified interval holds the closed-form

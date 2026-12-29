@@ -498,9 +498,9 @@ export const METHODS = [
       },
     ],
     summary:
-      "Splits a box around the whole posterior into cells and uses interval arithmetic to prove upper and lower density bounds on each cell. Rejection sampling under the certified upper envelope produces exact, independent draws.",
+      "Splits a box around the whole posterior into cells and uses interval arithmetic to prove upper and lower density bounds on each cell. Rejection sampling under the certified upper envelope produces exact, independent draws. Outside the view the cells widen geometrically: they are equal steps in a stretched coordinate u.",
     formula:
-      "π(x) ≤ e<sup>aᵀx + c</sup> on each cell B<sub>k</sub>,  Z ∈ [Σ Z<sub>k</sub><sup>lo</sup>, Σ Z<sub>k</sub><sup>hi</sup>]",
+      "π(x) |dx/du| ≤ e<sup>aᵀu + c</sup> on each cell B<sub>k</sub>,  Z ∈ [Σ Z<sub>k</sub><sup>lo</sup>, Σ Z<sub>k</sub><sup>hi</sup>]",
   },
   {
     key: "cascade_v08",

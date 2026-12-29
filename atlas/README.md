@@ -18,7 +18,7 @@ Each posterior defines three nested boxes in `rust/src/targets.rs`:
 | `domain()` | The ground under the 3D surface, on both height scales | Overlays that fill space, the Fermi Sea tiles, and the uniform prior in nested sampling |
 | `support()` | Everything except about one millionth of the posterior mass | The CROWN-OS* partition, which needs a finite box |
 
-A sampler must not restrict its draws to `bounds()`: that box leaves out 1.6% of Neal's funnel and 4.7% of the Student-t. Nested sampling reports the evidence inside `domain()`, which still leaves out 1.3% of the Student-t.
+A sampler must not restrict its draws to `bounds()`: that box leaves out 1.6% of Neal's funnel and 4.7% of the Student-t. Nested sampling reports the evidence inside `domain()`, which still leaves out 1.3% of the Student-t. CROWN-OS* cells widen geometrically outside the view, so even 16 cells reach the bulk of the mass.
 
 Drag or focus the plot and use the arrow keys to orbit. Scroll over the 3D surface to zoom toward the pointer, or use the **+** and **−** buttons for centered zoom (50% to 500%). Click the zoom percentage or press **0** to reset the camera. **Rotate** toggles automatic orbiting independently of sampler playback and starts off when reduced motion is enabled. Switch back to 2D to inspect probability contours, coordinates, and marginals.
 
