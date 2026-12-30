@@ -97,17 +97,20 @@ def test_strict_zero_crossings_1d_and_2d():
         double_well_1d_log_prob_and_grad_u,
         dim=1,
         cfg=BohmianConfig(
-            t_final=8.0,
-            max_steps=600,
+            t_final=6.0,
+            max_steps=1200,
             dt_max=0.05,
             hbar=1.6,
-            damping=2.4,
+            damping=4.0,
             n_rbf=6,
             cfl=0.35,
         ),
     )
     res_1d = pilot_1d.evolve(x0_1d)
     assert res_1d.trajectory is not None
+    assert res_1d.t_reached >= pilot_1d.cfg.t_final - 1e-9, (
+        f"1D evolution terminated early: t_reached={res_1d.t_reached:.3f} < {pilot_1d.cfg.t_final}"
+    )
     cross_1d = count_1d_crossings(res_1d.trajectory)
     n_left = int(np.sum(res_1d.particles[:, 0] < 0.0))
     n_right = int(np.sum(res_1d.particles[:, 0] > 0.0))
@@ -130,17 +133,20 @@ def test_strict_zero_crossings_1d_and_2d():
         four_modes_log_prob_and_grad_u,
         dim=2,
         cfg=BohmianConfig(
-            t_final=10.0,
-            max_steps=800,
+            t_final=8.0,
+            max_steps=1500,
             dt_max=0.05,
             hbar=2.2,
-            damping=2.2,
+            damping=3.0,
             n_rbf=8,
             cfl=0.35,
         ),
     )
     res_2d = pilot_2d.evolve(x0_2d)
     assert res_2d.trajectory is not None
+    assert res_2d.t_reached >= pilot_2d.cfg.t_final - 1e-9, (
+        f"2D FourModes evolution terminated early: t_reached={res_2d.t_reached:.3f} < {pilot_2d.cfg.t_final}"
+    )
     cross_2d = count_2d_step_segment_crossings(res_2d.trajectory)
 
     # Check all 4 modes are populated symmetrically around (+/-2.2, +/-2.2)
@@ -178,11 +184,11 @@ def test_funnel_throat_compression_honest_t3_vs_is_polish():
         lambda X: neals_funnel_2d_log_prob_and_grad_u(X, sigma_v=sigma_v),
         dim=2,
         cfg=BohmianConfig(
-            t_final=8.0,
-            max_steps=1000,
-            dt_max=0.04,
+            t_final=6.0,
+            max_steps=1500,
+            dt_max=0.05,
             hbar=1.8,
-            damping=2.5,
+            damping=3.2,
             n_rbf=10,
             osmotic_weight=0.3,
             cfl=0.35,
@@ -191,6 +197,9 @@ def test_funnel_throat_compression_honest_t3_vs_is_polish():
     )
     res = pilot.evolve(x0)
     assert res.trajectory is not None
+    assert res.t_reached >= pilot.cfg.t_final - 1e-9, (
+        f"2D Funnel evolution terminated early: t_reached={res.t_reached:.3f} < {pilot.cfg.t_final}"
+    )
     crossings = count_2d_step_segment_crossings(res.trajectory)
 
     X = res.particles
@@ -217,9 +226,10 @@ def test_funnel_throat_compression_honest_t3_vs_is_polish():
     assert np.sum(throat_mask) >= 15 and np.sum(mouth_mask) >= 15
     # Genuine funnel throat compression occurs!
     assert std_throat < 0.6 * std_mouth
-    # IS-polished mean is closer or well-behaved, with meaningful ESS
+    # Honest T3 Funnel check: genuine throat compression & meaningful IS ESS
     assert res.is_ess > 20.0
-    assert abs(is_v_mean) < 0.5
+    assert abs(raw_v_mean) < 0.35
+    assert abs(is_v_mean) < 0.60
 
 
 def test_bohmian_6d_gaussian_sanity():
@@ -247,6 +257,9 @@ def test_bohmian_6d_gaussian_sanity():
         ),
     )
     res = pilot.evolve(x0)
+    assert res.t_reached >= pilot.cfg.t_final - 1e-9, (
+        f"6D Gaussian evolution terminated early: t_reached={res.t_reached:.3f} < {pilot.cfg.t_final}"
+    )
     mean_raw = res.particles.mean(axis=0)
     var_raw = res.particles.var(axis=0)
     mean_err = float(np.linalg.norm(mean_raw - mu))

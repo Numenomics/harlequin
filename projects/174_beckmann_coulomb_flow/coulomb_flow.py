@@ -1,7 +1,7 @@
 """174 · Autonomous Beckmann Transport / Training-Free Coulomb Flow (arXiv:2608.01692).
 
-Exactness tier: T2 (exact autonomous Coulomb flux + exact ODE divergence
-importance-weight polishing).
+Exactness tier: T2 (exact autonomous Coulomb flux + continuous-time Liouville
+ODE divergence integrated by RK4 for consistent IS polishing).
 
 Core idea:
     Lift a target distribution mu_1 on R^d onto the hyperplane z = 0 inside
@@ -21,18 +21,23 @@ Core idea:
              -E(p) . n_hat(p) -> 1 / Area(S^d_+(R))  (uniform inward flux!).
       4. Strict downward monotonicity: E_z(x, z) < 0 everywhere for z > 0, so
          every autonomous streamline dp/dtau = E(p) / ||E(p)|| lands cleanly on
-         z = 0 (with exact self-braking / crossing interpolation) without stalls.
+         z = 0 (with self-braking / linear crossing stop) without stalls.
 
     Training-free construction from unnormalized pi(x):
       Approximate the Coulomb integral with an importance-weighted anchor cloud
       {(y_j, w_j)}_{j=1}^M (zero neural training, zero gradient calls!).
       Because the vertical-slice ODE
-          dx/dz = v(x, z) := E_x(x, z) / E_z(x, z),   z: z_0 -> 0
+          dx/dz = v(x, z) := E_x(x, z) / E_z(x, z),   z: z_0 -> z_end
       is a smooth diffeomorphism from the Poisson/Cauchy source slice
           q_{z_0}(x) = (2 / omega_{d+1}) * z_0 / (||x||^2 + z_0^2)^{(d+1)/2}
-      onto z = 0, we integrate its exact analytical divergence div_x v(x, z)
-      along every streamline to obtain the exact pushforward log-density
-      log q_flow(x) and exact T2 importance weights w_i = pi(x_i) / q_flow(x_i)!
+      onto z = z_end, integrating the continuous-time Liouville divergence
+      div_x v(x, z) along every streamline via RK4 yields the continuous-flow
+      pushforward log-density log q_flow(x) up to O(h^4) time-discretization
+      error (not the exact Jacobian of the discrete RK4 map). In the exact
+      continuous-pushforward limit, the linear normalizing-constant estimator
+      Z_hat = mean(pi(x_i) / q_flow(x_i)) is unbiased, while self-normalized IS
+      moments and log Z_hat are consistent (asymptotically unbiased, with
+      finite-sample ratio / Jensen bias).
 """
 
 from __future__ import annotations
@@ -143,10 +148,10 @@ def log_prob_poisson_slice(X: np.ndarray, z0: float) -> np.ndarray:
 
 @dataclass
 class CoulombFlowResult:
-    samples: np.ndarray  # (N, d) landed on z=0
-    log_q_flow: np.ndarray  # (N,) exact pushforward log density (slice mode)
+    samples: np.ndarray  # (N, d) landed on z=z_end
+    log_q_flow: np.ndarray  # (N,) continuous-flow pushforward log density (RK4 O(h^4))
     log_weights: np.ndarray  # (N,) log pi(x) - log q_flow(x)
-    norm_weights: np.ndarray  # (N,) normalized IS weights
+    norm_weights: np.ndarray  # (N,) self-normalized IS weights
     ess: float
     ess_fraction: float
     log_z_est: float
@@ -357,12 +362,16 @@ class AutonomousCoulombFlow:
         n_steps: int = 36,
         record_trajectories: bool = False,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
-        """Integrate dx/dz = v(x, z) and d(log|det J|)/dz = div_x v(x, z) via log-spaced RK4.
+        """Integrate dx/dz = v(x, z) and continuous Liouville d(log|det J|)/dz = div_x v via RK4.
 
         Using logarithmic z-grid u = log(z) from log(z0) down to log(z_end):
             dz/du = z  =>  dx/du = z * v(x, z),   d(log|det J|)/du = z * div_x v(x, z).
         Going from u0 = log(z0) to u1 = log(z_end) (so du < 0):
             log q(x(z_end)) = log q(x0) - integral_{u0}^{u1} z * div_x v(x, z) du.
+
+        Note: integrating continuous div_x v via RK4 approximates the continuous-time
+        ODE flow log-Jacobian with O(h^4) time-discretization error rather than the
+        exact discrete Jacobian of the finite-step RK4 map.
         """
         x = np.asarray(x0, dtype=np.float64).copy()
         n = x.shape[0]
@@ -392,6 +401,7 @@ class AutonomousCoulombFlow:
             v4, d4 = self.velocity_and_x_div(x + h * kx3, zb)
             kx4, kl4 = zb * v4, zb * d4
 
+            # Continuous-time RK4 update (O(h^4) time-discretization error vs discrete map Jacobian)
             x = x + (h / 6.0) * (kx1 + 2.0 * kx2 + 2.0 * kx3 + kx4)
             log_det_j = log_det_j + (h / 6.0) * (kl1 + 2.0 * kl2 + 2.0 * kl3 + kl4)
 
@@ -411,7 +421,13 @@ class AutonomousCoulombFlow:
         seed: int = 0,
         record_trajectories: bool = False,
     ) -> CoulombFlowResult:
-        """Draw from Poisson slice q_{z0}, flow down to z_end, and compute exact T2 IS weights."""
+        """Draw from Poisson slice q_{z0}, integrate to z_end, and compute IS polishing weights.
+
+        In the exact continuous-pushforward limit (h -> 0), the linear normalizing-constant
+        estimator Z_hat = mean(exp(log_w)) is unbiased; self-normalized IS moments and
+        log Z_hat = log(Z_hat) are consistent (asymptotically unbiased, with finite-sample
+        ratio / Jensen bias and O(h^4) RK4 time-discretization error).
+        """
         rng = np.random.default_rng(seed)
         x0 = sample_poisson_slice(rng, n_samples, self.dim, z0)
         log_q0 = log_prob_poisson_slice(x0, z0)

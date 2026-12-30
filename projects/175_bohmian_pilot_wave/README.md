@@ -30,7 +30,7 @@ Run: `/home/m0hawk/sandbox/numenomics/harlequin/.venv/bin/python -m pytest -q -s
 | Test / Target | Metric | Verbatim Measured | Truth / Criterion |
 |---|---|---|---:|
 | Exact $Q(x)$ and $\nabla Q(x)$ vs FD | KDE & Score-Matched $\max\|\nabla Q - \text{FD}\|$ | `KDE: 5.10e-10`, `SM: 1.18e-09` | `< 1e-6` |
-| 1D Double-Well mode split (`N=48`) | Crossings / L-R split / mode means | `crossings=0`, `split=24/24`, `means=-2.161 / +2.161` | `0 crossings`, `24/24` |
-| 2D Four Modes split from origin (`N=100`) | 2D segment crossings / quadrant counts / radii | `crossings=0`, `counts=[27, 25, 22, 26]`, `radii=[3.14, 3.16, 3.16, 3.14]`, `IS_ESS=98.0/100` | `0 crossings`, `r ~ 3.11` |
-| 2D Neal's Funnel (`N=144`, honest `T3` vs IS) | Crossings / throat vs mouth $\text{sd}(z)$ / $v$ moments | `crossings=0`, `throat_sd=0.058 < mouth_sd=2.345`; raw `T3`: `v=-0.210 (var=2.171)` vs IS: `v=-0.460 (var=3.949)`, `IS_ESS=94.1/144` | `0 crossings`, truth `v=0, var=2.25` |
+| 1D Double-Well mode split (`N=48`, `t_final=6.0`) | Crossings / L-R split / mode means | `crossings=0`, `split=24/24`, `means=-1.894 / +1.894` | `0 crossings`, `24/24` |
+| 2D Four Modes split from origin (`N=100`, `t_final=8.0`) | 2D segment crossings / quadrant counts / radii | `crossings=0`, `counts=[26, 25, 23, 26]`, `radii=[3.08, 3.10, 3.10, 3.08]`, `IS_ESS=99.7/100` | `0 crossings`, `r ~ 3.11` |
+| 2D Neal's Funnel (`N=144`, `t_final=6.0`, honest `T3` vs IS) | Crossings / throat vs mouth $\text{sd}(z)$ / $v$ moments | `crossings=0`, `throat_sd=0.081 < mouth_sd=2.174`; raw `T3`: `v=-0.134 (var=2.088)` vs IS: `v=-0.504 (var=3.906)`, `IS_ESS=94.4/144` | `0 crossings`, truth `v=0, var=2.25` |
 | 6D Unit Gaussian (pure Bohmian, $\hbar=2$) | Mean error / raw variance / IS ESS | `mean_err=0.001`, `raw_var_mean=0.996`, `IS_ESS=72.4/120` | `mean_err=0`, `var=1.0` |

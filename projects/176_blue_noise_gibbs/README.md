@@ -1,6 +1,6 @@
 # 176 · Blue Noise as a Lattice Gibbs Ensemble (Backward-Truncated Parallel Sampler)
 
-- **Exactness tier:** `T2` (exact lattice Gibbs conditional + unbiased Horvitz–Thompson / self-normalized importance weighting against target $\pi$)
+- **Exactness tier:** `T2` (exact lattice Gibbs conditional + consistent Horvitz–Thompson / self-normalized importance weighting against target $\pi$)
 - **Wild DNA gene:** Hyperuniform repulsive lattice Gibbs point process with causal backward-in-time dependency light-cone truncation for parallel spatial tile sampling
 - **Reference:** `arXiv:2608.13446` (*Blue Noise as a Lattice Gibbs Ensemble*)
 
@@ -14,10 +14,10 @@ The exact single-site Gibbs conditional is $P(\eta_i = 1 \mid \eta_{-i}) = \sigm
 ### Causal Backward-in-Time Light-Cone Truncation (Parallel Tile Independence)
 Under asynchronous Glauber updates driven by a space-time event tape $\{(i_m, U_m)\}$ with $U_m \sim \operatorname{Unif}(0, 1)$, each site has unconditional bounds:
 $$p_{\text{lo}}(i) = \sigma\!\left(h_i - \sum_{j \in \mathcal{N}(i)} J_{ij}\right), \qquad p_{\text{hi}}(i) = \sigma(h_i).$$
-If $U_m \le p_{\text{lo}}(i)$ then $\eta_i = 1$ unconditionally; if $U_m > p_{\text{hi}}(i)$ then $\eta_i = 0$ unconditionally. Only when $U_m \in (p_{\text{lo}}(i), p_{\text{hi}}(i)]$ does site $i$ causally depend on its neighbors $\mathcal{N}(i)$ at earlier times. Tracing active dependencies backward from a spatial tile $B$ inside a collar $B^{+W}$ requires evaluating only a small fraction of events, and whenever the Dobrushin constant $\alpha = \max_i \frac{1}{4}\sum_j J_{ij} < 1$, light-cones die exponentially in $W$ — guaranteeing exact agreement between independent parallel tile updates and global full-lattice updates!
+If $U_m \le p_{\text{lo}}(i)$ then $\eta_i = 1$ unconditionally; if $U_m > p_{\text{hi}}(i)$ then $\eta_i = 0$ unconditionally. Only when $U_m \in (p_{\text{lo}}(i), p_{\text{hi}}(i)]$ does site $i$ causally depend on its neighbors $\mathcal{N}(i)$ at earlier times. Tracing active dependencies backward from a spatial tile $B$ inside a finite collar $B^{+W}$ requires evaluating only a small fraction of events. Dropping dependencies that cross outside $B^{+W}$ introduces a bounded truncation error that decays exponentially in $W$ under Dobrushin contraction ($\alpha = \max_i \frac{1}{4}\sum_j J_{ij} < 1$) — rather than universal exact finite-collar agreement — and matches the global full-lattice update bit-for-bit whenever no active dependency crosses the collar boundary (as well as empirically matching global updates on our test seeds).
 
-### Exact `T2` Importance Weighting & Low-Variance Integration
-Each occupied cell emits a sub-cell jittered point $x_i$. Using independently calibrated Rao–Blackwellized inclusion probabilities $p_i = \mathbb{E}[\sigma(h_i - \sum_j J_{ij}\eta_j)]$, Horvitz–Thompson / self-normalized IS weights $w_i = \pi(x_i)\,\Delta V / p_i$ are strictly `T2`-exact while negative pairwise correlations $\operatorname{Cov}(\eta_i, \eta_j) < 0$ reduce integral estimator variance strictly below matched-$N$ i.i.d. Poisson/Bernoulli sampling.
+### Consistent `T2` Importance Weighting & Empirical Variance Reduction
+Each occupied cell emits a sub-cell jittered point $x_i$. Exact Horvitz–Thompson unbiasedness requires the exact marginal inclusion probabilities $p_i = \mathbb{P}(\eta_i = 1)$; plugging in independently calibrated finite-chain Rao–Blackwellized estimates $\hat{p}_i$ and self-normalizing $w_i = \pi(x_i)\,\Delta V / \hat{p}_i$ introduces finite-sample reciprocal-estimation and ratio bias, yielding a consistent (asymptotically unbiased as the calibration chain length grows) `T2` estimator. Negative pairwise correlations $\operatorname{Cov}(\eta_i, \eta_j) < 0$ empirically reduce integral estimation variance relative to matched-$N$ i.i.d. Bernoulli draws on our smooth benchmark targets (not a universal guarantee for arbitrary integrands).
 
 ## Inference Atlas Visual Notes
 - **2D view:** Disjoint spatial tiles light up in parallel with translucent collar boundaries showing active causal light-cones; occupied blue-noise dots self-organize into crisp stippled patterns (dense in high-probability basins, evenly spaced in tails) with zero clumping, unlike noisy Poisson clouds.

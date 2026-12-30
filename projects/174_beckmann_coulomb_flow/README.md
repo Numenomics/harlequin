@@ -1,6 +1,6 @@
 # 174 · Autonomous Beckmann Transport / Training-Free Coulomb Flow
 
-- **Exactness tier:** `T2` (exact divergence-free autonomous Coulomb flux + exact ODE divergence tracking for unbiased importance-weight polishing)
+- **Exactness tier:** `T2` (exact divergence-free autonomous Coulomb flux + continuous-time Liouville ODE divergence integrated via RK4 for consistent IS polishing)
 - **Wild DNA gene:** Electrostatic Poisson/Coulomb lifting to $\mathbb{R}^{d+1}$ solving Beckmann's continuity equation $\nabla \cdot b = \mu_0 - \mu_1$ in closed form with zero neural training
 - **Reference:** `arXiv:2608.01692` (*Autonomous Beckmann Transport / Training-Free Coulomb Flow*)
 
@@ -15,10 +15,10 @@ It satisfies four exact conservation laws:
 3. **Far-field hemisphere uniformity:** On a large upper hemisphere $S^d_+(R)$, $-E(p)\cdot \hat{n}(p) \to 1 / \operatorname{Area}(S^d_+(R))$.
 4. **Strict downward monotonicity:** $E_z(x, z) < 0$ everywhere in $z > 0$, so every autonomous streamline $dp/d\tau = E(p)/\|E(p)\|$ descends monotonically without loops or stalls and lands on $z = 0$ via self-braking crossing interpolation.
 
-### Training-Free Construction & Exact `T2` IS Polishing
+### Training-Free Construction & `T2` IS Polishing
 From an unnormalized target $\pi(x)$, we approximate $\mu_1$ by a Student-$t_4$ importance-weighted anchor cloud $\{(y_j, w_j)\}_{j=1}^M$ (zero training, zero target gradients!). Parameterizing streamlines by vertical height $z$ (in logarithmic coordinates $u = \log z$ from $\log z_0$ to $\log z_{\text{end}}$):
 $$\frac{dx}{dz} = v(x, z) := \frac{E_x(x, z)}{E_z(x, z)}, \qquad \frac{d \log |\det J|}{dz} = \nabla_x \cdot v(x, z),$$
-where $\nabla_x \cdot v(x, z)$ is evaluated analytically in closed form. Starting from exact draws on the Poisson/Cauchy source slice $q_{z_0}(x) = \frac{2}{\omega_{d+1}} \frac{z_0}{(\|x\|^2 + z_0^2)^{(d+1)/2}}$, RK4 integration yields both the landed sample $x = T(x_0)$ and its exact pushforward log-density $\log q_{\text{flow}}(x) = \log q_{z_0}(x_0) - \log|\det J|$. Importance weights $w_i = \pi(x_i) / q_{\text{flow}}(x_i)$ deliver strictly unbiased `T2` moments and marginal likelihood $\log Z$.
+where $\nabla_x \cdot v(x, z)$ is evaluated analytically in closed form. Starting from exact draws on the Poisson/Cauchy source slice $q_{z_0}(x) = \frac{2}{\omega_{d+1}} \frac{z_0}{(\|x\|^2 + z_0^2)^{(d+1)/2}}$, RK4 integration tracks the continuous-time Liouville divergence to produce the pushforward log-density $\log q_{\text{flow}}(x) = \log q_{z_0}(x_0) - \log|\det J|$ up to $O(h^4)$ ODE time-discretization error (exact in the continuous-time ODE limit $h \to 0$, rather than the exact Jacobian of the discrete RK4 map; verified by step-halving convergence against finite-difference Jacobians). In the exact continuous-pushforward limit, the linear evidence estimator $\hat{Z} = \frac{1}{N}\sum_i \pi(x_i)/q_{\text{flow}}(x_i)$ is unbiased, while self-normalized IS moments and $\log \hat{Z}$ are consistent (asymptotically unbiased, with standard finite-sample ratio and Jensen bias).
 
 ## Inference Atlas Visual Notes
 - **3D view (signature visual!):** The 3D viewport literally visualizes the $\mathbb{R}^{2+1}$ electrostatic lifting! Particles spawn on the upper dome/slice above the posterior terrain and surf smooth, non-intersecting electric field lines downward until braking and landing on the $z = 0$ contour map, with dot sizes reflecting `T2` IS polish weights.
@@ -30,7 +30,7 @@ Run: `/home/m0hawk/sandbox/numenomics/harlequin/.venv/bin/python -m pytest -q -s
 
 | Test / Target | Metric | Verbatim Measured | Truth / Criterion |
 |---|---|---|---:|
-| Exact Coulomb flux divergence ($\varepsilon = 0$) | $\max \|\nabla \cdot E_{\text{FD}}\|$ & ODE $\log|\det J|$ | `max |div_fd| = 4.34e-12`; ODE vs FD `< 1e-5` | `0.0` |
+| Exact Coulomb flux divergence ($\varepsilon = 0$) & RK4 convergence | $\max \|\nabla \cdot E_{\text{FD}}\|$ & RK4 Liouville step-halving | `max |div_fd| = 4.34e-12`; `err(16)=3.42e-05 → err(32)=2.10e-06` (`16.3×` $O(h^4)$) | `0.0`, $\sim 16\times$ |
 | Hemisphere streamlines on Four Modes 2D | Raw landing mode weights / TV | `[0.2058, 0.2775, 0.3300, 0.1867]`, `raw_TV=0.0358` | `[0.2, 0.3, 0.3, 0.2]` |
 | Four Modes 2D (slice + `T2` IS polish) | `raw_TV` / `is_TV` / ESS / $\log Z$ | `raw_TV=0.0350`, `is_TV=0.0172`, `ESS=571/1600 (35.7%)`, `logZ=-0.024` | `logZ=0.000` |
 | Banana 2D (slice + `T2` IS polish) | `raw_mean` / `is_mean` / `is_var` / ESS | `raw_mean=[0.048, -0.048]`, `is_mean=[0.055, 0.019]`, `is_var=[0.970, 0.986]`, `ESS=1248 (78.0%)`, `logZ=-0.007` | `[0, 0]`, `[1.0, 1.045]` |

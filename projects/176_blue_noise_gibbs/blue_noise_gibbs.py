@@ -1,6 +1,6 @@
 """176 · Blue Noise as a Lattice Gibbs Ensemble — Backward-Truncated Parallel Sampler (arXiv:2608.13446).
 
-Exactness tier: T2 (exact lattice Gibbs conditional + exact Horvitz-Thompson /
+Exactness tier: T2 (exact lattice Gibbs conditional + consistent Horvitz-Thompson /
 self-normalized importance weighting against target pi).
 
 Core idea:
@@ -32,23 +32,25 @@ Core idea:
        ONLY when U_m in (p_lo(i), p_hi(i)] does site i causally depend on its
        neighbors N(i) at earlier times!
 
-       Thus a disjoint spatial tile B can be sampled completely in parallel by
-       evaluating ONLY the causal backward light-cone inside a spatial collar
-       B^{+W} of radius W around B: whenever every active backward dependency
-       terminates at an unconditional draw inside the collar (exponentially
-       probable in W in the Dobrushin regime max_i sum_j 0.25 * J_{ij} < 1),
-       the tile's parallel output is BIT-FOR-BIT IDENTICAL to a global full-lattice
-       Gibbs simulation using the same space-time random field!
+       Thus a disjoint spatial tile B can be sampled independently in parallel
+       by evaluating ONLY the causal backward light-cone inside a spatial collar
+       B^{+W} of radius W around B. Dropping cross-collar dependencies at finite
+       collar width W incurs a bounded truncation error decaying exponentially in
+       W in the Dobrushin regime max_i sum_j 0.25 * J_{ij} < 1; on realizations
+       where no active dependency crosses the collar boundary
+       (n_boundary_truncations == 0), the tile output is bit-for-bit identical to
+       a global full-lattice simulation using the same event tape.
 
-    3. Exact T2 Importance Weighting & Low-Variance Integration:
+    3. Consistent T2 Importance Weighting & Low-Variance Integration:
        Each occupied cell (eta_i = 1) emits a sub-cell jittered sample x_i.
-       Using independently calibrated Rao-Blackwellized marginal inclusion
-       probabilities p_i = E[sigmoid(h_i - sum_j J_{ij} eta_j)], the
-       Horvitz-Thompson / self-normalized IS weights
-           w_i = pi(x_i) * cell_vol / p_i
-       give an unbiased T2 target estimator whose negative pairwise correlations
-       Cov(eta_i, eta_j) < 0 strictly reduce integral estimation variance below
-       matched-N i.i.d. Poisson / Monte Carlo!
+       Exact Horvitz-Thompson unbiasedness requires the exact marginal inclusion
+       probabilities p_i = P(eta_i = 1). Plugging in independently calibrated
+       finite-chain Rao-Blackwellized estimates p_hat_i and self-normalizing
+           w_i = pi(x_i) * cell_vol / p_hat_i
+       introduces finite-sample reciprocal-estimation and ratio bias, yielding a
+       consistent (asymptotically unbiased as calibration chain length grows) T2
+       estimator. On smooth benchmark integrands, negative pairwise correlations
+       empirically reduce variance relative to matched-N i.i.d. Bernoulli draws.
 """
 
 from __future__ import annotations
@@ -366,7 +368,10 @@ def backward_lightcone_tile_sample(
     Starting at the final event time T, traces ONLY active causal dependencies
     (events where U_m lies in the undecided interval (p_lo(i), p_hi(i)]) inside
     the spatial collar `collar_mask`. Any dependency crossing outside the collar
-    is truncated (falling back to `eta_init` outside the collar).
+    is truncated (falling back to `eta_init` outside the collar), introducing a
+    bounded truncation error that decays exponentially in collar width W under
+    Dobrushin contraction (bit-for-bit identical to the global update whenever
+    `n_boundary_truncations == 0`).
 
     Returns:
         (tile_eta, n_lightcone_events, n_boundary_truncations)
@@ -530,7 +535,7 @@ def pair_correlation_2d(
 
 
 # ---------------------------------------------------------------------------
-# Exact T2 IS-Corrected Blue Noise Estimator
+# Consistent T2 IS-Corrected Blue Noise Estimator
 # ---------------------------------------------------------------------------
 
 
@@ -541,10 +546,15 @@ def jittered_is_estimate(
     log_prob_batch: Callable[[np.ndarray], np.ndarray],
     rng: np.random.Generator,
 ) -> tuple[np.ndarray, np.ndarray, float]:
-    """Emit sub-cell jittered points from occupied cells and compute T2 IS weights.
+    """Emit sub-cell jittered points from occupied cells and compute IS weights.
 
-    Using Horvitz-Thompson weight w_i = pi(x_i) * cell_vol / p_i:
-        E[sum_i eta_i * f(x_i) * pi(x_i) * cell_vol / p_i] = integral f(x) pi(x) dx!
+    With exact marginal inclusion probabilities p_i = P(eta_i = 1), the unnormalized
+    Horvitz-Thompson sum sum_i eta_i * f(x_i) * pi(x_i) * cell_vol / p_i is unbiased
+    for integral f(x) pi(x) dx. Substituting finite-chain empirical estimates p_hat_i
+    and self-normalizing introduces finite-sample reciprocal-estimation and ratio bias;
+    the resulting estimator is consistent (asymptotically unbiased as the independent
+    calibration chain length grows).
+
     Returns:
         (points (K, d), norm_weights (K,), log_z_est)
     """

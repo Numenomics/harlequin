@@ -67,24 +67,33 @@ def test_exact_coulomb_divergence_and_ode_jacobian():
         div_v_fd += (vp[:, j] - vm[:, j]) / (2.0 * eps)
     assert np.allclose(div_v, div_v_fd, rtol=1e-6, atol=1e-7)
 
-    # 4. Verify full RK4 integrated log|det dT/dx0| matches finite-difference Jacobian!
+    # 4. Verify RK4-integrated continuous Liouville log|det dT/dx0| converges at O(h^4)
+    # to the discrete map's finite-difference Jacobian under step halving!
     x0 = np.array([[0.8, -0.5], [-1.2, 0.9]])
-    _, log_det_ode, _ = flow_soft.transport_from_slice(x0, z0=4.0, z_end=0.1, n_steps=40)
     eps_j = 1e-6
-    for i in range(len(x0)):
-        J = np.zeros((2, 2))
-        for j in range(2):
-            xp = x0[i : i + 1].copy()
-            xm = x0[i : i + 1].copy()
-            xp[0, j] += eps_j
-            xm[0, j] -= eps_j
-            yp, _, _ = flow_soft.transport_from_slice(xp, z0=4.0, z_end=0.1, n_steps=40)
-            ym, _, _ = flow_soft.transport_from_slice(xm, z0=4.0, z_end=0.1, n_steps=40)
-            J[:, j] = (yp[0] - ym[0]) / (2.0 * eps_j)
-        _, log_det_fd = np.linalg.slogdet(J)
-        assert abs(log_det_ode[i] - log_det_fd) < 1e-5, (
-            f"ODE log_det={log_det_ode[i]:.6f} vs FD={log_det_fd:.6f}"
-        )
+    errs_by_steps: dict[int, float] = {}
+    for n_st in (16, 32):
+        _, log_det_ode, _ = flow_soft.transport_from_slice(x0, z0=4.0, z_end=0.1, n_steps=n_st)
+        max_err = 0.0
+        for i in range(len(x0)):
+            J = np.zeros((2, 2))
+            for j in range(2):
+                xp = x0[i : i + 1].copy()
+                xm = x0[i : i + 1].copy()
+                xp[0, j] += eps_j
+                xm[0, j] -= eps_j
+                yp, _, _ = flow_soft.transport_from_slice(xp, z0=4.0, z_end=0.1, n_steps=n_st)
+                ym, _, _ = flow_soft.transport_from_slice(xm, z0=4.0, z_end=0.1, n_steps=n_st)
+                J[:, j] = (yp[0] - ym[0]) / (2.0 * eps_j)
+            _, log_det_fd = np.linalg.slogdet(J)
+            max_err = max(max_err, abs(float(log_det_ode[i] - log_det_fd)))
+        errs_by_steps[n_st] = max_err
+    print(
+        f"[174 RK4 Liouville convergence] err(16)={errs_by_steps[16]:.2e}, "
+        f"err(32)={errs_by_steps[32]:.2e} (ratio={errs_by_steps[16] / max(errs_by_steps[32], 1e-16):.1f}x)"
+    )
+    assert errs_by_steps[32] < 2e-5
+    assert errs_by_steps[32] < 0.25 * errs_by_steps[16]
 
 
 def test_hemisphere_streamline_landing_on_four_modes():
