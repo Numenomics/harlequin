@@ -38,10 +38,12 @@ impl Mirror {
     /// The image and the log-Jacobian. `None` at the centre, which has no image, and so far out
     /// that the image is the centre. Both limits map to each other, so the rule is symmetric.
     fn reflect(&self, u: [f64; 2]) -> Option<([f64; 2], f64)> {
-        let d2 = dist2(u, self.c);
-        let k = self.r * self.r / d2;
-        let ok = (1e-9..1e9).contains(&(d2 / (self.r * self.r)));
-        ok.then(|| ([0, 1].map(|i| self.c[i] + k * (u[i] - self.c[i])), 2.0 * k.ln()))
+        let ratio = dist2(u, self.c) / (self.r * self.r);
+        // The image has the reciprocal ratio, so an open interval with reciprocal ends treats both alike.
+        if !(ratio > 1e-9 && ratio < 1e9) {
+            return None;
+        }
+        Some(([0, 1].map(|i| self.c[i] + (u[i] - self.c[i]) / ratio), -2.0 * ratio.ln()))
     }
 
     fn outline(&self, f: &Frame) -> Vec<f64> {

@@ -1,5 +1,5 @@
 import { terrainGL } from "./terrain-gl.js";
-import { decodeScene, roll, fall, trace, ellipse, isolines, SLICE, LINK } from "./geometry.js";
+import { decodeScene, roll, fall, trace, ellipse, isolines, SLICE, LINK, FALL } from "./geometry.js";
 import init, { target_keys, target_info, density_grid, log_density, surface_grid } from "./pkg/atlas_core.js";
 import { surface } from "./surface.js";
 import { empiricalDensity, exactDensity, stripScale } from "./marginals.js";
@@ -1163,7 +1163,7 @@ function machinery(c, scene, frame) {
         c.setLineDash([]);
       }
     }
-    if (op === 13) {
+    if (op === FALL) {
       const points = frame ? fall(frame, v) : seq(v.length / 3, (i) => view.xy([v[3 * i], v[3 * i + 1]]));
       if (k < 2) line(c, points, palette.paper + "cc", size + 2, dash);
       line(c, points, col, size, dash);
@@ -1737,6 +1737,13 @@ worker.onmessage = ({ data }) => {
     return;
   }
   if (data.run !== run) return;
+  // The slider has moved on. Drop this fit and start the next, but in a long drag
+  // still show one now and then, or the picture would freeze until release.
+  if (refitting === run && refitAgain && performance.now() - refitShown < 120) {
+    refitting = 0;
+    scrub();
+    return;
+  }
   if (data.grid) transport = data.grid;
   // The worker sends the draws only when they change.
   if (data.samples) held = { samples: data.samples, marginals: data.marginals };
@@ -1755,6 +1762,7 @@ worker.onmessage = ({ data }) => {
   stateDirty = true;
   if (refitting === run) {
     refitting = 0;
+    refitShown = performance.now();
     if (refitAgain) scrub();
   }
   if (playing && !data.running && !menu && !document.hidden) {
@@ -1806,6 +1814,7 @@ function restart() {
 // Dragging a live setting refits from the same pilot and keeps the old picture
 // until the new one is ready. One refit is in flight at a time.
 let refitting = 0,
+  refitShown = 0,
   refitAgain = false;
 function scrub() {
   if (refitting === run && refitting) {

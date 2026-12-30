@@ -72,7 +72,12 @@ for (const [method, draws, limit, settings] of [
     }
     for (const params of settings) {
       const engine = new Engine(key, 1, method, 1710, ...params);
-      while (engine.sample_count() < draws) engine.step_draws(1);
+      // A step can publish several draws. One that publishes none means a stalled sampler.
+      while (engine.sample_count() < draws) {
+        const before = engine.sample_count();
+        engine.step_draws(1);
+        assert.ok(engine.sample_count() > before, `${method} stalled on ${key} after ${before} draws`);
+      }
       const hist = engine.marginals(n);
       const tv = [0, 1].map((axis) => {
         const exact = exactDensity(mass[axis], total);

@@ -15,7 +15,7 @@
 use crate::core::{at, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::{norm_cdf, norm_pdf, Rng};
 use crate::samplers::pilot::{
-    categorical, dist2, itinerary, moments, refit, slider, spread_lobes, Lobe, Pilot, Tail, Weighted,
+    categorical, itinerary, moments, refit, slider, spread_lobes, Lobe, Pilot, Tail, Weighted,
 };
 use crate::scene::{flag, Ink, Scene};
 use std::f64::consts::PI;
@@ -84,13 +84,67 @@ fn jacobian([_, d, dd]: &Jet, r: f64) -> f64 {
     v - r * (d[0] * dd[1] - d[1] * dd[0]) / (v * v)
 }
 
+/// Bounds on a polynomial over `[m − h, m + h]`, from its expansion about `m`. They hold for every
+/// point of the interval, not only for sampled ones.
+fn enclose(p: &[f64], m: f64, h: f64) -> [f64; 2] {
+    let mut c = p.to_vec();
+    for k in 0..c.len() {
+        for i in (k..c.len() - 1).rev() {
+            c[i] += m * c[i + 1];
+        }
+    }
+    let spread: f64 = c.iter().skip(1).rev().fold(0.0, |s, a| (s + a.abs()) * h);
+    let mid = c.first().copied().unwrap_or(0.0);
+    [mid - spread, mid + spread]
+}
+
+/// A distance `ρ` such that every point closer than `ρ` to the graph of `p` over `span` along a
+/// normal has one foot there, and `Collar::foot` finds it.
+///
+/// Suppose the normals at `γ(s)` and `γ(t)` meet, the first at the larger distance `r`. With
+/// `d = γ(t) − γ(s)` this needs `r ≥ ‖d‖² / (2 |d · n(s)|)`. By Taylor's theorem
+/// `|d · n(s)| ≤ ½ M (t − s)² / v(s)` with `M = max |p″|` between them, and by the mean value theorem
+/// `‖d‖² ≥ (t − s)² (1 + m²)` with `m = min |p′|`. So `r ≥ v(s) (1 + m²) / M`, and always
+/// `r ≥ ½ ‖d‖`. The case `s = t` bounds the radius of curvature.
+fn certified_reach(p: &[f64], span: [f64; 2]) -> f64 {
+    let derive = |p: &[f64]| p.iter().enumerate().skip(1).map(|(k, a)| k as f64 * a).collect::<Vec<_>>();
+    let (d, dd) = (derive(p), derive(&derive(p)));
+    let step = (span[1] - span[0]) / TABLE as f64;
+    let flattest = |[lo, hi]: [f64; 2]| if lo <= 0.0 && hi >= 0.0 { 0.0 } else { lo.abs().min(hi.abs()) };
+    let steepest = |[lo, hi]: [f64; 2]| lo.abs().max(hi.abs());
+    let pieces: Vec<([f64; 2], f64)> = (0..TABLE)
+        .map(|i| {
+            let m = span[0] + step * (i as f64 + 0.5);
+            (enclose(&d, m, 0.5 * step), steepest(enclose(&dd, m, 0.5 * step)))
+        })
+        .collect();
+    let mut reach = f64::INFINITY;
+    for (i, &(slope, bend)) in pieces.iter().enumerate() {
+        let v = 1f64.hypot(flattest(slope));
+        // Within a step of a foot the squared distance stays convex, so its slope changes sign once.
+        reach = reach.min(v * v / bend - step * 1f64.hypot(steepest(slope)));
+        for side in [(i..TABLE).collect::<Vec<_>>(), (0..=i).rev().collect()] {
+            let (mut hull, mut most) = (slope, bend);
+            for j in side {
+                let (s, b) = pieces[j];
+                hull = [hull[0].min(s[0]), hull[1].max(s[1])];
+                most = most.max(b);
+                let rise = 1.0 + flattest(hull).powi(2);
+                let gap = step * i.abs_diff(j).saturating_sub(1) as f64;
+                reach = reach.min((v * rise / most).max(0.5 * gap * rise.sqrt()));
+            }
+        }
+    }
+    reach
+}
+
 /// The mandrel with its spacers: a normalized density on the collar around the curve.
 #[derive(Clone, Debug)]
 struct Collar {
     curve: Curve,
     span: [f64; 2],
-    table: Vec<[f64; 2]>,
-    /// Largest distance from the curve.
+    table: Vec<Jet>,
+    /// Largest distance from the curve. It stays below the certified reach.
     wall: f64,
     /// Probability of each piece of `span`.
     along: Vec<f64>,
@@ -101,25 +155,16 @@ struct Collar {
 
 impl Collar {
     fn new(curve: Curve, span: [f64; 2], points: &[[f64; 2]], w: &[f64], delta: f64, share: f64) -> Option<Self> {
+        let reach = match &curve {
+            Curve::Circle { r, .. } => *r,
+            Curve::Graph { p, .. } => certified_reach(p, span),
+        };
+        // Bends too tight for the table leave no collar. The lobes carry the mass then.
+        if reach.is_nan() || reach <= 0.0 {
+            return None;
+        }
         let step = (span[1] - span[0]) / TABLE as f64;
-        let jets: Vec<Jet> = (0..=TABLE).map(|i| curve.jet(span[0] + step * i as f64)).collect();
-        // The reach: the smaller of the tightest bend and half the width of the closest pass.
-        let mut reach = f64::INFINITY;
-        for j in &jets {
-            let v = j[1][0].hypot(j[1][1]);
-            reach = reach.min(v.powi(3) / (j[1][0] * j[2][1] - j[1][1] * j[2][0]).abs());
-        }
-        for a in jets.iter().step_by(2) {
-            let n = normal(a);
-            for b in jets.iter().step_by(2) {
-                let d = [b[0][0] - a[0][0], b[0][1] - a[0][1]];
-                let across = (d[0] * n[0] + d[1] * n[1]).abs();
-                if across > 1e-9 {
-                    reach = reach.min((d[0] * d[0] + d[1] * d[1]) / (2.0 * across));
-                }
-            }
-        }
-        let table = jets.iter().map(|j| j[0]).collect();
+        let table = (0..=TABLE).map(|i| curve.jet(span[0] + step * i as f64)).collect();
         let along = vec![1.0 / BINS as f64; BINS];
         let mut c = Self { curve, span, table, wall: share * reach.min(4.0), along, offset: 0.0, width: 1.0 };
         c.grow(points, w, delta).then_some(c)
@@ -177,29 +222,31 @@ impl Collar {
             let off = r - d[0].hypot(d[1]);
             return (off.abs() < self.wall).then(|| (d[1].atan2(d[0]), off));
         }
-        let near = (0..=TABLE).min_by(|&a, &b| dist2(self.table[a], u).total_cmp(&dist2(self.table[b], u)))?;
+        // The squared distance falls before a foot and rises after it. The certificate leaves one
+        // such foot below the wall, so the others are discarded by their distance.
+        let falls = |[g, d, _]: &Jet| (g[0] - u[0]) * d[0] + (g[1] - u[1]) * d[1] <= 0.0;
+        (0..TABLE)
+            .filter(|&i| falls(&self.table[i]) && !falls(&self.table[i + 1]))
+            .map(|i| self.polish(u, i))
+            .find(|(_, r)| r.abs() < self.wall)
+    }
+
+    /// The foot of `u` in piece `i` of the table, and its signed distance.
+    fn polish(&self, u: [f64; 2], i: usize) -> (f64, f64) {
         let step = (self.span[1] - self.span[0]) / TABLE as f64;
-        // Every point inside the collar has its foot within one step of the nearest table entry.
-        let mut lo = self.span[0] + step * (near.max(1) - 1) as f64;
-        let mut hi = self.span[0] + step * (near + 1).min(TABLE) as f64;
-        let slope = |t: f64| {
-            let [g, d, dd] = self.curve.jet(t);
-            let e = [g[0] - u[0], g[1] - u[1]];
-            (e[0] * d[0] + e[1] * d[1], d[0] * d[0] + d[1] * d[1] + e[0] * dd[0] + e[1] * dd[1])
-        };
-        if slope(lo).0 >= 0.0 || slope(hi).0 <= 0.0 {
-            return None;
-        }
+        let [mut lo, mut hi] = [i, i + 1].map(|i| self.span[0] + step * i as f64);
         let mut t = 0.5 * (lo + hi);
         // Newton, kept inside a bracket that shrinks around the root.
         for _ in 0..60 {
-            let (f, df) = slope(t);
+            let [g, d, dd] = self.curve.jet(t);
+            let e = [g[0] - u[0], g[1] - u[1]];
+            let f = e[0] * d[0] + e[1] * d[1];
             if f > 0.0 {
                 hi = t;
             } else {
                 lo = t;
             }
-            let newton = t - f / df;
+            let newton = t - f / (d[0] * d[0] + d[1] * d[1] + e[0] * dd[0] + e[1] * dd[1]);
             let next = if newton > lo && newton < hi { newton } else { 0.5 * (lo + hi) };
             if (next - t).abs() < 1e-14 * (1.0 + t.abs()) {
                 break;
@@ -208,8 +255,7 @@ impl Collar {
         }
         let j = self.curve.jet(t);
         let n = normal(&j);
-        let r = (u[0] - j[0][0]) * n[0] + (u[1] - j[0][1]) * n[1];
-        (r.abs() < self.wall).then_some((t, r))
+        (t, (u[0] - j[0][0]) * n[0] + (u[1] - j[0][1]) * n[1])
     }
 
     fn place(&self, t: f64, r: f64) -> [f64; 2] {
@@ -713,7 +759,7 @@ impl Sampler for SmoSadp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::samplers::pilot::check;
+    use crate::samplers::pilot::{check, dist2};
     use crate::targets::{Target, TargetId, ALL_TARGETS};
 
     fn ready(id: TargetId, params: [f64; 2]) -> (Oracle, SmoSadp, Rng) {
@@ -751,6 +797,70 @@ mod tests {
             }
         }
         assert!(collars >= 15, "only {collars} collars were tried");
+    }
+
+    fn parabola(a: f64) -> Curve {
+        Curve::Graph { c: [0.0; 2], turn: [1.0, 0.0], p: vec![0.0, 0.0, a] }
+    }
+
+    /// Feet of `u` closer than `wall`, by sign changes on a grid far finer than the table.
+    fn feet(curve: &Curve, span: [f64; 2], u: [f64; 2], wall: f64) -> usize {
+        let n = 40_000;
+        let at = |i: usize| {
+            let [g, d, _] = curve.jet(span[0] + (span[1] - span[0]) * i as f64 / n as f64);
+            let e = [g[0] - u[0], g[1] - u[1]];
+            (e[0] * d[0] + e[1] * d[1], e[0].hypot(e[1]))
+        };
+        (0..n).filter(|&i| (at(i).0 <= 0.0) != (at(i + 1).0 <= 0.0) && at(i).1 < wall).count()
+    }
+
+    #[test]
+    fn a_bend_between_table_nodes_cannot_fold_the_collar() {
+        // The vertex of `200 t²` has a radius of curvature of 0.0025 and lies between two nodes.
+        let (curve, span) = (parabola(200.0), [-0.258, 0.254]);
+        assert_eq!(feet(&curve, span, [0.0, 0.0026], 0.00446), 3);
+        assert!(certified_reach(&[0.0, 0.0, 200.0], span) <= 0.0025);
+        let points: Vec<_> = (0..400).map(|i| curve.jet(-0.2 + 0.001 * i as f64)[0]).collect();
+        let w = vec![1.0; points.len()];
+        // The table cannot resolve this bend, so the lobes take over.
+        assert!(Collar::new(curve, span, &points, &w, 0.55, 0.85).is_none());
+
+        // The same shape at a bend that the table resolves keeps a collar without folds.
+        let curve = parabola(10.0);
+        let points: Vec<_> = (0..400).map(|i| curve.jet(-0.2 + 0.001 * i as f64)[0]).collect();
+        let c = Collar::new(curve.clone(), span, &points, &w, 0.55, 0.85).unwrap();
+        assert!(c.wall < 0.05, "wall {}", c.wall);
+        for i in 0..=60 {
+            let t = span[0] + (span[1] - span[0]) * (i as f64 + 0.5) / 61.0;
+            for r in [-0.99, -0.5, 0.5, 0.99].map(|s| s * c.wall) {
+                let u = c.place(t, r);
+                assert!(jacobian(&curve.jet(t), r) > 0.0);
+                assert_eq!(feet(&curve, span, u, c.wall), 1, "({t}, {r})");
+                let (t2, r2) = c.foot(u).unwrap();
+                assert!((t - t2).abs() < 1e-9 && (r - r2).abs() < 1e-9);
+            }
+        }
+    }
+
+    #[test]
+    fn certified_reach_never_exceeds_the_sampled_one() {
+        let mut rng = Rng::new(5);
+        for _ in 0..200 {
+            let p: Vec<f64> = (0..6).map(|k| rng.normal() * 0.6f64.powi(k)).collect();
+            let span = [-1.0 - 2.0 * rng.uniform(), 1.0 + 2.0 * rng.uniform()];
+            let reach = certified_reach(&p, span);
+            let curve = Curve::Graph { c: [0.0; 2], turn: [1.0, 0.0], p: p.clone() };
+            let jets: Vec<Jet> = (0..=700).map(|i| curve.jet(span[0] + (span[1] - span[0]) * i as f64 / 700.0)).collect();
+            for a in &jets {
+                assert!(a[1][1].hypot(1.0).powi(3) / a[2][1].abs() >= reach * (1.0 - 1e-9), "bend of {p:?}");
+                let n = normal(a);
+                for b in &jets {
+                    let d = [b[0][0] - a[0][0], b[0][1] - a[0][1]];
+                    let across = (d[0] * n[0] + d[1] * n[1]).abs();
+                    assert!(across < 1e-9 || dist2(a[0], b[0]) / (2.0 * across) >= reach * (1.0 - 1e-5), "pass of {p:?}");
+                }
+            }
+        }
     }
 
     #[test]

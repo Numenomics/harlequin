@@ -101,6 +101,19 @@ assert.ok(
   assert.deepEqual(end, [0.8, 0, frame.elevation([0.8, 0])]);
 }
 
+// Truncated records, bad lengths and falls without whole triples are not drawn.
+{
+  const all = { path: true, frame: true };
+  const read = (...ops) => decodeScene(Float64Array.from(ops), all, false).commands.length;
+  const dot = [2, 0, 1, 1, 0, 2, 0, 0];
+  assert.equal(read(...dot, ...dot), 2);
+  assert.equal(read(...dot, 2, 0, 1), 1);
+  for (const n of [3, -1, 1.5, NaN, Infinity]) assert.equal(read(...dot, 2, 0, 1, 1, 0, n, 0, 0), 1);
+  assert.equal(read(13, 0, 1, 1, 0, 0, ...dot), 1);
+  assert.equal(read(13, 0, 1, 1, 0, 2, 0, 0, ...dot), 1);
+  assert.equal(read(13, 0, 1, 1, 0, 3, 0, 0, 1), 1);
+}
+
 // A segment far wider than the surface still follows it at full resolution,
 // and enters and leaves exactly at the edges.
 {
