@@ -411,9 +411,10 @@ def build_naive_kde_and_ilt(
 ) -> tuple[LithoILTProposal, LithoILTProposal, LithoILTProposal, dict[str, list[float]]]:
     """Build (1) Adjoint+RL ILT proposal, (2) RL-weights-only ILT, and (3) Naive KDE K * pi_hat.
 
-    All three share the exact same blurry forward kernel K and defensive cover q_0.
-    Pilot probes are drawn from a broad initial cover and importance-weighted to target pi
-    (or from target pilot draws when available) so the comparison isolates deconvolution gain.
+    All three share the exact same blurry forward kernel K, defensive cover q_0, and
+    **oracle pilot draws** from target.exact_sample (explicitly isolating deconvolution
+    pre-distortion gain over naive KDE K * pi_hat given an identical pilot cloud, rather
+    than cold-start pilot discovery cost).
     """
     rng = np.random.default_rng(0) if rng is None else rng
 

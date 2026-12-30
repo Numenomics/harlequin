@@ -401,16 +401,21 @@ def estimate_smo_pupil(
     gauss_env = np.exp(-np.einsum("mi,ij,mj->m", K_sub, cov, K_sub))
     excess = power - gauss_env
 
-    # Pick up to 2 well-separated angular spectral poles via non-maximum suppression
+    # Pick up to 4 angularly distinct spectral poles via non-maximum suppression.
+    # Require angular separation (>= 35 deg, i.e. |cos theta| < 0.82) so higher harmonics
+    # or finite-width shoulders of a single dipole axis are not double-counted as extra axes.
     order = np.argsort(excess)[::-1]
-    poles = []
-    powers = []
+    poles: list[np.ndarray] = []
+    unit_poles: list[np.ndarray] = []
+    powers: list[float] = []
     for idx in order:
         if excess[idx] <= 0.0:
             break
         kv = K_sub[idx]
-        if all(np.linalg.norm(kv - p) > 0.65 and np.linalg.norm(kv + p) > 0.65 for p in poles):
+        ku = kv / max(float(np.linalg.norm(kv)), 1e-12)
+        if all(abs(float(np.dot(ku, pu))) < 0.82 for pu in unit_poles):
             poles.append(kv)
+            unit_poles.append(ku)
             powers.append(float(excess[idx]))
         if len(poles) == 4:
             break

@@ -69,14 +69,14 @@ class BraggSymplecticCavity:
 
     drifts: np.ndarray  # length S + 1, symmetric: drifts[::-1] == drifts
     kicks: np.ndarray  # length S, symmetric: kicks[::-1] == kicks
-    kind: Literal["mosi_bilayer", "palindromic_verlet", "broadband_bcss", "uniform"] = "mosi_bilayer"
+    kind: Literal["mosi_bilayer", "palindromic_verlet", "broadband_mn2", "broadband_bcss", "uniform"] = "mosi_bilayer"
 
     def __post_init__(self) -> None:
         a = np.asarray(self.drifts, dtype=np.float64)
         b = np.asarray(self.kicks, dtype=np.float64)
         if a.ndim != 1 or b.ndim != 1 or a.size != b.size + 1:
             raise ValueError("Require len(drifts) == len(kicks) + 1")
-        if not np.allclose(a, a[::-1], atol=1e-14) or not np.allclose(b, b[::-1], atol=1e-14):
+        if not np.allclose(a, a[::-1], rtol=0.0, atol=1e-14) or not np.allclose(b, b[::-1], rtol=0.0, atol=1e-14):
             raise ValueError("Step sequence must be strictly palindromic for time-reversibility")
         object.__setattr__(self, "drifts", a)
         object.__setattr__(self, "kicks", b)
@@ -161,7 +161,13 @@ class BraggSymplecticCavity:
         q += a[0] * p
         for cell in range(n_bilayers):
             for j in range(S):
-                g = grad_log_prob(q)
+                if not np.all(np.isfinite(q)) or float(np.max(np.abs(q))) > 1e100:
+                    return np.full_like(q, np.nan), np.full_like(p, np.nan), n_grads
+                try:
+                    with np.errstate(over="ignore", invalid="ignore"):
+                        g = grad_log_prob(q)
+                except OverflowError:
+                    return np.full_like(q, np.nan), np.full_like(p, np.nan), n_grads
                 n_grads += 1
                 if not np.all(np.isfinite(g)):
                     return np.full_like(q, np.nan), np.full_like(p, np.nan), n_grads
@@ -196,17 +202,21 @@ def design_mosi_bragg_bilayer(omega_fast: float, h_eff: float) -> BraggSymplecti
 
     Analytic Abeles trace polynomial:
         P_2(omega) = 1 - (1/2) s^2 + (1/8) r s^4,   s = 2 * omega * h_eff,  r = h1*h2 / (h1+h2)^2.
-    Choosing r = (4 / s_fast^2) * (1 - 2 / s_fast^2) places:
-      - [0, ~2/h_eff] in the first pass-band,
-      - the spectral gap in the Bragg stop-band (|P_2| > 1), and
+    Choosing r = (4 / s_fast^2) * (1 - 2 / s_fast^2) requires 0 < r < 1/4 on the high-step branch:
+        s_fast > 2 * sqrt(2 + sqrt(2)) ~= 3.6955  <=>  h_eff > sqrt(2 + sqrt(2)) / omega_fast ~= 1.8478 / omega_fast
+    (in particular valid for every super-CFL effective step size h_eff > 2 / omega_fast, e.g. 2.5x-3.5x CFL!).
+    This places:
+      - [0, ~1/h_eff] in the first pass-band (exact edge slightly above 1/h_eff since r > 0),
+      - the spectral gap (~1/h_eff, omega_fast) in the Bragg stop-band (|P_2| > 1), and
       - omega_fast dead-center in the second pass-band (P_2(omega_fast) == 0), so
         M_cell(omega_fast)^2 == -I and M_cell(omega_fast)^{2k} == (-1)^k I with ZERO energy error!
-    Valid for any super-CFL effective step size h_eff > sqrt(2) / omega_fast (e.g. 2.5x-4x CFL!).
     """
     s = 2.0 * float(omega_fast) * float(h_eff)
-    if s <= 2.0 * np.sqrt(2.0):
+    s_min = 2.0 * float(np.sqrt(2.0 + np.sqrt(2.0)))
+    if s <= s_min:
         raise ValueError(
-            f"h_eff={h_eff} is inside uniform CFL (s={s:.2f} <= 2*sqrt(2)); use larger super-CFL h_eff"
+            f"h_eff={h_eff} gives s={s:.4f} <= 2*sqrt(2+sqrt(2))~={s_min:.4f} "
+            f"(requires h_eff > {0.5 * s_min / omega_fast:.4f} ~= 1.8478/omega_fast)"
         )
     r = (4.0 / (s * s)) * (1.0 - 2.0 / (s * s))
     if not (0.0 < r < 0.25):
@@ -232,7 +242,7 @@ def design_palindromic_verlet_bragg(
     and kicks [h_1, h_2, ..., h_S], with identical transfer matrix to V(h_S)...V(h_1).
     """
     hs = np.asarray(step_sizes, dtype=np.float64)
-    if not np.allclose(hs, hs[::-1], atol=1e-14):
+    if not np.allclose(hs, hs[::-1], rtol=0.0, atol=1e-14):
         raise ValueError("step_sizes must be palindromic: h_{S+1-j} == h_j")
     S = hs.size
     drifts = np.empty(S + 1, dtype=np.float64)
@@ -286,14 +296,28 @@ def tune_palindromic_verlet_3stage(omega_fast: float, h_eff: float) -> BraggSymp
     return design_palindromic_verlet_bragg(np.array([best_h1, best_h2, best_h1]))
 
 
-def design_broadband_bcss_2stage(h_eff: float) -> BraggSymplecticCavity:
-    """Blanes-Casas-Sanz-Serna (2014) optimal 2-stage palindromic integrator for broadband HMC.
+def design_broadband_mn2_2stage(h_eff: float) -> BraggSymplecticCavity:
+    """Omelyan-Mryglod-Folk (2003) / McLachlan (1995) 2-stage minimum-norm palindromic integrator (MN2).
 
-    Minimizes expected energy error E[Delta H] across connected spectra [0, omega_max]
-    with 2 gradient evaluations per cell (H_cell = 2 * h_eff, lam = 0.1931833275037836).
+    Uses lambda_MN2 = 0.1931833275037836 with 2 gradient evaluations per cell (H_cell = 2 * h_eff).
     """
     H = 2.0 * float(h_eff)
     lam = 0.1931833275037836
+    return BraggSymplecticCavity(
+        drifts=np.array([lam * H, (1.0 - 2.0 * lam) * H, lam * H]),
+        kicks=np.array([0.5 * H, 0.5 * H]),
+        kind="broadband_mn2",
+    )
+
+
+def design_broadband_bcss_2stage(h_eff: float) -> BraggSymplecticCavity:
+    """Blanes-Casas-Sanz-Serna (2014) 2-stage palindromic HMC integrator (Table 3.1, a_1 ~= 0.211781).
+
+    Minimizes the harmonic energy-error factor rho over the extended stability interval
+    with 2 gradient evaluations per cell (H_cell = 2 * h_eff).
+    """
+    H = 2.0 * float(h_eff)
+    lam = 0.211781
     return BraggSymplecticCavity(
         drifts=np.array([lam * H, (1.0 - 2.0 * lam) * H, lam * H]),
         kicks=np.array([0.5 * H, 0.5 * H]),
@@ -470,10 +494,19 @@ def run_bragg_hmc(
     total_grads = 0
 
     if isinstance(n_bilayers, tuple):
-        lo, hi = n_bilayers
-        choices = np.arange(lo, hi + 1, 2 if even_bilayers_only else 1, dtype=np.int64)
+        lo, hi = int(n_bilayers[0]), int(n_bilayers[1])
+        if even_bilayers_only:
+            lo = lo + (lo % 2)
+            if lo > hi:
+                raise ValueError(f"No even bilayer count in range {n_bilayers}")
+            choices = np.arange(lo, hi + 1, 2, dtype=np.int64)
+        else:
+            choices = np.arange(lo, hi + 1, 1, dtype=np.int64)
     else:
-        choices = np.array([int(n_bilayers)], dtype=np.int64)
+        n_val = int(n_bilayers)
+        if even_bilayers_only and (n_val % 2 != 0):
+            raise ValueError(f"even_bilayers_only=True requires an even n_bilayers, got {n_val}")
+        choices = np.array([n_val], dtype=np.int64)
 
     for it in range(total):
         N = int(choices[rng.integers(0, choices.size)])

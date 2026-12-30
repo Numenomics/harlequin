@@ -11,7 +11,7 @@ Given pilot probes $\{x_i, w_i\}$, compute the excess spatial-frequency power sp
 
 $$\Delta S(\mathbf{k}) = \left|\sum_i \bar{w}_i e^{-i \mathbf{k}^\top (x_i - \bar\mu)}\right|^2 - \exp\!\left(-\mathbf{k}^\top \hat\Sigma \mathbf{k}\right).$$
 
-Non-maximum suppression in the upper half-plane identifies off-axis poles $\{\pm\mathbf{k}_p\}$ with spatial wavelengths $\lambda_p = 2\pi/\|\mathbf{k}_p\|$, automatically classifying the illumination pupil (`quadrupole` on Four Modes, `dipole` on twin bands, `annular` on rings) and initializing pitch-matched anisotropic sub-exposures.
+Angularly separated non-maximum suppression ($|\hat{\mathbf{k}}_i \cdot \hat{\mathbf{k}}_j| < 0.82$, i.e. $\ge 35^\circ$ separation so higher harmonics along a single dipole axis are not double-counted) identifies distinct off-axis spectral axes $\{\pm\mathbf{k}_p\}$ with wavelengths $\lambda_p = 2\pi/\|\mathbf{k}_p\|$. Across 8/8 seeds this classifies Four Modes as `quadrupole`, Two-Moons / parallel twin bands as `dipole`, and Ring as `annular`, and initializes pitch-matched anisotropic sub-exposures.
 
 ### 2. SADP/SAQP Normal-Bundle Patterning
 For a smooth $C^2$ mandrel curve $\gamma: [t_{\min}, t_{\max}] \to \mathbb{R}^2$ (closed circle or fitted polynomial) with unit normal $\mathbf{n}(t)$ and signed curvature $\kappa(t)$, define the normal-bundle map
@@ -31,17 +31,18 @@ with exact inversion $x \mapsto (t^*, r^*)$ (closed-form polar for circles; dens
 ## Inference Atlas Visual Notes
 
 - **Visual signature:** On Two-Moons, a single coarse parabolic mandrel curve visibly splits into two conformal sidewall spacer ribbons at $\pm\delta\,\mathbf{n}(t)$ bounded by the reach-verified tubular collar. On Four Modes, the 2D spectral map $\Delta S(\mathbf{k})$ lights up four crisp quadrupole off-axis poles before placing the steered sub-exposures.
-- **Strengths:** Highest raw ESS on thin curved manifolds (Ring 96.1%, Banana 2D 91.0%, Banana 6D 89.5%) and Four Modes (96.5%).
+- **Benchmark protocol disclosure (oracle pilot):** In `test_smo_sadp.py`, both SMO/SADP and the isotropic single-exposure baseline are fitted on the **same oracle pilot draws** from `target.exact_sample` (`1,500–2,000` draws). These benchmarks therefore isolate proposal-geometry resolution efficiency given a pilot cloud, not cold-start pilot discovery cost.
 
-## Measured Test Results
+## Measured Benchmark Summary
 
-Verbatim output from `pytest -q -s harlequin/projects/180_smo_sadp_spacers/test_smo_sadp.py` (`4 passed`):
+Measured results from `pytest -q -s harlequin/projects/180_smo_sadp_spacers/test_smo_sadp.py` (`4 passed`; oracle pilot shared with baseline):
 
 | Benchmark | Method | ESS | Isotropic Baseline ESS | Gain | $\widehat{\log Z}$ (truth 0) | Exactness Check |
 |---|---|---:|---:|---:|---:|---|
 | Jacobian & Inverse (Poly + Circle) | Normal bundle | — | — | — | — | 4th-order FD match $< 1.2 \times 10^{-11}$, round-trip $< 10^{-11}$ |
 | Collar Quadrature (Circle SADP & Poly SAQP) | Normal bundle | — | — | — | — | $\left|\int_{\mathcal{C}} q_{\text{collar}} - 1\right| < 3 \times 10^{-3}$ (grid) |
-| Four Modes 2D | SMO (`quadrupole`, 4 poles) | **0.965** | 0.142 | **6.8×** | `+0.0014` | Exact IS moments |
+| SMO Pupil Classification (8 seeds each) | Angular NMS $\Delta S(\mathbf{k})$ | — | — | — | — | Four Modes `quadrupole`, Two-Moons `dipole`, Ring `annular` (8/8 each) |
+| Four Modes 2D | SMO (`quadrupole`) | **0.965** | 0.142 | **6.8×** | `+0.0014` | Exact IS moments |
 | Ring 2D | SADP Circle Mandrel | **0.961** | 0.219 | **4.4×** | `+0.0017` | Exact IS moments |
 | Two-Moons 2D | SADP Twin Spacers | **0.687** | 0.260 | **2.6×** | `-0.0031` | Single midline mandrel $\to$ 2 bands |
 | Banana 2D | SADP Poly Mandrel | **0.910** | 0.126 | **7.2×** | `-0.0017` | Exact IS moments |

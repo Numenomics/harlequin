@@ -153,7 +153,7 @@ def test_ilt_vs_naive_kde_on_2d_atlas_targets():
 
 
 def test_curved_ridge_6d_ilt_deconvolution_gain():
-    """In d=6 curved Rosenbrock ridge, ILT deconvolution yields huge ESS & TV gain over naive KDE."""
+    """In d=6 curved Rosenbrock ridge (4-seed eval, shared oracle pilot), ILT cuts TV & boosts ESS."""
     target = make_curved_ridge_6d(b=0.20, sigma_x=1.4, sigma_y=0.55)
     # Blurry 6D isotropic PSF comparable to the thin ridge width
     psf = ForwardPSFKernel(cov=(0.55**2) * np.eye(6), kind="gaussian")
@@ -168,15 +168,29 @@ def test_curved_ridge_6d_ilt_deconvolution_gain():
     )
     assert hist["nll"][-1] < hist["nll"][0]
 
-    m_ilt = evaluate_proposal_is(ilt_full, target, 15000, np.random.default_rng(88))
-    m_kde = evaluate_proposal_is(naive_kde, target, 15000, np.random.default_rng(88))
+    ilt_ess, kde_ess, ilt_tv, kde_tv, ilt_errs, kde_errs = [], [], [], [], [], []
+    for s in range(4):
+        m_ilt = evaluate_proposal_is(ilt_full, target, 12000, np.random.default_rng(88 + s))
+        m_kde = evaluate_proposal_is(naive_kde, target, 12000, np.random.default_rng(88 + s))
+        ilt_ess.append(m_ilt.ess_frac)
+        kde_ess.append(m_kde.ess_frac)
+        ilt_tv.append(m_ilt.tv_est)
+        kde_tv.append(m_kde.tv_est)
+        ilt_errs.append(m_ilt.log_z_err)
+        kde_errs.append(m_kde.log_z_err)
+        if s == 0:
+            assert np.all(np.abs(m_ilt.mean - target.true_mean) < 0.20)
+
+    mean_ess_ilt, mean_ess_kde = float(np.mean(ilt_ess)), float(np.mean(kde_ess))
+    mean_tv_ilt, mean_tv_kde = float(np.mean(ilt_tv)), float(np.mean(kde_tv))
+    rmse_ilt = float(np.sqrt(np.mean(np.square(ilt_errs))))
+    rmse_kde = float(np.sqrt(np.mean(np.square(kde_errs))))
     print(
-        f"\n[curved_ridge_6d] "
-        f"ESS: ILT={m_ilt.ess_frac:.3f} vs KDE={m_kde.ess_frac:.3f} ({m_ilt.ess_frac/m_kde.ess_frac:.2f}x) | "
-        f"TV: ILT={m_ilt.tv_est:.3f} vs KDE={m_kde.tv_est:.3f} | "
-        f"logZ err: ILT={m_ilt.log_z_err:.4f} vs KDE={m_kde.log_z_err:.4f}"
+        f"\n[curved_ridge_6d, 4 seeds] "
+        f"ESS: ILT={mean_ess_ilt:.3f} vs KDE={mean_ess_kde:.3f} ({mean_ess_ilt/mean_ess_kde:.2f}x) | "
+        f"TV: ILT={mean_tv_ilt:.3f} vs KDE={mean_tv_kde:.3f} | "
+        f"logZ RMSE: ILT={rmse_ilt:.4f} vs KDE={rmse_kde:.4f}"
     )
-    assert m_ilt.ess_frac > m_kde.ess_frac * 1.50
-    assert m_ilt.tv_est < m_kde.tv_est * 0.55
-    assert m_ilt.log_z_err < 0.08
-    assert np.all(np.abs(m_ilt.mean - target.true_mean) < 0.20)
+    assert mean_ess_ilt > mean_ess_kde * 1.50
+    assert mean_tv_ilt < mean_tv_kde * 0.55
+    assert rmse_ilt < 0.08

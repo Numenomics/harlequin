@@ -114,9 +114,13 @@ def test_collar_density_normalization_via_2d_quadrature():
 
 
 def test_smo_off_axis_pupil_steering_four_modes_and_dipole():
-    """SMO detects quadrupole pupil on Four Modes & dipole pupil on Two-Moons, beating isotropic baseline."""
+    """SMO detects quadrupole (Four Modes), dipole (Two-Moons), and annular (Ring) pupils.
+
+    Note: Pilot clouds below are oracle draws from target.exact_sample, shared identically
+    between SMO and the isotropic baseline to isolate off-axis spectral steering gain.
+    """
     rng = np.random.default_rng(10)
-    # Four Modes -> quadrupole pupil
+    # 1) Four Modes -> quadrupole pupil
     four_modes = make_four_modes_2d(sep=2.2, sigma=0.50)
     pilot_4m = four_modes.exact_sample(2000, rng)
     smo_mix, analysis_4m = build_smo_steered_mixture(pilot_4m)
@@ -136,15 +140,26 @@ def test_smo_off_axis_pupil_steering_four_modes_and_dipole():
     assert res_smo.ess_frac > res_iso.ess_frac * 4.0
     assert res_smo.log_z_err < 0.03
 
-    # Bimodal/Two-Moons spectrum -> detects dominant vertical dipole pole
+    # 2) Twin curved bands (Two-Moons) -> dipole pupil
     moons = make_two_moons_2d(curvature=0.12, spacer_offset=0.85, sigma_t=1.2, sigma_r=0.18)
     pilot_m = moons.exact_sample(2000, np.random.default_rng(12))
     analysis_m = estimate_smo_pupil(pilot_m)
+    assert analysis_m.pupil_type == "dipole", f"Expected dipole on Two-Moons, got {analysis_m.pupil_type}"
     assert analysis_m.excess_power[0] > 0.05
+
+    # 3) Ring -> annular pupil
+    ring = make_ring_2d(radius=3.0, width=0.25)
+    pilot_r = ring.exact_sample(2000, np.random.default_rng(13))
+    analysis_r = estimate_smo_pupil(pilot_r)
+    assert analysis_r.pupil_type == "annular", f"Expected annular on Ring, got {analysis_r.pupil_type}"
 
 
 def test_sadp_resolution_gain_ring_twomoons_banana_and_6d():
-    """SADP normal-bundle spacer patterning achieves massive ESS gain over isotropic exposure."""
+    """SADP normal-bundle spacer patterning achieves large ESS gain over isotropic exposure.
+
+    Note: Both SADP and isotropic baseline are fitted on the same oracle pilot draws from
+    target.exact_sample to isolate normal-bundle proposal geometry gain.
+    """
     # 1) Ring 2D (closed circular mandrel)
     ring = make_ring_2d(radius=3.0, width=0.25)
     pilot_r = ring.exact_sample(1500, np.random.default_rng(20))

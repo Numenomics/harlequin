@@ -451,8 +451,9 @@ def fit_prepulse_pancake(
             m, s0, fib_mean, fiber_chol, beta = m_s, s0_s, fib_mean_s, fiber_chol_s, beta_s
 
     if not use_scale:
-        # Pure affine Cholesky whitening (no funnel scale coupling)
-        # Use median + trimmed/MAD-scaled scatter so heavy Student-t outliers don't blow up cov
+        # Block-diagonal affine whitening fallback (no funnel scale coupling: beta = 0).
+        # Whitens driver_idx as a scalar and fiber_idx via lower-triangular Cholesky on the
+        # robust trimmed core (ignoring cross-covariance between driver_idx and fiber_idx).
         med = np.median(X, axis=0)
         mad = np.median(np.abs(X - med[None, :]), axis=0) * 1.4826 + 1e-4
         z_rob = (X - med[None, :]) / mad[None, :]
@@ -461,7 +462,6 @@ def fit_prepulse_pancake(
         X_core = X[keep] if np.sum(keep) > max(2 * d, 20) else X
         mu_all = np.mean(X_core, axis=0)
         cov_all = np.cov(X_core.T) + 1e-4 * np.eye(d)
-        # Reorder with driver_idx=0: standard block Cholesky on (0, 1..d-1)
         m = float(mu_all[driver_idx])
         s0 = float(np.sqrt(cov_all[driver_idx, driver_idx]))
         fib_mean = mu_all[fiber_idx]
@@ -499,10 +499,14 @@ def fit_prepulse_pancake(
             log_det = log_cosh + (d - 1) * np.log(np.maximum(s, 1.0))
             return float(np.mean(0.5 * (r**2) + log_det))
 
-        nll0 = radial_nll(0.0)
+        # Compare sinh radial pancake against the optimal *free-scale* isotropic Gaussian
+        # baseline (min_s [0.5 * mean(R^2)/s^2 + d*log(s)] = 0.5*d*(1 + log(mean(R^2)/d))),
+        # so a mildly under-estimated trimmed-core scale cannot falsely trigger radial stretching
+        # on light-tailed curved geometries like Banana while genuine Student-t heavy tails pass easily.
+        mean_r2 = max(float(np.mean(R**2)), 1e-12)
+        nll_gauss_free_scale = 0.5 * d * (1.0 + float(np.log(mean_r2 / d)))
         res = optimize.minimize_scalar(radial_nll, bounds=(0.0, 1.0), method="bounded")
-        # Only activate radial pancaking when it meaningfully reduces heavy-tail NLL
-        if res.fun < nll0 - 0.08:
+        if res.fun < nll_gauss_free_scale - 0.12:
             alpha_opt = float(res.x)
 
     return PancakeDiffeomorphism(
@@ -529,6 +533,8 @@ class HMCResult:
     divergence_rate: float
     ess_per_coord: np.ndarray
     min_ess: float
+    log_radius_ess: float  # ESS of log(||x||_2 + 1e-12), well-defined even when Var(x) = inf (nu <= 2)
+    total_grads: int  # Total target gradient evaluations (including warmup & any Stage-1 pilot)
     mean: np.ndarray
     var: np.ndarray
 
@@ -585,6 +591,7 @@ def run_hmc(
     samples = np.empty((n_samples, d), dtype=np.float64)
     n_acc = 0
     n_div = 0
+    total_grads = 1  # Initial gradient evaluation
 
     for it in range(total):
         cur_eps = eps if it < n_warmup else float(np.exp(log_eps_bar)) if adapt_step else eps
@@ -604,6 +611,7 @@ def run_hmc(
         for step in range(n_steps):
             q_prop += h * p_prop
             lp_prop, g_prop = log_prob_and_grad(q_prop)
+            total_grads += 1
             if not np.isfinite(lp_prop) or not np.all(np.isfinite(g_prop)):
                 diverged = True
                 break
@@ -612,7 +620,8 @@ def run_hmc(
             else:
                 p_prop += 0.5 * h * g_prop
 
-        if diverged:
+        if diverged or not np.all(np.isfinite(p_prop)) or float(np.max(np.abs(p_prop))) > 1e100:
+            diverged = True
             alpha = 0.0
             dH = np.inf
         else:
@@ -647,29 +656,80 @@ def run_hmc(
             samples[it - n_warmup] = q
 
     ess = np.array([estimate_ess_1d(samples[:, j]) for j in range(d)], dtype=np.float64)
+    log_r = np.log(np.linalg.norm(samples, axis=-1) + 1e-12)
     return HMCResult(
         samples=samples,
         accept_rate=float(n_acc / max(n_samples, 1)),
         divergence_rate=float(n_div / max(n_samples, 1)),
         ess_per_coord=ess,
         min_ess=float(np.min(ess)),
+        log_radius_ess=estimate_ess_1d(log_r),
+        total_grads=total_grads,
         mean=np.mean(samples, axis=0),
         var=np.var(samples, axis=0),
     )
 
 
+def run_prepulse_pilot(
+    target: DiffTarget,
+    n_pilot: int = 600,
+    n_burnin: int = 200,
+    step_size: float = 0.15,
+    n_leapfrog: int = 6,
+    rng: np.random.Generator | None = None,
+) -> tuple[np.ndarray, int]:
+    """Genuine non-oracle Stage-1 Pre-Pulse pilot: short multi-chain HMC warmup on raw target.
+
+    Runs 2 short independent chains from dispersed N(0, I) starts so Stage 1 sees enough
+    geometry to fit T_psi without touching any oracle sampler. Returns (pilot_samples, total_grads).
+    """
+    rng = np.random.default_rng(0) if rng is None else rng
+    n_chains = 2
+    per_chain = max(n_pilot // n_chains, 50)
+    burn_per = max(n_burnin // n_chains, 40)
+    clouds = []
+    grads = 0
+    for c in range(n_chains):
+        q0 = rng.normal(0.0, 1.0, size=target.dim)
+        res = run_hmc(
+            target.log_prob_and_grad,
+            q0=q0,
+            step_size=step_size,
+            n_leapfrog=n_leapfrog,
+            n_samples=per_chain,
+            n_warmup=burn_per,
+            rng=np.random.default_rng(int(rng.integers(0, 2**31 - 1))),
+            adapt_step=True,
+            target_acc=0.75,
+        )
+        clouds.append(res.samples)
+        grads += res.total_grads
+    return np.vstack(clouds), grads
+
+
 def run_lpp_pancake_hmc(
     target: DiffTarget,
-    pilot_x: np.ndarray,
+    pilot_x: np.ndarray | None = None,
     n_samples: int = 2000,
     n_warmup: int = 400,
     step_size: float = 0.25,
     n_leapfrog: int = 8,
     rng: np.random.Generator | None = None,
     target_acc: float = 0.80,
+    n_pilot: int = 600,
+    n_pilot_burnin: int = 200,
 ) -> tuple[HMCResult, PancakeDiffeomorphism]:
-    """Two-stage LPP Pre-Pulse + Main-Pulse HMC (strictly T2 exact once Stage 1 freezes)."""
+    """Two-stage LPP Pre-Pulse + Main-Pulse HMC (strictly T2 exact once Stage 1 freezes).
+
+    If pilot_x is None (default), runs a genuine non-oracle Stage-1 HMC warmup pilot
+    and charges its gradient evaluations into total_grads.
+    """
     rng = np.random.default_rng(0) if rng is None else rng
+    pilot_grads = 0
+    if pilot_x is None:
+        pilot_x, pilot_grads = run_prepulse_pilot(
+            target, n_pilot=n_pilot, n_burnin=n_pilot_burnin, rng=rng
+        )
     # Stage 1: Pre-Pulse fits & freezes T_psi
     pancake = fit_prepulse_pancake(pilot_x)
 
@@ -692,12 +752,15 @@ def run_lpp_pancake_hmc(
     # Exact pushforward x = T_psi(z)
     x_samples = pancake.forward_batch(hmc_z.samples)
     ess_x = np.array([estimate_ess_1d(x_samples[:, j]) for j in range(target.dim)], dtype=np.float64)
+    log_r = np.log(np.linalg.norm(x_samples, axis=-1) + 1e-12)
     res_x = HMCResult(
         samples=x_samples,
         accept_rate=hmc_z.accept_rate,
         divergence_rate=hmc_z.divergence_rate,
         ess_per_coord=ess_x,
         min_ess=float(np.min(ess_x)),
+        log_radius_ess=estimate_ess_1d(log_r),
+        total_grads=pilot_grads + hmc_z.total_grads,
         mean=np.mean(x_samples, axis=0),
         var=np.var(x_samples, axis=0),
     )

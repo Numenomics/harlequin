@@ -37,9 +37,9 @@ Drawing from the tight envelope mixture $p_{\text{env}}(x) = \sum_k \frac{c_k}{\
 - **Visual signature:** On Four Modes, the checkerboard phase map ($0, \pi, \pi, 0$) carves two crisp orthogonal nodal troughs directly along $x = 0$ and $y = 0$, making wave interference immediately readable in 2D density/contour plots. On Concave Banana and Ring, signed $\pi$-phase assist lobes visibly punch out the empty concave bowl and central donut hole (`q(0)` drops 24.7× on Ring).
 - **Caveat for Atlas:** Destructive sidelobes can appear if a $\pi$-phase cavity lobe is too wide relative to the surrounding ridge (analogous to real Att-PSM sidelobe printing), and on Neal's Funnel an aggressive flank cavity slightly inflates tail $\hat{k}$. Keeping cavity lobes localized and $\epsilon \in [0.03, 0.05]$ stabilizes weights.
 
-## Measured Test Results
+## Measured Benchmark Summary
 
-Verbatim output from `pytest -q -s harlequin/projects/178_att_psm_interference/test_att_psm.py` (`6 passed`):
+Measured results from `pytest -q -s harlequin/projects/178_att_psm_interference/test_att_psm.py` (`6 passed`):
 
 | Benchmark | Att-PSM ESS | Plain GMM ESS | $\phi \equiv 0$ Wave ESS | Att-PSM $\hat{k}$ | Att-PSM $\widehat{\log Z}$ (truth 0) | Key Physics Check |
 |---|---:|---:|---:|---:|---:|---|

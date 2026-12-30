@@ -6,13 +6,17 @@ import os
 import sys
 
 import numpy as np
+import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from bragg_hmc import (  # noqa: E402
+    BraggSymplecticCavity,
     design_broadband_bcss_2stage,
+    design_broadband_mn2_2stage,
     design_mosi_bragg_bilayer,
+    design_palindromic_verlet_bragg,
     design_uniform_leapfrog,
     make_banana_2d,
     make_funnel_2d,
@@ -20,6 +24,41 @@ from bragg_hmc import (  # noqa: E402
     run_bragg_hmc,
     tune_palindromic_verlet_3stage,
 )
+
+
+def test_palindromic_strict_guard_and_even_bilayers_rounding():
+    """Verify rtol=0 palindromic guard rejects 9e-6 asymmetry and even_bilayers_only rounds odd lo up."""
+    # 9e-6 relative asymmetry previously slipped past np.allclose default rtol=1e-5!
+    with pytest.raises(ValueError, match="palindromic"):
+        BraggSymplecticCavity(
+            drifts=np.array([1.0, 0.5, 1.0 + 9e-6]),
+            kicks=np.array([0.75, 0.75]),
+        )
+    with pytest.raises(ValueError, match="palindromic"):
+        BraggSymplecticCavity(
+            drifts=np.array([0.5, 0.5, 0.5]),
+            kicks=np.array([1.0, 1.0 + 9e-6]),
+        )
+    with pytest.raises(ValueError, match="palindromic"):
+        design_palindromic_verlet_bragg(np.array([1.0, 0.5, 1.0 + 9e-6]))
+
+    # Closed-form Mo/Si guard enforces h_eff > sqrt(2 + sqrt(2)) / omega_fast ~= 1.8478 / omega_fast
+    with pytest.raises(ValueError):
+        design_mosi_bragg_bilayer(omega_fast=10.0, h_eff=0.184)
+    # Valid just above 1.8478 / 10.0
+    cav_ok = design_mosi_bragg_bilayer(omega_fast=10.0, h_eff=0.190)
+    assert abs(cav_ok.stability_half_trace(10.0)) < 1e-12
+
+    # even_bilayers_only with odd lo=(1, 4) must round lo up to 2 (so only {2, 4} are used -> 4 or 8 grads/step)
+    tgt = make_stiff_bimodal_gaussian(dim=2, omega_slow=1.0, omega_fast=10.0, rotate=False)
+    cav = design_mosi_bragg_bilayer(omega_fast=10.0, h_eff=0.50)
+    res = run_bragg_hmc(
+        tgt, cav, n_bilayers=(1, 4), n_samples=50, rng=np.random.default_rng(0), burnin=5, even_bilayers_only=True
+    )
+    # Every draw uses 2 or 4 bilayers (4 or 8 grads), never 1 or 3 (2 or 6 grads)
+    assert res.total_grads % 4 == 0 and res.total_grads >= 50 * 4
+    with pytest.raises(ValueError):
+        run_bragg_hmc(tgt, cav, n_bilayers=(3, 3), n_samples=10, rng=np.random.default_rng(0), even_bilayers_only=True)
 
 
 def test_abeles_chebyshev_identity_40_bilayers_and_super_cfl_stability():
@@ -31,17 +70,14 @@ def test_abeles_chebyshev_identity_40_bilayers_and_super_cfl_stability():
         cav = design_mosi_bragg_bilayer(omega_fast=omega_fast, h_eff=h_eff)
         unif = design_uniform_leapfrog(h=h_eff)
 
+        # First pass-band edge is ~1/h_eff (so at h_eff=0.70, edge is ~1.43 < 1.5)
         test_omegas = (0.5, 1.0, omega_fast) if h_eff >= 0.65 else (0.5, 1.0, 1.5, omega_fast)
         for omega in test_omegas:
             M_cell = cav.transfer_matrix(omega)
-            # Exact unit determinant of transfer matrix
             assert abs(float(np.linalg.det(M_cell)) - 1.0) < 1e-13
-            # Palindromic symmetry => M_11 == M_22
             assert abs(float(M_cell[0, 0] - M_cell[1, 1])) < 1e-13
-            # Pass-band stability |tr(M_cell)/2| <= 1
             assert abs(cav.stability_half_trace(omega)) < 0.99
 
-            # Exact 40-bilayer Abeles Chebyshev identity: (1/2) tr(M^40) == T_40((1/2) tr(M))
             M40 = cav.stack_transfer_matrix(omega, 40)
             tr40_num = 0.5 * float(M40[0, 0] + M40[1, 1])
             tr40_cheb = cav.chebyshev_stack_half_trace(omega, 40)
@@ -50,7 +86,6 @@ def test_abeles_chebyshev_identity_40_bilayers_and_super_cfl_stability():
         # Exact Bragg stop-band in the spectral gap (omega = 5.0)
         assert abs(cav.stability_half_trace(5.0)) > 5.0
 
-        # At omega_fast over 40 bilayers: Bragg has ZERO energy error, uniform leapfrog explodes!
         edH_bragg_40 = cav.expected_energy_error(omega_fast, n_bilayers=40)
         edH_unif_40 = unif.expected_energy_error(omega_fast, n_bilayers=80)
         print(
@@ -61,19 +96,20 @@ def test_abeles_chebyshev_identity_40_bilayers_and_super_cfl_stability():
         assert edH_bragg_40 < 1e-10
         assert edH_unif_40 > 1e50
 
-    # Also verify 3-stage palindromic Verlet (h1, h2, h1) reaches super-CFL 1.75x!
+    # Also verify 3-stage palindromic Verlet (h1, h2, h1) tuned via brentq reaches super-CFL 1.75x
     pv = tune_palindromic_verlet_3stage(omega_fast=10.0, h_eff=0.35)
     assert pv.h_eff > 1.7 * cfl
-    assert abs(pv.stability_half_trace(10.0)) < 0.05
+    assert abs(pv.stability_half_trace(10.0)) < 1e-10
     assert abs(pv.stability_half_trace(1.0)) < 0.95
-    assert pv.expected_energy_error(10.0, n_bilayers=40) < 0.5
+    assert pv.expected_energy_error(10.0, n_bilayers=40) < 1e-10
 
 
 def test_exact_time_reversibility_and_unit_symplectic_jacobian_nonlinear():
-    """Verify exact time-reversibility (<1e-12) and det(DPsi)==1 (<1e-9) on nonlinear Banana & Funnel."""
+    """Verify exact time-reversibility (<1e-11) and det(DPsi)==1 (<1e-9) on nonlinear Banana & Funnel."""
     cavs = [
         design_mosi_bragg_bilayer(omega_fast=10.0, h_eff=0.50),
         tune_palindromic_verlet_3stage(omega_fast=15.0, h_eff=0.23),
+        design_broadband_mn2_2stage(h_eff=0.18),
         design_broadband_bcss_2stage(h_eff=0.18),
     ]
     targets = [make_banana_2d(), make_funnel_2d()]
@@ -84,14 +120,12 @@ def test_exact_time_reversibility_and_unit_symplectic_jacobian_nonlinear():
         q0 = rng.normal(0.0, 0.5, size=target.dim)
         p0 = rng.normal(0.0, 0.5, size=target.dim)
         for cav in cavs:
-            # 1) Exact time-reversibility: R o Psi o R o Psi (q0, p0) == (q0, p0)
             q1, p1, _ = cav.integrate(q0, p0, target.grad_log_prob, n_bilayers=3)
             q2, p2, _ = cav.integrate(q1, -p1, target.grad_log_prob, n_bilayers=3)
             p2 = -p2
             rev_err = float(max(np.max(np.abs(q2 - q0)), np.max(np.abs(p2 - p0))))
             assert rev_err < 1e-11, f"{target.name}/{cav.kind} rev err {rev_err:.3e}"
 
-            # 2) Exact unit symplectic Jacobian determinant via 4th-order Richardson FD in phase space R^{2d}
             z0 = np.concatenate([q0, p0])
             D_phase = z0.size
 
@@ -110,82 +144,90 @@ def test_exact_time_reversibility_and_unit_symplectic_jacobian_nonlinear():
             assert abs(det_J - 1.0) < 1e-9, f"{target.name}/{cav.kind} |det J - 1| = {abs(det_J - 1.0):.3e}"
 
 
-def test_stiff_bimodal_gaussian_2d_and_20d_ess_per_grad_gain():
-    """Bragg super-CFL cavity (2.5x-3x CFL) beats uniform leapfrog in ESS/grad on stiff 2D & 20D Gaussians."""
+def test_stiff_bimodal_gaussian_2d_and_20d_fair_multiseed_comparison():
+    """Bragg super-CFL cavity (2.5x CFL) beats fairly-tuned uniform leapfrog across 4 seeds in 2D & 20D."""
     omega_slow, omega_fast = 1.0, 10.0  # CFL = 0.20
 
-    for dim in (2, 20):
+    # Fairly-tuned uniform leapfrog baseline found via sweep over h in [0.12..0.192] & T in [1.2..3.2]:
+    # 2D best uniform: h=0.12, N=(10, 17); 20D best uniform: h=0.12, N=(17, 27)
+    configs = [
+        (2, (10, 17), 2.0),
+        (20, (17, 27), 1.4),
+    ]
+    for dim, unif_n_range, min_gain in configs:
         target = make_stiff_bimodal_gaussian(dim=dim, omega_slow=omega_slow, omega_fast=omega_fast, rotate=True, seed=42 + dim)
+        cav_bragg = design_mosi_bragg_bilayer(omega_fast=omega_fast, h_eff=0.50)  # 2.50x CFL
+        cav_unif_tuned = design_uniform_leapfrog(h=0.12)  # best swept uniform
+        cav_unif_boom = design_uniform_leapfrog(h=0.50)  # same super-CFL h
 
-        # Bragg Mo/Si bilayer at h_eff = 0.55 (2.75x CFL!!), even N in {2, 4} => 4 or 8 grads/traj, T = 2.2 or 4.4
-        cav_bragg = design_mosi_bragg_bilayer(omega_fast=omega_fast, h_eff=0.55)
-        res_bragg = run_bragg_hmc(
-            target,
-            cav_bragg,
-            n_bilayers=(2, 4),
-            n_samples=2500,
-            rng=np.random.default_rng(100 + dim),
-            burnin=200,
-            even_bilayers_only=True,
-        )
+        bragg_epgs, bragg_accs = [], []
+        unif_epgs, unif_accs = [], []
+        for s in range(4):
+            rb = run_bragg_hmc(
+                target, cav_bragg, n_bilayers=(2, 4), n_samples=2000,
+                rng=np.random.default_rng(100 * dim + s), burnin=200, even_bilayers_only=True,
+            )
+            ru = run_bragg_hmc(
+                target, cav_unif_tuned, n_bilayers=unif_n_range, n_samples=2000,
+                rng=np.random.default_rng(100 * dim + s), burnin=200,
+            )
+            bragg_epgs.append(rb.ess_per_grad)
+            bragg_accs.append(rb.accept_rate)
+            unif_epgs.append(ru.ess_per_grad)
+            unif_accs.append(ru.accept_rate)
+            if s == 0:
+                assert np.max(np.abs(rb.mean - target.true_mean)) < 0.15
+                assert np.max(np.abs(rb.var - target.true_var) / np.maximum(target.true_var, 0.05)) < 0.18
 
-        # Uniform leapfrog at SAME super-CFL h = 0.55 explodes (0% acceptance!)
-        cav_unif_boom = design_uniform_leapfrog(h=0.55)
-        res_boom = run_bragg_hmc(
-            target,
-            cav_unif_boom,
-            n_bilayers=(4, 8),
-            n_samples=300,
-            rng=np.random.default_rng(100 + dim),
-            burnin=20,
-        )
-
-        # Optimally-tuned stable uniform leapfrog below CFL: h = 0.14 (0.70x CFL), same trajectory length T ~ 2.2-3.4 => 16..24 grads!
-        cav_unif_opt = design_uniform_leapfrog(h=0.14)
-        res_unif = run_bragg_hmc(
-            target,
-            cav_unif_opt,
-            n_bilayers=(16, 24),
-            n_samples=2500,
-            rng=np.random.default_rng(100 + dim),
-            burnin=200,
-        )
-
-        gain = res_bragg.ess_per_grad / res_unif.ess_per_grad
+        r_boom = run_bragg_hmc(target, cav_unif_boom, n_bilayers=(4, 8), n_samples=200, rng=np.random.default_rng(999), burnin=20)
+        mean_b, sd_b = float(np.mean(bragg_epgs)), float(np.std(bragg_epgs))
+        mean_u, sd_u = float(np.mean(unif_epgs)), float(np.std(unif_epgs))
+        gain = mean_b / mean_u
         print(
-            f"\n[Stiff Bimodal Gaussian {dim}D] "
-            f"Bragg(h_eff=0.55=2.75x CFL): acc={res_bragg.accept_rate:.3f}, minESS={res_bragg.min_ess:.0f}, "
-            f"grads={res_bragg.total_grads}, ESS/grad={res_bragg.ess_per_grad:.4f} | "
-            f"Uniform(h=0.14): acc={res_unif.accept_rate:.3f}, minESS={res_unif.min_ess:.0f}, "
-            f"grads={res_unif.total_grads}, ESS/grad={res_unif.ess_per_grad:.4f} ({gain:.2f}x gain!) | "
-            f"Uniform(h=0.55) acc={res_boom.accept_rate:.3f}"
+            f"\n[Stiff Bimodal Gaussian {dim}D, 4 seeds] "
+            f"Bragg(h_eff=0.50=2.50x CFL): acc={np.mean(bragg_accs):.3f}, ESS/grad={mean_b:.4f}+/-{sd_b:.4f} | "
+            f"Swept Uniform(h=0.12, N={unif_n_range}): acc={np.mean(unif_accs):.3f}, "
+            f"ESS/grad={mean_u:.4f}+/-{sd_u:.4f} ({gain:.2f}x gain) | Uniform(h=0.50) acc={r_boom.accept_rate:.3f}"
         )
-        assert res_boom.accept_rate < 0.05, "Uniform leapfrog must diverge at 2.75x CFL"
-        assert res_bragg.accept_rate > 0.60
-        assert gain > 2.0, f"Expected >2x ESS/grad gain over optimal uniform leapfrog, got {gain:.2f}x"
-        # Exact moment recovery (unbiased MH-exact chain)
-        assert np.max(np.abs(res_bragg.mean - target.true_mean)) < 0.15
-        assert np.max(np.abs(res_bragg.var - target.true_var) / np.maximum(target.true_var, 0.05)) < 0.18
+        assert r_boom.accept_rate < 0.05
+        assert float(np.mean(bragg_accs)) > 0.65
+        assert gain > min_gain
 
 
-def test_nonlinear_banana_and_funnel_broadband_palindromic_hmc():
-    """Broadband BCSS 2-stage palindromic cavity achieves exact moments & higher ESS/grad on Banana & Funnel."""
-    for target, h_bcss, h_unif, n_bcss, n_unif in [
-        (make_banana_2d(b=0.25, sigma_x=2.0, sigma_y=0.40), 0.16, 0.11, (4, 8), (8, 16)),
-        (make_funnel_2d(sigma_v=1.4), 0.22, 0.15, (3, 6), (6, 12)),
+def test_nonlinear_banana_and_funnel_matched_h_multiseed():
+    """Honest matched-h_eff 4-seed comparison of Omelyan MN2, BCSS2, and Uniform on Banana & Funnel."""
+    for target, h_eff, n_cells in [
+        (make_banana_2d(b=0.25, sigma_x=2.0, sigma_y=0.40), 0.16, (4, 8)),
+        (make_funnel_2d(sigma_v=1.4), 0.22, (3, 6)),
     ]:
-        cav_bcss = design_broadband_bcss_2stage(h_eff=h_bcss)
-        cav_unif = design_uniform_leapfrog(h=h_unif)
-
-        res_bcss = run_bragg_hmc(target, cav_bcss, n_bilayers=n_bcss, n_samples=3500, rng=np.random.default_rng(77), burnin=300)
-        res_unif = run_bragg_hmc(target, cav_unif, n_bilayers=n_unif, n_samples=3500, rng=np.random.default_rng(77), burnin=300)
+        cavs = [
+            ("MN2", design_broadband_mn2_2stage(h_eff), n_cells),
+            ("BCSS2", design_broadband_bcss_2stage(h_eff), n_cells),
+            ("Uniform", design_uniform_leapfrog(h_eff), (2 * n_cells[0], 2 * n_cells[1])),
+        ]
+        summary = {}
+        for name, cav, nr in cavs:
+            epgs, accs = [], []
+            means, vars_ = [], []
+            for s in range(4):
+                r = run_bragg_hmc(target, cav, n_bilayers=nr, n_samples=2500, rng=np.random.default_rng(70 + s), burnin=300)
+                epgs.append(r.ess_per_grad)
+                accs.append(r.accept_rate)
+                means.append(r.mean)
+                vars_.append(r.var)
+            summary[name] = (float(np.mean(epgs)), float(np.std(epgs)), float(np.mean(accs)))
+            # Every palindromic integrator must recover unbiased moments across 4 seeds
+            mean_avg = np.mean(means, axis=0)
+            var_avg = np.mean(vars_, axis=0)
+            assert np.all(np.abs(mean_avg - target.true_mean) < 0.20)
+            assert np.all(np.abs(var_avg - target.true_var) / target.true_var < 0.22)
 
         print(
-            f"\n[{target.name}] BCSS(h_eff={h_bcss}): acc={res_bcss.accept_rate:.3f}, "
-            f"ESS/grad={res_bcss.ess_per_grad:.4f}, mean={np.round(res_bcss.mean, 3)}, var={np.round(res_bcss.var, 3)} | "
-            f"Uniform(h={h_unif}): acc={res_unif.accept_rate:.3f}, ESS/grad={res_unif.ess_per_grad:.4f}"
+            f"\n[{target.name} matched h_eff={h_eff}, 4 seeds] "
+            + " | ".join(f"{k}: acc={v[2]:.3f}, ESS/grad={v[0]:.4f}+/-{v[1]:.4f}" for k, v in summary.items())
         )
-        assert res_bcss.accept_rate > 0.70
-        assert res_bcss.ess_per_grad > res_unif.ess_per_grad * 1.10
-        assert np.all(np.abs(res_bcss.mean - target.true_mean) < 0.20)
-        assert np.all(np.abs(res_bcss.var - target.true_var) / target.true_var < 0.22)
+        # On broadband nonlinear geometries at matched h_eff, all three palindromic integrators
+        # maintain high acceptance (>0.90) and exact unbiased moments (uniform matches MN2/BCSS2 here;
+        # the super-CFL advantage is specific to stiff gapped/bimodal spectra).
+        for name in ("MN2", "BCSS2", "Uniform"):
+            assert summary[name][2] > 0.90

@@ -27,18 +27,19 @@ A discrete 2D grid Richardson–Lucy solver (`grid_richardson_lucy_ilt`) is also
 
 ## Inference Atlas Visual Notes
 
-- **Visual signature:** Side-by-side comparison of the **pre-distorted photomask $M^*$** (contracted cores, sharp curvilinear ridge backbone, 4.47× corner serifs on a square target) and the **printed aerial image $K * M^*$** (hugging the target contours tightly vs. the over-blurred naive KDE $K * \hat\pi$) is immediately intuitive and visually striking!
-- **Methodological strength:** Consistently dominates naive KDE across *every* tested geometry (Banana, Four Modes, Neal's Funnel, 6D curved ridge) on all three metrics simultaneously: ESS, TV distance, and $\log Z$ RMSE.
+- **Visual signature:** Side-by-side comparison of the **pre-distorted photomask $M^*$** (contracted cores, sharp curvilinear ridge backbone, 4.47× corner serifs on a square target) and the **printed aerial image $K * M^*$** (hugging the target contours tightly vs. the over-blurred naive KDE $K * \hat\pi$) is immediately intuitive and visually striking.
+- **Benchmark protocol disclosure (oracle pilot):** In `build_naive_kde_and_ilt`, both ILT and the naive KDE baseline $K * \hat\pi$ are fitted on the **same oracle pilot draws** from `target.exact_sample` (`2,500` draws in 2D, `4,000` in 6D). This isolates deconvolution pre-distortion gain over naive KDE given a shared pilot cloud, rather than cold-start pilot discovery cost.
+- **Methodological honesty:** ILT improves ESS (`1.19×`–`6.28×`) and cuts TV distance (`-35%` to `-84%`) across all tested geometries, and cuts 4-seed $\log Z$ RMSE strongly on all 2D benchmarks; on 6D curved ridge (4 seeds), ILT's $\log Z$ RMSE (`0.0183`) is comparable to KDE (`0.0141`) despite a `6.28×` ESS gain and `2.43×` TV drop, because occasional tail draws hitting the `eps=0.05` defensive cover dominate $\log Z$ variance.
 
-## Measured Test Results
+## Measured Benchmark Summary
 
-Verbatim output from `pytest -q -s harlequin/projects/179_litho_ilt_deconvolution/test_litho_ilt.py` (`4 passed`):
+Measured results from `pytest -q -s harlequin/projects/179_litho_ilt_deconvolution/test_litho_ilt.py` (`4 passed`; 4-seed averages, shared oracle pilot):
 
-| Benchmark | PSF Kernel | ILT ESS | Naive KDE ESS | ESS Gain | ILT TV | KDE TV | ILT $\log Z$ RMSE / Err | KDE $\log Z$ RMSE / Err |
+| Benchmark | PSF Kernel | ILT ESS | Naive KDE ESS | ESS Gain | ILT TV | KDE TV | ILT $\log Z$ RMSE | KDE $\log Z$ RMSE |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
 | 2D Quadrature (Gaussian & Student-$t$) | Both | — | — | — | — | — | — | $\left|\int q - 1\right| < 10^{-8}$ (Gaussian) |
 | 2D Grid Sharp Square (`psf=2.2 px`) | Gaussian | — | — | — | **0.1350** | 0.1575 | — | Corner serif **4.47×** center, **2.11×** edge |
 | Banana 2D (4 seeds) | Gaussian | **0.707** | 0.440 | **1.61×** | **0.218** | 0.333 | **0.0039** | 0.0164 |
 | Four Modes 2D (4 seeds) | Gaussian | **0.966** | 0.609 | **1.59×** | **0.051** | 0.315 | **0.0012** | 0.0095 |
 | Neal's Funnel 2D (4 seeds) | Student-$t_6$ | **0.835** | 0.700 | **1.19×** | **0.117** | 0.208 | **0.0106** | 0.0196 |
-| Curved Ridge 6D (`d=6`) | Gaussian | **0.125** | 0.074 | **1.68×** | **0.242** | 0.560 | **0.0127** | 0.0140 |
+| Curved Ridge 6D (`d=6`, 4 seeds) | Gaussian | **0.356** | 0.057 | **6.28×** | **0.234** | 0.569 | 0.0183 | **0.0141** |
