@@ -1680,7 +1680,12 @@ function settings() {
         scrub();
       };
     }
-    if (p.live) input.onpointerdown = input.onkeydown = () => (sliding = true);
+    if (p.live) {
+      input.onpointerdown = () => (sliding = "pointer");
+      input.onkeydown = ({ key }) => {
+        if (SLIDER_KEYS.test(key)) sliding ||= key;
+      };
+    }
     if (p.live) label.title = "Drag to refit at once from the same pilot.";
     else input.onchange = () => {
       params[i] = p.type === "toggle" ? Number(input.checked) : Number(input.value);
@@ -1817,10 +1822,17 @@ function restart() {
 let refitting = 0,
   refitShown = 0,
   refitAgain = false,
-  sliding = false;
+  sliding = "";
+// `sliding` names what holds the slider: the pointer or a key. Only its own release lets go.
+const SLIDER_KEYS = /^(Arrow(Left|Right|Up|Down)|Page(Up|Down)|Home|End)$/;
+const letGo = (by) => {
+  if (sliding === by) sliding = "";
+};
 // The pointer can leave the slider before it is released, so listen on the window. Without
 // capture, `blur` is that of the window only, not of what had the focus before the drag.
-for (const end of ["pointerup", "pointercancel", "keyup", "blur"]) addEventListener(end, () => (sliding = false));
+for (const end of ["pointerup", "pointercancel"]) addEventListener(end, () => letGo("pointer"));
+addEventListener("keyup", ({ key }) => letGo(key));
+addEventListener("blur", () => (sliding = ""));
 function scrub() {
   if (refitting === run && refitting) {
     refitAgain = true;
