@@ -1681,9 +1681,9 @@ function settings() {
       };
     }
     if (p.live) {
-      input.onpointerdown = () => (sliding = "pointer");
+      input.onpointerdown = ({ pointerId }) => (sliding ??= pointerId);
       input.onkeydown = ({ key }) => {
-        if (SLIDER_KEYS.test(key)) sliding ||= key;
+        if (SLIDER_KEYS.test(key)) sliding ??= key;
       };
     }
     if (p.live) label.title = "Drag to refit at once from the same pilot.";
@@ -1745,7 +1745,7 @@ worker.onmessage = ({ data }) => {
   if (data.run !== run) return;
   // The slider has moved on. Drop this fit and start the next, but while the drag
   // lasts still show one now and then, or the picture would freeze until release.
-  if (refitting === run && refitAgain && !(sliding && performance.now() - refitShown >= 120)) {
+  if (refitting === run && refitAgain && !(sliding !== null && performance.now() - refitShown >= 120)) {
     refitting = 0;
     scrub();
     return;
@@ -1822,17 +1822,18 @@ function restart() {
 let refitting = 0,
   refitShown = 0,
   refitAgain = false,
-  sliding = "";
-// `sliding` names what holds the slider: the pointer or a key. Only its own release lets go.
+  sliding = null;
+// What holds the slider: a pointer id (a number) or a key name (a string). The first to
+// take it keeps it, and only its own release lets go.
 const SLIDER_KEYS = /^(Arrow(Left|Right|Up|Down)|Page(Up|Down)|Home|End)$/;
 const letGo = (by) => {
-  if (sliding === by) sliding = "";
+  if (sliding === by) sliding = null;
 };
 // The pointer can leave the slider before it is released, so listen on the window. Without
 // capture, `blur` is that of the window only, not of what had the focus before the drag.
-for (const end of ["pointerup", "pointercancel"]) addEventListener(end, () => letGo("pointer"));
+for (const end of ["pointerup", "pointercancel"]) addEventListener(end, ({ pointerId }) => letGo(pointerId));
 addEventListener("keyup", ({ key }) => letGo(key));
-addEventListener("blur", () => (sliding = ""));
+addEventListener("blur", () => (sliding = null));
 function scrub() {
   if (refitting === run && refitting) {
     refitAgain = true;
