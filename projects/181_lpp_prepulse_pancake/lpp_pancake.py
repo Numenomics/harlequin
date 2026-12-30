@@ -398,15 +398,41 @@ def fit_prepulse_pancake(
         s0_s = max(float(np.std(drv)), 1e-3)
         u_drv = (drv - m_s) / s0_s
 
-        # Estimate fiber means & scale couplings beta_j via unbiased log-chi^2 regression:
-        # E[0.5 * log((x_j - mu_j)^2) | u_drv] = log sigma_j + beta_j * u_drv + 0.5*(log 2 + psi(0.5))
+        # Exact convex heteroscedastic Gaussian MLE for each fiber's scale slope beta_j:
+        #   x_{nj} | u_n ~ N(mu_j, sigma_j^2 * exp(2 * beta_j * u_n))
+        # Profiling out sigma_j^2(beta) = mean_n(resid_{nj}^2 * exp(-2*beta*u_n)) yields
+        # the strictly convex 1D objective:
+        #   L(beta) = beta * mean(u) + 0.5 * log(mean_n(resid_{nj}^2 * exp(-2*beta*u_n)))
+        # Unlike OLS on log(resid^2 + eps), this achieves the Cramer-Rao variance bound
+        # with zero log-floor bias and zero sensitivity to near-zero draws.
         fib_mean_s = np.median(X[:, fiber_idx], axis=0)
         resid = X[:, fiber_idx] - fib_mean_s[None, :]
-        # Regress 0.5 * log(resid^2 + eps) on [1, u_drv]
-        A = np.column_stack([np.ones(n), u_drv])
-        log_abs = 0.5 * np.log(resid**2 + 1e-8)
-        sol, _, _, _ = linalg.lstsq(A, log_abs)
-        beta_s = np.clip(sol[1], -8.0, 8.0)
+        resid2 = np.maximum(resid**2, 1e-30)
+        u_mean = float(np.mean(u_drv))
+        beta_raw = np.empty(d - 1, dtype=np.float64)
+        for j in range(d - 1):
+            r2_j = resid2[:, j]
+            log_r2_j = np.log(r2_j)
+
+            def prof_nll(b: float) -> float:
+                lw = log_r2_j - 2.0 * b * u_drv
+                log_sig2 = float(special.logsumexp(lw) - np.log(n))
+                return b * u_mean + 0.5 * log_sig2 + 1e-3 * (b * b)
+
+            opt_j = optimize.minimize_scalar(prof_nll, bounds=(-6.0, 6.0), method="bounded")
+            beta_raw[j] = float(opt_j.x)
+
+        # Empirical-Bayes pooling across fibers: when >= 3 fibers share consistent scale-coupling
+        # sign, shrink noisy per-fiber MLEs slightly toward their median to suppress spurious
+        # cross-fiber anisotropy from a short non-oracle pilot.
+        if beta_raw.size >= 3:
+            b_med = float(np.median(beta_raw))
+            if abs(b_med) > 0.15 and np.mean(np.sign(beta_raw) == np.sign(b_med)) >= 0.75:
+                beta_s = 0.35 * beta_raw + 0.65 * b_med
+            else:
+                beta_s = beta_raw
+        else:
+            beta_s = beta_raw
 
         # De-scale fiber residuals and compute Cholesky factor (using trimmed/robust scale to ignore outliers)
         phi_v = 12.0 * np.tanh((u_drv[:, None] * beta_s[None, :]) / 12.0)
@@ -674,23 +700,24 @@ def run_prepulse_pilot(
     target: DiffTarget,
     n_pilot: int = 600,
     n_burnin: int = 200,
-    step_size: float = 0.15,
+    step_size: float = 0.12,
     n_leapfrog: int = 6,
     rng: np.random.Generator | None = None,
 ) -> tuple[np.ndarray, int]:
-    """Genuine non-oracle Stage-1 Pre-Pulse pilot: short multi-chain HMC warmup on raw target.
+    """Genuine non-oracle Stage-1 Pre-Pulse pilot: short 4-chain HMC warmup on raw target.
 
-    Runs 2 short independent chains from dispersed N(0, I) starts so Stage 1 sees enough
-    geometry to fit T_psi without touching any oracle sampler. Returns (pilot_samples, total_grads).
+    Runs 4 short independent chains from mild N(0, 0.5^2 I) starts (same total sample/grad
+    budget as 2 longer chains) so Stage 1 reliably explores scale variation without getting
+    trapped by a single unlucky initial neck draw. Returns (pilot_samples, total_grads).
     """
     rng = np.random.default_rng(0) if rng is None else rng
-    n_chains = 2
-    per_chain = max(n_pilot // n_chains, 50)
+    n_chains = 4
+    per_chain = max(n_pilot // n_chains, 40)
     burn_per = max(n_burnin // n_chains, 40)
     clouds = []
     grads = 0
-    for c in range(n_chains):
-        q0 = rng.normal(0.0, 1.0, size=target.dim)
+    for _ in range(n_chains):
+        q0 = rng.normal(0.0, 0.5, size=target.dim)
         res = run_hmc(
             target.log_prob_and_grad,
             q0=q0,
@@ -700,7 +727,7 @@ def run_prepulse_pilot(
             n_warmup=burn_per,
             rng=np.random.default_rng(int(rng.integers(0, 2**31 - 1))),
             adapt_step=True,
-            target_acc=0.75,
+            target_acc=0.80,
         )
         clouds.append(res.samples)
         grads += res.total_grads

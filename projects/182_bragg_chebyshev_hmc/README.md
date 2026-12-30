@@ -31,25 +31,26 @@ By Cayley–Hamilton, $\mathrm{tr}(M_{\text{cell}}) = 0 \implies M_{\text{cell}}
 The module also provides:
 - `tune_palindromic_verlet_3stage`: pure alternating-step Verlet $(h_1, h_2, h_1)$ solved via `brentq` onto the exact Bragg zero $x(\omega_{\text{fast}}) = 0$;
 - `design_broadband_mn2_2stage`: **Omelyan–Mryglod–Folk (2003) / McLachlan (1995) 2-stage minimum-norm integrator (MN2)** ($\lambda = 0.1931833275037836$);
-- `design_broadband_bcss_2stage`: **Blanes–Casas–Sanz-Serna (2014) 2-stage HMC integrator (BCSS2)** ($a_1 = 0.211781$).
+- `design_broadband_bcss_2stage`: **Blanes–Casas–Sanz-Serna (2014) 2-stage HMC integrator (BCSS2)** ($a_1 = 0.211781$);
+- `sweep_uniform_leapfrog_baseline`: multi-seed grid-search helper over $h \in [0.08, 0.18]$ and trajectory spans for fair uniform-leapfrog baselines.
 
 ## Inference Atlas Visual Notes
 
 - **Visual signature:** Plotting $|x(\omega)| = |\frac{1}{2}\mathrm{tr}(M_{\text{cell}}(\omega))|$ vs. frequency $\omega$ shows a textbook photonic Bragg band diagram — first pass-band up to $\approx 1/h_{\text{eff}}$, deep stop-band across the spectral gap, and a crisp second pass-band centered on $\omega_{\text{fast}}$ far beyond the uniform CFL cliff $2/\omega_{\max}$.
-- **Scope honesty:** The super-CFL speedup (`2.50×` in 2D, `1.68×` in 20D over the best swept uniform leapfrog) is specific to **stiff gapped/bimodal spectra**. On continuous broadband nonlinear targets (Banana 2D, Funnel 2D) at matched $h_{\text{eff}}$, MN2, BCSS2, and uniform leapfrog perform comparably (uniform ties or beats 2-stage integrators at larger $h_{\text{eff}}$ near steep nonlinear walls).
+- **Scope honesty:** The super-CFL speedup over the best swept uniform leapfrog (`2.24×` in 2D vs. `h=0.14, N=(10,16)`; `1.88×` in this 6-seed 20D run and `~1.36×` across broader 16-seed sweeps vs. `h=0.10, N=(15,25)`, due to seed variance in `min_ess` across 20 coordinates) is specific to **stiff gapped/bimodal spectra**. On continuous broadband nonlinear targets (Banana 2D, Funnel 2D) at matched $h_{\text{eff}}$, MN2, BCSS2, and uniform leapfrog are within seed noise (and uniform can outperform 2-stage integrators at larger $h_{\text{eff}}$ near steep nonlinear walls).
 
 ## Measured Benchmark Summary
 
-Measured results from `pytest -q -s harlequin/projects/182_bragg_chebyshev_hmc/test_bragg_hmc.py` (`5 passed`; 4-seed mean ± sd for all HMC comparisons):
+Measured results from `pytest -q -s harlequin/projects/182_bragg_chebyshev_hmc/test_bragg_hmc.py` (`5 passed`; 6-seed mean ± sd on stiff Gaussians, 4-seed mean ± sd on Banana/Funnel):
 
-| Benchmark | Integrator | $h_{\text{eff}}$ (vs CFL) | Acc Rate | ESS / Grad (4-seed mean ± sd) | Gain / Exactness |
+| Benchmark | Integrator | $h_{\text{eff}}$ (vs CFL) | Acc Rate | ESS / Grad (mean ± sd) | Gain / Exactness |
 |---|---|---|---:|---:|---|
 | Palindromic Guard & Even Rounding | All cavities | — | — | — | Rejects `9e-6` asymmetry (`rtol=0`), rounds odd `lo` up to even |
 | 40-Bilayer Bragg ($N=40$, $\omega_{\text{fast}}=10$) | Mo/Si Bilayer | `0.50` (**2.50× CFL**) | — | — | $\mathbb{E}[\Delta H] = \mathbf{0.00}$ vs Uniform $5.17 \times 10^{217}$ |
 | 40-Bilayer Bragg ($N=40$, $\omega_{\text{fast}}=10$) | Mo/Si Bilayer | `0.60` (**3.00× CFL**) | — | — | $\mathbb{E}[\Delta H] = \mathbf{2.31 \times 10^{-13}}$ vs Uniform $1.20 \times 10^{245}$ |
 | 40-Bilayer Bragg ($N=40$, $\omega_{\text{fast}}=10$) | Mo/Si Bilayer | `0.70` (**3.50× CFL**) | — | — | $\mathbb{E}[\Delta H] = \mathbf{5.33 \times 10^{-14}}$ vs Uniform $5.32 \times 10^{267}$ |
 | Reversibility & Symplecticity (Banana & Funnel) | All 4 cavities | — | — | — | Rev err $< 10^{-11}$, $|\det D\Psi - 1| < 10^{-9}$ |
-| Stiff Bimodal Gaussian 2D (rotated, $\kappa=100$) | **Bragg Mo/Si** | `0.50` (**2.50× CFL**) | **0.928** | **0.1665 ± 0.0008** | **2.50×** over best swept Uniform (`h=0.12, N=(10,17)`: `0.0666 ± 0.0044`); Unif(`0.50`) `acc=0.000` |
-| Stiff Bimodal Gaussian 20D (rotated, $\kappa=100$) | **Bragg Mo/Si** | `0.50` (**2.50× CFL**) | **0.713** | **0.0752 ± 0.0109** | **1.68×** over best swept Uniform (`h=0.12, N=(17,27)`: `0.0446 ± 0.0015`); Unif(`0.50`) `acc=0.000` |
-| Nonlinear Banana 2D (matched $h_{\text{eff}}=0.16$) | MN2 / BCSS2 / Uniform | `0.16` | `0.990` / `0.990` / `0.980` | `0.0123` / `0.0097` / `0.0099` | Comparable (all unbiased; MN2 slight edge at `h=0.16`) |
-| Nonlinear Funnel 2D (matched $h_{\text{eff}}=0.22$) | MN2 / BCSS2 / Uniform | `0.22` | `0.983` / `0.989` / `0.987` | `0.0243` / `0.0183` / `0.0245` | Comparable (Uniform ties MN2 at matched $h_{\text{eff}}$) |
+| Stiff Bimodal Gaussian 2D (6 seeds, $\kappa=100$) | **Bragg Mo/Si** | `0.50` (**2.50× CFL**) | **0.926** | **0.1663 ± 0.0008** | **2.24×** over best swept Uniform (`h=0.14, N=(10,16)`: `0.0743 ± 0.0034`); Unif(`0.50`) `acc=0.000` |
+| Stiff Bimodal Gaussian 20D (6 seeds, $\kappa=100$) | **Bragg Mo/Si** | `0.50` (**2.50× CFL**) | **0.719** | **0.0883 ± 0.0211** | **1.88×** (`~1.36×` across 16-seed sweeps) over best swept Uniform (`h=0.10, N=(15,25)`: `0.0469 ± 0.0044`); Unif(`0.50`) `acc=0.000` |
+| Nonlinear Banana 2D (4 seeds, matched $h_{\text{eff}}=0.16$) | MN2 / BCSS2 / Uniform | `0.16` | `0.990` / `0.990` / `0.980` | `0.0123` / `0.0097` / `0.0099` | Within seed noise (all unbiased) |
+| Nonlinear Funnel 2D (4 seeds, matched $h_{\text{eff}}=0.22$) | MN2 / BCSS2 / Uniform | `0.22` | `0.983` / `0.989` / `0.987` | `0.0243` / `0.0183` / `0.0245` | Within seed noise (all unbiased) |

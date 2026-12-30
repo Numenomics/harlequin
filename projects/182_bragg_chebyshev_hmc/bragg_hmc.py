@@ -17,10 +17,10 @@ Wild DNA gene:
     - Uniform leapfrog is hard-capped by the CFL ceiling h < 2 / omega_max.
     - A palindromic alternating-step Mo/Si Bragg cavity places the Bragg stop-band across
       the empty gap (omega_slow, omega_fast) and centers a second pass-band right onto
-      omega_fast at h_eff = 2.5x-4.0x PAST 2 / omega_max!
+      omega_fast at h_eff = 2.5x-3.5x PAST 2 / omega_max!
     - Even better: tuning tr(M_cell(omega_fast)) = 0 makes M_cell^2 = -I and M_cell^{2k} = (-1)^k I
       by Cayley-Hamilton, yielding ZERO energy error E[Delta H(omega_fast)] = 0 over any even
-      number of bilayers (including N = 40!) while slow modes travel 2.5x-4x farther per gradient!
+      number of bilayers (including N = 40!) while slow modes travel 2.5x-3.5x farther per gradient!
 """
 
 from __future__ import annotations
@@ -551,3 +551,53 @@ def run_bragg_hmc(
         mean=np.mean(samples, axis=0),
         var=np.var(samples, axis=0),
     )
+
+
+@dataclass(frozen=True)
+class UniformSweepResult:
+    best_h: float
+    best_n_range: tuple[int, int]
+    mean_ess_per_grad: float
+    sd_ess_per_grad: float
+    mean_accept_rate: float
+
+
+def sweep_uniform_leapfrog_baseline(
+    target: HMCTarget,
+    h_grid: tuple[float, ...] = (0.08, 0.10, 0.12, 0.14, 0.16, 0.18),
+    t_ranges: tuple[tuple[float, float], ...] = ((1.2, 2.0), (1.5, 2.5), (2.0, 3.0)),
+    n_samples: int = 2000,
+    seeds: tuple[int, ...] = (0, 1, 2, 3),
+    burnin: int = 200,
+) -> UniformSweepResult:
+    """Grid-search uniform leapfrog step size h (down to 0.08) and trajectory span for fair baselines."""
+    best: UniformSweepResult | None = None
+    for h in h_grid:
+        cav_u = design_uniform_leapfrog(h)
+        for t_lo, t_hi in t_ranges:
+            n_lo = max(2, int(round(t_lo / h)))
+            n_hi = max(n_lo + 1, int(round(t_hi / h)))
+            epgs = []
+            accs = []
+            for s in seeds:
+                res = run_bragg_hmc(
+                    target,
+                    cav_u,
+                    n_bilayers=(n_lo, n_hi),
+                    n_samples=n_samples,
+                    rng=np.random.default_rng(s),
+                    burnin=burnin,
+                )
+                epgs.append(res.ess_per_grad)
+                accs.append(res.accept_rate)
+            cand = UniformSweepResult(
+                best_h=float(h),
+                best_n_range=(n_lo, n_hi),
+                mean_ess_per_grad=float(np.mean(epgs)),
+                sd_ess_per_grad=float(np.std(epgs)),
+                mean_accept_rate=float(np.mean(accs)),
+            )
+            if best is None or cand.mean_ess_per_grad > best.mean_ess_per_grad:
+                best = cand
+    assert best is not None
+    return best

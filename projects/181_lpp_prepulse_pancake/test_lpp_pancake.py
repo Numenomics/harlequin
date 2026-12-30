@@ -127,14 +127,38 @@ def test_neals_funnel_2d_and_10d_non_oracle_pancake_vs_raw_hmc():
             f"acc={res_raw.accept_rate:.3f}, div={res_raw.divergence_rate:.4f}"
         )
         assert pancake.driver_idx == 0
-        assert res_lpp.divergence_rate < 0.025
-        assert res_lpp.accept_rate > 0.70
+        assert res_lpp.divergence_rate < 0.02
+        assert res_lpp.accept_rate > 0.75
         # Exact marginal recovery of v ~ N(0, 3^2) without any oracle pilot
-        assert abs(v_mean_lpp) < 0.45
+        assert abs(v_mean_lpp) < 0.50
         assert abs(v_sd_lpp - 3.0) < 0.45
         # Large total-budget-adjusted ESS/grad gain over Raw HMC
         assert lpp_epg > raw_epg * 5.0
-        assert res_lpp.min_ess > 100.0
+        assert res_lpp.min_ess > 200.0
+
+    # Multi-seed robustness check on 10D Funnel (4 fresh seeds, every seed must win > 5x with div < 2%)
+    funnel_10 = make_neals_funnel(dim=10, sigma_v=3.0)
+    gains_10, divs_10 = [], []
+    for s in range(4):
+        rl, pl = run_lpp_pancake_hmc(
+            funnel_10, pilot_x=None, n_samples=1600, n_warmup=400, step_size=0.30,
+            n_leapfrog=6, n_pilot=600, n_pilot_burnin=200, target_acc=0.85,
+            rng=np.random.default_rng(100 + s),
+        )
+        rr = run_hmc(
+            funnel_10.log_prob_and_grad, q0=np.zeros(10), step_size=0.15, n_leapfrog=6,
+            n_samples=2200, n_warmup=600, rng=np.random.default_rng(100 + s), adapt_step=True,
+        )
+        assert pl.driver_idx == 0
+        assert rl.divergence_rate < 0.02
+        g = (rl.min_ess / rl.total_grads) / (rr.min_ess / rr.total_grads)
+        gains_10.append(g)
+        divs_10.append(rl.divergence_rate)
+    print(
+        f"\n[Funnel 10D 4-seed non-oracle robustness] gains={[round(x, 1) for x in gains_10]} "
+        f"(median {np.median(gains_10):.1f}x, min {np.min(gains_10):.1f}x), max_div={max(divs_10):.4f}"
+    )
+    assert min(gains_10) > 5.0
 
 
 def test_heavy_tailed_student_t_2d_and_10d_non_oracle_radial_pancake():

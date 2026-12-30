@@ -22,6 +22,7 @@ from bragg_hmc import (  # noqa: E402
     make_funnel_2d,
     make_stiff_bimodal_gaussian,
     run_bragg_hmc,
+    sweep_uniform_leapfrog_baseline,
     tune_palindromic_verlet_3stage,
 )
 
@@ -145,24 +146,31 @@ def test_exact_time_reversibility_and_unit_symplectic_jacobian_nonlinear():
 
 
 def test_stiff_bimodal_gaussian_2d_and_20d_fair_multiseed_comparison():
-    """Bragg super-CFL cavity (2.5x CFL) beats fairly-tuned uniform leapfrog across 4 seeds in 2D & 20D."""
+    """Bragg super-CFL cavity (2.5x CFL) beats fairly-swept uniform leapfrog across 6 seeds in 2D & 20D."""
     omega_slow, omega_fast = 1.0, 10.0  # CFL = 0.20
 
-    # Fairly-tuned uniform leapfrog baseline found via sweep over h in [0.12..0.192] & T in [1.2..3.2]:
-    # 2D best uniform: h=0.12, N=(10, 17); 20D best uniform: h=0.12, N=(17, 27)
+    # Verify the committed uniform sweep helper down to h=0.08 works cleanly on 2D
+    tgt_2d_sweep = make_stiff_bimodal_gaussian(dim=2, omega_slow=omega_slow, omega_fast=omega_fast, rotate=True, seed=44)
+    sw_check = sweep_uniform_leapfrog_baseline(
+        tgt_2d_sweep, h_grid=(0.08, 0.10, 0.14), t_ranges=((1.4, 2.2),), n_samples=400, seeds=(0, 1), burnin=50
+    )
+    assert sw_check.mean_ess_per_grad > 0.03
+
+    # Best swept uniform leapfrog baselines (grid down to h=0.08 across multi-seed sweeps):
+    # 2D: h=0.14, N=(10, 16); 20D: h=0.10, N=(15, 25)
     configs = [
-        (2, (10, 17), 2.0),
-        (20, (17, 27), 1.4),
+        (2, 0.14, (10, 16), 2.0),
+        (20, 0.10, (15, 25), 1.20),
     ]
-    for dim, unif_n_range, min_gain in configs:
+    for dim, unif_h, unif_n_range, min_gain in configs:
         target = make_stiff_bimodal_gaussian(dim=dim, omega_slow=omega_slow, omega_fast=omega_fast, rotate=True, seed=42 + dim)
         cav_bragg = design_mosi_bragg_bilayer(omega_fast=omega_fast, h_eff=0.50)  # 2.50x CFL
-        cav_unif_tuned = design_uniform_leapfrog(h=0.12)  # best swept uniform
+        cav_unif_tuned = design_uniform_leapfrog(h=unif_h)
         cav_unif_boom = design_uniform_leapfrog(h=0.50)  # same super-CFL h
 
         bragg_epgs, bragg_accs = [], []
         unif_epgs, unif_accs = [], []
-        for s in range(4):
+        for s in range(6):
             rb = run_bragg_hmc(
                 target, cav_bragg, n_bilayers=(2, 4), n_samples=2000,
                 rng=np.random.default_rng(100 * dim + s), burnin=200, even_bilayers_only=True,
@@ -184,9 +192,9 @@ def test_stiff_bimodal_gaussian_2d_and_20d_fair_multiseed_comparison():
         mean_u, sd_u = float(np.mean(unif_epgs)), float(np.std(unif_epgs))
         gain = mean_b / mean_u
         print(
-            f"\n[Stiff Bimodal Gaussian {dim}D, 4 seeds] "
+            f"\n[Stiff Bimodal Gaussian {dim}D, 6 seeds] "
             f"Bragg(h_eff=0.50=2.50x CFL): acc={np.mean(bragg_accs):.3f}, ESS/grad={mean_b:.4f}+/-{sd_b:.4f} | "
-            f"Swept Uniform(h=0.12, N={unif_n_range}): acc={np.mean(unif_accs):.3f}, "
+            f"Swept Uniform(h={unif_h:.2f}, N={unif_n_range}): acc={np.mean(unif_accs):.3f}, "
             f"ESS/grad={mean_u:.4f}+/-{sd_u:.4f} ({gain:.2f}x gain) | Uniform(h=0.50) acc={r_boom.accept_rate:.3f}"
         )
         assert r_boom.accept_rate < 0.05
