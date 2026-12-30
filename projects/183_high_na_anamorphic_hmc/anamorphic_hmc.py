@@ -771,24 +771,34 @@ def tune_isotropic_hmc(
     q_init: np.ndarray,
     step_sizes: Sequence[float],
     n_steps_list: Sequence[int],
-    n_samples: int = 1200,
-    n_warmup: int = 300,
+    n_samples: int = 1000,
+    n_warmup: int = 250,
     seed: int = 0,
+    n_tune_seeds: int = 3,
 ) -> tuple[float, int, AnamorphicHMCResult]:
-    """Grid-tune isotropic Euclidean HMC fairly over (step_size, n_steps) by ESS/grad."""
+    """Grid-tune isotropic Euclidean HMC fairly over (step_size, n_steps) by multi-seed mean ESS/grad."""
     best_score = -1.0
     best_cfg = (float(step_sizes[0]), int(n_steps_list[0]))
     best_res: AnamorphicHMCResult | None = None
     for eps in step_sizes:
         for n_st in n_steps_list:
-            res = run_isotropic_hmc(
-                target, q_init=q_init, n_samples=n_samples, n_warmup=n_warmup,
-                step_size=float(eps), n_steps=int(n_st), seed=seed,
-            )
-            if res.accept_rate >= 0.45 and res.ess_per_grad > best_score:
-                best_score = res.ess_per_grad
+            epgs = []
+            accs = []
+            last_res: AnamorphicHMCResult | None = None
+            for k in range(n_tune_seeds):
+                res = run_isotropic_hmc(
+                    target, q_init=q_init, n_samples=n_samples, n_warmup=n_warmup,
+                    step_size=float(eps), n_steps=int(n_st), seed=seed + k,
+                )
+                epgs.append(res.ess_per_grad)
+                accs.append(res.accept_rate)
+                last_res = res
+            mean_acc = float(np.mean(accs))
+            mean_epg = float(np.mean(epgs))
+            if mean_acc >= 0.45 and mean_epg > best_score:
+                best_score = mean_epg
                 best_cfg = (float(eps), int(n_st))
-                best_res = res
+                best_res = last_res
     assert best_res is not None
     return best_cfg[0], best_cfg[1], best_res
 

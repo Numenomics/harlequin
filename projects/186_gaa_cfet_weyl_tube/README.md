@@ -27,7 +27,7 @@ On the globally injective sheath $\mathcal U_{\mathrm{inj}} = \{(t, z) : \|r\| <
 
 ## Assumptions & Disclosure Notes
 - **Ridge spine construction:** In the benchmarks below, the Banana cubic-spline spine (`from_spline_knots`) uses 27 knots placed on the true ridge, and the 8D curved tube / Funnel / CFET spines use the analytic manifold centerlines (and `s(t) = exp(0.5*t)` for Funnel). Applying GAA Weyl conditioning to an arbitrary black-box target requires a pilot ridge-tracing / principal-curve front end.
-- **Evaluation accounting:** GAA slice/sheath MCMC uses only target `log_prob` evaluations (zero gradients), while the tuned Cartesian HMC baseline uses `grad_log_prob` evaluations; both raw per-sample ESS and **ESS per target evaluation** are reported below.
+- **Evaluation accounting:** GAA slice/sheath MCMC uses only target `log_prob` evaluations (zero gradients), while the tuned Cartesian HMC baseline uses `grad_log_prob` evaluations; both raw per-sample ESS and **ESS per target evaluation** are reported below. (Note: widening the Cartesian HMC tuning grid to intermediate step sizes/lengths such as `eps=0.16–0.20, L=12–16` brings the 2D Banana `ESS/eval` gain from `5.12×` to `~3.3×`.)
 
 ## Inference Atlas Visual Notes
 

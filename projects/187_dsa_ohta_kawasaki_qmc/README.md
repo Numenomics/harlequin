@@ -14,7 +14,7 @@ $$\mathcal F_{\mathrm{OK}}(C) = \frac{1}{K}\sum_{i=1}^K \big[\beta_{\mathrm{coh}
 where $U(x) = -\log\tilde\pi(x)$, $g(x) = -\gamma_{\mathrm{pin}}\sum_m \exp(-\|x - p_m\|^2/(2\sigma_{\mathrm{pin}}^2))$, and $G_\kappa(r)$ is the smoothed Green's function of $(-\Delta + \kappa^2)^{-1}$ (with $r = \sqrt{\|c_i - c_j\|^2 + \epsilon^2}$):
 - $d = 2, \kappa = 0$: exact 2D Coulomb Green's function $G_0(r) = -\frac12\log(r^2 + \epsilon^2)$ (up to $1/(2\pi)$);
 - $d = 2, \kappa > 0$: exact 2D screened Helmholtz Green's function $G_\kappa(r) = K_0(\kappa r)$ (derivative $-\kappa K_1(\kappa r)\frac{c_i - c_j}{r}$);
-- $d \ge 3$: screened Coulombic kernel $G_\kappa(r) = (r^2 + \epsilon^2)^{-(d-2)/2} e^{-\kappa r} / (d - 2)$.
+- $d \ge 3$: screened Yukawa surrogate $G_\kappa(r) = (r^2 + \epsilon^2)^{-(d-2)/2} e^{-\kappa r} / (d - 2)$ (exact screened Green's function of $(-\Delta + \kappa^2)^{-1}$ at $d = 3$, and exact Coulomb Green's function at $\kappa = 0$ for all $d \ge 3$).
 
 ### 2. Elevation to Strictly Exact Stratified Balance-Heuristic MIS (`T2`)
 Each relaxed droplet $c_i$ is equipped with a nearest-neighbor-adapted local covariance $\Sigma_i$ ($q_i(x) = \mathcal N(x \mid c_i, \Sigma_i)$), augmented by a single heavy-tailed Student-$t$ defensive background component $q_0(x)$. Drawing $m$ stratified antithetic samples per droplet ($N_i = m$, $N_0 = m_0$, $N_{\mathrm{tot}} = Km + m_0$) and applying exact Veach–Guibas balance-heuristic MIS weights:

@@ -454,11 +454,15 @@ def compute_gordon_langmuir_allocation(
     We solve the concave Langmuir waterfilling program:
         maximize  sum_k E_sat,k^1.25 * (1 - exp(-N_k / tau_k))
         subject to  min_per_shell <= N_k <= cap_k,   sum_k N_k = total_budget,
-    where cap_k = tau_k * (-ln(1 - langmuir_cap_coverage)) enforces self-limiting
-    Langmuir saturation so already-saturated flat bulk shells stop absorbing dose
-    and surplus budget routes quadratically into unsaturated high-(L/D)^2 throats.
-    (If the sum of caps is smaller than total_budget, the saturation cap is lifted
-    proportionally so the entire budget is still used.)
+    where cap_k = tau_k * (-ln(1 - langmuir_cap_coverage)) is a per-shell 95%
+    Langmuir coverage safety cap. Note that because w_k = E_sat,k^1.25 grows faster
+    than tau_k = s_0 * E_sat,k, the ratio N_k / tau_k increases gently with aspect
+    ratio: low-aspect-ratio bulk shells take a small share (since tau_k is small),
+    most surplus routes into high-(L/D)^2 shells, and when the safety cap binds at
+    high budgets it binds the highest-demand shell first (it is inactive at the
+    default Funnel benchmark budgets where coverage sits near ~88-90%). If the sum
+    of caps is smaller than total_budget, caps are lifted proportionally so the
+    entire budget is allocated.
     """
     k_shells = len(aspect_ratios)
     a_clipped = np.clip(np.asarray(aspect_ratios, dtype=np.float64), 1.0, max_aspect)
@@ -486,8 +490,8 @@ def compute_gordon_langmuir_allocation(
 
     # Concave Langmuir waterfilling via bisection on KKT multiplier mu:
     # Marginal value m_k(N) = (w_k / tau_k) * exp(-N / tau_k) = mu  =>  N_k = tau_k * ln((w_k / tau_k) / mu)
-    # Using w_k = demand^1.25 weights high-aspect-ratio throats slightly higher per unit coverage,
-    # while exponential Langmuir saturation exp(-N_k / tau_k) caps low-demand bulk shells early.
+    # With w_k = demand^1.25 and tau_k = sat_scale * demand, N_k / tau_k increases mildly with demand
+    # (so the 95% per-shell safety cap binds the highest-demand shell first when budget is high).
     weights = demand**1.25
     rate = weights / tau
 

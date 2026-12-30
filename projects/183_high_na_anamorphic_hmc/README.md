@@ -27,7 +27,7 @@ Partitions an elongated curved ridge into $K$ overlapping half-fields, each with
 
 ## Assumptions & Disclosure Notes
 - **Analytic vs. pilot-fitted director field:** The multi-seed HMC benchmarks below use the analytic ridge normal `RidgeNormalDirectorField` (and `FunnelDirectorField` on Funnel); the black-box pilot-fitted `FittedLinearRidgeDirectorField` (affine-gauge weighted ridge regression from pilot scores) is verified separately (`cos > 0.90` against the true Banana normal).
-- **Honest Funnel trade-off:** With `check_reversibility=True` (2× gradient overhead for the mandatory backward solve), state-dependent anamorphic HMC beats fairly grid-tuned isotropic HMC by **`2.12×`** on Banana 2D and **`2.15×`** on the 10D Curved Ridge, but **trails** tuned isotropic HMC on 2D moderate Funnel ($\sigma_y = 1.8$, **`0.56×`**) where a rank-1 sigmoid lens along $x$ does not offset the 2× reversibility-check gradient cost.
+- **Honest Funnel trade-off:** With `check_reversibility=True` (2× gradient overhead for the mandatory backward solve), state-dependent anamorphic HMC beats 3-seed grid-tuned isotropic HMC (`L in [8, 12, 16, 24]`) by **`2.12×`** on Banana 2D (`1.8×` vs `(0.20, L=12)`) and **`2.09×`** on the 10D Curved Ridge (using quarter-period `L=4, eps=0.55` vs tuned isotropic `(0.18, L=12)`), but **trails** tuned isotropic HMC on 2D moderate Funnel ($\sigma_y = 1.8$, **`0.41×`** vs `(0.20, L=24)`) where a rank-1 sigmoid lens along $x$ does not offset the 2× reversibility-check gradient cost.
 
 ## Inference Atlas Visual Notes
 
@@ -36,7 +36,7 @@ Partitions an elongated curved ridge into $K$ overlapping half-fields, each with
 
 ## Measured Test & Benchmark Results
 
-Command: `pytest -q -s harlequin/projects/183_high_na_anamorphic_hmc/test_anamorphic_hmc.py` (`check_reversibility=True` on all benchmarks; isotropic HMC grid-tuned over `(step_size, n_steps)`)
+Command: `pytest -q -s harlequin/projects/183_high_na_anamorphic_hmc/test_anamorphic_hmc.py` (`check_reversibility=True` on all benchmarks; isotropic HMC 3-seed grid-tuned over `(step_size, n_steps)` including `L=12`)
 
 | Test / Benchmark | Result | Verbatim Measured Output |
 |---|---|---|
@@ -44,9 +44,9 @@ Command: `pytest -q -s harlequin/projects/183_high_na_anamorphic_hmc/test_anamor
 | $\nabla_q K(q, p)$ vs. central FD (5 director fields, $d=2\text{--}10$) | pass | max error $< 10^{-8}$ |
 | GLF Reversibility & Symplectic Volume ($|\det J| = 1$) | pass | reversibility error $< 10^{-11}$, $\|\det J - 1\| < 10^{-7}$ |
 | Reversibility Guard Regression (Banana 2D, `check_reversibility=True`) | pass | `acc=0.825`, `rev_rejects=108`, **`max_accepted_rev_err=1.08e-10`** (zero irreversible accepts) |
-| Atlas 2D Banana (3 seeds, `rev=True`) vs. Tuned Isotropic HMC (`0.20, L=16`) | pass | `mean_err=[0.045, 0.017]`, `var_err=[0.032, 0.007]`, `ESS/grad ana=0.0180` vs `tuned_iso=0.0085` (**`2.12×`**) |
-| 2D Funnel ($\sigma_y=1.8$, 3 seeds, `rev=True`) vs. Tuned Isotropic HMC (`0.26, L=8`) | pass | `y_mean=+0.069`, `y_var=3.503` (true `3.240`), `ESS/grad ana=0.0050` vs `tuned_iso=0.0089` (**`0.56×`** — honest loss due to 2× rev-check cost) |
-| 10D Curved Ridge (`d=10`, 2 seeds, `rev=True`) vs. Tuned Isotropic HMC (`0.18, L=16`) | pass | `max_mean_err=0.038`, `var_x0=2.413` (true `2.250`), `ESS/grad ana=0.0149` vs `tuned_iso=0.0069` (**`2.15×`**) |
+| Atlas 2D Banana (3 seeds, `rev=True`) vs. 3-Seed Tuned Isotropic HMC (`0.20, L=16`) | pass | `mean_err=[0.045, 0.017]`, `var_err=[0.032, 0.007]`, `ESS/grad ana=0.0180` vs `tuned_iso=0.0085` (**`2.12×`**) |
+| 2D Funnel ($\sigma_y=1.8$, 3 seeds, `rev=True`) vs. 3-Seed Tuned Isotropic HMC (`0.20, L=24`) | pass | `y_mean=+0.069`, `y_var=3.503` (true `3.240`), `ESS/grad ana=0.0050` vs `tuned_iso=0.0121` (**`0.41×`** — honest loss due to 2× rev-check cost) |
+| 10D Curved Ridge (`d=10`, 4 seeds, `rev=True`, `L=4, eps=0.55`) vs. 3-Seed Tuned Isotropic HMC (`0.18, L=12`) | pass | `max_mean_err=0.043`, `var_x0=2.117` (true `2.250`), `ESS/grad ana=0.0349` vs `tuned_iso=0.0167` (**`2.09×`**) |
 | Stitched Half-Field MIS — Banana (5 fields) | pass | `logZ=1.2153` (true `1.2581`, err `0.0427`), `ESS=1873` |
 | Stitched Half-Field MIS — Four Modes (4 fields) | pass | `logZ=1.8423` (true `1.8379`, err `0.0045`), `ESS=3664` |
 | Atlas 2D Ring (radial director field, `rev=True`) | pass | `acc=0.988`, `mean_err=0.071`, `var_err=0.059` |

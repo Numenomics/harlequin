@@ -40,8 +40,9 @@ def test_direct_coarea_monolayer_peeling_exact_logz_and_moments():
 
 
 def test_gordon_dose_law_monotonicity_and_langmuir_saturation():
-    """Verify Gordon (L/D)^2 law allocates quadratic dose to high-aspect-ratio throats
-    AND Langmuir saturation actively caps low-aspect-ratio bulk shells as extra budget arrives."""
+    """Verify Gordon (L/D)^2 waterfilling allocates quadratic dose to high-aspect-ratio throats
+    and respects the per-shell 95% Langmuir coverage safety cap (which binds the highest-demand
+    shell first when budget grows large)."""
     aspects = np.array([1.0, 2.0, 4.0, 8.0])
     alloc, demand, cov = compute_gordon_langmuir_allocation(
         aspects, total_budget=4000, c_gordon=0.5, min_per_shell=50
@@ -51,10 +52,9 @@ def test_gordon_dose_law_monotonicity_and_langmuir_saturation():
     assert alloc[-1] / alloc[0] > 8.0
     assert int(np.sum(alloc)) == 4000
 
-    # Verify active Langmuir self-limiting saturation capping at fixed saturation scale:
-    # when total budget increases from 1500 -> 3000 at fixed sat_scale_per_demand=25,
-    # the flat bulk shell (A=1, demand=1.5, cap=112 at 95% coverage) absorbs < 3% of the
-    # extra 1500 budget while > 65% routes into the unsaturated high-(L/D)^2 throat (A=8)!
+    # At fixed sat_scale_per_demand=25, budget 1500 -> 3000 -> 3400 routes most extra budget
+    # into high-(L/D)^2 shells (since tau_k ∝ E_sat,k) while the 95% per-shell Langmuir safety
+    # cap binds the highest-demand throat shell first at 3400.
     alloc_lo, _, cov_lo = compute_gordon_langmuir_allocation(
         aspects, total_budget=1500, c_gordon=0.5, min_per_shell=40,
         langmuir_cap_coverage=0.95, sat_scale_per_demand=25.0,
@@ -63,7 +63,6 @@ def test_gordon_dose_law_monotonicity_and_langmuir_saturation():
         aspects, total_budget=3000, c_gordon=0.5, min_per_shell=40,
         langmuir_cap_coverage=0.95, sat_scale_per_demand=25.0,
     )
-    # Also verify hard Langmuir saturation cap triggers cleanly when bulk reaches 95% coverage
     alloc_sat, _, cov_sat = compute_gordon_langmuir_allocation(
         aspects, total_budget=3400, c_gordon=0.5, min_per_shell=40,
         langmuir_cap_coverage=0.95, sat_scale_per_demand=25.0,
@@ -74,9 +73,9 @@ def test_gordon_dose_law_monotonicity_and_langmuir_saturation():
         f"\n[185 Langmuir Cap] budget 1500->3000->3400: alloc {alloc_lo.tolist()} -> {alloc_hi.tolist()} -> {alloc_sat.tolist()}, "
         f"bulk_delta={bulk_delta}, throat_delta={throat_delta}, cov_sat={np.round(cov_sat, 3).tolist()}"
     )
-    assert bulk_delta < 0.04 * 1500  # saturated flat bulk shell absorbs < 4% of surplus dose
-    assert throat_delta > 0.65 * 1500  # surplus routes into unsaturated deep throat
-    assert cov_sat[0] <= 0.96  # hard Langmuir cap holds near 95% coverage
+    assert bulk_delta < 0.04 * 1500  # small-tau_k bulk shell takes < 4% of added budget
+    assert throat_delta > 0.65 * 1500  # high-(L/D)^2 throat receives majority of added budget
+    assert np.all(cov_sat <= 0.955)  # 95% per-shell safety cap holds (binding highest-demand shell first)
 
 
 def test_ald_conformal_shells_funnel_deep_throat_and_gordon_ablation():

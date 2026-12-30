@@ -14,10 +14,11 @@ Algorithm (T3 raw droplets -> T2 strictly MIS-exact):
        F_OK(C) = (1/K) sum_i [beta_coh U(c_i) + g(c_i)]
                + (alpha_OK / K^2) sum_{i < j} G_kappa(||c_i - c_j||),
      where G_kappa is the nonlocal (-Delta + kappa^2)^-1 Green's function
-     (2D logarithmic Coulomb -0.5 log(r^2 + eps^2) or d-D screened Coulomb
-     (r^2 + eps^2)^{-(d-2)/2} exp(-kappa r)).
-     Produces Class-I hyperuniformity: S(k -> 0) << 1 and sub-Poissonian number
-     variance sigma_N^2(R) / <N(R)> << 1 compared to i.i.d. points!
+     (2D logarithmic Coulomb -0.5 log(r^2 + eps^2) at kappa=0, exact 2D screened
+     Helmholtz Bessel kernel K_0(kappa * r) for kappa > 0, and d >= 3 screened
+     Yukawa surrogate (r^2 + eps^2)^{-(d-2)/2} exp(-kappa r) / (d - 2)).
+     On uniform periodic domains, minimizes long-wavelength density fluctuations
+     (Class-I hyperuniformity S(k -> 0) << 1 compared to i.i.d. points).
   2. Elevation to Strictly Exact Stratified Multi-Importance Sampling (T2):
      Each self-assembled droplet c_i spawns a local covariance-adapted component
      q_i(x) = N(x | c_i, Sigma_i) (plus 1 heavy-tailed Student-t defensive tail
@@ -25,8 +26,8 @@ Algorithm (T3 raw droplets -> T2 strictly MIS-exact):
      and combining via exact Veach–Guibas balance-heuristic MIS weights
          w(x) = target(x) / sum_{r=0}^K (N_r / N_tot) q_r(x)
      elevates the T3 droplets to a strictly T2 unbiased estimator for log Z and
-     all moments with dramatic quadrature variance reduction over i.i.d. IS and
-     naive GMM seeding.
+     all moments, achieving strong variance reduction over broad i.i.d. IS (with
+     transparent comparison against importance-resampled GMM baselines).
 """
 
 from __future__ import annotations
