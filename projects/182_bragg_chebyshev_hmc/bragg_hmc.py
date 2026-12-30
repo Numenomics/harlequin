@@ -565,7 +565,7 @@ class UniformSweepResult:
 def sweep_uniform_leapfrog_baseline(
     target: HMCTarget,
     h_grid: tuple[float, ...] = (0.08, 0.10, 0.12, 0.14, 0.16, 0.18),
-    t_ranges: tuple[tuple[float, float], ...] = ((1.2, 2.0), (1.5, 2.5), (2.0, 3.0)),
+    t_ranges: tuple[tuple[float, float], ...] = ((1.2, 2.0), (1.4, 2.2), (1.5, 2.5), (2.0, 3.0)),
     n_samples: int = 2000,
     seeds: tuple[int, ...] = (0, 1, 2, 3),
     burnin: int = 200,

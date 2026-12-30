@@ -403,8 +403,8 @@ def fit_prepulse_pancake(
         # Profiling out sigma_j^2(beta) = mean_n(resid_{nj}^2 * exp(-2*beta*u_n)) yields
         # the strictly convex 1D objective:
         #   L(beta) = beta * mean(u) + 0.5 * log(mean_n(resid_{nj}^2 * exp(-2*beta*u_n)))
-        # Unlike OLS on log(resid^2 + eps), this achieves the Cramer-Rao variance bound
-        # with zero log-floor bias and zero sensitivity to near-zero draws.
+        # Unlike OLS on log(resid^2 + eps), this optimizes the exact profiled Gaussian
+        # heteroscedastic likelihood directly, avoiding log-floor bias and near-zero outliers.
         fib_mean_s = np.median(X[:, fiber_idx], axis=0)
         resid = X[:, fiber_idx] - fib_mean_s[None, :]
         resid2 = np.maximum(resid**2, 1e-30)
