@@ -552,8 +552,9 @@ def jittered_is_estimate(
     Horvitz-Thompson sum sum_i eta_i * f(x_i) * pi(x_i) * cell_vol / p_i is unbiased
     for integral f(x) pi(x) dx. Substituting finite-chain empirical estimates p_hat_i
     and self-normalizing introduces finite-sample reciprocal-estimation and ratio bias;
-    the resulting estimator is consistent (asymptotically unbiased as the independent
-    calibration chain length grows).
+    consistency requires BOTH the independent calibration chain length (to remove
+    inclusion-probability estimation error) AND the estimation sample size (to remove
+    self-normalization ratio bias) to grow.
 
     Returns:
         (points (K, d), norm_weights (K,), log_z_est)
