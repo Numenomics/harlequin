@@ -1,8 +1,10 @@
 //! Nested sampling with a constrained random-walk kernel, after harlequin project 16
 //! (`projects/16_branchless_nested`).
 //!
-//! This is the atlas's own 2D version, not engine code. The prior is uniform on the view, so the
-//! target is the posterior cut off at the edges of the view (as for CROWN-OS*). Each iteration
+//! This is the atlas's own 2D version, not engine code. The prior is uniform on
+//! `Target::domain`, the box that the 3D surface covers, so the target is the posterior cut off
+//! at the edges of that box. A wider prior would lose less of a heavy tail but would scatter the
+//! live points far outside the picture. Each iteration
 //! retires the live point with the lowest density `L*` as a weighted draw and replaces it by
 //! walking a copy of another live point inside the contour `L > L*`. The walk is a fixed number
 //! of Metropolis steps whose proposal uses the covariance of the other surviving live points,
@@ -24,7 +26,7 @@ use crate::scene::{flag, Ink, Scene};
 pub struct Nested {
     n_live: usize,
     walk_steps: usize,
-    bounds: [f64; 4],
+    domain: [f64; 4],
     /// `[x, y, log L]` per live point.
     live: Vec<[f64; 3]>,
     /// Fixed log-density reference so weights stay in floating-point range across runs.
@@ -60,7 +62,7 @@ impl Nested {
             } else {
                 12
             },
-            bounds: o.target.bounds(),
+            domain: o.target.domain(),
             live: Vec::new(),
             reference: f64::NAN,
             iter: 0,
@@ -81,15 +83,15 @@ impl Nested {
     }
 
     fn area(&self) -> f64 {
-        (self.bounds[1] - self.bounds[0]) * (self.bounds[3] - self.bounds[2])
+        (self.domain[1] - self.domain[0]) * (self.domain[3] - self.domain[2])
     }
 
     fn inside(&self, p: [f64; 2]) -> bool {
-        p[0] >= self.bounds[0] && p[0] <= self.bounds[1] && p[1] >= self.bounds[2] && p[1] <= self.bounds[3]
+        p[0] >= self.domain[0] && p[0] <= self.domain[1] && p[1] >= self.domain[2] && p[1] <= self.domain[3]
     }
 
     fn fresh_run(&mut self, o: &Oracle, rng: &mut Rng) {
-        let b = self.bounds;
+        let b = self.domain;
         let p = [
             b[0] + (b[1] - b[0]) * rng.uniform(),
             b[2] + (b[3] - b[2]) * rng.uniform(),
@@ -204,7 +206,7 @@ impl Nested {
         self.tone = Tone::Good;
     }
 
-    /// Mean evidence over finished runs (or the run in progress), as log Z of the density in view.
+    /// Mean evidence over finished runs (or the run in progress), as log Z of the density in the box.
     fn log_z(&self) -> Option<f64> {
         let z = if self.z_runs.is_empty() {
             self.z_run
@@ -266,8 +268,8 @@ impl Sampler for Nested {
             return if self.z_runs.is_empty() {
                 Narration::new(
                     "Ready to draw live points",
-                    format!("The first steps draw {} live points uniformly across the viewport.", self.n_live),
-                    "Here the prior is uniform over the viewport, so the entire box forms the initial prior volume.",
+                    format!("The first steps draw {} live points uniformly across the domain.", self.n_live),
+                    "Here the prior is uniform over the domain, so the entire box forms the initial prior volume.",
                 )
             } else {
                 Narration::new(
@@ -281,7 +283,7 @@ impl Sampler for Nested {
         if self.live.len() < self.n_live {
             return Narration::new(
                 "Sampled a live point from the prior",
-                format!("Placed {} of {} live points uniformly across the viewport.", self.live.len(), self.n_live),
+                format!("Placed {} of {} live points uniformly across the domain.", self.live.len(), self.n_live),
                 "Nested sampling starts from the full prior volume and steadily contracts inward toward high-density regions.",
             );
         }
@@ -317,7 +319,7 @@ impl Sampler for Nested {
             .fact("Prior volume left", format!("{:.2}%", 100.0 * left))
             .fact("Replacements", self.iter.to_string());
         if let Some(z) = self.log_z() {
-            said = said.fact("log Ẑ (viewport)", format!("{z:.2}"));
+            said = said.fact("log Ẑ (box)", format!("{z:.2}"));
         }
         said
     }
@@ -335,7 +337,7 @@ impl Sampler for Nested {
         ));
         if let Some(z) = self.log_z() {
             let which = if self.z_runs.is_empty() { " (so far)" } else { "" };
-            out.push(Metric::new("log Ẑ in view", format!("{z:.2}{which}")));
+            out.push(Metric::new("log Ẑ (box)", format!("{z:.2}{which}")));
         }
         if self.proposed > 0 {
             out.push(Metric::new(
@@ -372,9 +374,9 @@ mod tests {
     use super::*;
     use crate::targets::{Target, TargetId};
 
-    /// log of the integral of the density over the view, by a fine Riemann sum.
+    /// log of the integral of the density over the domain, by a fine Riemann sum.
     fn log_z_exact(t: &Target) -> f64 {
-        let b = t.bounds();
+        let b = t.domain();
         let n = 600;
         let mut acc = f64::NEG_INFINITY;
         for i in 0..n {
@@ -391,7 +393,7 @@ mod tests {
 
     #[test]
     fn evidence_matches_a_riemann_sum() {
-        for id in [TargetId::Banana, TargetId::FourModes, TargetId::Bod] {
+        for id in [TargetId::Banana, TargetId::FourModes, TargetId::Bod, TargetId::Funnel, TargetId::StudentT] {
             let o = Oracle::new(Target::new(id, 1));
             let mut rng = Rng::new(12);
             let mut s = Nested::new(&o, [f64::NAN, f64::NAN], &mut rng);

@@ -168,3 +168,47 @@ fn surfaces_keep_the_viewport_and_follow_visible_tails() {
         }
     }
 }
+
+/// Geometry that tiles or crosses parameter space must reach every edge of the 3D surface. It
+/// used to stop at the 2D viewport, which left a cropped box in the middle of the surface.
+/// (Laguerre edges need not reach every side; `laguerre_sdot` checks them exactly.)
+#[test]
+fn space_filling_geometry_covers_the_surface() {
+    use crate::scene::{flag, op};
+    for t in ["funnel", "banana", "student_t", "four_modes", "crossing_traces"] {
+        let d = Target::new(TargetId::from_key(t).unwrap(), 1).domain();
+        for m in ["crown_os", "fermi_sea", "levy_curl", "inla"] {
+            let mut e = Engine::new(t, 1, m, 3, f64::NAN, f64::NAN);
+            e.step_draws(1);
+            let ops = e.scene();
+            let mut reach = [f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY];
+            let mut i = 0;
+            while i < ops.len() {
+                let (kind, flags, n) = (ops[i] as u32, ops[i + 4] as u32, ops[i + 5] as usize);
+                let stride = match (m, kind) {
+                    ("crown_os", op::RECT) | ("levy_curl", op::SEGS) => 2,
+                    ("fermi_sea", op::WDOTS) => 3,
+                    ("inla", op::PATH) if flags & flag::SLICE != 0 => 2,
+                    _ => 0,
+                };
+                if stride > 0 {
+                    for p in ops[i + 6..i + 6 + n].chunks_exact(stride) {
+                        reach = [reach[0].min(p[0]), reach[1].max(p[0]), reach[2].min(p[1]), reach[3].max(p[1])];
+                    }
+                }
+                i += 6 + n;
+            }
+            // Tile centres and field arrows stop up to a cell short of the edge.
+            let slack = if matches!(m, "fermi_sea" | "levy_curl") { 0.12 } else { 1e-6 };
+            for side in 0..4 {
+                // An INLA slice crosses one axis and sits at one value on the other.
+                if m == "inla" && side / 2 == usize::from(t == "funnel") {
+                    continue;
+                }
+                let axis = 2 * (side / 2);
+                let gap = if side % 2 == 0 { reach[side] - d[side] } else { d[side] - reach[side] };
+                assert!(gap <= slack * (d[axis + 1] - d[axis]), "{m} on {t}: side {side} of {d:?}, reached {reach:?}");
+            }
+        }
+    }
+}

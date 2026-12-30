@@ -925,7 +925,7 @@ function shoreline({ values, side, bounds, peak, shores }, level) {
   return shores.get(level);
 }
 function machinery(c, scene, frame) {
-  const { W } = view;
+  const { W, L, T, width, height } = view;
   const labels = scene.labels;
   const colors = palette.scene;
   const xy = frame ? frame.project : view.xy;
@@ -1023,8 +1023,14 @@ function machinery(c, scene, frame) {
           dash,
         );
       else {
-        const [a, b] = xy([x, y]),
-          [u, z] = xy([r, t]);
+        // A tail cell can be hundreds of plots wide. Cut it just outside the
+        // plot, or stroking its dashes stalls the page.
+        const near = ([px, py]) => [
+          Math.min(L + width + 9, Math.max(L - 9, px)),
+          Math.min(T + height + 9, Math.max(T - 9, py)),
+        ];
+        const [a, b] = near(xy([x, y])),
+          [u, z] = near(xy([r, t]));
         c.strokeStyle = col;
         c.setLineDash(dash);
         c.strokeRect(a, b, u - a, z - b);

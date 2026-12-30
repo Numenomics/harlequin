@@ -1,6 +1,8 @@
 //! Teaching version of project 159. The determinant selection is incremental so
 //! each step can show where a new reading would add independent information.
-//! Coordinates inside the algorithm are fractions of the viewport.
+//! Coordinates inside the algorithm are fractions of the viewport. The pilot grid and the tiles
+//! continue past the viewport at the same spacing until they cover the domain, so a coordinate
+//! can lie outside [0, 1].
 
 use crate::core::{at, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
@@ -8,13 +10,47 @@ use crate::samplers::psis_is::push_log_weighted;
 use crate::scene::{Ink, Scene};
 use std::f64::consts::TAU;
 
-const GRID: usize = 12;
+/// Pilot intervals across one viewport.
+const PILOT: usize = 11;
+/// Tiles across one viewport.
 const SIDE: usize = 32;
-const CELLS: usize = SIDE * SIDE;
+/// Weight of a broad Gaussian that reaches past the tiles.
 const DEFENSIVE: f64 = 0.05;
 
-fn center(i: usize) -> [f64; 2] {
-    [i / SIDE, i % SIDE].map(|j| (j as f64 + 0.5) / SIDE as f64)
+/// The pilot readings and the tiles along one axis.
+struct Axis {
+    pilot: Vec<f64>,
+    /// Lower edge of the first tile.
+    lo: f64,
+    tiles: usize,
+}
+
+impl Axis {
+    /// `view` and `domain` are `[lo, hi]` along this axis.
+    fn new(view: [f64; 2], domain: [f64; 2]) -> Self {
+        let [lo, hi] = domain.map(|x| (x - view[0]) / (view[1] - view[0]));
+        // The lattice of the viewport, continued to the last point inside the domain, then the edges.
+        let k = |u: f64| u * PILOT as f64;
+        let inner = (k(lo + 1e-9).ceil() as i64..=k(hi - 1e-9).floor() as i64).map(|i| i as f64 / PILOT as f64);
+        let pilot = std::iter::once(lo).chain(inner).chain([hi]).collect();
+        Self { pilot, lo, tiles: ((hi - lo) * SIDE as f64).round() as usize }
+    }
+
+    fn center(&self, i: usize) -> f64 {
+        self.lo + (i as f64 + 0.5) / SIDE as f64
+    }
+
+    /// The tile that holds `u`, if any does.
+    fn tile(&self, u: f64) -> Option<usize> {
+        let i = ((u - self.lo) * SIDE as f64).floor();
+        (i >= 0.0 && i < self.tiles as f64).then_some(i as usize)
+    }
+
+    /// The pilot interval that holds `u`, and how far `u` lies along it.
+    fn between(&self, u: f64) -> (usize, f64) {
+        let i = self.pilot.partition_point(|&p| p <= u).clamp(1, self.pilot.len() - 1) - 1;
+        (i, (u - self.pilot[i]) / (self.pilot[i + 1] - self.pilot[i]))
+    }
 }
 
 fn dist2(a: [f64; 2], b: [f64; 2]) -> f64 {
@@ -23,6 +59,7 @@ fn dist2(a: [f64; 2], b: [f64; 2]) -> f64 {
 
 pub struct FermiSea {
     bounds: [f64; 4],
+    axes: [Axis; 2],
     length: f64,
     budget: usize,
     probes: Vec<([f64; 2], f64)>,
@@ -36,8 +73,10 @@ pub struct FermiSea {
 
 impl FermiSea {
     pub fn new(o: &Oracle, [length, budget]: [f64; 2]) -> Self {
+        let (v, d) = (o.target.bounds(), o.target.domain());
         Self {
-            bounds: o.target.bounds(),
+            bounds: v,
+            axes: [0, 2].map(|j| Axis::new([v[j], v[j + 1]], [d[j], d[j + 1]])),
             length: if length.is_finite() {
                 length.clamp(0.025, 0.1)
             } else {
@@ -63,25 +102,41 @@ impl FermiSea {
         [a + uv[0] * (b - a), c + uv[1] * (d - c)]
     }
 
+    fn tiles(&self) -> usize {
+        self.axes[0].tiles * self.axes[1].tiles
+    }
+
+    fn center(&self, i: usize) -> [f64; 2] {
+        let ny = self.axes[1].tiles;
+        [self.axes[0].center(i / ny), self.axes[1].center(i % ny)]
+    }
+
+    /// Readings per column of the pilot grid, and in all of it.
+    fn pilot(&self) -> (usize, usize) {
+        let rows = self.axes[1].pilot.len();
+        (rows, rows * self.axes[0].pilot.len())
+    }
+
     fn measure(&mut self, o: &Oracle, uv: [f64; 2]) {
         self.probes.push((uv, o.lp(self.world(uv))));
     }
 
-    fn survey_row(&mut self, o: &Oracle) {
-        let row = self.probes.len() / GRID;
-        for col in 0..GRID {
-            self.measure(o, [row, col].map(|j| j as f64 / (GRID - 1) as f64));
+    fn survey_column(&mut self, o: &Oracle) {
+        let (rows, all) = self.pilot();
+        let column = self.axes[0].pilot[self.probes.len() / rows];
+        for row in 0..rows {
+            self.measure(o, [column, self.axes[1].pilot[row]]);
         }
-        if row + 1 < GRID {
+        if self.probes.len() < all {
             return;
         }
         // Bilinear log interpolation for the pilot. Only the relative scores matter.
-        for i in 0..CELLS {
-            let [x, y] = center(i).map(|u| u * (GRID - 1) as f64);
-            let j = x.floor() as usize * GRID + y.floor() as usize;
-            let col = |k: usize| (1.0 - y.fract()) * self.probes[k].1 + y.fract() * self.probes[k + 1].1;
-            self.amplitude
-                .push((1.0 - x.fract()) * col(j) + x.fract() * col(j + GRID));
+        for i in 0..self.tiles() {
+            let [u, v] = self.center(i);
+            let ((column, x), (row, y)) = (self.axes[0].between(u), self.axes[1].between(v));
+            let j = column * rows + row;
+            let col = |k: usize| (1.0 - y) * self.probes[k].1 + y * self.probes[k + 1].1;
+            self.amplitude.push((1.0 - x) * col(j) + x * col(j + rows));
         }
         let peak = self.amplitude.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         for a in &mut self.amplitude {
@@ -98,14 +153,14 @@ impl FermiSea {
     fn select(&mut self, o: &Oracle) {
         // Pivoted Cholesky on K_ij = a_i a_j exp(-||i-j||² / (2 length²)).
         // A pivot removes its direction from all candidate squared lengths.
-        let j = (0..CELLS)
+        let j = (0..self.tiles())
             .reduce(|a, b| if self.remaining[b] > self.remaining[a] { b } else { a })
             .unwrap();
         let norm = self.remaining[j].sqrt();
-        let pivot = center(j);
-        let mut row = Vec::with_capacity(CELLS);
-        for i in 0..CELLS {
-            let kernel = (-0.5 * dist2(pivot, center(i)) / self.length.powi(2)).exp();
+        let pivot = self.center(j);
+        let mut row = Vec::with_capacity(self.tiles());
+        for i in 0..self.tiles() {
+            let kernel = (-0.5 * dist2(pivot, self.center(i)) / self.length.powi(2)).exp();
             let projection: f64 = self.basis.iter().map(|b| b[i] * b[j]).sum();
             let value = (self.amplitude[i] * self.amplitude[j] * kernel - projection) / norm;
             self.remaining[i] = (self.remaining[i] - value * value).max(0.0);
@@ -120,9 +175,9 @@ impl FermiSea {
         // Nearest-probe reconstruction on equal-area cells. Sampling a cell uses
         // its reconstructed mass, so a cluster of probes gets no extra votes.
         let peak = self.probes.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
-        self.mass = (0..CELLS)
+        self.mass = (0..self.tiles())
             .map(|i| {
-                let uv = center(i);
+                let uv = self.center(i);
                 let nearest = self
                     .probes
                     .iter()
@@ -132,14 +187,15 @@ impl FermiSea {
             })
             .collect();
         let total: f64 = self.mass.iter().sum();
+        let flat = 1.0 / self.tiles() as f64;
         for m in &mut self.mass {
-            *m = if total > 0.0 { *m / total } else { 1.0 / CELLS as f64 };
+            *m = if total > 0.0 { *m / total } else { flat };
         }
     }
 
     fn draw(&mut self, o: &Oracle, rng: &mut Rng) {
         // A broad Gaussian reaches beyond the picture. Use the full mixture
-        // density even for a Gaussian draw that lands inside a grid cell.
+        // density even for a Gaussian draw that lands inside a tile.
         let uv = if rng.uniform() < DEFENSIVE {
             [0.5 + 0.5 * rng.normal(), 0.5 + 0.5 * rng.normal()]
         } else {
@@ -151,13 +207,12 @@ impl FermiSea {
                     r -= m;
                     r <= 0.0
                 })
-                .unwrap_or(CELLS - 1);
-            [i / SIDE, i % SIDE].map(|j| (j as f64 + rng.uniform()) / SIDE as f64)
+                .unwrap_or(self.tiles() - 1);
+            self.center(i).map(|u| u + (rng.uniform() - 0.5) / SIDE as f64)
         };
         let mut q = DEFENSIVE * (-2.0 * dist2(uv, [0.5; 2])).exp() / (TAU * 0.25);
-        if uv.iter().all(|u| (0.0..1.0).contains(u)) {
-            let [i, j] = uv.map(|u| (u * SIDE as f64) as usize);
-            q += (1.0 - DEFENSIVE) * self.mass[i * SIDE + j] * CELLS as f64;
+        if let (Some(i), Some(j)) = (self.axes[0].tile(uv[0]), self.axes[1].tile(uv[1])) {
+            q += (1.0 - DEFENSIVE) * self.mass[i * self.axes[1].tiles + j] * (SIDE * SIDE) as f64;
         }
         // The viewport Jacobian is constant and cancels in relative weights.
         let x = self.world(uv);
@@ -180,7 +235,7 @@ impl FermiSea {
 impl Sampler for FermiSea {
     fn step(&mut self, o: &Oracle, rng: &mut Rng) -> bool {
         match self.stage() {
-            0 => self.survey_row(o),
+            0 => self.survey_column(o),
             1 => self.select(o),
             2 => self.freeze(),
             _ => {
@@ -194,7 +249,7 @@ impl Sampler for FermiSea {
     fn phase(&self) -> Phase {
         match self.stage() {
             0 => Phase::new(
-                format!("Survey · {} of {} columns", self.probes.len() / GRID, GRID),
+                format!("Survey · {} of {} columns", self.probes.len() / self.pilot().0, self.axes[0].pilot.len()),
                 Tone::Active,
             ),
             1 => Phase::new(
@@ -233,16 +288,16 @@ impl Sampler for FermiSea {
     fn narrate(&self) -> Narration {
         let said = match self.stage() {
             0 if self.probes.is_empty() => Narration::new(
-                "Ready to survey the viewport",
-                format!("Will evaluate the target density on an initial {GRID} × {GRID} pilot grid."),
+                "Ready to survey the domain",
+                format!("Will evaluate the target density on an initial {} × {} pilot grid.", self.axes[0].pilot.len(), self.pilot().0),
                 "The pilot grid gives a coarse map of where probability mass sits before placing adaptive probes.",
             ),
             0 => Narration::new(
                 "Evaluated a pilot column",
-                format!("Measured the density at {GRID} grid probes along this column."),
+                format!("Measured the density at {} grid probes along this column.", self.pilot().0),
                 "A coarse grid misses narrow ridges; the next stage adds probes where remaining uncertainty is highest.",
             ),
-            1 => match self.probes.get(GRID * GRID..).and_then(|p| p.last()) {
+            1 => match self.probes.get(self.pilot().1..).and_then(|p| p.last()) {
                 None => Narration::new(
                     "Finished the pilot survey",
                     "Interpolated the pilot readings into a priority score for every candidate cell (darker dots score higher).",
@@ -257,7 +312,7 @@ impl Sampler for FermiSea {
             },
             2 => Narration::new(
                 "Completed probe placement",
-                format!("Finished evaluating all {} probes across the viewport.", self.probes.len()),
+                format!("Finished evaluating all {} probes across the domain.", self.probes.len()),
                 "The next step converts the probe values into a piecewise-constant tiled proposal.",
             ),
             _ if self.draws.is_empty() => Narration::new(
@@ -270,7 +325,7 @@ impl Sampler for FermiSea {
                 Narration::new(
                     "Sampled and weighted a draw",
                     format!("Selected a tile by its mass and drew {} inside it.", at([d[0], d[1]])),
-                    "Each draw is weighted by π(x) / q(x). A 5% defensive Gaussian mixture component guarantees coverage even outside the viewport.",
+                    "Each draw is weighted by π(x) / q(x). A 5% defensive Gaussian mixture component guarantees coverage even outside the tiles.",
                 )
                 .fact("Relative weight (max = 1)", format!("{:.3}", d[2]))
             }
@@ -297,13 +352,13 @@ impl Sampler for FermiSea {
         let weights = if drawing { &self.mass } else { &self.remaining };
         let mut dots = Vec::with_capacity(3 * weights.len());
         for (i, &weight) in weights.iter().enumerate() {
-            dots.extend(self.world(center(i)));
+            dots.extend(self.world(self.center(i)));
             dots.push(weight);
         }
         s.weighted_dots(Ink::Secondary, &dots, 4.0, if drawing { 0.18 } else { 0.65 });
         if !drawing {
             for (i, &(uv, _)) in self.probes.iter().enumerate() {
-                let ink = if i < GRID * GRID { Ink::Frame } else { Ink::Primary };
+                let ink = if i < self.pilot().1 { Ink::Frame } else { Ink::Primary };
                 s.dots(ink, &self.world(uv), 2.3, 0.8);
             }
             if let Some(&(uv, _)) = self.probes.last() {
@@ -370,11 +425,12 @@ mod tests {
                 assert!(others.iter().all(|p| p.0 != last.0));
             }
             assert!(!f.step(&o, &mut rng));
-            assert_eq!(o.evals() - before, 256);
+            let pilot = f.pilot().1 as u64 + 112;
+            assert_eq!(o.evals() - before, pilot);
             assert!((f.mass.iter().sum::<f64>() - 1.0).abs() < 1e-10);
             assert!(f.draws.is_empty());
             assert!(f.step(&o, &mut rng));
-            assert_eq!(o.evals() - before, 257);
+            assert_eq!(o.evals() - before, pilot + 1);
         }
     }
 }

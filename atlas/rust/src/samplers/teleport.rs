@@ -32,7 +32,8 @@ pub struct Teleport {
     draws: Draws,
     last: Last,
     recent: Vec<f64>,
-    bounds: [f64; 4],
+    /// The mirror line is drawn across this box.
+    domain: [f64; 4],
     jumps: (u64, u64),
     hmc: (u64, u64),
     switches: u64,
@@ -64,7 +65,7 @@ impl Teleport {
             draws,
             last: Last::None,
             recent: q.to_vec(),
-            bounds: o.target.bounds(),
+            domain: o.target.domain(),
             jumps: (0, 0),
             hmc: (0, 0),
             switches: 0,
@@ -283,7 +284,7 @@ impl Sampler for Teleport {
                 let m = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
                 let n = [b[0] - a[0], b[1] - a[1]];
                 let len = (n[0] * n[0] + n[1] * n[1]).sqrt().max(1e-12);
-                let span = (self.bounds[1] - self.bounds[0]).hypot(self.bounds[3] - self.bounds[2]);
+                let span = (self.domain[1] - self.domain[0]).hypot(self.domain[3] - self.domain[2]);
                 let d = [-n[1] / len * span, n[0] / len * span];
                 s.dashed(
                     Ink::Frame,
