@@ -42,6 +42,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 import numpy as np
+from scipy.stats import truncnorm
 
 
 @dataclass
@@ -91,6 +92,20 @@ class BreathingMassBarostatHMC:
 
     def _grad_log_p0(self, s: np.ndarray) -> np.ndarray:
         return -(s - self.config.s0) / (self.config.sigma_s**2)
+
+    def sample_prior_s(self, rng: np.random.Generator) -> np.ndarray:
+        """Draw s from the exact truncated Gaussian p_0(s) on [-max_abs_s, max_abs_s]^d."""
+        a = (-self.config.max_abs_s - self.config.s0) / self.config.sigma_s
+        b = (self.config.max_abs_s - self.config.s0) / self.config.sigma_s
+        s = truncnorm.rvs(
+            a,
+            b,
+            loc=self.config.s0,
+            scale=self.config.sigma_s,
+            size=self.dim,
+            random_state=rng,
+        )
+        return np.clip(np.asarray(s, dtype=np.float64), -self.config.max_abs_s, self.config.max_abs_s)
 
     def hamiltonian(
         self,
@@ -216,7 +231,11 @@ class BreathingMassBarostatHMC:
         """Run Breathing-Mass Barostat HMC."""
         rng = np.random.default_rng(seed)
         q = np.array(q_init, dtype=np.float64, copy=True)
-        s = np.full(self.dim, self.config.s0, dtype=np.float64)
+        s = np.clip(
+            np.full(self.dim, self.config.s0, dtype=np.float64),
+            -self.config.max_abs_s,
+            self.config.max_abs_s,
+        )
         u_q = -float(self.log_prob(q))
 
         samples = np.empty((n_samples, self.dim), dtype=np.float64)
@@ -229,9 +248,9 @@ class BreathingMassBarostatHMC:
         n_grad_evals = 0
 
         for step_idx in range(burn_in + n_samples):
-            # Optional exact Gibbs refresh of s ~ p_0(s) (independent of q at equilibrium)
+            # Exact Gibbs refresh of s ~ p_0(s) truncated to [-max_abs_s, max_abs_s]^d
             if rng.random() < self.config.refresh_s_prob:
-                s = self.config.s0 + self.config.sigma_s * rng.standard_normal(self.dim)
+                s = self.sample_prior_s(rng)
 
             # Exact conditional momentum draw: p_i | s_i ~ N(0, e^{-2 s_i}), p_s ~ N(0, m_s I)
             p0 = np.exp(-s) * rng.standard_normal(self.dim)

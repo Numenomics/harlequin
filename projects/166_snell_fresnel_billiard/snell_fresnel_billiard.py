@@ -60,6 +60,16 @@ class VoronoiOpticalField:
             raise ValueError(f"sites must be 2D (K, d), got shape {self.sites.shape}")
         if self.values.shape != (self.sites.shape[0],):
             raise ValueError(f"values shape {self.values.shape} != ({self.sites.shape[0]},)")
+        if not (np.all(np.isfinite(self.sites)) and np.all(np.isfinite(self.values))):
+            raise ValueError("sites and values must be finite")
+        # Reject exact zero-distance duplicate sites (which have undefined facet normals)
+        n = self.sites.shape[0]
+        if n > 1:
+            diffs = self.sites[:, None, :] - self.sites[None, :, :]
+            sq_dists = np.einsum("ijk,ijk->ij", diffs, diffs)
+            np.fill_diagonal(sq_dists, np.inf)
+            if float(np.min(sq_dists)) == 0.0:
+                raise ValueError("Voronoi sites must be pairwise distinct (zero-distance duplicate found)")
         self._site_sq_norms = np.sum(self.sites**2, axis=1)
 
     @property
@@ -87,23 +97,33 @@ class VoronoiOpticalField:
     ) -> tuple[float, int, np.ndarray | None]:
         """Exact earliest exit time from Voronoi cell `cell_id` along ray q + t * p.
 
-        For each site j != cell_id, the bisecting hyperplane is:
-            (s_j - s_k) . x = 0.5 * (||s_j||^2 - ||s_k||^2)
-        Along x(t) = q + t * p, the ray moves toward site j iff a_j = (s_j - s_k) . p > 0,
-        intersecting at t_j = (0.5 * (||s_j||^2 - ||s_k||^2) - (s_j - s_k) . q) / a_j.
+        For each site j != cell_id, the bisecting hyperplane passes through the midpoint
+        m_{kj} = 0.5 * (s_j + s_k) with outward unit normal n_hat = (s_j - s_k) / ||s_j - s_k||.
+        Using unit normals makes the facet-crossing check scale-invariant even for very
+        closely spaced sites: the ray moves toward site j iff v_dot_n = p . n_hat > 0,
+        hitting at t_j = ((m_{kj} - q) . n_hat) / v_dot_n.
         """
         s_k = self.sites[cell_id]
-        sq_k = self._site_sq_norms[cell_id]
         d_vec = self.sites - s_k[None, :]  # (K, d)
-        a = d_vec @ p  # (K,)
-        valid = a > 1e-14
-        valid[cell_id] = False
-        if not np.any(valid):
+        dists = np.linalg.norm(d_vec, axis=1)  # (K,)
+        nonzero = dists > 0.0
+        nonzero[cell_id] = False
+        if not np.any(nonzero):
             return float("inf"), -1, None
 
-        rhs = 0.5 * (self._site_sq_norms[valid] - sq_k) - d_vec[valid] @ q
-        a_v = a[valid]
-        t_v = rhs / a_v
+        nz_indices = np.flatnonzero(nonzero)
+        n_hat = d_vec[nz_indices] / dists[nz_indices, None]  # unit outward normals
+        v_dot_n = n_hat @ p
+        approaching = v_dot_n > 0.0
+        if not np.any(approaching):
+            return float("inf"), -1, None
+
+        cand_indices = nz_indices[approaching]
+        cand_normals = n_hat[approaching]
+        cand_v = v_dot_n[approaching]
+        mids = 0.5 * (self.sites[cand_indices] + s_k[None, :])
+        signed_dist = np.einsum("ij,ij->i", mids - q[None, :], cand_normals)
+        t_v = signed_dist / cand_v
         # Ignore tiny numerical negative values from grazing/vertex precision,
         # while rejecting facets clearly behind the current point.
         t_v = np.where(t_v >= -1e-11, np.maximum(0.0, t_v), np.inf)
@@ -112,11 +132,8 @@ class VoronoiOpticalField:
         if not np.isfinite(t_hit):
             return float("inf"), -1, None
 
-        valid_indices = np.flatnonzero(valid)
-        nbr = int(valid_indices[local_idx])
-        normal = self.sites[nbr] - s_k
-        norm = float(np.linalg.norm(normal))
-        normal = normal / norm
+        nbr = int(cand_indices[local_idx])
+        normal = cand_normals[local_idx]
         return t_hit, nbr, normal
 
     def trace_ray(
@@ -280,15 +297,20 @@ def build_adaptive_voronoi(
     u_sites = np.array([-float(log_prob(s)) for s in sites], dtype=np.float64)
 
     if use_cell_median and n >= len(interior_sites):
-        # Refine interior cell potentials using median U(x) of pilot samples in each cell
+        # Refine interior cell potentials using pilot samples in each cell.
+        # On curved narrow ridges (e.g., Banana tips), a k-means centroid can sit off-ridge
+        # with U(s_k) >> U(q), creating a sticky MH trap where U(q) - U_hat(q) << 0.
+        # Using any non-empty cell's pilot median capped near its cell minimum prevents traps.
         u_pilot = np.array([-float(log_prob(x)) for x in pts], dtype=np.float64)
         dists = np.sum((pts[:, None, :] - sites[None, :, :]) ** 2, axis=-1)
         labels = np.argmin(dists, axis=1)
         n_int = min(len(interior_sites), len(sites))
         for k in range(n_int):
             mask = labels == k
-            if np.sum(mask) >= 3:
-                u_sites[k] = float(np.median(u_pilot[mask]))
+            if np.any(mask):
+                u_med = float(np.median(u_pilot[mask]))
+                u_min = float(np.min(u_pilot[mask]))
+                u_sites[k] = min(u_med, u_min + 1.5)
 
     # Replace any non-finite guard potentials with a large finite TIR barrier
     finite_vals = u_sites[np.isfinite(u_sites)]

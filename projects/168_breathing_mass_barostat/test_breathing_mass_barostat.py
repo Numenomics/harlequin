@@ -6,6 +6,7 @@ import os
 import sys
 
 import numpy as np
+from scipy.stats import truncnorm
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -203,3 +204,53 @@ def test_banana_2d_exact_moments():
     assert abs(var[0] - 2.56) < 0.35
     assert abs(mean[1] - 0.702) < 0.18
     assert abs(var[1] - 2.7767) < 0.45
+
+
+def test_tight_s_max_exact_truncated_gibbs_refresh():
+    """Regression: tight max_abs_s=0.5 keeps all s in [-0.5, 0.5], H finite, and matches truncated marginal."""
+    def lp(q: np.ndarray) -> float:
+        return -0.5 * float(np.dot(q, q))
+
+    def glp(q: np.ndarray) -> np.ndarray:
+        return -q
+
+    s_max = 0.5
+    s0 = 0.15
+    sigma_s = 1.0
+    cfg = BarostatConfig(
+        step_size=0.10,
+        n_steps=8,
+        m_s=4.0,
+        s0=s0,
+        sigma_s=sigma_s,
+        refresh_s_prob=0.8,
+        max_abs_s=s_max,
+    )
+    sampler = BreathingMassBarostatHMC(lp, glp, dim=2, config=cfg)
+
+    # Direct check: sample_prior_s always stays strictly in [-s_max, s_max] with finite Hamiltonian
+    rng = np.random.default_rng(77)
+    for _ in range(200):
+        s_draw = sampler.sample_prior_s(rng)
+        assert np.all(np.abs(s_draw) <= s_max)
+        h_val = sampler.hamiltonian(np.zeros(2), s_draw, np.zeros(2), np.zeros(2))
+        assert np.isfinite(h_val)
+
+    # Full MCMC run under tight s_max = 0.5 recovers both N(0, I) and exact truncated p_0(s)
+    res = sampler.sample(np.zeros(2), n_samples=4000, burn_in=400, seed=88)
+    assert np.all(np.abs(res.s_samples) <= s_max)
+    assert res.accept_rate > 0.50
+    assert res.mean_abs_dh < 0.05
+
+    a, b = (-s_max - s0) / sigma_s, (s_max - s0) / sigma_s
+    true_s_mean, true_s_var = truncnorm.stats(a, b, loc=s0, scale=sigma_s, moments="mv")
+    emp_s_mean = np.mean(res.s_samples, axis=0)
+    emp_s_std = np.std(res.s_samples, axis=0)
+    assert np.max(np.abs(emp_s_mean - float(true_s_mean))) < 0.03, (
+        f"Truncated s mean {emp_s_mean} vs exact {float(true_s_mean):.4f}"
+    )
+    assert np.max(np.abs(emp_s_std - float(np.sqrt(true_s_var)))) < 0.03, (
+        f"Truncated s std {emp_s_std} vs exact {float(np.sqrt(true_s_var)):.4f}"
+    )
+    assert np.max(np.abs(np.mean(res.samples, axis=0))) < 0.10
+    assert np.max(np.abs(np.std(res.samples, axis=0) - 1.0)) < 0.08

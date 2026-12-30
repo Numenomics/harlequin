@@ -51,14 +51,49 @@ class MagneticField:
         self.omegas: np.ndarray = np.zeros(0, dtype=np.float64)
         self.planes: list[tuple[np.ndarray, np.ndarray, float]] = []
 
+        if planes is not None and pairs is not None:
+            raise ValueError("Specify either `pairs` or `planes`, not both.")
+
         if planes is not None:
-            for u, v, w in planes:
+            for idx, (u, v, w) in enumerate(planes):
                 u_arr = np.asarray(u, dtype=np.float64)
                 v_arr = np.asarray(v, dtype=np.float64)
-                u_arr = u_arr / np.linalg.norm(u_arr)
-                v_arr = v_arr - np.dot(v_arr, u_arr) * u_arr
-                v_arr = v_arr / np.linalg.norm(v_arr)
-                self.planes.append((u_arr, v_arr, float(w)))
+                if u_arr.shape != (self.dim,) or v_arr.shape != (self.dim,):
+                    raise ValueError(
+                        f"Plane {idx} vectors must have shape ({self.dim},), got {u_arr.shape}, {v_arr.shape}"
+                    )
+                if not (np.all(np.isfinite(u_arr)) and np.all(np.isfinite(v_arr)) and np.isfinite(w)):
+                    raise ValueError(f"Plane {idx} contains non-finite values.")
+                u_norm = float(np.linalg.norm(u_arr))
+                if u_norm <= 1e-12:
+                    raise ValueError(f"Plane {idx} vector u is zero/degenerate (||u||={u_norm}).")
+                u_hat = u_arr / u_norm
+
+                v_perp = v_arr - float(np.dot(v_arr, u_hat)) * u_hat
+                v_norm = float(np.linalg.norm(v_arr))
+                v_perp_norm = float(np.linalg.norm(v_perp))
+                if v_norm <= 1e-12 or v_perp_norm <= 1e-12 * max(1.0, v_norm):
+                    raise ValueError(
+                        f"Plane {idx} vectors u and v are collinear or degenerate."
+                    )
+                v_hat = v_perp / v_perp_norm
+
+                # Verify pairwise mutual orthogonality with all previously added planes
+                # so individual plane rotations commute and preserve generalized reversibility.
+                for prev_idx, (u_prev, v_prev, _) in enumerate(self.planes):
+                    max_overlap = max(
+                        abs(float(np.dot(u_hat, u_prev))),
+                        abs(float(np.dot(u_hat, v_prev))),
+                        abs(float(np.dot(v_hat, u_prev))),
+                        abs(float(np.dot(v_hat, v_prev))),
+                    )
+                    if max_overlap > 1e-10:
+                        raise ValueError(
+                            f"Rodrigues planes {prev_idx} and {idx} overlap (max |dot|={max_overlap:.3e}); "
+                            "planes must be pairwise mutually orthogonal."
+                        )
+
+                self.planes.append((u_hat, v_hat, float(w)))
         elif pairs is not None:
             assert omegas is not None and len(pairs) == len(omegas)
             used: set[int] = set()

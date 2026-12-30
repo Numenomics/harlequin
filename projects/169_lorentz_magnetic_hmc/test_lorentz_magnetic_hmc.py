@@ -6,6 +6,7 @@ import os
 import sys
 
 import numpy as np
+import pytest
 from scipy.linalg import expm
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -155,3 +156,39 @@ def test_banana_2d_exact_moments_and_wall_chatter_reduction():
     assert resM.mean_grad_sign_flips < res0.mean_grad_sign_flips, (
         f"Banana flips: magnetic={resM.mean_grad_sign_flips:.2f} vs HMC={res0.mean_grad_sign_flips:.2f}"
     )
+
+
+def test_rodrigues_planes_reject_overlapping_and_degenerate_planes():
+    """Regression: overlapping or degenerate Rodrigues planes must raise ValueError."""
+    e1 = np.array([1.0, 0.0, 0.0])
+    e2 = np.array([0.0, 1.0, 0.0])
+    e3 = np.array([0.0, 0.0, 1.0])
+
+    # Overlapping planes (e1, e2) and (e2, e3) break generalized reversibility -> must reject
+    with pytest.raises(ValueError, match="orthogonal"):
+        MagneticField(dim=3, planes=[(e1, e2, 1.0), (e2, e3, 1.0)])
+
+    # Non-orthogonal oblique planes in d=4 -> must reject
+    u1, v1 = np.array([1.0, 0.0, 0.0, 0.0]), np.array([0.0, 1.0, 0.0, 0.0])
+    u2, v2 = np.array([0.0, 0.1, 1.0, 0.0]), np.array([0.0, 0.0, 0.0, 1.0])
+    with pytest.raises(ValueError, match="orthogonal"):
+        MagneticField(dim=4, planes=[(u1, v1, 1.0), (u2, v2, 1.0)])
+
+    # Degenerate zero vector or collinear vectors -> must reject
+    with pytest.raises(ValueError, match="zero|degenerate"):
+        MagneticField(dim=3, planes=[(np.zeros(3), e2, 1.0)])
+    with pytest.raises(ValueError, match="collinear|degenerate"):
+        MagneticField(dim=3, planes=[(e1, 2.5 * e1, 1.0)])
+
+    # Mutually orthogonal planes in d=4 succeed and preserve exact generalized reversibility
+    f_ok = MagneticField(
+        dim=4,
+        planes=[
+            (np.array([1.0, 0.0, 0.0, 0.0]), np.array([0.0, 1.0, 0.0, 0.0]), 1.3),
+            (np.array([0.0, 0.0, 1.0, 0.0]), np.array([0.0, 0.0, 0.0, 1.0]), 0.9),
+        ],
+    )
+    p = np.array([0.5, -1.2, 0.8, 0.3])
+    p_fwd = f_ok.rotate_p(p, eps=np.pi / 2, sign=+1.0)
+    p_back = f_ok.rotate_p(p_fwd, eps=np.pi / 2, sign=-1.0)
+    assert np.allclose(p_back, p, atol=1e-13)
