@@ -24,7 +24,7 @@ Drag or focus the plot and use the arrow keys to orbit. Scroll over the 3D surfa
 
 Sampling runs in a Web Worker on its own clock. **Speed** defaults to 5× and ranges from 0.25× to 40×, setting a target rate for micro-steps (costly methods may run slower). The display takes the latest snapshot up to 30 times per second during playback, updating immediately on stage changes and manual steps. Opening a chooser or hiding the tab suspends playback.
 
-The 3D view uses WebGL 2 when available and falls back to 2D Canvas. While rotating, the renderer simplifies the mesh while preserving extra detail near sharp peaks, then restores the full grid when motion stops.
+The 3D view uses WebGL 2 when available and falls back to 2D Canvas. While rotating, the renderer simplifies the mesh while preserving extra detail near sharp peaks. If frames still take too long, it lowers the resolution as well. Both return to full detail when motion stops.
 
 Click any stage in **Run stages** to replay from the same seed and pause there. **Reseed** picks a new random stream for the sampler; **Reroll** generates a new fuzzed posterior (a warped mixture in the style of Paper 03). The URL hash saves both seeds, the posterior, the method, and the speed. Links to posteriors or methods removed from the catalog redirect to the closest remaining entry. Try [HMC rolling through the banana](https://atlas.numenomics.com/#posterior=banana&method=hmc&view=3d&speed=0.5).
 
@@ -35,6 +35,8 @@ From 1240×600 up, the atlas is one screen: the plot fills whatever the bars lea
 ## Stepping through a run
 
 The **This move** panel explains the latest micro-step directly from the sampler's live state, including relevant numbers and a chart where applicable: leapfrog potential and kinetic energy for HMC and NUTS, effective sample size across temperatures for SMC, and energy-band visit counts for the flat-histogram walk.
+
+At 1× or slower you can follow the marble: it rolls along each leapfrog step of HMC, NUTS and Cascade's WALNUTS kernel in the time until the next step. It jumps straight to the end if the system asks for reduced motion.
 
 **Step** advances a single move, **Next phase** jumps to the next stage change or draw, and **Back** undoes a move by replaying deterministically from the seed. When paused or running at 1× or slower, the panel updates live on every move; at higher speeds it stays quiet until you pause or slow down.
 
@@ -51,7 +53,7 @@ The **This move** panel explains the latest micro-step directly from the sampler
 
 `Engine::new` starts with zero draws; some kernels evaluate their initial position once. The evaluation counter tracks calls to the sampler's oracle, separate from plotting the target density and reference curves.
 
-- **Cascade v0.8** runs Phase-0 multi-start scouting and coordinate-symmetry folding. Verified heavy-tailed Student-t, separated multimodal, or constant-Hessian targets route to specialized kernels (`FrozenStudentImh`, `MultiChartBridge`, `RowMhmc`); remaining targets run expanding-window warmup with e-value basin screening, black-box funnel conditioning, Fisher/Reynolds-averaged preconditioning, and bounded soft-randomized WALNUTS. Production alternates between two chains and refills seamlessly.
+- **Cascade v0.8** runs Phase-0 multi-start scouting and coordinate-symmetry folding. Verified heavy-tailed Student-t, separated multimodal, or constant-Hessian targets route to specialized kernels (`FrozenStudentImh`, `MultiChartBridge`, `RowMhmc`); remaining targets run expanding-window warmup with e-value basin screening, black-box funnel conditioning, Fisher/Reynolds-averaged preconditioning, and bounded soft-randomized WALNUTS. Like every Markov method in the atlas, it runs one production chain. The engine returns draws only, so [`orbits.rs`](rust/src/orbits.rs) recovers the leapfrog steps behind each WALNUTS draw from the gradient evaluations that the engine made, and each micro-step then plays one of them. A trajectory is shown only if every evaluation in the batch fits. `FrozenStudentImh`, `MultiChartBridge` and `RowMhmc` draws appear one at a time, joined by a dashed arc.
 - **Tempered SMC** initializes a particle cloud from a broad reference and anneals β from 0 to 1. Each step picks the largest β that preserves the target conditional ESS, reweights the cloud, resamples whenever ESS drops below half the cloud size, and moves all particles with three random-walk sweeps. Each completed cloud is published before an independent run starts.
 - **Cascade v0.4 · Frozen Transport** fits a frozen transport shell (conditional, cloud mixture, or affine Gaussian) to a NUTS pilot. Atlas scores one proposal at a time, applies independence Metropolis, and refills proposal batches from the same frozen pilot for continuous stepping.
 

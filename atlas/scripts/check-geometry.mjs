@@ -1,10 +1,10 @@
 // Run after build.sh. Exercise spatial semantics against both an analytic
 // ridge and real sampler commands, without depending on a browser.
-import { meshIndices } from "../web/terrain-gl.js";
+import { meshIndices, pacer } from "../web/terrain-gl.js";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import init, { Engine, surface_grid, density_grid, log_density, target_keys } from "../web/pkg/atlas_core.js";
-import { decodeScene, trace, ellipse, isolines, valley, LOCAL, LINK, PROFILE, SLICE } from "../web/geometry.js";
+import { decodeScene, trace, ellipse, isolines, roll, valley, HEAD, LOCAL, LINK, PROFILE, ROLL, SLICE } from "../web/geometry.js";
 import { METHODS } from "../web/methods.js";
 import { POSTERIORS, POSTERIOR_FAMILIES, METHOD_FAMILIES, indexOf } from "../web/catalog.js";
 
@@ -46,6 +46,19 @@ assert.ok(moving.includes(peak));
 assert.ok(moving.length < still.length / 5);
 assert.equal(still.length, 6 * (size - 1) ** 2);
 assert.ok(moving.every((i) => i < heights.length));
+
+// A slow renderer gives up resolution while the camera moves, never when it rests.
+{
+  const run = (gap, frames) => {
+    const pace = pacer();
+    let now = 1,
+      ratio;
+    for (let i = 0; i < frames; i++) ratio = pace(2, true, (now += gap));
+    return [ratio, pace(2, false, now)];
+  };
+  assert.deepEqual(run(16.7, 200), [2, 2]);
+  assert.deepEqual(run(90, 200), [0.75, 2]);
+}
 
 const frame = {
   spacing: [0.05, 0.05],
@@ -127,6 +140,42 @@ check(
     assert.ok(commands.some((o) => o.op === 4));
   },
 );
+// HMC, NUTS and Cascade show the path that they integrate, and the marble moves
+// along its last step without leaving it or changing the engine's own geometry.
+for (const [method, params] of [
+  ["hmc", [0.05, 12]],
+  ["nuts", [NaN, NaN]],
+  ["cascade_v08", [0, 1]],
+])
+  for (const target of ["banana", "funnel"])
+    check(
+      method,
+      target,
+      params,
+      (e) => {
+        e.step_draws(3);
+        const rolls = () => decodeScene(e.scene(), { path: true, frame: true }, false).commands.some((o) => o.op === HEAD);
+        for (let i = 0; i < 40 && (i < 5 || !rolls()); i++) e.step_micro();
+      },
+      (spatial, { commands }) => {
+        const name = `${method} on ${target}`;
+        const marbles = commands.filter((o) => o.op === HEAD);
+        assert.equal(marbles.length, 1, name);
+        const step = [...marbles[0].v];
+        const path = commands.find((o) => o.op === 1 && o.flags & ROLL);
+        assert.ok(path.v.length >= 4, name);
+        assert.ok(step.length >= 4 && (method === "cascade_v08" || step.length === 4), name);
+        assert.deepEqual([...path.v.slice(-step.length)], step, name);
+        assert.equal(roll(commands, 1), commands);
+        // Halfway through its first leg, both the marble and the path end there.
+        const half = roll(commands, 1 / (step.length - 2));
+        const place = [(step[0] + step[2]) / 2, (step[1] + step[3]) / 2];
+        const ends = [half.find((o) => o.op === HEAD), half.find((o) => o.op === 1 && o.flags & ROLL)];
+        for (const { v } of ends) v.slice(-2).forEach((x, i) => assert.ok(Math.abs(x - place[i]) < 1e-12, name));
+        assert.deepEqual(ends[1].v.slice(0, -2), [...path.v.slice(0, path.v.length - step.length + 2)], name);
+        assert.deepEqual([...marbles[0].v], step, name);
+      },
+    );
 check(
   "crown_os",
   "banana",

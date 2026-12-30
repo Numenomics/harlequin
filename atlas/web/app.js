@@ -1,5 +1,5 @@
 import { terrainGL } from "./terrain-gl.js";
-import { decodeScene, trace, ellipse, isolines, SLICE, LINK } from "./geometry.js";
+import { decodeScene, roll, trace, ellipse, isolines, SLICE, LINK } from "./geometry.js";
 import init, { target_keys, target_info, density_grid, log_density, surface_grid } from "./pkg/atlas_core.js";
 import { surface } from "./surface.js";
 import { empiricalDensity, exactDensity, stripScale } from "./marginals.js";
@@ -707,7 +707,10 @@ function resize() {
   const canvas = $("map"),
     W = canvas.clientWidth,
     H = canvas.clientHeight,
-    scale = Math.max(2, window.devicePixelRatio || 1);
+    dpr = window.devicePixelRatio || 1,
+    // Supersample the fine lines of the still 2D plot. The 3D overlay redraws
+    // with every turn of the camera, so it keeps to the pixels of the screen.
+    scale = spatial ? dpr : Math.max(2, dpr);
   if (!W || !H) return;
   canvas.width = round(W * scale);
   canvas.height = round(H * scale);
@@ -924,6 +927,25 @@ function shoreline({ values, side, bounds, peak, shores }, level) {
   }
   return shores.get(level);
 }
+// Where the chain is now. On the surface it is a ball that rests on the ground.
+function marble(c, [x, y], size, color, resting) {
+  if (!resting) return dot(c, x, y, size, color, palette.paper, 1.75);
+  const r = size * 1.25,
+    cy = y - 0.75 * r;
+  c.save();
+  c.fillStyle = "#1a1a10";
+  c.globalAlpha *= 0.3;
+  c.beginPath();
+  c.ellipse(x + 0.25 * r, y + 0.2 * r, 1.15 * r, 0.5 * r, 0, 0, tau);
+  c.fill();
+  c.restore();
+  dot(c, x, cy, r, color, palette.paper, 1.25);
+  const light = c.createRadialGradient(x - 0.35 * r, cy - 0.4 * r, 0, x, cy, r);
+  light.addColorStop(0, "#ffffffb8");
+  light.addColorStop(0.45, "#ffffff10");
+  light.addColorStop(1, "#00000045");
+  dot(c, x, cy, r, light);
+}
 function machinery(c, scene, frame) {
   const { W, L, T, width, height } = view;
   const labels = scene.labels;
@@ -931,7 +953,7 @@ function machinery(c, scene, frame) {
   const xy = frame ? frame.project : view.xy;
   const pairs = (v) => seq(Math.floor(v.length / 2), (i) => [v[i * 2], v[i * 2 + 1]]);
   const path = (p, flags) => (frame ? trace(frame, p, flags) : p.map(view.xy));
-  for (const command of scene.commands) {
+  for (const command of roll(scene.commands, progress())) {
     if (isCell(command)) continue;
     const { op, k, alpha, size, flags, v } = command;
     const col = colors[k],
@@ -1061,8 +1083,11 @@ function machinery(c, scene, frame) {
         line(c, points, col, size, dash);
       }
     }
-    if ((op === 8 || op === 9) && (!frame || frame.contains(v)))
-      dot(c, ...xy(v), size, op === 9 ? col : "transparent", op === 9 ? palette.paper : col, 1.75);
+    if (op === 8 && (!frame || frame.contains(v))) dot(c, ...xy(v), size, "transparent", col, 1.75);
+    if (op === 9 || op === 12) {
+      const at = op === 12 ? v.slice(-2) : v;
+      if (!frame || frame.contains(at)) marble(c, xy(at), size, col, !!frame);
+    }
     if (op === 10) {
       const [x, y] = xy(v);
       const text = labels[v[2]];
@@ -1196,7 +1221,7 @@ function resetCamera() {
 
 // Coalesce pointer events, auto-rotation and sampler steps into one paint.
 function schedule() {
-  if (frame == null && (stateDirty || cameraDirty || (spatial && rotating && !menu)))
+  if (frame == null && (stateDirty || cameraDirty || rolling || (spatial && rotating && !menu)))
     frame = requestAnimationFrame(tick);
 }
 function rotation() {
@@ -1226,7 +1251,7 @@ function perspective(on) {
   for (const el of document.querySelectorAll('[data-layer="hpd"], [data-layer="strips"]')) el.hidden = on;
   rotation();
   cameraDirty = false;
-  render(false);
+  resize();
   permalink();
 }
 $("plane").onclick = () => perspective(false);
@@ -1362,6 +1387,40 @@ function snapshotForView() {
   for (let i = 2; i < samples.length; i += 3) max = Math.max(max, samples[i]);
   return { scene, samples, max };
 }
+function scatter(c, samples, max, frame) {
+  const { scale, small } = view;
+  const xy = frame ? frame.project : view.xy;
+  const radius = small ? 1.65 : 2.4;
+  const color = palette.plum + (frame ? "b0" : "c9");
+  // Uniform draws share a prepainted disc. Keep individual alpha blending
+  // at overlaps, and exact radii for importance-weighted samples.
+  const disc = (view[frame ? "spatialDot" : "planarDot"] ??= sampleDisc(scale, radius, color));
+  const side = disc.width / scale;
+  for (let i = 0; i < samples.length; i += 3) {
+    const w = samples[i + 2];
+    if (w <= 0) continue;
+    const p = [samples[i], samples[i + 1]];
+    if (frame && !frame.contains(p)) continue;
+    const [x, y] = xy(p);
+    if (w === max)
+      c.drawImage(disc, round(x * scale) / scale - side / 2, round(y * scale) / scale - side / 2, side, side);
+    else dot(c, x, y, radius * (0.4 + 0.6 * sqrt(w / max)), color, palette.paper + "ad", 0.65);
+  }
+}
+// The plane does not move, so the draws need new pixels only when they change.
+// Most frames show a trajectory growing over the same draws.
+function planarDraws(samples, max) {
+  if (view.drawn !== samples) {
+    view.drawn = samples;
+    const layer = (view.draws ??= document.createElement("canvas"));
+    layer.width = $("map").width;
+    layer.height = $("map").height;
+    const c = layer.getContext("2d");
+    c.scale(view.scale, view.scale);
+    scatter(c, samples, max);
+  }
+  return view.draws;
+}
 function render(update = true) {
   if (!state) return;
   const { base, W, H, scale, L, T, width, height, small } = view,
@@ -1370,7 +1429,6 @@ function render(update = true) {
   if (update || !snapshot) snapshot = snapshotForView();
   const { scene, samples, max } = snapshot;
   const frame = spatial ? drawSurface(c, W, H, scene) : null;
-  const xy = frame ? frame.project : view.xy;
   if (!spatial) c.drawImage(base, 0, 0, W, H);
   c.save();
   c.beginPath();
@@ -1382,23 +1440,8 @@ function render(update = true) {
 
   if (!frame) cells(c, scene.commands);
   if (layers.dots && !frame?.cloud && max > 0) {
-    const radius = small ? 1.65 : 2.4;
-    const color = palette.plum + (spatial ? "b0" : "c9");
-    // Uniform draws share a prepainted disc. Keep individual alpha blending
-    // at overlaps, and exact radii for importance-weighted samples.
-    const key = spatial ? "spatialDot" : "planarDot";
-    const disc = (view[key] ??= sampleDisc(scale, radius, color));
-    const side = disc.width / scale;
-    for (let i = 0; i < samples.length; i += 3) {
-      const w = samples[i + 2];
-      if (w <= 0) continue;
-      const p = [samples[i], samples[i + 1]];
-      if (frame && !frame.contains(p)) continue;
-      const [x, y] = xy(p);
-      if (w === max)
-        c.drawImage(disc, round(x * scale) / scale - side / 2, round(y * scale) / scale - side / 2, side, side);
-      else dot(c, x, y, radius * (0.4 + 0.6 * sqrt(w / max)), color, palette.paper + "ad", 0.65);
-    }
+    if (frame) scatter(c, samples, max, frame);
+    else c.drawImage(planarDraws(samples, max), 0, 0, W, H);
   }
   if (layers.path || layers.frame) machinery(c, scene, frame);
   c.restore();
@@ -1557,7 +1600,16 @@ function choose() {
 const worker = new Worker(new URL("./sampler.worker.js", import.meta.url), { type: "module" });
 let run = 0,
   revision = 0,
-  stateDirty = false;
+  stateDirty = false,
+  held;
+// The share of the latest step that the marble has covered. See `roll`.
+let rollStart = 0,
+  rollTime = 0,
+  rolling = false;
+function progress() {
+  const t = (performance.now() - rollStart) / rollTime;
+  return t >= 0 && t < 1 && !reducedMotion.matches ? t : 1;
+}
 function workerFailed() {
   playing = false;
   text("status", "Worker failed");
@@ -1571,12 +1623,19 @@ worker.onmessage = ({ data }) => {
   }
   if (data.run !== run) return;
   if (data.grid) transport = data.grid;
+  // The worker sends the draws only when they change.
+  if (data.samples) held = { samples: data.samples, marginals: data.marginals };
   // A snapshot from before the last control is stale. Free the worker to send the next.
   if (data.revision !== revision) {
     worker.postMessage({ type: "ack", run, serial: data.serial });
     return;
   }
-  state = data;
+  if (state && data.step !== state.step) {
+    // Going back shows a place, not a move.
+    rollTime = data.step > state.step ? (data.running ? data.beat : 180) : 0;
+    rollStart = performance.now();
+  }
+  state = { ...data, ...held };
   snapshot = null;
   stateDirty = true;
   if (playing && !data.running && !menu && !document.hidden) {
@@ -1600,8 +1659,10 @@ function restart() {
   run++;
   revision = 0;
   state = null;
+  held = null;
   snapshot = null;
   stateDirty = false;
+  rollTime = 0;
   requestedSurface = false;
   transport = null;
   stageCode = null;
@@ -1665,7 +1726,12 @@ function explain() {
   showView(chosenView ?? (live ? "readout" : "move"));
   if (state?.narration) narrate(state, live, palette);
 }
+let readAt = 0;
 function readout() {
+  // The marble needs every frame. Nobody reads numbers that fast.
+  const now = performance.now();
+  if (playing && now - readAt < 30 && state.stages === stageCode) return;
+  readAt = now;
   stages();
   const phase = state.phase;
   text("event", phase);
@@ -1714,7 +1780,11 @@ function tick(now) {
     yaw += Math.min(100, Math.max(0, now - lastTurn)) * 0.00012;
     lastTurn = now;
   }
-  if (stateDirty || orbit || cameraDirty) render(stateDirty);
+  // Ask before painting. A frame that starts in motion always gets a successor,
+  // so the last one puts the marble on its mark.
+  const underway = progress() < 1;
+  if (stateDirty || orbit || cameraDirty || rolling) render(stateDirty);
+  rolling = underway && !!snapshot?.scene.commands.some(({ op }) => op === 12);
   if (stateDirty) worker.postMessage({ type: "ack", run, serial: state.serial });
   stateDirty = false;
   cameraDirty = !!destination;

@@ -14,18 +14,24 @@ let running = false,
   revision = 0;
 let sent = 0,
   acknowledged = 0,
-  lastPublication = 0;
+  lastPublication = 0,
+  lastSamples;
+
+const same = (a, b) => a.length === b?.length && a.every((v, i) => v === b[i]);
 
 // The worker owns the only live chain. Backpressure limits the number of
 // snapshots in transit without coupling the number of steps to the display.
 function publish(force = false, skipped = false) {
   const now = performance.now();
-  if (!force && (sent !== acknowledged || now - lastPublication < 1000 / 30)) return;
+  if (!force && (sent !== acknowledged || now - lastPublication < 1000 / 65)) return;
   const ops = engine.scene();
-  const samples = engine.samples(4000);
   const count = engine.sample_count();
-  const marginals = count ? engine.marginals(bins) : null;
-  const transfer = [ops.buffer, samples.buffer];
+  const transfer = [ops.buffer];
+  // Most steps extend a trajectory and add no draw. Send the draws only when
+  // they change, so the page can keep its buffers and its histograms.
+  const latest = engine.samples(4000);
+  const samples = same(latest, lastSamples) ? undefined : (lastSamples = latest);
+  const marginals = samples && count ? engine.marginals(bins) : null;
   if (marginals) transfer.push(marginals.buffer);
   let grid;
   if (surface) {
@@ -59,6 +65,8 @@ function publish(force = false, skipped = false) {
       chart: engine.narration_chart(),
       metrics: engine.metrics(),
       halted: engine.halted(),
+      step: engine.micro_steps(),
+      beat: beat(),
     },
     transfer,
   );
@@ -136,6 +144,7 @@ self.onmessage = async ({ data: m }) => {
     bins = m.bins;
     surface = null;
     gridKind = 0;
+    lastSamples = null;
     args = m.args;
     engine = new Engine(...args);
     running = false;

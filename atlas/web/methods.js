@@ -504,7 +504,7 @@ export const METHODS = [
   },
   {
     key: "cascade_v08",
-    geometry: "Basins & empirical spread",
+    geometry: "WALNUTS path & basins",
     name: "Cascade v0.8 · Two-Layer Adaptive",
     short: "Cascade v0.8",
     engine: true,

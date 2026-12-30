@@ -36,6 +36,8 @@ pub mod op {
     pub const LABEL: u32 = 10;
     /// The level set of the target at an absolute log-density. The page traces it.
     pub const LEVEL: u32 = 11;
+    /// The marble: the polyline of the last step, from the state before it to the current one.
+    pub const HEAD: u32 = 12;
 }
 
 pub mod flag {
@@ -50,6 +52,7 @@ pub mod flag {
     pub const GRID: u32 = 256; // full fitted transport
     pub const FUNNEL_GRID: u32 = 512; // non-centring before whitening
     pub const SLICE: u32 = 128; // fixed-coordinate cut through the posterior
+    pub const ROLL: u32 = 1024; // ends where the marble is while it rolls through the last step
 }
 
 #[derive(Default, Debug)]
@@ -213,6 +216,22 @@ impl Scene {
         }
         self.header(op::MARKER, ink, 1.0, size_px, 0, 2);
         self.ops.extend_from_slice(&at);
+    }
+
+    /// The current state in motion. The page rolls the marble along `step`, together with
+    /// everything drawn by `rolling`, in the time that the step stays on screen. Only for steps
+    /// that really cross the points in between, such as a leapfrog drift.
+    pub fn head(&mut self, ink: Ink, step: &[f64], size_px: f64) {
+        if step.len() < 4 || !Self::finite(step) {
+            return;
+        }
+        self.header(op::HEAD, ink, 1.0, size_px, 0, step.len());
+        self.ops.extend_from_slice(step);
+    }
+
+    /// Paths that end with the step of `head`, and dots and arrows whose last point is its end.
+    pub fn rolling(&mut self, draw: impl FnOnce(&mut Self)) {
+        self.with_role(flag::ROLL, draw);
     }
 
     /// The boundary of `{ x : log π(x) > log_density }`, traced by the renderer.

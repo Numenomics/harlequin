@@ -97,7 +97,7 @@ fn check_scene_layout(ops: &[f64], m: &str, t: &str) {
     while i < ops.len() {
         assert!(i + 6 <= ops.len(), "{m} on {t}: truncated header");
         let op = ops[i] as u32;
-        assert!((1..=11).contains(&op), "{m} on {t}: unknown op {op}");
+        assert!((1..=12).contains(&op), "{m} on {t}: unknown op {op}");
         let n = ops[i + 5] as usize;
         i += 6 + n;
     }

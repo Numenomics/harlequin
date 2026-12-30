@@ -245,15 +245,17 @@ impl Sampler for Hmc {
         }
         match self.stage {
             Stage::Integrating => {
-                s.path(Ink::Primary, &self.traj, 2.0, 0.95);
-                s.dots(Ink::Primary, &self.traj, 1.8, 0.8);
                 let tip = self.cur_q;
                 let p = self.cur_p;
-                s.arrow(Ink::Focus, tip, [tip[0] + 0.25 * p[0], tip[1] + 0.25 * p[1]], 1.6, 0.9);
+                s.rolling(|s| {
+                    s.path(Ink::Primary, &self.traj, 2.0, 0.95);
+                    s.dots(Ink::Primary, &self.traj, 1.8, 0.8);
+                    s.arrow(Ink::Focus, tip, [tip[0] + 0.25 * p[0], tip[1] + 0.25 * p[1]], 1.6, 0.9);
+                });
                 s.ring(Ink::Secondary, self.q0, 6.0, 0.7);
             }
             Stage::Accepted => {
-                s.path(Ink::Accept, &self.traj, 2.0, 0.7);
+                s.rolling(|s| s.path(Ink::Accept, &self.traj, 2.0, 0.7));
                 s.ring(Ink::Accept, self.q, 9.0, 0.9);
             }
             Stage::Rejected | Stage::Diverged => {
@@ -265,6 +267,9 @@ impl Sampler for Hmc {
             }
             Stage::Ready => {}
         }
-        s.marker(Ink::Primary, self.q, 5.0);
+        match (self.stage, self.traj.last_chunk::<4>()) {
+            (Stage::Integrating | Stage::Accepted, Some(step)) => s.head(Ink::Primary, step, 5.0),
+            _ => s.marker(Ink::Primary, self.q, 5.0),
+        }
     }
 }

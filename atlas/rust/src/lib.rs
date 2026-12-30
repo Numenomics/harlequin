@@ -3,6 +3,7 @@
 
 pub mod core;
 pub mod nmx;
+pub(crate) mod orbits;
 pub mod rng;
 pub mod samplers;
 pub mod scene;
