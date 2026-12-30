@@ -8,7 +8,8 @@ export const LINK = 8,
   GRID = 256 | 512;
 // The marble. Flagged commands move with it. See `roll`.
 export const ROLL = 1024,
-  HEAD = 12;
+  HEAD = 12,
+  FALL = 13;
 
 // Height of the rim on screen, relative to half the width of the ground.
 export const RELIEF = 0.62;
@@ -51,15 +52,30 @@ export function roll(commands, t) {
   });
 }
 
+// A particle falling onto the surface, from `[x, y, h]` triples. `h` is 1 on a
+// plane above the rim and 0 on the ground, which the path meets where it lands.
+const SKY = 1.15;
+export function fall({ project, elevation }, v) {
+  return Array.from({ length: Math.floor(v.length / 3) }, (_, i) => {
+    const p = [v[3 * i], v[3 * i + 1]],
+      h = v[3 * i + 2];
+    return project(p, h * SKY + (1 - h) * elevation(p));
+  });
+}
+
+// Reads `[op, ink, alpha, size, flags, n, ...n values]` records. It stops at a
+// record that is cut short, because nothing after it can be trusted.
 export function decodeScene(ops, layers, spatial) {
   let grid = 0;
   const commands = [],
     overlays = [],
     cells = [];
-  for (let a = 0; a < ops.length; ) {
+  for (let a = 0; a + 6 <= ops.length; ) {
     const [op, k, alpha, size, flags, n] = ops.subarray(a, a + 6);
+    if (!Number.isInteger(n) || n < 0 || a + 6 + n > ops.length) break;
     const v = ops.subarray(a + 6, a + 6 + n);
     a += 6 + n;
+    if (op === FALL && (!n || n % 3)) continue;
     if (!(k >= 6 ? layers.frame : layers.path)) continue;
     if (spatial && flags & GRID) {
       grid = flags & GRID;

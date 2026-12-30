@@ -4,6 +4,8 @@
 use crate::core::{Oracle, Sampler};
 use crate::rng::Rng;
 
+pub mod att_psm;
+pub mod beckmann_coulomb;
 pub mod bps;
 pub mod cascade_v04;
 pub mod cascade_v08;
@@ -14,18 +16,23 @@ pub mod flat_histogram;
 pub mod hmc;
 pub mod inla;
 pub mod jet_is;
+pub mod kelvin_mobius;
 pub mod laguerre_sdot;
 pub mod levy_curl;
+pub mod litho_ilt;
 pub mod mams;
 pub mod mbar;
 pub mod nested;
 pub mod nuts;
 pub mod pathfinder;
+pub mod pilot;
 pub mod psis_is;
 pub mod reparam_hmc;
 pub mod rwm;
 pub mod slice_billiards;
 pub mod smc;
+pub mod smo_sadp;
+pub mod snell_billiard;
 pub mod speculative;
 pub mod sticky_zigzag;
 pub mod svgd;
@@ -33,9 +40,10 @@ pub mod teleport;
 
 /// Every method key the page may request.
 pub const METHOD_KEYS: &[&str] = &[
-    "rwm", "hmc", "nuts", "mams", "slice_billiards", "bps", "sticky_zigzag",
-    "smc", "svgd", "nested", "flat_histogram", "teleport", "mbar",
+    "rwm", "hmc", "nuts", "mams", "slice_billiards", "snell_billiard", "bps", "sticky_zigzag",
+    "smc", "svgd", "nested", "flat_histogram", "teleport", "kelvin_mobius", "mbar",
     "pathfinder", "psis_is", "jet_is", "laguerre_sdot", "fermi_sea", "inla", "crown_os",
+    "beckmann_coulomb", "att_psm", "litho_ilt", "smo_sadp",
     "cascade_v08", "cascade_v04", "reparam_hmc", "coalescence", "speculative", "levy_curl",
 ];
 
@@ -67,6 +75,12 @@ pub fn build(key: &str, o: &Oracle, params: [f64; 2], rng: &mut Rng) -> Option<B
         "svgd" => Box::new(svgd::Svgd::new(o, params)),
         "pathfinder" => Box::new(pathfinder::Pathfinder::new(o, params, rng)),
         "flat_histogram" => Box::new(flat_histogram::FlatHistogram::new(o, params)),
+        "snell_billiard" => Box::new(snell_billiard::SnellBilliard::new(o, params)),
+        "kelvin_mobius" => Box::new(kelvin_mobius::KelvinMobius::new(o, params)),
+        "beckmann_coulomb" => Box::new(beckmann_coulomb::BeckmannCoulomb::new(o, params)),
+        "att_psm" => Box::new(att_psm::AttPsm::new(o, params)),
+        "litho_ilt" => Box::new(litho_ilt::LithoIlt::new(o, params)),
+        "smo_sadp" => Box::new(smo_sadp::SmoSadp::new(o, params)),
         _ => return None,
     })
 }

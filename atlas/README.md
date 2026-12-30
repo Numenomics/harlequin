@@ -1,6 +1,6 @@
 # Inference Atlas
 
-[Inference Atlas](https://atlas.numenomics.com) runs 26 Bayesian samplers on 19 two-dimensional posteriors. Pick a posterior and an algorithm, then pause or slow down the run to inspect individual moves. Rust computes the target densities, draws, and sampler geometry in WebAssembly; JavaScript renders the plot and handles the controls.
+[Inference Atlas](https://atlas.numenomics.com) runs 32 Bayesian samplers on 19 two-dimensional posteriors. Pick a posterior and an algorithm, then pause or slow down the run to inspect individual moves. Rust computes the target densities, draws, and sampler geometry in WebAssembly; JavaScript renders the plot and handles the controls.
 
 ## Reading the plot
 
@@ -8,7 +8,7 @@ Each contour encloses the labeled share of posterior mass. Atlas ranks grid cell
 
 Switch between **2D** and **3D** at any time without resetting the chain or its playback state. In 3D, height represents potential energy U = −log π measured from the lowest point. High-density regions form valleys, so an HMC trajectory rolls downhill and slows as it climbs. Height is linear up to 7 nats with contours 1 nat apart, then bends smoothly into a flat rim. The renderer cuts away outer-facing walls so the near rim never hides a valley floor. Toggle **Linear density** to plot linear inverted density instead. The 3D surface extends beyond the 2D viewport wherever tails remain visible and covers the same ground on both height scales. Draws and sampler geometry stay visible through ridges. **Opacity** controls only the surface.
 
-Continuous trajectories hug the surface between recorded vertices. For fitted transport maps in 3D, the grid evaluates the inverse transform over the expanded viewport so each line holds one latent coordinate constant, adapting spacing by powers of two across steep slopes and fading on the rim. The 2D plot keeps the fixed lattice. Raised arcs connect discrete proposals or recorded states without implying the sampler visited the space between them. Horizontal ellipses display fitted scales at the center's elevation with dotted drop lines to the surface. CROWN-OS* cells shade the surface, INLA draws a vertical section at the active hyperparameter, and slice billiards, HMC, NUTS, and the flat-histogram walk trace target level sets (the slice boundary, total energy, or energy-band walls). Captions and marginal ticks stay fixed as the camera orbits.
+Continuous trajectories hug the surface between recorded vertices. For fitted transport maps in 3D, the grid evaluates the inverse transform over the expanded viewport so each line holds one latent coordinate constant, adapting spacing by powers of two across steep slopes and fading on the rim. The 2D plot keeps the fixed lattice. Raised arcs connect discrete proposals or recorded states without implying the sampler visited the space between them. Beckmann–Coulomb particles fall from a plane above the rim to the points where they land. Horizontal ellipses display fitted scales at the center's elevation with dotted drop lines to the surface. CROWN-OS* cells shade the surface, INLA draws a vertical section at the active hyperparameter, and slice billiards, HMC, NUTS, and the flat-histogram walk trace target level sets (the slice boundary, total energy, or energy-band walls). Captions and marginal ticks stay fixed as the camera orbits.
 
 Each posterior defines three nested boxes in `rust/src/targets.rs`:
 
@@ -56,6 +56,7 @@ At 1× or slower you can follow the marble: it rolls along each leapfrog step of
 - **Cascade v0.8** runs Phase-0 multi-start scouting and coordinate-symmetry folding. Verified heavy-tailed Student-t, separated multimodal, or constant-Hessian targets route to specialized kernels (`FrozenStudentImh`, `MultiChartBridge`, `RowMhmc`); remaining targets run expanding-window warmup with e-value basin screening, black-box funnel conditioning, Fisher/Reynolds-averaged preconditioning, and bounded soft-randomized WALNUTS. Like every Markov method in the atlas, it runs one production chain. The engine returns draws only, so [`orbits.rs`](rust/src/orbits.rs) recovers the leapfrog steps behind each WALNUTS draw from the gradient evaluations that the engine made, and each micro-step then plays one of them. A trajectory is shown only if every evaluation in the batch fits. `FrozenStudentImh`, `MultiChartBridge` and `RowMhmc` draws appear one at a time, joined by a dashed arc.
 - **Tempered SMC** initializes a particle cloud from a broad reference and anneals β from 0 to 1. Each step picks the largest β that preserves the target conditional ESS, reweights the cloud, resamples whenever ESS drops below half the cloud size, and moves all particles with three random-walk sweeps. Each completed cloud is published before an independent run starts.
 - **Cascade v0.4 · Frozen Transport** fits a frozen transport shell (conditional, cloud mixture, or affine Gaussian) to a NUTS pilot. Atlas scores one proposal at a time, applies independence Metropolis, and refills proposal batches from the same frozen pilot for continuous stepping.
+- **Methods on a frozen pilot.** Snell billiard, Kelvin–Möbius, Beckmann–Coulomb, the phase-shift mask, inverse lithography, and pupil steering share one 768-evaluation pilot ([`pilot.rs`](rust/src/samplers/pilot.rs)): a stratified survey, then four rounds of adaptive importance sampling. They fit their geometry to it, freeze it, and only then draw. The first two correct with Metropolis–Hastings, the other four with importance weights against an exact proposal density that includes a heavy tail. Their weighted settings refit from the same pilot while you drag.
 
 A single micro-step may finish a library call that requires several evaluations. Lévy-curl publishes antithetic pairs, INLA publishes a weighted cloud, and MBAR steps one temperature at a time before publishing the pooled draws once their weights are solved. The plot displays the latest 4,000 draws; marginals accumulate the full run.
 
@@ -85,6 +86,12 @@ A single micro-step may finish a library call that requires several evaluations.
 | Harlequin 82 | Laguerre SDOT | [`projects/82`](../projects/82_laguerre_sdot) | 2D kernel |
 | Harlequin 118 | Windowed sticky Zig-Zag | [`projects/118`](../projects/118_windowed_sticky_zigzag) | 2D kernel |
 | Harlequin 159 | Fermi Sea | [`projects/159`](../projects/159_fermi_sea) | 2D kernel |
+| Harlequin 166 | Snell billiard | [`projects/166`](../projects/166_snell_fresnel_billiard) | 2D kernel |
+| Harlequin 167 | Kelvin–Möbius kaleidoscope | [`projects/167`](../projects/167_kelvin_mobius_kaleidoscope) | 2D kernel |
+| Harlequin 174 | Beckmann–Coulomb flow | [`projects/174`](../projects/174_beckmann_coulomb_flow) | 2D kernel |
+| Harlequin 178 | Attenuated phase-shift mask | [`projects/178`](../projects/178_att_psm_interference) | 2D kernel |
+| Harlequin 179 | Inverse lithography mask | [`projects/179`](../projects/179_litho_ilt_deconvolution) | 2D kernel |
+| Harlequin 180 | Pupil steering and spacers | [`projects/180`](../projects/180_smo_sadp_spacers) | 2D kernel |
 | Baseline | NUTS, static HMC, random-walk Metropolis, tempered SMC | — | 2D kernels |
 
 ## Build and preview

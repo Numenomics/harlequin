@@ -124,6 +124,32 @@ export const METHODS = [
     formula: "log y = log π(x) − Exp(1),  v′ = v − 2 (v·g) g / ‖g‖² where π(x + v) &lt; y",
   },
   {
+    key: "snell_billiard",
+    geometry: "Glass panes",
+    name: "Snell billiard",
+    short: "Snell billiard",
+    engine: false,
+    params: [
+      {
+        label: "Flight time T",
+        min: 0.5,
+        max: 5,
+        step: 0.1,
+        def: 2.5,
+      },
+      {
+        label: "Optical strength β",
+        min: 0.05,
+        max: 1,
+        step: 0.05,
+        def: 0.35,
+      },
+    ],
+    summary:
+      "Cuts the plane into panes of glass, each with one flat potential from a frozen pilot. A ray flies straight inside a pane, then refracts or reflects totally at each facet. No gradient is needed, and one density reading at the end corrects the glass.",
+    formula: "pₙ′ = sign(pₙ) √(pₙ² − 2Δ) if ½pₙ² &gt; Δ, else −pₙ,  α = min(1, e<sup>−Δ(U − Û)</sup>)",
+  },
+  {
     key: "bps",
     geometry: "Linear flights",
     name: "Bouncy particle sampler",
@@ -299,6 +325,32 @@ export const METHODS = [
     summary:
       "Alternates local HMC moves with mirror reflections across the midplane between pairs of discovered modes. Because each reflection is its own inverse and preserves volume, the acceptance probability is simply the density ratio.",
     formula: "R(x) = x − 2 n nᵀ(x − m),  α = min(1, π(R x) / π(x))",
+  },
+  {
+    key: "kelvin_mobius",
+    geometry: "Curved mirrors",
+    name: "Kelvin–Möbius kaleidoscope",
+    short: "Kelvin–Möbius",
+    engine: false,
+    params: [
+      {
+        label: "Share of reflections",
+        min: 0.05,
+        max: 0.8,
+        step: 0.05,
+        def: 0.5,
+      },
+      {
+        label: "Local step size",
+        min: 0.1,
+        max: 1.5,
+        step: 0.05,
+        def: 0.9,
+      },
+    ],
+    summary:
+      "Reflects points in a few circular mirrors, chosen on a frozen pilot, and takes random-walk steps in between. Unlike a flat mirror, a circular one changes scale, so one jump can join a narrow neck to a wide mouth.",
+    formula: "x′ = c + R² (x − c) / ‖x − c‖²,  α = min(1, π(x′) / π(x) · (R / ‖x − c‖)⁴)",
   },
   {
     key: "mbar",
@@ -501,6 +553,118 @@ export const METHODS = [
       "Splits a box around the whole posterior into cells and uses interval arithmetic to prove upper and lower density bounds on each cell. Rejection sampling under the certified upper envelope produces exact, independent draws. Outside the view the cells widen geometrically: they are equal steps in a stretched coordinate u.",
     formula:
       "π(x) |dx/du| ≤ e<sup>aᵀu + c</sup> on each cell B<sub>k</sub>,  Z ∈ [Σ Z<sub>k</sub><sup>lo</sup>, Σ Z<sub>k</sub><sup>hi</sup>]",
+  },
+  {
+    key: "beckmann_coulomb",
+    geometry: "Falling charges",
+    name: "Beckmann–Coulomb flow",
+    short: "Beckmann–Coulomb",
+    engine: false,
+    params: [
+      {
+        label: "Launch height z₀",
+        min: 1,
+        max: 6,
+        step: 0.1,
+        def: 3,
+        live: true,
+      },
+      {
+        label: "Charge depth ε",
+        min: 0.02,
+        max: 0.5,
+        step: 0.01,
+        def: 0.15,
+        live: true,
+      },
+    ],
+    summary:
+      "Drops particles from a plane above the posterior along the electric field of charges placed on a frozen pilot. The field lines land in proportion to the charge. The exact volume change of each numerical step gives an importance weight. Switch to 3D to watch them fall.",
+    formula: "dx/dz = Eₓ / E<sub>z</sub>,  E = Σ qₖ r / ‖r‖³,  w = π(x) |det ∂x/∂x₀| / q₀(x₀)",
+  },
+  {
+    key: "att_psm",
+    geometry: "Wave amplitudes",
+    name: "Attenuated phase-shift mask",
+    short: "Phase-shift mask",
+    engine: false,
+    params: [
+      {
+        label: "Phase shift φ",
+        min: 0,
+        max: 3.14,
+        step: 0.01,
+        def: 3.14,
+        live: true,
+      },
+      {
+        label: "Defensive tail ε",
+        min: 0.01,
+        max: 0.25,
+        step: 0.01,
+        def: 0.08,
+        live: true,
+      },
+    ],
+    summary:
+      "Proposes from the intensity of a wave instead of a sum of bumps. Lobes in opposite phase cancel and leave a dark trough, which no mixture with positive weights can do. Drag φ from 0 to π to watch the troughs open.",
+    formula: "q(x) = (1 − ε) |Σ cₖ e<sup>iφₖ</sup> √gₖ(x)|² / Z + ε t(x),  Z = Σ cⱼcₖ cos(φⱼ − φₖ) Gⱼₖ",
+  },
+  {
+    key: "litho_ilt",
+    geometry: "Mask pixels",
+    name: "Inverse lithography mask",
+    short: "Inverse lithography",
+    engine: false,
+    params: [
+      {
+        label: "Blur σ",
+        min: 0.15,
+        max: 1,
+        step: 0.05,
+        def: 0.4,
+        live: true,
+      },
+      {
+        label: "Mask corrections",
+        min: 0,
+        max: 50,
+        step: 1,
+        def: 20,
+        live: true,
+      },
+    ],
+    summary:
+      "A kernel density estimate prints the pilot through a blurry lens and comes out too wide. This method corrects the pixels of the mask until the blurred print matches the pilot. At 0 corrections it is the plain estimate. Drag up to sharpen it.",
+    formula: "q = K<sub>σ</sub> ∗ m,  mⱼ ← mⱼ Σᵢ wᵢ K<sub>σ</sub>(xᵢ − yⱼ) / q(xᵢ),  w = π / q",
+  },
+  {
+    key: "smo_sadp",
+    geometry: "Mandrel & spacers",
+    name: "Pupil steering and spacers",
+    short: "Pupil & spacers",
+    engine: false,
+    params: [
+      {
+        label: "Spacer distance δ",
+        min: 0,
+        max: 1.5,
+        step: 0.05,
+        def: 0.55,
+        live: true,
+      },
+      {
+        label: "Collar width",
+        min: 0.25,
+        max: 0.85,
+        step: 0.05,
+        def: 0.7,
+        live: true,
+      },
+    ],
+    summary:
+      "Reads the diffraction pattern of a frozen pilot. Strong poles steer lobes onto separate modes. Otherwise it fits a curve through the mass, the mandrel, and grows a spacer along each wall. The collar stays inside the curve's reach, so the density is exact.",
+    formula: "Φ(t, r) = γ(t) + r n(t),  |det DΦ| = ‖γ′(t)‖ |1 − κ(t) r|,  w = π / q",
   },
   {
     key: "cascade_v08",

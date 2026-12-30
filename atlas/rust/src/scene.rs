@@ -38,6 +38,9 @@ pub mod op {
     pub const LEVEL: u32 = 11;
     /// The marble: the polyline of the last step, from the state before it to the current one.
     pub const HEAD: u32 = 12;
+    /// A falling particle: a path of `[x, y, h]` triples with a disc at its end. `h` is 1 on a
+    /// plane above the surface and 0 on the ground. The planar plot shows its shadow.
+    pub const FALL: u32 = 13;
 }
 
 pub mod flag {
@@ -227,6 +230,16 @@ impl Scene {
         }
         self.header(op::HEAD, ink, 1.0, size_px, 0, step.len());
         self.ops.extend_from_slice(step);
+    }
+
+    /// A path through the air over parameter space, as `[x, y, h]` triples. See `op::FALL`.
+    pub fn fall(&mut self, ink: Ink, xyh: &[f64], width: f64, alpha: f64) {
+        if xyh.len() < 3 || !Self::finite(xyh) {
+            return;
+        }
+        let n = xyh.len() - xyh.len() % 3;
+        self.header(op::FALL, ink, alpha, width, 0, n);
+        self.ops.extend_from_slice(&xyh[..n]);
     }
 
     /// Paths that end with the step of `head`, and dots and arrows whose last point is its end.
