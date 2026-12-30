@@ -32,11 +32,11 @@ Algorithm (T3 raw droplets -> T2 strictly MIS-exact):
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, Literal
 
 import numpy as np
 from scipy.optimize import minimize
-from scipy.special import gammaln, logsumexp
+from scipy.special import gammaln, k0, k1, logsumexp
 
 
 # ---------------------------------------------------------------------------
@@ -209,9 +209,10 @@ def ohta_kawasaki_energy_and_grad(
       - U(x) = -log pi_tilde(x) is the posterior confining potential (interfacial cohesion)
       - g(x) = -gamma_pin * sum_m exp(-||x - p_m||^2 / (2 sigma_pin^2)) are sparse
         chemoepitaxy guiding pins
-      - G_kappa(r) is the nonlocal (-Delta + kappa^2)^-1 Green's function:
-          * d == 2: -0.5 * log(r^2 + eps^2) * exp(-kappa * r)
-          * d >= 3: (r^2 + eps^2)^{-(d-2)/2} * exp(-kappa * r) / (d - 2)
+      - G_kappa(r) is the nonlocal (-Delta + kappa^2)^-1 Green's function (smoothed at eps_core):
+          * d == 2, kappa == 0: -0.5 * log(r^2 + eps^2)  (exact 2D Coulomb Green's function up to 1/(2*pi))
+          * d == 2, kappa >  0: K_0(kappa * sqrt(r^2 + eps^2))  (exact 2D screened Helmholtz Green's function)
+          * d >= 3:             (r^2 + eps^2)^{-(d-2)/2} * exp(-kappa * r) / (d - 2)
     """
     k, d = centers.shape
     energy = 0.0
@@ -256,13 +257,13 @@ def ohta_kawasaki_energy_and_grad(
             np.fill_diagonal(inv_r2, 0.0)
             grad += -coef * np.sum(inv_r2[:, :, None] * diff, axis=1)
         else:
-            # Screened 2D nonlocal Yukawa-Coulomb kernel: exp(-kappa r) / r
-            exp_kr = np.exp(-kappa * r)
-            g_mat = exp_kr / r
+            # Exact 2D screened (-Delta + kappa^2)^-1 Green's function: K_0(kappa * r)
+            kr = kappa * r
+            g_mat = k0(kr)
             np.fill_diagonal(g_mat, 0.0)
             energy += 0.5 * coef * float(np.sum(g_mat))
-            # d(e^{-kr}/r)/dr = -e^{-kr}(1 + k r) / r^2 -> times (diff / r)
-            factor = exp_kr * (1.0 + kappa * r) / (r2 * r)
+            # d K_0(kappa * r) / dc_i = -kappa * K_1(kappa * r) * (c_i - c_j) / r
+            factor = kappa * k1(kr) / r
             np.fill_diagonal(factor, 0.0)
             grad += -coef * np.sum(factor[:, :, None] * diff, axis=1)
     else:
@@ -288,9 +289,14 @@ def relax_ohta_kawasaki_droplets(
     alpha_ok: float | None = None,
     kappa: float = 0.0,
     max_iter: int = 120,
+    init_mode: Literal["broad", "pin_clustered"] = "broad",
     seed: int = 0,
-) -> tuple[np.ndarray, list[float]]:
-    """Self-assemble K copolymer microphase droplets by minimizing Ohta–Kawasaki free energy."""
+) -> tuple[np.ndarray, list[float], int]:
+    """Self-assemble K copolymer microphase droplets by minimizing Ohta–Kawasaki free energy.
+
+    Returns (droplets (K, d), energy_history, n_target_evals), where n_target_evals
+    counts every (log_prob + grad_log_prob) evaluation pair used during L-BFGS-B relaxation.
+    """
     rng = np.random.default_rng(seed)
     dim = target.dim
     lo, hi = target.bounds
@@ -299,19 +305,25 @@ def relax_ohta_kawasaki_droplets(
     if alpha_ok is None:
         alpha_ok = 4.5 if dim == 2 else 1.5 * dim
 
-    # Initialize droplets broadly across domain (plus a fraction seeded near sparse guiding pins)
-    c0 = lo[None, :] + rng.uniform(0.15, 0.85, size=(n_droplets, dim)) * (hi - lo)[None, :]
-    if pins is not None and len(pins) > 0:
-        n_near = min(n_droplets // 3, len(pins) * 4)
-        for i in range(n_near):
-            p_idx = i % len(pins)
-            c0[i] = pins[p_idx] + rng.normal(scale=0.6, size=dim)
+    if init_mode == "pin_clustered" and pins is not None and len(pins) > 0:
+        c0 = np.empty((n_droplets, dim), dtype=np.float64)
+        for i in range(n_droplets):
+            c0[i] = pins[i % len(pins)] + rng.normal(scale=0.6, size=dim)
+    else:
+        c0 = lo[None, :] + rng.uniform(0.15, 0.85, size=(n_droplets, dim)) * (hi - lo)[None, :]
+        if pins is not None and len(pins) > 0:
+            n_near = min(n_droplets // 3, len(pins) * 4)
+            for i in range(n_near):
+                p_idx = i % len(pins)
+                c0[i] = pins[p_idx] + rng.normal(scale=0.6, size=dim)
 
     history: list[float] = []
+    n_evals = 0
 
     def obj(flat: np.ndarray) -> tuple[float, np.ndarray]:
+        nonlocal n_evals
+        n_evals += n_droplets  # 1 log_prob + 1 grad_log_prob per droplet
         C = flat.reshape(n_droplets, dim)
-        # Soft confining wall far outside bounds to prevent runaway during line search
         e, g = ohta_kawasaki_energy_and_grad(
             C,
             target.log_prob,
@@ -336,7 +348,7 @@ def relax_ohta_kawasaki_droplets(
         method="L-BFGS-B",
         options={"maxiter": max_iter, "ftol": 1e-9, "gtol": 1e-6},
     )
-    return res.x.reshape(n_droplets, dim), history
+    return res.x.reshape(n_droplets, dim), history, n_evals
 
 
 # ---------------------------------------------------------------------------
@@ -504,6 +516,7 @@ class DSAMISResult:
     var: np.ndarray
     ess: float
     droplet_spacing_cv: float
+    relax_evals: int = 0
 
 
 def run_dsa_hyperuniform_mis(
@@ -515,19 +528,20 @@ def run_dsa_hyperuniform_mis(
     alpha_ok: float | None = None,
     defensive_frac: float = 0.10,
     antithetic: bool = True,
+    init_mode: Literal["broad", "pin_clustered"] = "broad",
     seed: int = 0,
 ) -> DSAMISResult:
-    """Self-assemble Ohta–Kawasaki hyperuniform droplets (T3) and elevate to T2 exact MIS."""
-    rng = np.random.default_rng(seed)
-    droplets, _ = relax_ohta_kawasaki_droplets(
+    """Self-assemble Ohta–Kawasaki droplets (T3) and elevate to T2 exact MIS."""
+    droplets, _, relax_evals = relax_ohta_kawasaki_droplets(
         target,
         n_droplets=n_droplets,
         pins=pins,
         gamma_pin=gamma_pin,
         alpha_ok=alpha_ok,
+        init_mode=init_mode,
         seed=seed,
     )
-    return evaluate_droplet_mixture_mis(
+    res = evaluate_droplet_mixture_mis(
         target,
         droplets,
         samples_per_droplet=samples_per_droplet,
@@ -535,6 +549,58 @@ def run_dsa_hyperuniform_mis(
         antithetic=antithetic,
         seed=seed + 10000,
     )
+    res.relax_evals = relax_evals
+    return res
+
+
+def fit_fair_is_gmm_droplets(
+    target: DSATarget,
+    n_droplets: int = 28,
+    n_pilot: int = 1200,
+    df: float = 3.0,
+    seed: int = 0,
+) -> np.ndarray:
+    """Fair importance-resampled GMM baseline: draws broad Student-t pilot points,
+    importance-resamples from target density, and runs k-means++ to place K centers."""
+    rng = np.random.default_rng(seed)
+    dim = target.dim
+    lo, hi = target.bounds
+    mu = 0.5 * (lo + hi)
+    chol = np.diag(0.32 * (hi - lo))
+    z = rng.standard_normal((n_pilot, dim)) @ chol.T
+    chi = rng.chisquare(df, size=(n_pilot, 1))
+    X = mu[None, :] + z / np.sqrt(chi / df)
+    log_q = _mvt_logpdf_batch(X, mu, chol, df)
+    log_pi = np.array([target.log_prob(X[i]) for i in range(n_pilot)], dtype=np.float64)
+    log_w = log_pi - log_q
+    w = np.exp(log_w - float(logsumexp(log_w)))
+
+    # Systematic importance resampling to get a posterior-weighted cloud
+    idx = rng.choice(n_pilot, size=max(n_pilot, 400), replace=True, p=w)
+    pts = X[idx] + rng.normal(scale=0.05, size=(len(idx), dim))
+
+    # k-means++ to select n_droplets posterior-adapted centers
+    centers = np.empty((n_droplets, dim), dtype=np.float64)
+    centers[0] = pts[int(rng.integers(0, len(pts)))]
+    d2_min = np.sum((pts - centers[0]) ** 2, axis=1)
+    for c in range(1, n_droplets):
+        s = float(np.sum(d2_min))
+        probs = d2_min / s if s > 1e-14 else np.full(len(pts), 1.0 / len(pts))
+        centers[c] = pts[int(rng.choice(len(pts), p=probs))]
+        d2_min = np.minimum(d2_min, np.sum((pts - centers[c]) ** 2, axis=1))
+
+    for _ in range(15):
+        d2 = (
+            np.sum(pts**2, axis=1, keepdims=True)
+            + np.sum(centers**2, axis=1)[None, :]
+            - 2.0 * (pts @ centers.T)
+        )
+        labels = np.argmin(d2, axis=1)
+        for c in range(n_droplets):
+            mask = labels == c
+            if np.any(mask):
+                centers[c] = np.mean(pts[mask], axis=0)
+    return centers
 
 
 def evaluate_droplet_mixture_mis(

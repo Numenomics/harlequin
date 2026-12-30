@@ -455,24 +455,33 @@ def _slice_1d(
     rng: np.random.Generator,
     max_step_out: int = 12,
 ) -> float:
-    """Exact 1D stepping-out + shrinkage slice sampler on [lo, hi] (Neal 2003)."""
+    """Exact 1D stepping-out + shrinkage slice sampler on [lo, hi] (Neal 2003).
+
+    Computes the unclipped bracket [L0, R0] = [x0 - u*width, L0 + width] and steps
+    out symmetrically before clipping to [lo, hi], preserving exact detailed balance
+    even when the target density is nonzero at the boundaries lo or hi.
+    """
     f0 = log_f(x0)
     if not np.isfinite(f0):
         return x0
     log_y = f0 + float(np.log(rng.uniform()))
 
-    # Stepping out
+    # Symmetric unclipped initial bracket (DO NOT clip L before computing R = L + width!)
     u = float(rng.uniform())
-    L = max(lo, x0 - u * width)
-    R = min(hi, L + width)
+    L = x0 - u * width
+    R = L + width
     j = int(rng.integers(0, max_step_out))
     k = max_step_out - 1 - j
     while j > 0 and L > lo and log_f(L) > log_y:
-        L = max(lo, L - width)
+        L -= width
         j -= 1
     while k > 0 and R < hi and log_f(R) > log_y:
-        R = min(hi, R + width)
+        R += width
         k -= 1
+
+    # Clip sampling bracket to [lo, hi] after symmetric stepping out
+    L = max(lo, L)
+    R = min(hi, R)
 
     # Shrinkage
     for _ in range(60):
@@ -521,6 +530,8 @@ class GAATubeMCMCResult:
     ambient_accept_rate: float
     ess_per_dim: np.ndarray
     lag1_acf: np.ndarray
+    n_target_evals: int = 0
+    ess_per_eval: float = 0.0
 
 
 def run_gaa_cfet_tube_mcmc(
@@ -550,7 +561,14 @@ def run_gaa_cfet_tube_mcmc(
     dim = target.dim
     n_tubes = len(tubes)
     x = np.asarray(x_init, dtype=np.float64).copy()
-    lp_x = target.log_prob(x)
+    n_evals = 0
+
+    def eval_lp(pt: np.ndarray) -> float:
+        nonlocal n_evals
+        n_evals += 1
+        return target.log_prob(pt)
+
+    lp_x = eval_lp(x)
 
     samples = np.empty((n_samples, dim), dtype=np.float64)
     in_tube_count = 0
@@ -587,7 +605,7 @@ def run_gaa_cfet_tube_mcmc(
             owner, _, _, ok_o = find_active_tube(pt)
             if not ok_o or owner != m_idx:
                 return -np.inf
-        return target.log_prob(pt) + float(np.log(jac))
+        return eval_lp(pt) + float(np.log(jac))
 
     total_iters = n_warmup + n_samples
     for it in range(total_iters):
@@ -611,15 +629,16 @@ def run_gaa_cfet_tube_mcmc(
 
             # 1b. Radial 360° sheath moves in z | t
             lp_tz = tube_log_density(tb, m_act, t_cur, z_cur)
-            for _ in range(n_z_steps):
-                z_prop = z_cur + z_step_scale * rng.standard_normal(dim - 1)
-                lp_prop = tube_log_density(tb, m_act, t_cur, z_prop)
-                if np.isfinite(lp_prop) and np.log(rng.uniform()) < min(0.0, lp_prop - lp_tz):
-                    z_cur = z_prop
-                    lp_tz = lp_prop
+            if np.isfinite(lp_tz):
+                for _ in range(n_z_steps):
+                    z_prop = z_cur + z_step_scale * rng.standard_normal(dim - 1)
+                    lp_prop = tube_log_density(tb, m_act, t_cur, z_prop)
+                    if np.isfinite(lp_prop) and np.log(rng.uniform()) < min(0.0, lp_prop - lp_tz):
+                        z_cur = z_prop
+                        lp_tz = lp_prop
 
             x = tb.forward_x(t_cur, z_cur)
-            lp_x = target.log_prob(x)
+            lp_x = eval_lp(x)
 
             # --- Kernel 2: CFET Cross-Sheet Involutive Swap ---
             if n_tubes >= 2:
@@ -631,17 +650,19 @@ def run_gaa_cfet_tube_mcmc(
                 lp_other_sheet = tube_log_density(tb_o, other, t_cur, z_cur)
                 if it >= n_warmup:
                     swap_prop += 1
-                if np.isfinite(lp_other_sheet) and np.log(rng.uniform()) < min(
-                    0.0, lp_other_sheet - lp_curr_sheet
+                if (
+                    np.isfinite(lp_curr_sheet)
+                    and np.isfinite(lp_other_sheet)
+                    and np.log(rng.uniform()) < min(0.0, lp_other_sheet - lp_curr_sheet)
                 ):
                     x = tb_o.forward_x(t_cur, z_cur)
-                    lp_x = target.log_prob(x)
+                    lp_x = eval_lp(x)
                     if it >= n_warmup:
                         swap_acc += 1
 
         # --- Kernel 3: Ambient Cartesian MH Move (exact boundary exchange) ---
         x_prop = x + ambient_step_scale * rng.standard_normal(dim)
-        lp_prop = target.log_prob(x_prop)
+        lp_prop = eval_lp(x_prop)
         if it >= n_warmup:
             amb_prop += 1
         if np.isfinite(lp_prop) and np.log(rng.uniform()) < min(0.0, lp_prop - lp_x):
@@ -662,6 +683,8 @@ def run_gaa_cfet_tube_mcmc(
         ambient_accept_rate=amb_acc / max(amb_prop, 1),
         ess_per_dim=ess,
         lag1_acf=acf1,
+        n_target_evals=n_evals,
+        ess_per_eval=float(np.min(ess)) / max(n_evals, 1),
     )
 
 
@@ -673,13 +696,15 @@ def run_cartesian_hmc_baseline(
     step_size: float = 0.16,
     n_steps: int = 10,
     seed: int = 0,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Standard Cartesian HMC baseline returning (samples, ess_per_dim, lag1_acf)."""
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, int, float]:
+    """Standard Cartesian HMC baseline returning (samples, ess_per_dim, lag1_acf, n_grad_evals, accept_rate)."""
     rng = np.random.default_rng(seed)
     dim = target.dim
     q = np.asarray(x_init, dtype=np.float64).copy()
     lp = target.log_prob(q)
     g = target.grad_log_prob(q)
+    n_grads = 1
+    accepted = 0
     samples = np.empty((n_samples, dim), dtype=np.float64)
 
     for it in range(n_warmup + n_samples):
@@ -688,19 +713,56 @@ def run_cartesian_hmc_baseline(
         eps = step_size * float(rng.uniform(0.9, 1.1))
         qn, pn, gn = q.copy(), p.copy(), g.copy()
         pn = pn + 0.5 * eps * gn
+        diverged = False
         for step in range(n_steps):
             qn = qn + eps * pn
+            if not np.all(np.isfinite(qn)) or float(np.dot(qn, qn)) > 1e10:
+                diverged = True
+                break
             gn = target.grad_log_prob(qn)
+            n_grads += 1
+            if not np.all(np.isfinite(gn)) or float(np.dot(gn, gn)) > 1e12:
+                diverged = True
+                break
             if step < n_steps - 1:
                 pn = pn + eps * gn
-        pn = pn + 0.5 * eps * gn
-        lp_n = target.log_prob(qn)
-        h_prop = -lp_n + 0.5 * float(np.dot(pn, pn))
-        if np.isfinite(h_prop) and np.log(rng.uniform()) < min(0.0, h_curr - h_prop):
-            q, lp, g = qn, lp_n, gn
+        if not diverged:
+            pn = pn + 0.5 * eps * gn
+            if np.all(np.isfinite(pn)) and float(np.dot(pn, pn)) <= 1e12:
+                lp_n = target.log_prob(qn)
+                h_prop = -lp_n + 0.5 * float(np.dot(pn, pn))
+                if np.isfinite(h_prop) and np.log(rng.uniform()) < min(0.0, h_curr - h_prop):
+                    q, lp, g = qn, lp_n, gn
+                    if it >= n_warmup:
+                        accepted += 1
         if it >= n_warmup:
             samples[it - n_warmup] = q
 
     ess = np.array([compute_ess_1d(samples[:, j]) for j in range(dim)], dtype=np.float64)
     acf1 = np.array([compute_lag1_acf(samples[:, j]) for j in range(dim)], dtype=np.float64)
-    return samples, ess, acf1
+    return samples, ess, acf1, n_grads, accepted / max(n_samples, 1)
+
+
+def tune_cartesian_hmc_baseline(
+    target: TubeTarget,
+    x_init: np.ndarray,
+    step_sizes: Sequence[float],
+    n_steps_list: Sequence[int],
+    n_samples: int = 1000,
+    n_warmup: int = 250,
+    seed: int = 100,
+) -> tuple[float, int]:
+    """Grid-tune Cartesian HMC over (step_size, n_steps) by min_ESS / n_grad_evals."""
+    best_epg = -1.0
+    best_cfg = (float(step_sizes[0]), int(n_steps_list[0]))
+    for eps in step_sizes:
+        for n_st in n_steps_list:
+            _, ess, _, ng, acc = run_cartesian_hmc_baseline(
+                target, x_init, n_samples=n_samples, n_warmup=n_warmup,
+                step_size=float(eps), n_steps=int(n_st), seed=seed,
+            )
+            epg = float(np.min(ess)) / max(ng, 1)
+            if acc >= 0.45 and epg > best_epg:
+                best_epg = epg
+                best_cfg = (float(eps), int(n_st))
+    return best_cfg

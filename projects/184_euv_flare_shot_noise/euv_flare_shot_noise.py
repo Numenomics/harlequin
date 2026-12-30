@@ -234,31 +234,35 @@ class FlareDefensiveIS:
             self.flare_cov = np.asarray(flare_cov, dtype=np.float64)
         self.flare_chol = np.linalg.cholesky(self.flare_cov)
 
+    def _stratified_counts(self, n: int) -> tuple[np.ndarray, int]:
+        """Compute deterministic integer stratified counts (core_counts, n_flare) summing to n."""
+        n_flare = int(round(n * self.eps_flare))
+        n_core = n - n_flare
+        counts = np.zeros(self.k_core, dtype=int)
+        if n_core > 0:
+            raw = self.core_weights * n_core
+            counts = np.floor(raw).astype(int)
+            rem = n_core - int(np.sum(counts))
+            if rem > 0:
+                order = np.argsort(-(raw - counts))
+                counts[order[:rem]] += 1
+        return counts, n_flare
+
     def sample(self, n: int, rng: np.random.Generator, stratified: bool = True) -> np.ndarray:
         """Draw n samples from q_def(x) (optionally stratified across core & flare)."""
         if stratified:
-            n_flare = int(round(n * self.eps_flare))
-            n_core = n - n_flare
+            counts, n_flare = self._stratified_counts(n)
         else:
             n_flare = int(rng.binomial(n, self.eps_flare))
             n_core = n - n_flare
+            counts = rng.multinomial(n_core, self.core_weights) if n_core > 0 else np.zeros(self.k_core, dtype=int)
 
         parts = []
-        if n_core > 0:
-            if stratified:
-                raw = self.core_weights * n_core
-                counts = np.floor(raw).astype(int)
-                rem = n_core - int(np.sum(counts))
-                if rem > 0:
-                    order = np.argsort(-(raw - counts))
-                    counts[order[:rem]] += 1
-            else:
-                counts = rng.multinomial(n_core, self.core_weights)
-            for k in range(self.k_core):
-                nk = int(counts[k])
-                if nk > 0:
-                    z = rng.standard_normal((nk, self.dim)) @ self.core_chols[k].T
-                    parts.append(self.core_means[k][None, :] + z)
+        for k in range(self.k_core):
+            nk = int(counts[k])
+            if nk > 0:
+                z = rng.standard_normal((nk, self.dim)) @ self.core_chols[k].T
+                parts.append(self.core_means[k][None, :] + z)
 
         if n_flare > 0:
             z = rng.standard_normal((n_flare, self.dim)) @ self.flare_chol.T
@@ -267,23 +271,26 @@ class FlareDefensiveIS:
 
         return np.vstack(parts)
 
-    def log_pdf(self, X: np.ndarray) -> np.ndarray:
-        """Evaluate log q_def(x) = log((1 - eps) q_core(x) + eps q_flare(x))."""
-        n = X.shape[0]
-        core_terms = np.empty((self.k_core, n), dtype=np.float64)
+    def _log_pdf_with_weights(
+        self, X: np.ndarray, comp_weights_core: np.ndarray, weight_flare: float
+    ) -> np.ndarray:
+        """Evaluate log(sum_k w_k q_core_k(x) + w_flare q_flare(x)) skipping zero-weight terms."""
+        terms = []
         for k in range(self.k_core):
-            core_terms[k] = np.log(self.core_weights[k]) + _mvn_logpdf_batch(
-                X, self.core_means[k], self.core_chols[k]
+            wk = float(comp_weights_core[k])
+            if wk > 0.0:
+                terms.append(np.log(wk) + _mvn_logpdf_batch(X, self.core_means[k], self.core_chols[k]))
+        if weight_flare > 0.0:
+            terms.append(
+                np.log(weight_flare)
+                + _mvt_logpdf_batch(X, self.flare_mean, self.flare_chol, self.flare_df)
             )
-        log_q_core = logsumexp(core_terms, axis=0)
-        if self.eps_flare <= 0.0:
-            return log_q_core
-        log_q_flare = _mvt_logpdf_batch(X, self.flare_mean, self.flare_chol, self.flare_df)
-        if self.eps_flare >= 1.0:
-            return log_q_flare
-        return np.logaddexp(
-            np.log(1.0 - self.eps_flare) + log_q_core,
-            np.log(self.eps_flare) + log_q_flare,
+        return logsumexp(np.stack(terms, axis=0), axis=0)
+
+    def log_pdf(self, X: np.ndarray) -> np.ndarray:
+        """Evaluate nominal log q_def(x) = log((1 - eps) q_core(x) + eps q_flare(x))."""
+        return self._log_pdf_with_weights(
+            X, (1.0 - self.eps_flare) * self.core_weights, self.eps_flare
         )
 
     def run(
@@ -295,7 +302,14 @@ class FlareDefensiveIS:
     ) -> FlareDefensiveISResult:
         rng = np.random.default_rng(seed)
         X = self.sample(n_samples, rng, stratified=stratified)
-        log_q = self.log_pdf(X)
+        if stratified:
+            # Exact balance-heuristic denominator using REALIZED integer stratified counts n_k / n
+            core_counts, n_flare = self._stratified_counts(n_samples)
+            log_q = self._log_pdf_with_weights(
+                X, core_counts.astype(np.float64) / n_samples, float(n_flare) / n_samples
+            )
+        else:
+            log_q = self.log_pdf(X)
         log_pi = np.array([log_prob(X[i]) for i in range(n_samples)], dtype=np.float64)
         log_w = log_pi - log_q
         lse_w = float(logsumexp(log_w))
@@ -485,7 +499,12 @@ class LogisticPlatePoissonLikelihood:
         r_i = self._datum_residual(idx, theta)
         delta_norm = float(np.linalg.norm(theta - self.theta_star))
         m_i = _LOGISTIC_TAYLOR_CONST * self._r3_i[idx] * (delta_norm**3)
-        delta_i = np.maximum(r_i + m_i, 0.0)
+        raw_delta = r_i + m_i
+        if np.any(raw_delta < -1e-10):
+            raise AssertionError(
+                f"Taylor remainder bound violated: min(r_i + m_i) = {float(np.min(raw_delta)):.3e}"
+            )
+        delta_i = np.maximum(raw_delta, 0.0)
         if np.any(delta_i <= 0.0):
             return -np.inf, k
 

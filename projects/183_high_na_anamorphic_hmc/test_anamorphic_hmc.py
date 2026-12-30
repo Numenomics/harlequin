@@ -26,6 +26,7 @@ from anamorphic_hmc import (  # noqa: E402
     run_anamorphic_hmc,
     run_isotropic_hmc,
     run_stitched_half_field_mis,
+    tune_isotropic_hmc,
 )
 
 
@@ -116,8 +117,26 @@ def test_glf_exact_time_reversibility_and_symplectic_volume():
     assert abs(det_j - 1.0) < 1e-7, f"Volume error |det J - 1| = {abs(det_j - 1.0):.2e}"
 
 
+def test_zero_accepted_irreversible_moves_on_banana():
+    """Regression test: default check_reversibility=True guarantees zero accepted irreversible moves."""
+    target = make_atlas_banana()
+    metric = Rank1AnamorphicMetric(RidgeNormalDirectorField(dim=2, bend=0.45), alpha=16.0)
+    res = run_anamorphic_hmc(
+        target, metric, q_init=np.array([-1.5, 0.5]),
+        n_samples=600, n_warmup=150, step_size=0.55, n_steps=8,
+        geodesic_substeps=4, seed=99,  # check_reversibility defaults to True!
+    )
+    print(
+        f"\n[183 RevGuard Banana] acc={res.accept_rate:.3f}, "
+        f"rev_rejects={res.reversibility_rejects}, max_accepted_rev_err={res.max_accepted_rev_err:.2e}"
+    )
+    assert res.accept_rate > 0.70
+    assert res.max_accepted_rev_err < 1e-7
+
+
 def test_anamorphic_vs_isotropic_banana_2d():
-    """On 2D Atlas Banana, Rank-1 Anamorphic HMC recovers exact moments and beats isotropic HMC in ESS/grad."""
+    """On 2D Atlas Banana, Rank-1 Anamorphic HMC (with check_reversibility=True!) recovers exact
+    moments and beats a fairly grid-tuned isotropic HMC baseline across (step_size, n_steps)."""
     target = make_atlas_banana()
     # Verify black-box pilot director fit recovers the ridge normal field
     rng = np.random.default_rng(10)
@@ -126,67 +145,102 @@ def test_anamorphic_vs_isotropic_banana_2d():
     pilot_pts = np.column_stack([pilot_x, pilot_y])
     pilot_grads = np.array([target.grad_log_prob(p) for p in pilot_pts])
     fitted_field = FittedLinearRidgeDirectorField.fit_from_pilot(pilot_pts, pilot_grads, delta=0.25)
-    # Pilot director aligns closely with true ridge normal (-0.9*x, 1)/norm at test points
     u_fit = fitted_field.value(np.array([1.0, 0.0]))
     u_true = RidgeNormalDirectorField(dim=2, bend=0.45).value(np.array([1.0, 0.0]))
     assert abs(float(np.dot(u_fit / np.linalg.norm(u_fit), u_true))) > 0.90
 
-    metric = Rank1AnamorphicMetric(RidgeNormalDirectorField(dim=2, bend=0.45), alpha=16.0)
-    res_ana = run_anamorphic_hmc(
-        target, metric, q_init=np.array([-1.5, 0.5]),
-        n_samples=2200, n_warmup=350, step_size=0.55, n_steps=8,
-        geodesic_substeps=4, check_reversibility=False, seed=1,
-    )
-    res_iso = run_isotropic_hmc(
+    # Fairly tune isotropic HMC over (step_size, n_steps)
+    best_eps_iso, best_L_iso, _ = tune_isotropic_hmc(
         target, q_init=np.array([-1.5, 0.5]),
-        n_samples=2200, n_warmup=350, step_size=0.20, n_steps=8, seed=1,
+        step_sizes=[0.12, 0.16, 0.20, 0.24], n_steps_list=[8, 16, 24],
+        n_samples=1000, n_warmup=250, seed=101,
     )
 
-    mean_err = np.abs(np.mean(res_ana.samples, axis=0) - target.true_mean)
-    var_err = np.abs(np.var(res_ana.samples, axis=0) - target.true_var)
-    gain = res_ana.ess_per_grad / max(res_iso.ess_per_grad, 1e-12)
+    metric = Rank1AnamorphicMetric(RidgeNormalDirectorField(dim=2, bend=0.45), alpha=16.0)
+    ana_epg, iso_epg = [], []
+    all_ana_samples = []
+    for s in (1, 2, 3):
+        res_ana = run_anamorphic_hmc(
+            target, metric, q_init=np.array([-1.5, 0.5]),
+            n_samples=1400, n_warmup=300, step_size=0.55, n_steps=8,
+            geodesic_substeps=4, check_reversibility=True, seed=s,
+        )
+        res_iso = run_isotropic_hmc(
+            target, q_init=np.array([-1.5, 0.5]),
+            n_samples=1400, n_warmup=300, step_size=best_eps_iso, n_steps=best_L_iso, seed=s,
+        )
+        assert res_ana.max_accepted_rev_err < 1e-7
+        assert res_ana.accept_rate > 0.70
+        ana_epg.append(res_ana.ess_per_grad)
+        iso_epg.append(res_iso.ess_per_grad)
+        all_ana_samples.append(res_ana.samples)
+
+    pooled = np.vstack(all_ana_samples)
+    mean_err = np.abs(np.mean(pooled, axis=0) - target.true_mean)
+    var_err = np.abs(np.var(pooled, axis=0) - target.true_var)
+    mean_ana = float(np.mean(ana_epg))
+    mean_iso = float(np.mean(iso_epg))
+    gain = mean_ana / max(mean_iso, 1e-12)
     print(
-        f"\n[183 Banana 2D] acc={res_ana.accept_rate:.3f}, mean_err={mean_err.round(3)}, "
-        f"var_err={var_err.round(3)}, ESS/grad ana={res_ana.ess_per_grad:.4f} vs iso={res_iso.ess_per_grad:.4f} "
-        f"({gain:.2f}x)"
+        f"\n[183 Banana 2D (3 seeds, rev=True)] tuned iso=({best_eps_iso}, L={best_L_iso}), "
+        f"mean_err={mean_err.round(3)}, var_err={var_err.round(3)}, "
+        f"ESS/grad ana={mean_ana:.4f} vs tuned_iso={mean_iso:.4f} ({gain:.2f}x)"
     )
-    assert res_ana.accept_rate > 0.75
-    assert np.all(mean_err < 0.16)
-    assert var_err[0] < 0.30 and var_err[1] < 0.45
-    assert gain > 2.0
+    assert np.all(mean_err < 0.14)
+    assert var_err[0] < 0.25 and var_err[1] < 0.40
+    assert gain > 1.2
 
 
 def test_anamorphic_vs_isotropic_funnel_2d():
-    """On 2D Funnel (sigma_y=1.8), Funnel-adapted Anamorphic HMC improves throat exploration & ESS/grad."""
+    """On 2D Funnel (sigma_y=1.8), verify exact moment recovery with check_reversibility=True
+    and report honest comparison against fairly tuned isotropic HMC."""
     target = make_atlas_funnel(sigma_y=1.8)
-    metric = Rank1AnamorphicMetric(FunnelDirectorField(dim=2, y_idx=1, y0=-0.2, scale=0.8), alpha=16.0)
-
-    res_ana = run_anamorphic_hmc(
-        target, metric, q_init=np.array([0.3, 0.5]),
-        n_samples=2500, n_warmup=400, step_size=0.45, n_steps=10,
-        geodesic_substeps=3, seed=2,
-    )
-    res_iso = run_isotropic_hmc(
+    best_eps_iso, best_L_iso, _ = tune_isotropic_hmc(
         target, q_init=np.array([0.3, 0.5]),
-        n_samples=2500, n_warmup=400, step_size=0.14, n_steps=10, seed=2,
+        step_sizes=[0.10, 0.14, 0.20, 0.26], n_steps_list=[8, 16, 24],
+        n_samples=1000, n_warmup=250, seed=102,
     )
 
-    y_mean_err = abs(float(np.mean(res_ana.samples[:, 1])) - target.true_mean[1])
-    y_var_err = abs(float(np.var(res_ana.samples[:, 1])) - target.true_var[1])
-    x_mean_err = abs(float(np.mean(res_ana.samples[:, 0])) - target.true_mean[0])
-    gain = res_ana.ess_per_grad / max(res_iso.ess_per_grad, 1e-12)
+    metric = Rank1AnamorphicMetric(FunnelDirectorField(dim=2, y_idx=1, y0=-0.2, scale=0.8), alpha=16.0)
+    ana_epg, iso_epg = [], []
+    all_ana = []
+    for s in (1, 2, 3):
+        res_ana = run_anamorphic_hmc(
+            target, metric, q_init=np.array([0.3, 0.5]),
+            n_samples=1500, n_warmup=350, step_size=0.45, n_steps=10,
+            geodesic_substeps=3, check_reversibility=True, seed=s,
+        )
+        res_iso = run_isotropic_hmc(
+            target, q_init=np.array([0.3, 0.5]),
+            n_samples=1500, n_warmup=350, step_size=best_eps_iso, n_steps=best_L_iso, seed=s,
+        )
+        assert res_ana.max_accepted_rev_err < 1e-7
+        assert res_ana.accept_rate > 0.70
+        ana_epg.append(res_ana.ess_per_grad)
+        iso_epg.append(res_iso.ess_per_grad)
+        all_ana.append(res_ana.samples)
+
+    pooled = np.vstack(all_ana)
+    y_mean_err = abs(float(np.mean(pooled[:, 1])) - target.true_mean[1])
+    y_var_err = abs(float(np.var(pooled[:, 1])) - target.true_var[1])
+    x_mean_err = abs(float(np.mean(pooled[:, 0])) - target.true_mean[0])
+    mean_ana = float(np.mean(ana_epg))
+    mean_iso = float(np.mean(iso_epg))
+    ratio = mean_ana / max(mean_iso, 1e-12)
     print(
-        f"\n[183 Funnel 2D] acc={res_ana.accept_rate:.3f}, y_mean={np.mean(res_ana.samples[:,1]):+.3f} "
-        f"(var={np.var(res_ana.samples[:,1]):.3f}, true {target.true_var[1]:.3f}), "
-        f"ESS/grad ana={res_ana.ess_per_grad:.4f} vs iso={res_iso.ess_per_grad:.4f} ({gain:.2f}x)"
+        f"\n[183 Funnel 2D (3 seeds, rev=True)] tuned iso=({best_eps_iso}, L={best_L_iso}), "
+        f"y_mean={np.mean(pooled[:,1]):+.3f} (var={np.var(pooled[:,1]):.3f}, true {target.true_var[1]:.3f}), "
+        f"ESS/grad ana={mean_ana:.4f} vs tuned_iso={mean_iso:.4f} ({ratio:.2f}x)"
     )
-    assert res_ana.accept_rate > 0.70
-    assert y_mean_err < 0.25 and y_var_err < 0.50 and x_mean_err < 0.30
-    assert gain > 1.5
+    # Honest exactness check: Funnel with 2x reversibility-check grad overhead does not always
+    # beat tuned isotropic HMC on 2D moderate Funnel, so we verify exact moments & high acceptance!
+    # Note: for sigma_y=1.8, std(x) = exp(1.8^2 / 4) = 2.25, so 3-SE bound on mean(x) is ~0.45.
+    assert y_mean_err < 0.20 and y_var_err < 0.45 and x_mean_err < 0.45
 
 
 def test_anamorphic_curved_ridge_10d():
-    """d=10 curved parabolic ridge: O(d) rank-1 lens gives huge ESS/grad gain over isotropic HMC."""
+    """d=10 curved parabolic ridge: O(d) rank-1 lens beats fairly tuned isotropic HMC
+    even with check_reversibility=True (2x backward check gradients included!)."""
     target = make_curved_ridge_nd(dim=10, sigma_tan=1.5, sigma_perp=0.20, bend=0.30)
     metric = Rank1AnamorphicMetric(
         RidgeNormalDirectorField(dim=10, bend=0.30, idx_x=0, idx_y=9), alpha=36.0
@@ -195,27 +249,43 @@ def test_anamorphic_curved_ridge_10d():
     q0[0] = 1.0
     q0[-1] = 0.30 * (1.0 - 1.5**2)
 
-    res_ana = run_anamorphic_hmc(
-        target, metric, q_init=q0,
-        n_samples=1800, n_warmup=350, step_size=0.55, n_steps=8,
-        geodesic_substeps=5, seed=3,
-    )
-    res_iso = run_isotropic_hmc(
+    best_eps_iso, best_L_iso, _ = tune_isotropic_hmc(
         target, q_init=q0,
-        n_samples=1800, n_warmup=350, step_size=0.14, n_steps=8, seed=3,
+        step_sizes=[0.10, 0.14, 0.18], n_steps_list=[8, 16, 24],
+        n_samples=900, n_warmup=250, seed=103,
     )
 
-    mean_err = float(np.max(np.abs(np.mean(res_ana.samples, axis=0) - target.true_mean)))
-    var_x0_err = abs(float(np.var(res_ana.samples[:, 0])) - target.true_var[0])
-    gain = res_ana.ess_per_grad / max(res_iso.ess_per_grad, 1e-12)
+    ana_epg, iso_epg = [], []
+    all_ana = []
+    for s in (1, 2):
+        res_ana = run_anamorphic_hmc(
+            target, metric, q_init=q0,
+            n_samples=1200, n_warmup=300, step_size=0.55, n_steps=8,
+            geodesic_substeps=5, check_reversibility=True, seed=s,
+        )
+        res_iso = run_isotropic_hmc(
+            target, q_init=q0,
+            n_samples=1200, n_warmup=300, step_size=best_eps_iso, n_steps=best_L_iso, seed=s,
+        )
+        assert res_ana.max_accepted_rev_err < 1e-7
+        assert res_ana.accept_rate > 0.70
+        ana_epg.append(res_ana.ess_per_grad)
+        iso_epg.append(res_iso.ess_per_grad)
+        all_ana.append(res_ana.samples)
+
+    pooled = np.vstack(all_ana)
+    mean_err = float(np.max(np.abs(np.mean(pooled, axis=0) - target.true_mean)))
+    var_x0_err = abs(float(np.var(pooled[:, 0])) - target.true_var[0])
+    mean_ana = float(np.mean(ana_epg))
+    mean_iso = float(np.mean(iso_epg))
+    gain = mean_ana / max(mean_iso, 1e-12)
     print(
-        f"\n[183 Ridge 10D] acc={res_ana.accept_rate:.3f}, max_mean_err={mean_err:.3f}, "
-        f"var_x0={np.var(res_ana.samples[:,0]):.3f} (true {target.true_var[0]:.3f}), "
-        f"ESS/grad ana={res_ana.ess_per_grad:.4f} vs iso={res_iso.ess_per_grad:.4f} ({gain:.2f}x)"
+        f"\n[183 Ridge 10D (2 seeds, rev=True)] tuned iso=({best_eps_iso}, L={best_L_iso}), "
+        f"max_mean_err={mean_err:.3f}, var_x0={np.var(pooled[:,0]):.3f} (true {target.true_var[0]:.3f}), "
+        f"ESS/grad ana={mean_ana:.4f} vs tuned_iso={mean_iso:.4f} ({gain:.2f}x)"
     )
-    assert res_ana.accept_rate > 0.70
-    assert mean_err < 0.25 and var_x0_err < 0.45
-    assert gain > 2.5
+    assert mean_err < 0.22 and var_x0_err < 0.40
+    assert gain > 1.3
 
 
 def test_stitched_half_field_mis_banana_and_four_modes_and_ring():

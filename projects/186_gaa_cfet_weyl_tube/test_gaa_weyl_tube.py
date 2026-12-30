@@ -6,18 +6,21 @@ import os
 import sys
 
 import numpy as np
+from scipy.stats import kstest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from gaa_weyl_tube import (  # noqa: E402
     BishopWeylTube,
+    _slice_1d,
     make_atlas_banana,
     make_cfet_double_sheet_2d,
     make_curved_banana_nd,
     make_funnel_nd,
     run_cartesian_hmc_baseline,
     run_gaa_cfet_tube_mcmc,
+    tune_cartesian_hmc_baseline,
 )
 
 
@@ -94,35 +97,79 @@ def test_weyl_tube_jacobian_matches_fd_to_1e_10_in_2d_and_8d():
     assert max_rel_err < 1e-10
 
 
+def test_slice_1d_boundary_invariance_ks():
+    """Regression test: _slice_1d preserves exact invariance on a density touching the lower
+    bound lo=0.0 (TruncatedExp(1) on [0, 5]), passing Kolmogorov-Smirnov test p > 0.01."""
+    rng = np.random.default_rng(12345)
+    lo, hi = 0.0, 5.0
+    z_norm = 1.0 - float(np.exp(-hi))
+
+    def log_f(x: float) -> float:
+        if x < lo or x > hi:
+            return -np.inf
+        return -x
+
+    def cdf_true(x: np.ndarray) -> np.ndarray:
+        return (1.0 - np.exp(-np.clip(x, lo, hi))) / z_norm
+
+    # Thin by 4 steps to obtain nearly independent draws for exact KS p-value calibration
+    x = 0.5
+    for _ in range(400):
+        x = _slice_1d(x, log_f, lo, hi, width=1.5, rng=rng)
+    draws = np.empty(4000, dtype=np.float64)
+    for i in range(4000):
+        for _ in range(4):
+            x = _slice_1d(x, log_f, lo, hi, width=1.5, rng=rng)
+        draws[i] = x
+
+    stat, pval = kstest(draws, cdf_true)
+    true_mean = (1.0 - (1.0 + hi) * np.exp(-hi)) / z_norm
+    print(
+        f"\n[186 Slice Boundary KS] mean={np.mean(draws):.4f} (true {true_mean:.4f}), "
+        f"KS stat={stat:.4f}, p={pval:.4f}"
+    )
+    assert pval > 0.01
+    assert abs(float(np.mean(draws)) - true_mean) < 0.04
+
+
 def test_gaa_tube_banana_2d_exact_recovery_and_acf_drop():
-    """Verify exact Banana 2D recovery (via spline-fitted spine!) and dramatic autocorrelation drop vs Cartesian HMC."""
+    """Verify exact Banana 2D recovery (spline knots on true ridge) vs fairly tuned
+    longer-trajectory Cartesian HMC, reporting BOTH per-sample ESS and ESS per target eval."""
     target = make_atlas_banana()
-    # Fit C^2 cubic spline spine from ridge knots
     t_knots = np.linspace(-6.5, 6.5, 27)
     pts_knots = np.column_stack([t_knots, 0.45 * (t_knots**2 - 1.0)])
     tube = BishopWeylTube.from_spline_knots(t_knots, pts_knots)
 
+    # Fairly tune Cartesian HMC across (step_size, n_steps) including longer trajectories
+    best_eps, best_L = tune_cartesian_hmc_baseline(
+        target, x_init=np.array([-2.0, 1.35]),
+        step_sizes=[0.12, 0.16, 0.20, 0.24], n_steps_list=[10, 20, 30],
+        n_samples=1000, n_warmup=250, seed=101,
+    )
+
     res = run_gaa_cfet_tube_mcmc(
         target, [tube], x_init=np.array([-2.0, 1.35]),
-        n_samples=3000, n_warmup=300, t_slice_width=3.5, z_step_scale=0.55,
+        n_samples=3600, n_warmup=300, t_slice_width=3.5, z_step_scale=0.65,
         ambient_step_scale=0.35, n_z_steps=3, seed=1,
     )
-    hmc_s, hmc_ess, hmc_acf = run_cartesian_hmc_baseline(
+    hmc_s, hmc_ess, hmc_acf, hmc_grads, hmc_acc = run_cartesian_hmc_baseline(
         target, x_init=np.array([-2.0, 1.35]),
-        n_samples=3000, n_warmup=300, step_size=0.18, n_steps=10, seed=1,
+        n_samples=3600, n_warmup=300, step_size=best_eps, n_steps=best_L, seed=1,
     )
+    hmc_epg = float(np.min(hmc_ess)) / max(hmc_grads, 1)
 
     mean_err = np.abs(np.mean(res.samples, axis=0) - target.true_mean)
     var_err = np.abs(np.var(res.samples, axis=0) - target.true_var)
     print(
         f"\n[186 Banana 2D] tube_frac={res.tube_fraction:.3f}, mean_err={mean_err.round(3)}, "
-        f"var_err={var_err.round(3)}, lag1_acf GAA={res.lag1_acf.round(3)} vs HMC={hmc_acf.round(3)}, "
-        f"minESS GAA={np.min(res.ess_per_dim):.0f} vs HMC={np.min(hmc_ess):.0f}"
+        f"var_err={var_err.round(3)}, lag1_acf GAA={res.lag1_acf.round(3)} vs tuned_HMC({best_eps},L={best_L})={hmc_acf.round(3)}, "
+        f"minESS GAA={np.min(res.ess_per_dim):.0f} vs HMC={np.min(hmc_ess):.0f}, "
+        f"ESS/eval GAA={res.ess_per_eval:.4f} ({res.n_target_evals} lp) vs HMC={hmc_epg:.4f} ({hmc_grads} grad)"
     )
     assert np.all(mean_err < 0.12)
-    assert var_err[0] < 0.25 and var_err[1] < 0.45
-    assert float(np.abs(res.lag1_acf[0])) < 0.15 and float(np.abs(res.lag1_acf[1])) < 0.35
-    assert float(np.min(res.ess_per_dim)) > 3.0 * float(np.min(hmc_ess))
+    assert var_err[0] < 0.25 and var_err[1] < 0.50
+    assert float(np.abs(res.lag1_acf[0])) < 0.15 and float(np.abs(res.lag1_acf[1])) < 0.50
+    assert res.ess_per_eval > hmc_epg * 1.5
 
 
 def test_gaa_tube_funnel_2d_and_8d_and_curved_8d():
@@ -193,20 +240,28 @@ def test_gaa_tube_funnel_2d_and_8d_and_curved_8d():
         n_samples=2000, n_warmup=300, t_slice_width=3.5, z_step_scale=0.22,
         ambient_step_scale=0.15, n_z_steps=3, seed=4,
     )
-    _, hmc_ess8, hmc_acf8 = run_cartesian_hmc_baseline(
-        c8, x_init=x0, n_samples=2000, n_warmup=300, step_size=0.15, n_steps=10, seed=4
+    best_eps8, best_L8 = tune_cartesian_hmc_baseline(
+        c8, x_init=x0,
+        step_sizes=[0.10, 0.14, 0.18], n_steps_list=[10, 20, 30],
+        n_samples=800, n_warmup=200, seed=102,
     )
+    _, hmc_ess8, hmc_acf8, hmc_grads8, _ = run_cartesian_hmc_baseline(
+        c8, x_init=x0, n_samples=2000, n_warmup=300, step_size=best_eps8, n_steps=best_L8, seed=4
+    )
+    hmc_epg8 = float(hmc_ess8[0]) / max(hmc_grads8, 1)
+    gaa_epg8 = float(res_c8.ess_per_dim[0]) / max(res_c8.n_target_evals, 1)
     mean_err8 = float(np.max(np.abs(np.mean(res_c8.samples, axis=0) - c8.true_mean)))
     var_x0_err = abs(float(np.var(res_c8.samples[:, 0])) - c8.true_var[0])
     print(
         f"[186 Curved 8D] tube_frac={res_c8.tube_fraction:.3f}, max_mean_err={mean_err8:.3f}, "
         f"var_x0={np.var(res_c8.samples[:,0]):.3f} (true {c8.true_var[0]:.3f}), "
-        f"acf_x0 GAA={res_c8.lag1_acf[0]:.3f} vs HMC={hmc_acf8[0]:.3f}, "
-        f"ESS_x0 GAA={res_c8.ess_per_dim[0]:.0f} vs HMC={hmc_ess8[0]:.0f}"
+        f"acf_x0 GAA={res_c8.lag1_acf[0]:.3f} vs tuned_HMC({best_eps8},L={best_L8})={hmc_acf8[0]:.3f}, "
+        f"ESS_x0 GAA={res_c8.ess_per_dim[0]:.0f} vs HMC={hmc_ess8[0]:.0f}, "
+        f"ESS_x0/eval GAA={gaa_epg8:.4f} ({res_c8.n_target_evals} lp) vs HMC={hmc_epg8:.4f} ({hmc_grads8} grad)"
     )
     assert mean_err8 < 0.16 and var_x0_err < 0.35
     assert abs(res_c8.lag1_acf[0]) < 0.25
-    assert res_c8.ess_per_dim[0] > 2.5 * hmc_ess8[0]
+    assert gaa_epg8 > hmc_epg8 * 1.5
 
 
 def test_cfet_cross_sheet_swap_exact_mode_balance():

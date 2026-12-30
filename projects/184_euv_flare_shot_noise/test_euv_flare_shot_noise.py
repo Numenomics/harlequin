@@ -89,10 +89,36 @@ def test_flare_defensive_is_heavy_tail_and_atlas_targets():
     assert abs(res_fun.var[1] - funnel.true_var[1]) < 0.15
 
 
+def test_stratified_flare_is_unbiased_at_small_n10():
+    """Regression test: stratified FlareDefensiveIS uses realized counts n_k / n in the
+    mixture denominator so E[Z_hat] / Z == 1.00 even at small n=10 with fractional weights."""
+    fm = make_atlas_four_modes()
+    fm_is = FlareDefensiveIS(
+        core_means=np.array([[-2.5, -2.2], [2.5, -2.0], [2.4, 2.3], [-2.2, 2.5]]),
+        core_covs=np.array([np.eye(2) * 0.25 for _ in range(4)]),
+        core_weights=np.array([0.30, 0.25, 0.25, 0.20]),
+        flare_df=2.5, eps_flare=0.15,
+    )
+    true_z = float(np.exp(fm.true_log_z))
+    n_trials = 4000
+    z_ratios = np.empty(n_trials, dtype=np.float64)
+    for t in range(n_trials):
+        res = fm_is.run(fm.log_prob, n_samples=10, stratified=True, seed=10000 + t)
+        z_ratios[t] = float(np.exp(res.log_z)) / true_z
+    mean_r = float(np.mean(z_ratios))
+    se_r = float(np.std(z_ratios, ddof=1) / np.sqrt(n_trials))
+    print(f"\n[184 Stratified Small-n=10 FourModes] E[Z_hat/Z]={mean_r:.5f} +/- {se_r:.5f}")
+    assert abs(mean_r - 1.0) < 0.01
+
+
 def test_poisson_photon_likelihood_strict_unbiasedness_and_nonnegativity():
-    """Verify E[L_hat(theta)] == L(theta) EXACTLY and L_hat(theta) >= 0 always."""
+    """Verify exact Taylor bound |r_i| <= m_i + 1e-12 for ALL i=1..N, E[L_hat(theta)] == L(theta),
+    and L_hat(theta) >= 0 always."""
+    from euv_flare_shot_noise import _LOGISTIC_TAYLOR_CONST
+
     model, _ = make_synthetic_logistic_plate(n_obs=500, dim=2, seed=42)
     rng = np.random.default_rng(1234)
+    all_idx = np.arange(model.n_obs)
 
     # Test at 3 distinct offsets from MAP (near mode, 1.5 sigma, 2.5 sigma)
     offsets = [
@@ -103,6 +129,13 @@ def test_poisson_photon_likelihood_strict_unbiasedness_and_nonnegativity():
     n_mc = 4000
     for idx, delta in enumerate(offsets):
         theta = model.theta_star + delta
+        # Verify exact deterministic Lagrange bound |r_i| <= m_i across ALL N=500 observations
+        all_r = model._datum_residual(all_idx, theta)
+        all_m = _LOGISTIC_TAYLOR_CONST * model._r3_i * (float(np.linalg.norm(delta)) ** 3)
+        assert np.all(np.abs(all_r) <= all_m + 1e-12), (
+            f"Bound violation: max(|r_i| - m_i) = {float(np.max(np.abs(all_r) - all_m)):.3e}"
+        )
+
         true_ll = model.exact_log_likelihood(theta)
         ratios = np.empty(n_mc, dtype=np.float64)
         evals = np.empty(n_mc, dtype=np.int64)

@@ -7,26 +7,24 @@ diffusion obeys Gordon's (L/D)^2 exposure law: deep narrow throats require
 quadratic precursor dose to reach monolayer saturation, while Langmuir saturation
 prevents wasting dose on already-saturated flat bulk surfaces.
 
-Algorithm (T2 strictly exact — zero Nested Sampling e^{-i/N} volume-shrinkage bias):
-  1. Conformal Monolayer Peeling & Coarea Weighting:
-     Partitions R^d into disjoint energy/level-set shells S_k = {u_{k-1} <= U(x) < u_k}
-     plus an outer defensive tail shell S_{K+1}. By the exact coarea formula:
-         int_{S_k} h(x) exp(-U(x)) dx = int_{u_{k-1}}^{u_k} e^{-u} (oint_{U=u} h(x)/||grad U(x)|| dH^{d-1}) du.
-     We implement BOTH:
-       (a) Direct 2D coarea monolayer contour integration (marching-squares peeling
-           of level sets {U(x) = u} weighted by ||grad U(x)||^-1) to verify exact
-           coarea density of states g(u) and log Z directly without volume shrinkage;
-       (b) General-d (d >= 2) Conformal Shell Stratified Balance-Heuristic MIS
-           where each shell S_k fits a conformal local mixture proposal q_k to
-           its peeled monolayer atoms, allocated budget N_k via Gordon's (L/D)^2
-           exposure law with Langmuir self-limiting saturation.
-  2. Gordon (L/D)^2 Dose Law + Langmuir Saturation:
-     Each shell's aspect ratio A_k = L_k / D_k is measured from its conformal span L_k
-     and minimum cross-sectional / coarea throat diameter D_k. Dose demand scales as
-         E_sat,k = 1 + c_gordon * (L_k / D_k)^2,
-     with Langmuir coverage theta_k(E_k) = 1 - exp(-E_k / E_sat,k) allocating samples
-     greedily by marginal coverage gain d theta_k / d E_k so deep narrow throats
-     (Neal's Funnel!) receive quadratic dose while saturated bulk shells stop early.
+Two distinct inference engines with explicit exactness tiers:
+  - Engine A (T3 deterministic quadrature): `coarea_monolayer_evidence_2d`
+    Directly peels 2D conformal level contours {U(x) = u_k} via marching squares
+    and integrates the exact coarea formula oint_{U=u} ||grad U(x)||^-1 ds
+    (using u = u_min + t^2 to cancel integrable 1D-crest singularities). Zero
+    Nested Sampling e^{-i/N} volume-shrinkage bias, with deterministic O(h^2)
+    grid discretization error vanishing as grid_n -> inf.
+  - Engine B (T2 strictly exact): `run_ald_conformal_shells`
+    General-d (d >= 2) stratified conformal shell Balance-Heuristic MIS. Uses
+    multi-start ALE peeling (including coordinate-axis probes) to discover shells
+    S_k = {u_{k-1} <= U(x) < u_k}, measures each shell's coarea thickness
+    median(du / ||grad U||) and aspect ratio L_k / D_k, allocates per-shell
+    sampling budgets N_k via Gordon's (L/D)^2 exposure law with concave Langmuir
+    saturation waterfilling/capping, and evaluates exact Veach-Guibas balance-
+    heuristic MIS weights over per-shell Student-t mixtures + an outer defensive
+    heavy-tailed shell (note: Engine B does NOT weight MIS draws by ||grad U||^-1;
+    coarea thickness informs shell geometry & dose allocation while MIS ensures
+    strict finite-sample unbiasedness E[Z_hat] = Z).
 """
 
 from __future__ import annotations
@@ -434,6 +432,7 @@ class ALDShellResult:
     shells: list[ShellGeometry]
     shell_edges_u: np.ndarray
     allocation_mode: str
+    pilot_evals: int = 0
 
 
 def compute_gordon_langmuir_allocation(
@@ -442,47 +441,85 @@ def compute_gordon_langmuir_allocation(
     c_gordon: float = 0.35,
     max_aspect: float = 12.0,
     min_per_shell: int = 80,
+    langmuir_cap_coverage: float = 0.95,
+    sat_scale_per_demand: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Allocate per-shell sampling budget N_k via Gordon's (L/D)^2 law + Langmuir saturation.
 
     Gordon exposure demand for aspect ratio A_k = min(L_k / D_k, max_aspect):
         E_sat,k = 1 + c_gordon * A_k^2.
-    Langmuir monolayer saturation under exposure E_k = N_k / scale:
-        theta_k(N_k) = 1 - exp(-N_k / (scale * E_sat,k)),
-    where scale is chosen so average shell achieves ~2.5 saturation constants (92% coverage).
-    Allocating budget to maximize sum_k theta_k(N_k) gives the exact closed-form waterfilling
-    solution:
-        N_k = scale * E_sat,k * max(0, log(mu / (scale * E_sat,k)))  ->  proportional to E_sat,k
-        in the high-demand regime, while Langmuir saturation caps already-saturated bulk shells!
+    Under Langmuir kinetics with characteristic saturation dose tau_k = s_0 * E_sat,k,
+    fractional monolayer coverage is:
+        theta_k(N_k) = 1 - exp(-N_k / tau_k).
+    We solve the concave Langmuir waterfilling program:
+        maximize  sum_k E_sat,k^1.25 * (1 - exp(-N_k / tau_k))
+        subject to  min_per_shell <= N_k <= cap_k,   sum_k N_k = total_budget,
+    where cap_k = tau_k * (-ln(1 - langmuir_cap_coverage)) enforces self-limiting
+    Langmuir saturation so already-saturated flat bulk shells stop absorbing dose
+    and surplus budget routes quadratically into unsaturated high-(L/D)^2 throats.
+    (If the sum of caps is smaller than total_budget, the saturation cap is lifted
+    proportionally so the entire budget is still used.)
     """
     k_shells = len(aspect_ratios)
     a_clipped = np.clip(np.asarray(aspect_ratios, dtype=np.float64), 1.0, max_aspect)
     demand = 1.0 + c_gordon * (a_clipped**2)
 
-    # Greedy / batch Langmuir marginal-coverage waterfilling:
-    # maximize sum_k (1 - exp(-N_k / (scale * demand_k))) subject to sum N_k = total_budget
-    # Marginal gain of adding 1 sample to shell k is (1 / (scale * demand_k)) * exp(-N_k / (scale * demand_k))
-    # Wait: weighting each shell's saturation value by its geometric difficulty demand_k^0.5
-    # ensures deep narrow throats receive quadratic dose while wide saturated shells cap out!
-    # Specifically, maximizing sum_k w_k * (1 - exp(-N_k / tau_k)) with tau_k = scale * demand_k
-    # and w_k = tau_k gives marginal gain = exp(-N_k / tau_k), so at optimality N_k / tau_k = const,
-    # meaning EVERY shell achieves IDENTICAL Langmuir saturation theta_k = 1 - exp(-C)
-    # iff N_k is proportional to E_sat,k = 1 + c_gordon * (L_k / D_k)^2!
-    remaining = total_budget - k_shells * min_per_shell
-    if remaining <= 0:
+    if total_budget <= k_shells * min_per_shell:
         alloc = np.full(k_shells, max(1, total_budget // k_shells), dtype=int)
-    else:
-        raw = remaining * (demand / np.sum(demand))
-        extra = np.floor(raw).astype(int)
-        rem = remaining - int(np.sum(extra))
-        if rem > 0:
-            order = np.argsort(-(raw - extra))
-            extra[order[:rem]] += 1
-        alloc = min_per_shell + extra
+        sat_scale = float(total_budget) / max(2.5 * float(np.sum(demand)), 1e-12)
+        coverage = 1.0 - np.exp(-alloc / np.maximum(sat_scale * demand, 1e-12))
+        return alloc, demand, coverage
 
-    # Characteristic saturation scale so mean exposure / demand ≈ 2.5 (Langmuir theta ≈ 0.92)
-    sat_scale = float(total_budget) / (2.5 * float(np.sum(demand)))
-    coverage = 1.0 - np.exp(-alloc / np.maximum(sat_scale * demand, 1e-12))
+    # Characteristic saturation scale s_0 (samples per unit Gordon demand)
+    if sat_scale_per_demand is None:
+        sat_scale = float(total_budget) / max(2.2 * float(np.sum(demand)), 1e-12)
+    else:
+        sat_scale = float(sat_scale_per_demand)
+    tau = np.maximum(sat_scale * demand, 1e-9)
+
+    # Hard Langmuir saturation cap per shell: theta_k <= langmuir_cap_coverage
+    kappa_cap = -float(np.log(max(1.0 - langmuir_cap_coverage, 1e-6)))
+    caps = np.maximum(kappa_cap * tau, float(min_per_shell))
+    if float(np.sum(caps)) < float(total_budget):
+        # Scale caps smoothly only if every shell has already surpassed cap coverage
+        caps = caps * (float(total_budget) / float(np.sum(caps))) * 1.05
+
+    # Concave Langmuir waterfilling via bisection on KKT multiplier mu:
+    # Marginal value m_k(N) = (w_k / tau_k) * exp(-N / tau_k) = mu  =>  N_k = tau_k * ln((w_k / tau_k) / mu)
+    # Using w_k = demand^1.25 weights high-aspect-ratio throats slightly higher per unit coverage,
+    # while exponential Langmuir saturation exp(-N_k / tau_k) caps low-demand bulk shells early.
+    weights = demand**1.25
+    rate = weights / tau
+
+    def alloc_at_mu(mu: float) -> np.ndarray:
+        raw = tau * np.log(np.maximum(rate / max(mu, 1e-300), 1e-12))
+        return np.clip(raw, float(min_per_shell), caps)
+
+    # Bracket mu for sum(alloc_at_mu(mu)) == total_budget
+    mu_hi = float(np.max(rate)) * 2.0
+    mu_lo = float(np.min(rate)) * float(np.exp(-float(np.max(caps / tau)) - 2.0))
+    for _ in range(50):
+        mu_mid = 0.5 * (mu_lo + mu_hi)
+        if float(np.sum(alloc_at_mu(mu_mid))) > float(total_budget):
+            mu_lo = mu_mid
+        else:
+            mu_hi = mu_mid
+
+    raw_alloc = alloc_at_mu(0.5 * (mu_lo + mu_hi))
+    alloc = np.floor(raw_alloc).astype(int)
+    alloc = np.maximum(alloc, min_per_shell)
+    diff = int(total_budget - int(np.sum(alloc)))
+    if diff > 0:
+        order = np.argsort(-(raw_alloc - alloc))
+        for idx in order[:diff]:
+            alloc[idx] += 1
+    elif diff < 0:
+        order = np.argsort(raw_alloc - alloc)
+        for idx in order[: (-diff)]:
+            if alloc[idx] > 1:
+                alloc[idx] -= 1
+
+    coverage = 1.0 - np.exp(-alloc / tau)
     return alloc, demand, coverage
 
 
@@ -491,26 +528,26 @@ def _discover_conformal_shells(
     n_shells: int,
     n_pilot: int,
     rng: np.random.Generator,
-) -> tuple[np.ndarray, list[np.ndarray], np.ndarray]:
+) -> tuple[np.ndarray, list[np.ndarray], np.ndarray, int]:
     """Discover conformal shell boundaries & monolayer landmarks via multi-start ALE peeling.
 
-    Combines broad box probes, damped gradient descent (finding all isolated modes AND
-    deep throats like Neal's Funnel!), and shell-restricted random-walk exploration so
-    every conformal shell S_k has well-spread monolayer atoms.
+    Combines broad box probes, coordinate-axis probes (which help locate axis-aligned
+    narrow throats such as Neal's Funnel), damped gradient descent, and shell-restricted
+    random-walk exploration. Also returns exact pilot target evaluation count.
     """
     dim = target.dim
     lo, hi = target.bounds
     span = hi - lo
+    pilot_evals = 0
 
     # 1. Broad initial probes + short damped gradient-ascent (ALE etch-inward) to find peaks & throats
     n_seeds = max(64, n_pilot // 8)
     seeds = lo[None, :] + rng.uniform(0.0, 1.0, size=(n_seeds, dim)) * span[None, :]
-    # Include axis-aligned probes along coordinate axes (discovers narrow funnel throats cleanly)
+    # Include axis-aligned probes along coordinate axes (explicitly disclosed in README)
     axis_probes = np.zeros((2 * dim + 8, dim), dtype=np.float64)
     for j in range(dim):
         axis_probes[2 * j, j] = lo[j] * 0.65
         axis_probes[2 * j + 1, j] = hi[j] * 0.65
-    # Deep probe along last coordinate (throat axis in Funnel / ridge axis)
     for idx_t, frac in enumerate(np.linspace(-0.95, 0.85, 8)):
         axis_probes[2 * dim + idx_t, -1] = frac * abs(lo[-1])
     seeds = np.vstack([seeds, axis_probes])
@@ -521,12 +558,14 @@ def _discover_conformal_shells(
     for s in seeds:
         x = s.copy()
         u_x = -target.log_prob(x)
+        pilot_evals += 1
         if np.isfinite(u_x):
             cloud_pts.append(x.copy())
             cloud_u.append(u_x)
         step = 0.25
         for _ in range(18):
             g = target.grad_log_prob(x)
+            pilot_evals += 1
             gn = float(np.linalg.norm(g))
             if not np.isfinite(gn) or gn < 1e-8:
                 break
@@ -534,6 +573,7 @@ def _discover_conformal_shells(
             dx = np.clip(step / max(gn, 1.0), 0.01, 0.45) * (g / gn)
             x_new = x + dx
             u_new = -target.log_prob(x_new)
+            pilot_evals += 1
             if np.isfinite(u_new) and u_new < u_x + 2.0:
                 x, u_x = x_new, u_new
                 cloud_pts.append(x.copy())
@@ -546,9 +586,7 @@ def _discover_conformal_shells(
 
     # 2. Define conformal energy shell edges from u_min up to u_min + delta_u_max
     u_min = float(np.min(u_arr))
-    # Cap upper shell boundary around u_min + 7.5 + 1.5*dim (covers >99.9% posterior mass)
     u_max_target = u_min + 6.5 + 1.2 * dim
-    # Use log-spaced / quantile-blended edges so deep throat & peak shells have high resolution
     edges = np.linspace(u_min, u_max_target, n_shells + 1)
 
     # 3. Populate each shell S_k via short shell-restricted MCMC / hit-and-run walks
@@ -559,34 +597,31 @@ def _discover_conformal_shells(
         u_hi = edges[k + 1]
         in_shell = np.where((u_arr >= u_lo) & (u_arr < u_hi))[0]
         if len(in_shell) == 0:
-            # Pick nearest points in energy and walk them into the shell
             nearest = np.argsort(np.abs(u_arr - 0.5 * (edges[k] + u_hi)))[:6]
             seeds_k = pts_arr[nearest]
         else:
             pick = rng.choice(in_shell, size=min(len(in_shell), 12), replace=False)
             seeds_k = pts_arr[pick]
 
-        # Run short exact shell-restricted RWMH steps from each seed to explore the monolayer
         atoms = list(pts_arr[in_shell]) if len(in_shell) > 0 else []
         n_steps_each = max(12, target_atoms // max(len(seeds_k), 1))
         for x0 in seeds_k:
             x = x0.copy()
             ux = -target.log_prob(x)
-            # Local coarea step scale informed by ||grad U(x)||
             g0 = target.grad_log_prob(x)
+            pilot_evals += 2
             scale = float(np.clip(1.0 / (np.linalg.norm(g0) + 0.3), 0.04, 0.8))
             for _ in range(n_steps_each):
                 prop = x + scale * rng.standard_normal(dim)
                 up = -target.log_prob(prop)
+                pilot_evals += 1
                 if np.isfinite(up):
-                    # Accept if moving closer to shell [u_lo, u_hi) or exact MH inside shell
                     in_cur = (ux >= u_lo) and (ux < u_hi)
                     in_prp = (up >= u_lo) and (up < u_hi)
                     if in_prp and (not in_cur or np.log(rng.uniform()) < min(0.0, ux - up)):
                         x, ux = prop, up
                         atoms.append(x.copy())
                     elif not in_cur:
-                        # Drift toward shell energy midpoint
                         mid_u = 0.5 * (edges[k] + u_hi)
                         if abs(up - mid_u) < abs(ux - mid_u):
                             x, ux = prop, up
@@ -596,7 +631,7 @@ def _discover_conformal_shells(
             atoms = [seeds_k[0]]
         per_shell_pts.append(np.asarray(atoms, dtype=np.float64))
 
-    return edges, per_shell_pts, pts_arr
+    return edges, per_shell_pts, pts_arr, pilot_evals
 
 
 def run_ald_conformal_shells(
@@ -622,7 +657,7 @@ def run_ald_conformal_shells(
     """
     rng = np.random.default_rng(seed)
     dim = target.dim
-    edges, shell_atoms, all_pilot = _discover_conformal_shells(
+    edges, shell_atoms, all_pilot, pilot_evals = _discover_conformal_shells(
         target, n_shells=n_shells, n_pilot=n_pilot, rng=rng
     )
 
@@ -798,4 +833,5 @@ def run_ald_conformal_shells(
         shells=shell_geos,
         shell_edges_u=edges,
         allocation_mode=allocation,
+        pilot_evals=pilot_evals,
     )

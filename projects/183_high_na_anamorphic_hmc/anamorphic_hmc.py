@@ -470,8 +470,10 @@ class Rank1AnamorphicMetric:
 
     def kinetic_and_logdet(self, q: np.ndarray, p: np.ndarray) -> float:
         """Return 0.5 * log det M(q) + 0.5 * p^T M(q)^-1 p in O(d)."""
+        if not np.all(np.isfinite(p)) or float(np.max(np.abs(p))) > 1e8:
+            return np.inf
         p2 = float(np.dot(p, p))
-        if not np.isfinite(p2) or p2 > 1e18:
+        if not np.isfinite(p2) or p2 > 1e16:
             return np.inf
         w = self.director.value(q)
         det_m, beta = self._stats(w)
@@ -500,6 +502,7 @@ class AnamorphicHMCResult:
     samples: np.ndarray
     accept_rate: float
     reversibility_rejects: int
+    max_accepted_rev_err: float
     n_grad_evals: int
     ess_per_dim: np.ndarray
     ess_per_grad: float
@@ -591,11 +594,13 @@ def _glf_step(
 
     if metric.alpha == 1.0 or isinstance(metric.director, ConstantDirectorField):
         q_cur = q + step_size * metric.inv_matvec(q, p_mid)
-        if not np.all(np.isfinite(q_cur)):
+        if not np.all(np.isfinite(q_cur)) or float(np.dot(q_cur, q_cur)) > 1e12:
             return q, p, grad_u_q, False, 0
         grad_u_new = grad_u_fn(q_cur)
+        if not np.all(np.isfinite(grad_u_new)):
+            return q, p, grad_u_q, False, 1
         p_new = p_mid - half * grad_u_new
-        if not np.all(np.isfinite(p_new)):
+        if not np.all(np.isfinite(p_new)) or float(np.dot(p_new, p_new)) > 1e12:
             return q, p, grad_u_q, False, 1
         return q_cur, p_new, grad_u_new, True, 1
 
@@ -670,14 +675,22 @@ def run_anamorphic_hmc(
     step_size: float = 0.25,
     n_steps: int = 12,
     geodesic_substeps: int = 4,
-    check_reversibility: bool = False,
+    check_reversibility: bool = True,
     rev_tol: float = 1e-7,
     seed: int = 0,
 ) -> AnamorphicHMCResult:
-    """Run strictly MH-exact High-NA Anamorphic Rank-1 HMC (T2)."""
+    """Run strictly MH-exact High-NA Anamorphic Rank-1 HMC (T2).
+
+    `check_reversibility=True` (default) enforces exact backward fixed-point
+    reversibility for state-dependent metrics (rejecting any non-reversible
+    proposal to guarantee strict detailed balance). For constant metrics,
+    explicit leapfrog is algebraically reversible without fixed-point solves.
+    """
     rng = np.random.default_rng(seed)
     q = np.asarray(q_init, dtype=np.float64).copy()
     dim = target.dim
+    is_constant = metric.alpha == 1.0 or isinstance(metric.director, ConstantDirectorField)
+    do_rev_check = bool(check_reversibility and not is_constant)
 
     def grad_u(x: np.ndarray) -> np.ndarray:
         return -target.grad_log_prob(x)
@@ -689,6 +702,7 @@ def run_anamorphic_hmc(
     samples = np.empty((n_samples, dim), dtype=np.float64)
     accepted = 0
     rev_rejects = 0
+    max_accepted_rev_err = 0.0
     total_iters = n_warmup + n_samples
 
     for it in range(total_iters):
@@ -705,21 +719,25 @@ def run_anamorphic_hmc(
         if not ok:
             rev_rejects += 1
         else:
-            # Optional strict backward reversibility check (Zappa/Lelievre exactness guard)
             rev_ok = True
-            if check_reversibility:
+            rev_err = 0.0
+            if do_rev_check:
                 q_back, p_back, _, ok_b, ng_b = integrate_glf(
                     q_prop, -p_prop, gu_prop, grad_u, metric, eps, n_steps,
                     geodesic_substeps=geodesic_substeps,
                 )
                 n_grads += ng_b
-                if (
-                    not ok_b
-                    or float(np.max(np.abs(q_back - q))) > rev_tol
-                    or float(np.max(np.abs(p_back + p))) > rev_tol
-                ):
+                if not ok_b:
                     rev_ok = False
                     rev_rejects += 1
+                else:
+                    rev_err = max(
+                        float(np.max(np.abs(q_back - q))),
+                        float(np.max(np.abs(p_back + p))),
+                    )
+                    if rev_err > rev_tol:
+                        rev_ok = False
+                        rev_rejects += 1
 
             if rev_ok:
                 u_prop = -target.log_prob(q_prop)
@@ -729,6 +747,8 @@ def run_anamorphic_hmc(
                     q, u_q, gu_q = q_prop, u_prop, gu_prop
                     if it >= n_warmup:
                         accepted += 1
+                        if rev_err > max_accepted_rev_err:
+                            max_accepted_rev_err = rev_err
 
         if it >= n_warmup:
             samples[it - n_warmup] = q
@@ -739,10 +759,38 @@ def run_anamorphic_hmc(
         samples=samples,
         accept_rate=accepted / max(n_samples, 1),
         reversibility_rejects=rev_rejects,
+        max_accepted_rev_err=max_accepted_rev_err,
         n_grad_evals=n_grads,
         ess_per_dim=ess,
         ess_per_grad=min_ess / max(n_grads, 1),
     )
+
+
+def tune_isotropic_hmc(
+    target: TargetSpec,
+    q_init: np.ndarray,
+    step_sizes: Sequence[float],
+    n_steps_list: Sequence[int],
+    n_samples: int = 1200,
+    n_warmup: int = 300,
+    seed: int = 0,
+) -> tuple[float, int, AnamorphicHMCResult]:
+    """Grid-tune isotropic Euclidean HMC fairly over (step_size, n_steps) by ESS/grad."""
+    best_score = -1.0
+    best_cfg = (float(step_sizes[0]), int(n_steps_list[0]))
+    best_res: AnamorphicHMCResult | None = None
+    for eps in step_sizes:
+        for n_st in n_steps_list:
+            res = run_isotropic_hmc(
+                target, q_init=q_init, n_samples=n_samples, n_warmup=n_warmup,
+                step_size=float(eps), n_steps=int(n_st), seed=seed,
+            )
+            if res.accept_rate >= 0.45 and res.ess_per_grad > best_score:
+                best_score = res.ess_per_grad
+                best_cfg = (float(eps), int(n_st))
+                best_res = res
+    assert best_res is not None
+    return best_cfg[0], best_cfg[1], best_res
 
 
 def run_isotropic_hmc(

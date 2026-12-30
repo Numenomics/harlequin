@@ -1,32 +1,34 @@
 # 185 · Self-Limiting ALD/ALE Conformal Monolayer Shell Peeling
 
-**Exactness tier:** `T2` (strictly exact coarea-weighted monolayer peeling & stratified balance-heuristic MIS — zero Nested Sampling $e^{-i/N}$ volume-shrinkage bias)
+**Exactness tier:**
+- **Engine A (`coarea_monolayer_evidence_2d`):** `T3` (deterministic 2D coarea marching-squares grid quadrature using exact $\|\nabla U\|^{-1}$ weighting — zero Nested Sampling $e^{-i/N}$ volume-shrinkage assumption, deterministic $O(h^2)$ grid discretization error vanishing as `grid_n -> inf`).
+- **Engine B (`run_ald_conformal_shells`):** `T2` (strictly finite-sample unbiased stratified conformal shell Balance-Heuristic MIS in arbitrary $d \ge 2$; coarea thickness $\Delta u / \|\nabla U\|$ informs shell geometry and Gordon/Langmuir dose allocation, while MIS weights guarantee $\mathbb E[\hat Z] = Z$ without weighting MIS draws by $\|\nabla U\|^{-1}$).
 
 ## Wild DNA Gene
 
-Atomic Layer Deposition (ALD) and Atomic Layer Etching (ALE) grow or strip **conformal single-atom-thick monolayers** via self-limiting Langmuir surface chemistry. Inside high-aspect-ratio 3D trenches or vias of depth $L$ and diameter $D$, Knudsen diffusion obeys **Gordon's $(L/D)^2$ exposure law**: precursor dose needed to conformally coat the bottom of a narrow throat scales quadratically with $(L/D)^2$, while self-limiting Langmuir saturation prevents wasting exposure on already-saturated flat bulk surfaces.
+Atomic Layer Deposition (ALD) and Atomic Layer Etching (ALE) grow or strip **conformal single-atom-thick monolayers** via self-limiting Langmuir surface chemistry. Inside high-aspect-ratio 3D trenches or vias of depth $L$ and diameter $D$, Knudsen diffusion obeys **Gordon's $(L/D)^2$ exposure law**: precursor dose needed to conformally coat the bottom of a narrow throat scales quadratically with $(L/D)^2$, while self-limiting Langmuir saturation caps dose on already-saturated flat bulk surfaces.
 
 ## Mathematical Formulation
 
-### 1. Exact Coarea Monolayer Weighting (Zero Nested Sampling Shrinkage Bias)
-Partition $\mathbb R^d$ into disjoint conformal energy shells $S_k = \{x : u_{k-1} \le U(x) < u_k\}$ ($k = 1, \dots, K$, plus an outer heavy-tailed tail shell $S_{K+1} = \{U(x) \ge u_K\}$). By the exact coarea formula:
+### Engine A: Direct 2D Coarea Monolayer Quadrature (`T3`)
+By the coarea formula,
 $$\int_{S_k} h(x)\,e^{-U(x)}\,dx = \int_{u_{k-1}}^{u_k} e^{-u}\left(\oint_{\{U(x)=u\}} \frac{h(x)}{\|\nabla U(x)\|}\,d\mathcal H^{d-1}(x)\right) du.$$
-In `coarea_monolayer_evidence_2d`, we directly peel conformal contours $\{U(x) = u\}$ and integrate $\|\nabla U(x)\|^{-1} ds$ under the singularity-removing change of variables $u = u_{\min} + t^2$ ($du = 2t\,dt$), which stays $C^\infty$ at 0D peaks (Banana, Four Modes) while cancelling the integrable $(u - u_{\min})^{-1/2}$ coarea singularity along 1D crests (Ring/Donut). No Nested Sampling $X_i \approx e^{-i/N}$ stochastic volume-shrinkage assumption is ever made.
+`coarea_monolayer_evidence_2d` peels conformal contours $\{U(x) = u\}$ on a 2D grid and integrates $\|\nabla U(x)\|^{-1} ds$ under the change of variables $u = u_{\min} + t^2$ ($du = 2t\,dt$), which stays $C^\infty$ at 0D point peaks (Banana, Four Modes) while removing the integrable $(u - u_{\min})^{-1/2}$ coarea singularity along 1D crests (Ring/Donut).
 
-### 2. Gordon $(L/D)^2$ Exposure Law & Self-Limiting Langmuir Saturation
-For each shell $S_k$ discovered by multi-start ALE peeling, we measure its conformal coarea thickness $\tau_k = \mathrm{median}(\Delta u_k / \|\nabla U\|)$, characteristic span/depth $L_k$, and narrowest cross-sectional/gradient throat width $D_k$, giving aspect ratio $A_k = L_k / D_k \ge 1$. Gordon's exposure demand and Langmuir coverage obey:
-$$E_{\mathrm{sat}, k} = 1 + c_{\mathrm{Gordon}} A_k^2, \qquad \theta_k(N_k) = 1 - \exp\!\left(-\frac{N_k}{s\,E_{\mathrm{sat}, k}}\right),$$
-allocating $N_k \propto E_{\mathrm{sat}, k}$ so deep narrow throats (Neal's Funnel!) receive quadratic sampling dose while flat wide mouths reach Langmuir saturation without over-allocation.
+### Engine B: General-$d$ Gordon $(L/D)^2$ + Langmuir-Capped Stratified Shell MIS (`T2`)
+1. **Multi-start ALE shell discovery:** Runs broad box probes, coordinate-axis probes (explicitly disclosed below), damped gradient-ascent peeling, and short shell-restricted RWMH walks to populate shells $S_k = \{u_{k-1} \le U(x) < u_k\}$ ($k=1,\dots,K$).
+2. **Gordon $(L/D)^2$ + concave Langmuir waterfilling & saturation cap:** Measures each shell's aspect ratio $A_k = L_k / D_k$ from span/depth $L_k$ vs. cross-section/inverse-gradient width $D_k$, giving demand $E_{\mathrm{sat}, k} = 1 + c_{\mathrm{Gordon}} A_k^2$ and saturation scale $\tau_k = s_0 E_{\mathrm{sat}, k}$. Solves the concave Langmuir waterfilling program
+   $$\max_{N_{\min} \le N_k \le N_k^{\mathrm{cap}}} \sum_{k=1}^K E_{\mathrm{sat},k}^{1.25}\big(1 - e^{-N_k / \tau_k}\big) \quad \text{s.t. } \sum_k N_k = N_{\mathrm{tot}}$$
+   by KKT bisection, where $N_k^{\mathrm{cap}} = \tau_k(-\ln(1 - \theta_{\mathrm{cap}}))$ actively caps already-saturated low-$A_k$ bulk shells at coverage $\theta_{\mathrm{cap}} = 0.95$ and routes surplus budget into unsaturated high-$(L/D)^2$ throats.
+3. **Exact Balance-Heuristic MIS:** Fits compact Student-$t$ sub-clusters inside each shell plus a defensive heavy-tailed outer shell $q_{K+1}$, weighting all draws by $w(x_i) = \tilde\pi(x_i) / \sum_{m=1}^{K+1} \frac{N_m}{N_{\mathrm{tot}}} q_m(x_i)$.
 
-### 3. General-$d$ Exact Stratified Shell Balance-Heuristic MIS (`T2`)
-Each shell $S_k$ fits a compact conformal Student-$t$ sub-cluster mixture $q_k(x)$ to its peeled monolayer atoms (capturing disconnected modes and narrow throat filaments), combined with a defensive heavy-tailed outer shell $q_{K+1}(x)$ via exact Veach–Guibas balance-heuristic MIS weights:
-$$w(x_i) = \frac{\tilde\pi(x_i)}{\sum_{m=1}^{K+1} \frac{N_m}{N_{\mathrm{tot}}} q_m(x_i)}, \qquad \hat Z = \frac{1}{N_{\mathrm{tot}}}\sum_{i=1}^{N_{\mathrm{tot}}} w(x_i).$$
-This guarantees strictly unbiased $\hat Z$ and per-shell masses $\hat Z_k$ in arbitrary dimension $d \ge 2$.
+## Assumptions & Disclosure Notes
+- **Pilot discovery cost & axis probes:** Engine B's shell discovery uses ~`4,150–4,560` pilot target evaluations (density + gradient) in 2D and includes $2d + 8$ coordinate-axis probes (which specifically aid discovery of axis-aligned narrow throats such as Neal's Funnel; on arbitrarily rotated throats, pilot discovery relies on the random multi-start peeling seeds).
+- **Engine separation:** Engine A directly integrates $\|\nabla U\|^{-1}$ (`T3` deterministic grid); Engine B achieves strict `T2` unbiasedness via stratified Balance-Heuristic MIS and uses $\|\nabla U\|^{-1}$ only to characterize shell geometry and allocate Gordon/Langmuir sample budgets.
 
 ## Inference Atlas Visual Notes
 
-- **2D / 3D visual storytelling:** **Top-tier candidate for live Inference Atlas promotion.** Peeling/depositing glowing conformal energy monolayers one shell at a time — visibly thickening in flat valleys and thinning into crisp filaments down the Funnel throat, colored by Gordon $(L/D)^2$ exposure dose as Langmuir saturation fills each layer — directly contrasts with Nested Sampling (already in Atlas as Harlequin 16) while visually explaining *why* coarea weighting $\|\nabla U\|^{-1}$ eliminates volume-shrinkage bias!
-- **Implementation footprint:** Marching-squares contour peeling (`coarea_monolayer_evidence_2d`) + stratified shell MIS run smoothly in real time in 2D Rust/WASM.
+- **2D / 3D visual storytelling:** **Strong candidate for live Inference Atlas promotion.** Peeling/depositing glowing conformal energy monolayers one shell at a time — visibly thickening in flat valleys and thinning into crisp filaments down the Funnel throat, colored by Gordon $(L/D)^2$ exposure dose as Langmuir saturation fills each layer — directly contrasts with Nested Sampling (Harlequin 16) while visually showing how coarea thickness $\|\nabla U\|^{-1}$ replaces stochastic $e^{-i/N}$ shrinkage.
 
 ## Measured Test & Benchmark Results
 
@@ -34,11 +36,12 @@ Command: `pytest -q -s harlequin/projects/185_ald_ale_conformal_shells/test_ald_
 
 | Test / Benchmark | Result | Verbatim Measured Output |
 |---|---|---|
-| Direct 2D Coarea Peeling — Banana | pass | `logZ=1.2796` (true `1.2581`, err `0.0216`), `mean_err=0.0101`, `var_err=0.1358` |
-| Direct 2D Coarea Peeling — Four Modes | pass | **`logZ=1.8374` (true `1.8379`, err `0.0005`)**, `mean_err=0.0218`, `var_err=0.0018` |
-| Direct 2D Coarea Peeling — Ring | pass | **`logZ=2.4811` (true `2.4691`, err `0.0119`)**, `mean_err=0.0000`, `var_err=0.0017` |
-| Atlas 2D Funnel (`sigma_y=1.35`, Gordon ALD) | pass | `logZ=2.1520` (true `2.1380`), `y_mean=-0.024`, `y_var=1.758` (true `1.823`), `P(y<-2)=0.0724` (true `0.0692`), `ESS=872` |
-| **Gordon $(L/D)^2$ vs. Uniform Ablation** (Deep Funnel $\sigma_y=2.0$, 8 seeds, $P(y<-3)$) | pass | Gordon: `RMSE(logZ)=0.0147`, **`throat_RMSE=0.0032`** (`ESS=1381`) vs Uniform: `RMSE(logZ)=0.0104`, `throat_RMSE=0.0093` (`ESS=1422`) — **`2.9×` lower throat RMSE (`8.4×` throat variance reduction)** |
-| ALD Conformal Shells — Banana 2D | pass | `logZ=1.2330` (true `1.2581`, err `0.0251`), `max_mean_err=0.0296`, `ESS=739` |
-| ALD Conformal Shells — Four Modes 2D | pass | `logZ=1.8818` (true `1.8379`, err `0.0439`), `max_mean_err=0.1057`, `ESS=1124` |
-| ALD Conformal Shells — 6D Funnel (`d=6` sanity) | pass | **`logZ=5.4956` (true `5.5136`, err `0.0180`)**, `max_mean_err=0.0466`, `ESS=1607` |
+| Engine A (`T3`) 2D Coarea Peeling — Banana | pass | `logZ=1.2796` (true `1.2581`, err `0.0216`), `mean_err=0.0101`, `var_err=0.1358` |
+| Engine A (`T3`) 2D Coarea Peeling — Four Modes | pass | **`logZ=1.8374` (true `1.8379`, err `0.0005`)**, `mean_err=0.0218`, `var_err=0.0018` |
+| Engine A (`T3`) 2D Coarea Peeling — Ring | pass | **`logZ=2.4811` (true `2.4691`, err `0.0119`)**, `mean_err=0.0000`, `var_err=0.0017` |
+| Langmuir Self-Limiting Saturation Waterfilling ($1500 \to 3000 \to 3400$) | pass | `alloc [40, 60, 243, 1157] -> [73, 158, 536, 2233] -> [91, 194, 644, 2471]`, `bulk_delta=33`, `throat_delta=1076`, `cov_sat=[0.912, 0.925, 0.943, 0.950]` |
+| Engine B (`T2`) Atlas 2D Funnel ($\sigma_y=1.35$) | pass | `logZ=2.1719` (true `2.1380`), `y_mean=+0.007`, `y_var=1.753` (true `1.823`), `P(y<-2)=0.0591` (true `0.0692`), `ESS=656`, `pilot_evals=4563` |
+| **40-Seed Gordon $(L/D)^2$ vs. Uniform Ablation** (Deep Funnel $\sigma_y=2.0$, $P(y<-3)$) | pass | Gordon: `RMSE(logZ)=0.0208`, **`throat_RMSE=0.0066`** (`ESS=917`) vs Uniform: `RMSE(logZ)=0.0186`, `throat_RMSE=0.0081` (`ESS=918`) — **`1.49×` throat variance reduction** (`avg pilot_evals=4152`) |
+| Engine B (`T2`) ALD Shells — Banana 2D | pass | `logZ=1.2330` (true `1.2581`, err `0.0251`), `max_mean_err=0.0296`, `ESS=739` |
+| Engine B (`T2`) ALD Shells — Four Modes 2D | pass | `logZ=1.8239` (true `1.8379`, err `0.0140`), `max_mean_err=0.0355`, `ESS=1028` |
+| Engine B (`T2`) ALD Shells — 6D Funnel (`d=6`) | pass | **`logZ=5.5308` (true `5.5136`, err `0.0172`)**, `max_mean_err=0.0493`, `ESS=1325` |
