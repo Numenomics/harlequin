@@ -1680,6 +1680,7 @@ function settings() {
         scrub();
       };
     }
+    if (p.live) input.onpointerdown = input.onkeydown = () => (sliding = true);
     if (p.live) label.title = "Drag to refit at once from the same pilot.";
     else input.onchange = () => {
       params[i] = p.type === "toggle" ? Number(input.checked) : Number(input.value);
@@ -1737,9 +1738,9 @@ worker.onmessage = ({ data }) => {
     return;
   }
   if (data.run !== run) return;
-  // The slider has moved on. Drop this fit and start the next, but in a long drag
-  // still show one now and then, or the picture would freeze until release.
-  if (refitting === run && refitAgain && performance.now() - refitShown < 120) {
+  // The slider has moved on. Drop this fit and start the next, but while the drag
+  // lasts still show one now and then, or the picture would freeze until release.
+  if (refitting === run && refitAgain && !(sliding && performance.now() - refitShown >= 120)) {
     refitting = 0;
     scrub();
     return;
@@ -1815,7 +1816,11 @@ function restart() {
 // until the new one is ready. One refit is in flight at a time.
 let refitting = 0,
   refitShown = 0,
-  refitAgain = false;
+  refitAgain = false,
+  sliding = false;
+// The pointer can leave the slider before it is released, so listen on the window. Without
+// capture, `blur` is that of the window only, not of what had the focus before the drag.
+for (const end of ["pointerup", "pointercancel", "keyup", "blur"]) addEventListener(end, () => (sliding = false));
 function scrub() {
   if (refitting === run && refitting) {
     refitAgain = true;
