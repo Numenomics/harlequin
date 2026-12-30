@@ -1,5 +1,5 @@
 import { terrainGL } from "./terrain-gl.js";
-import { decodeScene, roll, trace, ellipse, isolines, SLICE, LINK } from "./geometry.js";
+import { decodeScene, roll, fall, trace, ellipse, isolines, SLICE, LINK } from "./geometry.js";
 import init, { target_keys, target_info, density_grid, log_density, surface_grid } from "./pkg/atlas_core.js";
 import { surface } from "./surface.js";
 import { empiricalDensity, exactDensity, stripScale } from "./marginals.js";
@@ -226,6 +226,12 @@ function glyph(canvas = $("glyph"), id = mid) {
     svgd: "repel",
     pathfinder: "climb",
     flat_histogram: "bars",
+    snell_billiard: "glass",
+    kelvin_mobius: "mirror",
+    beckmann_coulomb: "rain",
+    att_psm: "waves",
+    litho_ilt: "mask",
+    smo_sadp: "spacers",
   }[key];
   if (type === "cascade08") {
     for (let i = 1; i <= 2; i++) {
@@ -450,6 +456,104 @@ function glyph(canvas = $("glyph"), id = mid) {
       stroke([p, q], palette.copper, 2.4);
       dot(c, ...q, 4.4, palette.clay);
     }
+  } else if (type === "glass") {
+    // A ray that bends at two facets and bounces off a third.
+    const a = [58, 46],
+      b = [112, 70];
+    for (const p of [
+      [[14, 12], a, [50, 112]],
+      [a, b, [156, 40]],
+      [b, [118, 112]],
+      [a, [82, 8]],
+    ])
+      stroke(p, palette.contour, 2.4);
+    path([
+      [14, 88],
+      [54, 78],
+      [89, 60],
+      [136, 53],
+      [147, 98],
+    ]);
+  } else if (type === "mirror") {
+    const o = [62, 62];
+    oval(...o, 40, 40, 0, palette.copper);
+    stroke([o, [154, 22]], palette.contour, 2.2, [4, 5]);
+    dot(c, ...o, 3, palette.copper);
+    // The distances to the centre multiply to the squared radius.
+    const at = (r) => [o[0] + r * 0.917, o[1] - r * 0.399];
+    stroke([at(18), at(89)], palette.clay, 3.6);
+    dot(c, ...at(18), 4, palette.plum);
+    dot(c, ...at(89), 7, palette.clay);
+  } else if (type === "rain") {
+    stroke(
+      [
+        [16, 14],
+        [154, 14],
+      ],
+      palette.contour,
+      2.4,
+    );
+    for (let i = 0; i < 8; i++) {
+      const x = 22 + 18 * i,
+        end = (i < 4 ? 50 : 122) + (i % 4) * 5 - 7;
+      const p = curve((t) => [x + (end - x) * t ** 1.7, 14 + 84 * t]);
+      stroke(p, i === 2 ? palette.clay : palette.copper, i === 2 ? 3.4 : 2);
+      dot(c, ...p.at(-1), i === 2 ? 5.5 : 3.4, i === 2 ? palette.clay : palette.plum);
+    }
+    stroke(
+      curve((t) => [12 + 146 * t, 84 + 24 * (exp(-((t - 0.28) ** 2) / 0.01) + exp(-((t - 0.77) ** 2) / 0.01))]),
+      palette.moss,
+    );
+  } else if (type === "waves") {
+    // Two amplitudes of opposite sign. Their sum is dark in between.
+    const lobe = (t, m) => exp(-((t - m) ** 2) / 0.025);
+    const wave = (t) => lobe(t, 0.33) - lobe(t, 0.67);
+    stroke(
+      curve((t) => [12 + 146 * t, 60 - 40 * lobe(t, 0.33)]),
+      palette.contour,
+      2.4,
+    );
+    stroke(
+      curve((t) => [12 + 146 * t, 60 + 40 * lobe(t, 0.67)]),
+      palette.contour,
+      2.4,
+      [5, 5],
+    );
+    stroke(
+      curve((t) => [12 + 146 * t, 108 - 74 * wave(t) ** 2]),
+      palette.clay,
+      3.8,
+    );
+    dot(c, 85, 108, 5, palette.plum);
+  } else if (type === "mask") {
+    // The corrected mask is tighter than the blurred print around it.
+    oval(85, 60, 70, 44, -0.3);
+    oval(85, 60, 48, 29, -0.3);
+    for (let i = 0; i < 9; i++) {
+      const a = -0.3 + 0.7 * i,
+        r = i ? 1 : 0,
+        q = [85 + r * 30 * cos(a), 60 + r * 17 * sin(a)],
+        p = [85 + r * 62 * cos(a), 60 + r * 38 * sin(a)];
+      if (r) stroke([p, q], palette.copper, 1.8, [3, 4]);
+      dot(c, ...q, i % 3 ? 4 : 6.5, i ? palette.plum : palette.clay);
+    }
+  } else if (type === "spacers") {
+    const bend = (d) =>
+      curve((t) => {
+        const x = 2 * t - 1,
+          slope = 1.5 * x,
+          n = Math.hypot(1, slope);
+        return [85 + 58 * x - (d * slope) / n, 28 + 43 * x * x + d / n + 8];
+      });
+    stroke(bend(0), palette.ink, 2, [5, 5]);
+    for (const d of [-13, 13]) stroke(bend(d), palette.moss, 4.5);
+    for (const [d, i] of [
+      [-13, 9],
+      [13, 20],
+      [-13, 33],
+      [13, 43],
+    ])
+      dot(c, ...bend(d)[i], 5, palette.clay, palette.paper, 1);
   } else if (type === "climb") {
     for (let i = 1; i <= 3; i++) oval(112, 66, i * 17, i * 12, -0.5);
     for (const [x, y] of [
@@ -1059,6 +1163,13 @@ function machinery(c, scene, frame) {
         c.setLineDash([]);
       }
     }
+    if (op === 13) {
+      const points = frame ? fall(frame, v) : seq(v.length / 3, (i) => view.xy([v[3 * i], v[3 * i + 1]]));
+      if (k < 2) line(c, points, palette.paper + "cc", size + 2, dash);
+      line(c, points, col, size, dash);
+      // The outline of the upper plane is a frame, not a particle.
+      if (k < 6) dot(c, ...points.at(-1), size + 1.2, col);
+    }
     if (op === 7) {
       for (let i = 0; i < v.length; i += 4)
         line(
@@ -1564,9 +1675,13 @@ function settings() {
       label.append(out);
       input.oninput = () => {
         out.value = input.value;
+        if (!p.live) return;
+        params[i] = Number(input.value);
+        scrub();
       };
     }
-    input.onchange = () => {
+    if (p.live) label.title = "Drag to refit at once from the same pilot.";
+    else input.onchange = () => {
       params[i] = p.type === "toggle" ? Number(input.checked) : Number(input.value);
       restart();
     };
@@ -1638,6 +1753,10 @@ worker.onmessage = ({ data }) => {
   state = { ...data, ...held };
   snapshot = null;
   stateDirty = true;
+  if (refitting === run) {
+    refitting = 0;
+    if (refitAgain) scrub();
+  }
   if (playing && !data.running && !menu && !document.hidden) {
     setPlayback(false);
   }
@@ -1655,6 +1774,15 @@ function syncPlayback(type = "control", index) {
   });
   schedule();
 }
+function start(stage) {
+  worker.postMessage({
+    type: "start",
+    run,
+    args: [target.key, targetSeed, method.key, seed, ...params],
+    bins: field.k,
+    stage,
+  });
+}
 function restart() {
   run++;
   revision = 0;
@@ -1670,15 +1798,28 @@ function restart() {
   text("draws", "0");
   text("evals", "0");
   text("event", "Preparing sampler…");
-  worker.postMessage({
-    type: "start",
-    run,
-    args: [target.key, targetSeed, method.key, seed, ...params],
-    bins: field.k,
-  });
+  start();
   permalink();
   resize();
   play(playing);
+}
+// Dragging a live setting refits from the same pilot and keeps the old picture
+// until the new one is ready. One refit is in flight at a time.
+let refitting = 0,
+  refitAgain = false;
+function scrub() {
+  if (refitting === run && refitting) {
+    refitAgain = true;
+    return;
+  }
+  const rows = state?.stages ? records(state.stages) : [];
+  if (!rows.length) return restart();
+  refitAgain = false;
+  refitting = ++run;
+  revision = 0;
+  rollTime = 0;
+  start(rows.length - 1);
+  syncPlayback();
 }
 function checkpoint(i) {
   setPlayback(false);

@@ -51,6 +51,17 @@ export function roll(commands, t) {
   });
 }
 
+// A particle falling onto the surface, from `[x, y, h]` triples. `h` is 1 on a
+// plane above the rim and 0 on the ground, which the path meets where it lands.
+const SKY = 1.15;
+export function fall({ project, elevation }, v) {
+  return Array.from({ length: Math.floor(v.length / 3) }, (_, i) => {
+    const p = [v[3 * i], v[3 * i + 1]],
+      h = v[3 * i + 2];
+    return project(p, h * SKY + (1 - h) * elevation(p));
+  });
+}
+
 export function decodeScene(ops, layers, spatial) {
   let grid = 0;
   const commands = [],

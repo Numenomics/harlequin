@@ -34,11 +34,23 @@ export const POSTERIOR_FAMILIES = [
 
 export const METHOD_FAMILIES = [
   ["Markov chains", ["rwm", "hmc", "nuts", "mams"]],
-  ["Bouncing particles", ["slice_billiards", "bps", "sticky_zigzag"]],
-  ["Populations and tempering", ["smc", "svgd", "nested", "flat_histogram", "teleport", "mbar"]],
+  ["Bouncing particles", ["slice_billiards", "snell_billiard", "bps", "sticky_zigzag"]],
+  ["Populations and tempering", ["smc", "svgd", "nested", "flat_histogram", "teleport", "kelvin_mobius", "mbar"]],
   [
     "Fit, then draw",
-    ["pathfinder", "psis_is", "jet_is", "laguerre_sdot", "fermi_sea", "inla", "crown_os"],
+    [
+      "pathfinder",
+      "psis_is",
+      "jet_is",
+      "laguerre_sdot",
+      "fermi_sea",
+      "inla",
+      "crown_os",
+      "beckmann_coulomb",
+      "att_psm",
+      "litho_ilt",
+      "smo_sadp",
+    ],
   ],
   [
     "Numenomics engine",

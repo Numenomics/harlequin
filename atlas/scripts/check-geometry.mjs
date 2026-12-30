@@ -4,7 +4,7 @@ import { meshIndices, pacer } from "../web/terrain-gl.js";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import init, { Engine, surface_grid, density_grid, log_density, target_keys } from "../web/pkg/atlas_core.js";
-import { decodeScene, trace, ellipse, isolines, roll, valley, HEAD, LOCAL, LINK, PROFILE, ROLL, SLICE } from "../web/geometry.js";
+import { decodeScene, fall, trace, ellipse, isolines, roll, valley, HEAD, LOCAL, LINK, PROFILE, ROLL, SLICE } from "../web/geometry.js";
 import { METHODS } from "../web/methods.js";
 import { POSTERIORS, POSTERIOR_FAMILIES, METHOD_FAMILIES, indexOf } from "../web/catalog.js";
 
@@ -93,6 +93,13 @@ assert.ok(
     0,
   ).includes(null),
 );
+
+// A fall starts level above the rim and ends on the ground.
+{
+  const [start, half, end] = fall(frame, [0, 0, 1, 0.5, 0, 0.5, 0.8, 0, 0]);
+  assert.ok(start[2] > 1 && start[2] > half[2] && half[2] > end[2]);
+  assert.deepEqual(end, [0.8, 0, frame.elevation([0.8, 0])]);
+}
 
 // A segment far wider than the surface still follows it at full resolution,
 // and enters and leaves exactly at the edges.
@@ -313,6 +320,98 @@ check(
     assert.ok(energy.length > 0);
     for (let i = 0; i < energy.length; i += 2) assert.ok(Math.abs(energy[i] + energy[i + 1] - total) < 0.05);
     assert.ok(commands.some((o) => o.op === 11 && Math.abs(o.v[0] + total) < 1e-9));
+  },
+);
+// The methods on a frozen pilot show the geometry they fitted.
+const until = (e, found) => {
+  for (let i = 0; i < 4000; i++) {
+    e.step_micro();
+    if (e.sample_count() && found(decodeScene(e.scene(), { path: true, frame: true }, true).commands)) return;
+  }
+  assert.fail(`${e.method()} never showed its geometry`);
+};
+// Every particle leaves the upper plane, and the finished ones have landed.
+check(
+  "beckmann_coulomb",
+  "banana",
+  [NaN, NaN],
+  (e) => e.step_draws(1),
+  ({ commands }) => {
+    const falls = commands.filter((o) => o.op === 13 && o.k < 6 && o.k !== 2);
+    assert.equal(falls.length, 16);
+    for (const { v } of falls) {
+      assert.equal(v[2], 1);
+      assert.ok(v.at(-1) >= 0 && v.at(-1) < 1e-9);
+      for (let i = 5; i < v.length; i += 3) assert.ok(v[i] < v[i - 3]);
+    }
+  },
+);
+// Lobes in opposite phase make dark lines. Lobes in phase make none.
+for (const [phase, dark] of [
+  [Math.PI, true],
+  [0, false],
+])
+  check(
+    "att_psm",
+    "four_modes",
+    [phase, NaN],
+    (e) => e.step_draws(1),
+    ({ commands }) => {
+      assert.equal(commands.some((o) => o.op === 7 && o.v.length >= 4), dark, `phase ${phase}`);
+      assert.ok(commands.filter((o) => o.op === 4).length > 1);
+    },
+  );
+check(
+  "litho_ilt",
+  "banana",
+  [NaN, NaN],
+  (e) => e.step_draws(1),
+  ({ commands }) => assert.ok(commands.some((o) => o.op === 3 && o.v.length > 3 * 100)),
+);
+// A curve gets a dashed mandrel between two spacers. Separate modes get steered lobes.
+for (const [target, curved] of [
+  ["banana", true],
+  ["donut", true],
+  ["four_modes", false],
+])
+  check(
+    "smo_sadp",
+    target,
+    [NaN, NaN],
+    (e) => e.step_draws(1),
+    ({ commands }) => {
+      const mandrel = commands.filter((o) => o.op === 1 && o.k === 6 && o.flags & 1);
+      const spacers = commands.filter((o) => o.op === 1 && o.k === 1);
+      assert.deepEqual([mandrel.length, spacers.length], curved ? [1, 2] : [0, 0], target);
+      assert.equal(commands.filter((o) => o.op === 6).length, curved ? 0 : 4, target);
+    },
+  );
+// A ray keeps its speed through a total reflection and meets the marble at its end.
+check(
+  "snell_billiard",
+  "four_modes",
+  [NaN, NaN],
+  (e) => until(e, (c) => c.some((o) => o.op === 9 && o.k === 5) && c.some((o) => o.op === HEAD)),
+  ({ commands }) => {
+    const ray = commands.find((o) => o.op === 1 && o.flags & ROLL);
+    assert.deepEqual([...ray.v.slice(-4)], [...commands.find((o) => o.op === HEAD).v]);
+    assert.ok(commands.some((o) => o.op === 7 && o.k === 6));
+  },
+);
+// A mirror sends a point along the ray from its centre: |a − c| |b − c| = R².
+check(
+  "kelvin_mobius",
+  "donut",
+  [NaN, NaN],
+  (e) => until(e, (c) => c.some((o) => o.op === 6)),
+  ({ commands }) => {
+    const { v } = commands.find((o) => o.op === 6);
+    const [cx, cy] = commands.findLast((o) => o.op === 2 && o.k === 5).v;
+    const [x, y] = commands.find((o) => o.op === 1 && o.k === 5 && o.flags & 2).v;
+    const [ax, ay, bx, by] = [v[0] - cx, v[1] - cy, v[2] - cx, v[3] - cy];
+    const r2 = (x - cx) ** 2 + (y - cy) ** 2;
+    assert.ok(Math.abs(Math.hypot(ax, ay) * Math.hypot(bx, by) - r2) < 1e-6 * r2);
+    assert.ok(Math.abs(ax * by - ay * bx) < 1e-6 * r2);
   },
 );
 // The catalogue, the engine and the text must list the same entries.

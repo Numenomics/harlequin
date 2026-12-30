@@ -49,6 +49,42 @@ for (const seed of [1710, 42]) {
   }
 }
 
+// The methods on a frozen pilot, at their defaults and far from them. The chains
+// need more draws than the weighted methods.
+const quarter = Math.PI / 4;
+for (const [method, draws, limit, settings] of [
+  ["beckmann_coulomb", 6000, 0.06, [[NaN, NaN], [1.5, 0.3]]],
+  ["att_psm", 6000, 0.06, [[NaN, NaN], [quarter, 0.15]]],
+  ["litho_ilt", 6000, 0.06, [[NaN, NaN], [0.6, 0]]],
+  ["smo_sadp", 6000, 0.06, [[NaN, NaN], [1.2, 0.4]]],
+  ["snell_billiard", 120000, 0.06, [[NaN, NaN], [4, 0.7]]],
+  ["kelvin_mobius", 120000, 0.06, [[NaN, NaN], [0.25, 0.6]]],
+])
+  for (const key of ["banana", "donut", "four_modes", "funnel"]) {
+    const grid = density_grid(key, 1, n, n);
+    const mass = [new Float64Array(n), new Float64Array(n)];
+    let total = 0;
+    for (let i = 0; i < grid.length; i++) {
+      const value = Math.exp(grid[i]);
+      mass[0][i % n] += value;
+      mass[1][Math.floor(i / n)] += value;
+      total += value;
+    }
+    for (const params of settings) {
+      const engine = new Engine(key, 1, method, 1710, ...params);
+      while (engine.sample_count() < draws) engine.step_draws(1);
+      const hist = engine.marginals(n);
+      const tv = [0, 1].map((axis) => {
+        const exact = exactDensity(mass[axis], total);
+        const empirical = empiricalDensity(hist.subarray(axis * n, (axis + 1) * n), engine.ess());
+        return 0.5 * area(empirical.map((d, i) => Math.abs(d - exact[i])));
+      });
+      console.log(method, key, params, tv.map((v) => v.toFixed(3)));
+      for (const v of tv) assert.ok(v < limit, `${method} ${key} ${params} marginal TV ${v}`);
+      engine.free();
+    }
+  }
+
 // Early-run spikes (e.g. gp_periodic seed 1710 at 10 draws) scale both curves linearly without clamping.
 {
   const engine = new Engine("gp_periodic", 1, method, 1710, 0, 1);

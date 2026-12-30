@@ -147,6 +147,7 @@ self.onmessage = async ({ data: m }) => {
     lastSamples = null;
     args = m.args;
     engine = new Engine(...args);
+    if (m.stage !== undefined) engine.advance_to_stage(m.stage);
     running = false;
     revision = 0;
     publish(true);
