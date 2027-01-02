@@ -13,8 +13,8 @@ with automatic frozen-warmup regime routing:
      - If amortized `epistemic_barker` (`H1` `M=4`) is supplied: marginalized defensive Barker
        (auto-widening on OOD prior shift with `< 1e-10` FP64 detailed balance!).
      - Else if frozen pilot diagnostic indicates moderate heavy tails above the Yang et al.
-       threshold (`dim <= nu_hat <= 3.5 * dim` and `kurtosis_excess > 0.15`): `H2b` Stereographic
-       `Spin+(D,1)` Conformal MAMS (avoiding North-Pole degradation when `nu_hat < dim`!).
+       threshold (`0.85 * dim <= nu_hat <= 4.5 * dim` and `kurtosis_excess > 0.08` and
+       `anisotropy_ratio < 50`): `H2b` Stereographic `Spin+(D,1)` Conformal MAMS.
      - Else: zero-NN-overhead Householder-Rotated HMC using `H4`/`Mesa`'s frozen `(d_star, v_star, eps)`.
 
 Because EVERY parameter, preconditioner, tail-index threshold, and discrete routing flag is

@@ -323,8 +323,16 @@ def test_routed_optimizers_routing_polar_express_and_overflow_safety() -> None:
     for p in net_adv.parameters():
         p.grad = torch.full_like(p, float("nan"))
     opt_psgd.step()
+    for p in net_adv.parameters():
+        assert torch.isfinite(p).all(), "PSGD-Kron allowed NaN grad to corrupt model parameter!"
     for ql in opt_psgd._ql.values():
         assert torch.isfinite(ql).all()
+    for mom in opt_psgd._mom.values():
+        assert torch.isfinite(mom).all()
+
+    # Verify TarFlow rejects indivisible odd dimensions cleanly instead of silently failing later
+    with pytest.raises(ValueError, match="divisible"):
+        p3_frontier.TarFlowProposal(dim=7, obs_dim=7)
 
 
 # ---------------------------------------------------------------------------

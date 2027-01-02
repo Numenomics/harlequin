@@ -354,7 +354,7 @@ class RoutedPsgdKronOptimizer(_BaseRoutedOptimizer):
         for _, p in self.matrix_params:
             if p.grad is None:
                 continue
-            g = p.grad
+            g = torch.where(torch.isfinite(p.grad), p.grad, torch.zeros_like(p.grad))
             pid = id(p)
             m, n = p.shape
             ql = self._ql[pid]
@@ -390,9 +390,9 @@ class RoutedPsgdKronOptimizer(_BaseRoutedOptimizer):
 
             a_g = (ql @ g) @ qr.transpose(0, 1)
             precond = (ql.transpose(0, 1) @ a_g) @ qr
-            # Branchless overflow safety fallback
+            # Branchless overflow safety fallback (guaranteed finite because g is finite!)
             precond = torch.where(torch.isfinite(precond), precond, g)
-            # RMS-normalize preconditioned step to keep lr portable across matrix sizes
+            # Cap large preconditioned RMS to <= 1.0 (down-scaling only, preserving small-gradient scale)
             rms = torch.sqrt((precond * precond).mean().clamp_min(1e-12))
             precond = precond / rms.clamp_min(1.0)
             mom = self._mom[pid]
@@ -404,7 +404,8 @@ class RoutedPsgdKronOptimizer(_BaseRoutedOptimizer):
         for _, p in self.scalar_params:
             if p.grad is None:
                 continue
-            self._adam_step_param(p, p.grad, step_t)
+            g_s = torch.where(torch.isfinite(p.grad), p.grad, torch.zeros_like(p.grad))
+            self._adam_step_param(p, g_s, step_t)
 
 
 def build_frontier_optimizer(
@@ -512,14 +513,14 @@ class Stage0Transport(nn.Module):
         """Map theta -> whitened z and return (z, log|det dz/dtheta|) in fp64 for logdet."""
         mu = F.linear(y, self.w_mat, self.b_vec)
         z = (theta - mu) @ self.l_inv_t
-        ld = self.log_det_fwd.expand(theta.shape[:-1])
+        ld = self.log_det_fwd.to(torch.float64).expand(theta.shape[:-1])
         return z, ld
 
     def inverse_theta(self, z: torch.Tensor, y: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Map whitened z -> theta and return (theta, log|det dtheta/dz|)."""
         mu = F.linear(y, self.w_mat, self.b_vec)
         theta = mu + z @ self.l_mat.transpose(0, 1)
-        ld = (-self.log_det_fwd).expand(z.shape[:-1])
+        ld = (-self.log_det_fwd.to(torch.float64)).expand(z.shape[:-1])
         return theta, ld
 
 
@@ -1118,19 +1119,16 @@ class TarFlowProposal(nn.Module):
         self.dim = dim
         self.obs_dim = obs_dim
         self.n_patches = n_patches
-        self.pad_dim = (n_patches - (dim % n_patches)) % n_patches
-        self.padded_dim = dim + self.pad_dim
-        self.patch_dim = self.padded_dim // n_patches
-        assert self.pad_dim == 0 or dim >= 4
-        # If dim is not divisible by n_patches, pick largest divisor <= 4 (e.g. D=10 -> n_patches=5, patch_dim=2)
-        if self.pad_dim != 0:
+        if dim % n_patches != 0:
+            found = False
             for cand in (4, 5, 2):
                 if dim % cand == 0:
                     self.n_patches = cand
-                    self.pad_dim = 0
-                    self.padded_dim = dim
-                    self.patch_dim = dim // cand
+                    found = True
                     break
+            if not found:
+                raise ValueError(f"TarFlowProposal requires dim divisible by {n_patches}, 4, 5, or 2; got dim={dim}")
+        self.patch_dim = dim // self.n_patches
 
         self.t0 = Stage0Transport(dim, obs_dim)
         self.ctx_fc1 = nn.Linear(obs_dim, d_model)
@@ -1688,11 +1686,10 @@ def _flowmap_path_isir_step_inplace(
     sig_p = model.sigma_prior
     ts = [t_max * float(k) / float(k_diff) for k in range(k_diff + 1)]
 
-    # Exact forward Markov bridge F_k(x_k | x_{k-1}) matching the linear interpolation marginal
-    # x_t = (1 - t) x_0 + t x_1 (x_1 ~ N(0, sig_p^2 I)) with ZERO variance mismatch:
+    # Exact normalized forward Markov bridge F_k(x_k | x_{k-1}) whose per-step marginals match
+    # mean (1 - t_k) x_0 and variance t_k^2 * sig_p^2 (and exact N(0, sig_p^2 I) at t_K = 1.0):
     #   a_k = (1 - t_k) / max(1 - t_{k-1}, 1e-4)
     #   fwd_var_k = max(t_k^2 - (a_k * t_{k-1})^2, 1e-4) * sig_p^2
-    # At t_K = 1.0, a_K = 0 and fwd_sigma_K = sig_p, matching the N(0, sig_p^2 I) prior identically!
     a_scales = [(1.0 - ts[k]) / max(1.0 - ts[k - 1], 1e-4) for k in range(1, k_diff + 1)]
     fwd_sigmas = [
         math.sqrt(max(ts[k] * ts[k] - (a_scales[k - 1] * ts[k - 1]) ** 2, 1e-4)) * sig_p
@@ -2025,23 +2022,36 @@ def train_exact_proposal(
     device: str | torch.device = "cpu",
     dtype: torch.dtype = torch.float32,
     seed: int = 42,
+    val_split: int = 1024,
 ) -> tuple[float, float]:
-    """Fit Stage0 (if present) + forward-KL NLL training with any routed optimizer; returns `(train_s, final_nll)`."""
+    """Fit Stage0 (if present) + exact `n_steps` forward-KL NLL training; returns `(train_s, val_nll)`."""
     torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
     dev = torch.device(device)
     proposal.to(device=dev, dtype=dtype)
     t0 = time.perf_counter()
-    if hasattr(proposal, "fit_stage0"):
-        proposal.fit_stage0(theta_train_np, y_train_np)
 
-    th_t = torch.tensor(theta_train_np, device=dev, dtype=dtype)
-    y_t = torch.tensor(y_train_np, device=dev, dtype=dtype)
+    # Hold out a clean disjoint validation slice when enough samples exist
+    n_all = len(theta_train_np)
+    use_val = n_all >= 2 * val_split
+    if use_val:
+        th_fit_np, y_fit_np = theta_train_np[:-val_split], y_train_np[:-val_split]
+        th_val_np, y_val_np = theta_train_np[-val_split:], y_train_np[-val_split:]
+    else:
+        th_fit_np, y_fit_np = theta_train_np, y_train_np
+        th_val_np, y_val_np = theta_train_np, y_train_np
+
+    if hasattr(proposal, "fit_stage0"):
+        proposal.fit_stage0(th_fit_np, y_fit_np)
+
+    th_t = torch.tensor(th_fit_np, device=dev, dtype=dtype)
+    y_t = torch.tensor(y_fit_np, device=dev, dtype=dtype)
     n_data = th_t.shape[0]
     opt = build_frontier_optimizer(
         proposal, opt_name, lr=lr, weight_decay=1e-4, capturable=(dev.type == "cuda")
     )
     params_list = [p for p in proposal.parameters() if p.requires_grad]
-    last_loss_t = torch.zeros((), device=dev, dtype=torch.float32)
 
     def _one_opt_step(do_psgd_upd: bool | None = None) -> None:
         idx = torch.randint(0, n_data, (batch_size,), device=dev)
@@ -2051,34 +2061,43 @@ def train_exact_proposal(
         loss.backward()
         for p in params_list:
             if p.grad is not None:
-                p.grad.clamp_(-10.0, 10.0)
+                p.grad.copy_(torch.where(torch.isfinite(p.grad), p.grad.clamp(-10.0, 10.0), torch.zeros_like(p.grad)))
         if isinstance(opt, RoutedPsgdKronOptimizer):
             opt.step(do_update=do_psgd_upd)
         else:
             opt.step()
-        last_loss_t.copy_(loss.detach().to(torch.float32))
 
-    # Capture K=20 steps (exact multiple of PSGD-Kron update_freq=5) into ONE VMBus-safe CUDA Graph!
-    if dev.type == "cuda" and n_steps >= 20:
+    # Exact `n_steps` accounting (zero off-by-one or doubling for n_steps=20):
+    # 1 eager lazy-init step + floor((n_steps - 1) / 20) CUDA-graphed 20-step chunks + exact remainder!
+    if dev.type == "cuda" and n_steps >= 21:
         k_chunk = 20
-        n_replays = n_steps // k_chunk
-        rem = n_steps % k_chunk
+        _one_opt_step(do_psgd_upd=True)  # step 0 (initializes lazy optimizer buffers)
+        rem_after_init = n_steps - 1
+        n_chunks = rem_after_init // k_chunk
+        rem_tail = rem_after_init % k_chunk
 
         def _chunk_20() -> None:
             for s_i in range(k_chunk):
-                _one_opt_step(do_psgd_upd=(s_i % 5 == 0))
+                _one_opt_step(do_psgd_upd=((s_i + 1) % 5 == 0))
 
         runner = CUDAGraphStepRunner(_chunk_20, k_steps=1, device=dev)
-        # Warm up lazy optimizer states cleanly before CUDA Graph capture
-        _one_opt_step(do_psgd_upd=True)
+        # Note: compile(warmup_steps=1) executes 1 full chunk (k_chunk steps) during warmup
         runner.compile(warmup_steps=1)
-        runner.run_replays(max(1, n_replays - 1))
-        for r_i in range(rem):
-            _one_opt_step(do_psgd_upd=(r_i % 5 == 0))
+        if n_chunks > 1:
+            runner.run_replays(n_chunks - 1)
+        for r_i in range(rem_tail):
+            _one_opt_step(do_psgd_upd=((r_i + 1) % 5 == 0))
     else:
-        for _ in range(n_steps):
-            _one_opt_step()
+        for s_i in range(n_steps):
+            _one_opt_step(do_psgd_upd=(s_i % 5 == 0))
 
     if dev.type == "cuda":
         torch.cuda.synchronize(dev)
-    return time.perf_counter() - t0, float(last_loss_t.item())
+    train_s = time.perf_counter() - t0
+
+    # Evaluate clean full held-out validation NLL (no single-minibatch noise!)
+    with torch.no_grad():
+        th_v = torch.tensor(th_val_np, device=dev, dtype=dtype)
+        y_v = torch.tensor(y_val_np, device=dev, dtype=dtype)
+        val_nll = float((-proposal.log_prob(th_v, y_v).mean()).item())
+    return train_s, val_nll

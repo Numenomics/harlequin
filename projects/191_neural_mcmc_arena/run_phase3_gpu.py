@@ -139,9 +139,28 @@ def _print_row(r: dict[str, Any]) -> None:
     )
 
 
+def _seed_all(seed: int) -> None:
+    """Deterministically seed Python/NumPy/PyTorch CPU+CUDA before model construction or training."""
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def _sanitize_json(obj: Any) -> Any:
+    """Replace non-standard NaN/Inf floats with None for strict RFC-8259 JSON compliance."""
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _sanitize_json(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_sanitize_json(v) for v in obj]
+    return obj
+
+
 def _save_json(filename: str, payload: dict[str, Any]) -> Path:
     out_path = RESULTS_DIR / filename
-    out_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    out_path.write_text(json.dumps(_sanitize_json(payload), indent=2, allow_nan=False), encoding="utf-8")
     print(f"\n[SAVED] {out_path}")
     return out_path
 
@@ -235,9 +254,11 @@ def _make_grad_fn(fam: Any):
 
 def _meta_train_h4_models(dev: torch.device, *, steps: int = 160, seed: int = 11):
     """Meta-train BOTH Phase 2 `TrajCausalWarmupNet` and Phase 3 `LoopedMesaIRLSWarmupNet` ONCE on D=8..24!"""
+    _seed_all(seed)
     h4 = tier1.TrajCausalWarmupNet(rank=4, hidden=32)
     h4_tr = h4.meta_train_fisher(steps=steps, lr=3e-3, device=dev, seed=seed)
 
+    _seed_all(seed)
     h4_mesa = p3_frontier.LoopedMesaIRLSWarmupNet(rank=4, hidden=32, n_loops=3)
     h4_mesa_tr = h4_mesa.meta_train_fisher(steps=steps, lr=3e-3, opt_name="adamw", device=dev, seed=seed)
     return (h4, h4_tr), (h4_mesa, h4_mesa_tr)
@@ -297,6 +318,7 @@ def run_stage_p3_scaling(dev: torch.device) -> dict[str, Any]:
 
         # 3. Phase 2 H5a: Diagonal Student-t Indep-MTM (K=16)
         _reset_vram(dev)
+        _seed_all(300 + dim)
         h5_diag = t23.AmortizedStudentTMixtureGlobal(dim, dim, n_components=4, hidden=128).to(dev)
         tr_diag = h5_diag.train_mle(th_tr, y_tr, steps=450, batch_size=256, lr=3e-3, seed=3)
         out_h5d = t23.run_indep_mtm_cycle(
@@ -312,6 +334,7 @@ def run_stage_p3_scaling(dev: torch.device) -> dict[str, Any]:
 
         # 4. Phase 3 H5a: SBI-HighD-Flow (`T_0 + DualCoupling + ConformalMobius + LowRankWoodbury`)
         _reset_vram(dev)
+        _seed_all(400 + dim)
         h5_sbi = p3_frontier.SBIHighDFlowProposal(dim, dim, cond_dim=64, hidden_dim=128, n_components=4)
         tr_sbi, nll_sbi = p3_frontier.train_exact_proposal(
             h5_sbi, th_tr_np, y_tr_np, n_steps=450, batch_size=256, lr=2e-3, opt_name="adamw", device=dev, seed=4
@@ -320,7 +343,7 @@ def run_stage_p3_scaling(dev: torch.device) -> dict[str, Any]:
             h5_sbi, tgt, y_obs, k_tries=16, local_steps=2, n_chains=n_chains, n_burnin=20,
             n_draws=n_draws, k_steps_graph=k_graph, train_s=tr_sbi, device=dev, seed=4,
         )
-        r = _eval_row(out_h5s, tgt, ref, sampler_name="h5a_sbi_highd_flow", regime="amortized", device_str=str(dev), peak_vram_mb=_peak_vram_mb(dev), extra_meta={"ladder": "A", "dim": dim, "train_nll": round(nll_sbi, 3)})
+        r = _eval_row(out_h5s, tgt, ref, sampler_name="h5a_sbi_highd_flow", regime="amortized", device_str=str(dev), peak_vram_mb=_peak_vram_mb(dev), extra_meta={"ladder": "A", "dim": dim, "val_nll": round(nll_sbi, 3)})
         r["extra"]["break_even_k_vs_nrpt"] = arena_metrics.compute_break_even_datasets(
             tr_sbi, r["amortized_infer_time_to_400_ess_ms"] / 1000.0, r_nrpt["online_time_to_400_ess_ms"] / 1000.0
         )
@@ -329,6 +352,7 @@ def run_stage_p3_scaling(dev: torch.device) -> dict[str, Any]:
 
         # 5. H3: UHFM FlowMap Path-Space i-SIR (`t_max=1.0` full bridge + `t_max=0.65` partial bridge!)
         _reset_vram(dev)
+        _seed_all(500 + dim)
         fm = p3_frontier.FlowMapPosteriorNet(dim, dim, hidden=128, mode="uhfm_endpoint", sigma_prior=3.5).to(dev)
         tr_fm = p3_frontier.train_flowmap_denoiser(fm, th_tr, y_tr, n_steps=500, batch_size=256, lr=2e-3, seed=5)
         out_h3_full = p3_frontier.run_flowmap_path_isir_sampler(
@@ -351,6 +375,7 @@ def run_stage_p3_scaling(dev: torch.device) -> dict[str, Any]:
 
         # 6. H1: Epistemic-Barker M=4 (keep hidden compact at D=512 so VRAM <= 8 GB)
         _reset_vram(dev)
+        _seed_all(600 + dim)
         h1_hid = 96 if dim <= 128 else 64
         h1_rank = 4 if dim <= 256 else 2
         h1 = tier1.EpistemicBarker1NFE(dim, dim, m_ens=4, rank=h1_rank, n_global_modes=4, hidden=h1_hid).to(dev)
@@ -505,6 +530,7 @@ def run_stage_p3_geometry(dev: torch.device) -> dict[str, Any]:
     _print_row(rows[-1])
 
     _reset_vram(dev)
+    _seed_all(1203)
     sbi_hf = p3_frontier.SBIHighDFlowProposal(tgt_hf.dim, fam_hf.obs_dim, cond_dim=48, hidden_dim=96, n_components=2)
     tr_sbi_hf, _ = p3_frontier.train_exact_proposal(sbi_hf, th_hf_np, y_hf_np, n_steps=450, batch_size=256, lr=2e-3, device=dev, seed=3)
     out_sbi_hf = p3_frontier.run_exact_proposal_indep_mtm(sbi_hf, tgt_hf, y_hf, k_tries=16, local_steps=2, n_chains=64, n_burnin=20, n_draws=240, k_steps_graph=10, train_s=tr_sbi_hf, device=dev, seed=3)
@@ -512,6 +538,7 @@ def run_stage_p3_geometry(dev: torch.device) -> dict[str, Any]:
     _print_row(rows[-1])
 
     _reset_vram(dev)
+    _seed_all(1204)
     fm_hf = p3_frontier.FlowMapPosteriorNet(tgt_hf.dim, fam_hf.obs_dim, hidden=96, mode="uhfm_endpoint", sigma_prior=4.0).to(dev)
     tr_fm_hf = p3_frontier.train_flowmap_denoiser(fm_hf, th_hf_t, y_hf_t, n_steps=500, batch_size=256, lr=2e-3, seed=4)
     out_h3_hf = p3_frontier.run_flowmap_path_isir_sampler(tgt_hf, fm_hf, y_hf, train_s=tr_fm_hf, n_chains=64, n_warmup=20, n_draws=240, k_diff=4, m_cand=16, n_local_barker=2, k_steps_graph=10, device=dev, seed=4)
@@ -519,6 +546,7 @@ def run_stage_p3_geometry(dev: torch.device) -> dict[str, Any]:
     _print_row(rows[-1])
 
     _reset_vram(dev)
+    _seed_all(1205)
     h1_hf = tier1.EpistemicBarker1NFE(tgt_hf.dim, fam_hf.obs_dim, m_ens=4, rank=4, n_global_modes=2, hidden=96).to(dev)
     tr_h1_hf = _train_h1_with_opt(h1_hf, th_hf_t, y_hf_t, _make_grad_fn(fam_hf), steps=260, batch_size=128, lr=3e-3, seed=5)
     out_h1_hf = tier1.run_epistemic_barker_1nfe(h1_hf, tgt_hf, y_obs=torch.tensor(y_hf, device=dev, dtype=torch.float32), n_chains=64, n_burnin=30, n_draws=240, k_steps_graph=10, train_s=tr_h1_hf, device=dev, seed=5)
@@ -601,12 +629,16 @@ def run_stage_p3_geometry(dev: torch.device) -> dict[str, Any]:
     th32_t = torch.tensor(th32_np, device=dev, dtype=torch.float32)
     y32_t = torch.tensor(y32_np, device=dev, dtype=torch.float32)
 
+    _seed_all(13321)
     h1_m4 = tier1.EpistemicBarker1NFE(32, 32, m_ens=4, rank=4, n_global_modes=4, hidden=96, use_epistemic_gate=True).to(dev)
     tr_m4 = _train_h1_with_opt(h1_m4, th32_t, y32_t, _make_grad_fn(fam32), steps=280, batch_size=128, lr=3e-3, seed=1)
+    _seed_all(13321)
     h1_m1 = tier1.EpistemicBarker1NFE(32, 32, m_ens=1, rank=4, n_global_modes=4, hidden=96, use_epistemic_gate=False).to(dev)
     tr_m1 = _train_h1_with_opt(h1_m1, th32_t, y32_t, _make_grad_fn(fam32), steps=280, batch_size=128, lr=3e-3, seed=1)
+    _seed_all(13322)
     h5_sbi32 = p3_frontier.SBIHighDFlowProposal(32, 32, cond_dim=64, hidden_dim=128, n_components=4)
     tr_sbi32, _ = p3_frontier.train_exact_proposal(h5_sbi32, th32_np, y32_np, n_steps=450, batch_size=256, lr=2e-3, device=dev, seed=2)
+    _seed_all(13323)
     fm32 = p3_frontier.FlowMapPosteriorNet(32, 32, hidden=128, mode="uhfm_endpoint", sigma_prior=3.5).to(dev)
     tr_fm32 = p3_frontier.train_flowmap_denoiser(fm32, th32_t, y32_t, n_steps=500, batch_size=256, lr=2e-3, seed=3)
 
@@ -668,44 +700,48 @@ def run_stage_p3_frontier_ai(dev: torch.device) -> dict[str, Any]:
     ref128 = _ref_samples(ds128.target, n_ref=6000, seed=55555)
     th128_np, y128_np = fam128.sample_joint(8192, seed=2128)
 
-    # --- Part A: Optimizer Shootout (`adamw`, `c_adamw`, `muon`, `psgd_kron`) ---
-    print("\n--- Part A: Optimizer Shootout (AdamW vs C-AdamW vs Muon vs PSGD-Kron) ---")
+    # --- Part A: Optimizer Shootout (`adamw`, `c_adamw`, `muon`, `psgd_kron` — IDENTICAL init_seed across all 4!) ---
+    print("\n--- Part A: Optimizer Shootout (AdamW vs C-AdamW vs Muon vs PSGD-Kron, Matched Init!) ---")
     for opt_name in ("adamw", "c_adamw", "muon", "psgd_kron"):
-        # A1: H5a SBI-HighD-Flow on gmm_cond_32d
+        # A1: H5a SBI-HighD-Flow on gmm_cond_32d (matched initial weights via _seed_all(4100))
         _reset_vram(dev)
+        _seed_all(4100)
         m = p3_frontier.SBIHighDFlowProposal(32, 32, cond_dim=64, hidden_dim=128, n_components=4)
         tr_s, nll = p3_frontier.train_exact_proposal(m, th32_np, y32_np, n_steps=450, batch_size=256, lr=2e-3, opt_name=opt_name, device=dev, seed=10)
         out = p3_frontier.run_exact_proposal_indep_mtm(m, ds32.target, ds32.y, k_tries=16, local_steps=2, n_chains=64, n_burnin=20, n_draws=240, k_steps_graph=10, train_s=tr_s, device=dev, seed=10)
-        r = _eval_row(out, ds32.target, ref32, sampler_name=f"opt_{opt_name}_h5a_32d", regime="amortized", device_str=str(dev), peak_vram_mb=_peak_vram_mb(dev), extra_meta={"opt": opt_name, "family": "h5a_32d", "train_nll": round(nll, 3)})
+        r = _eval_row(out, ds32.target, ref32, sampler_name=f"opt_{opt_name}_h5a_32d", regime="amortized", device_str=str(dev), peak_vram_mb=_peak_vram_mb(dev), extra_meta={"opt": opt_name, "family": "h5a_32d", "val_nll": round(nll, 3), "init_seed": 4100})
         opt_rows.append(r)
         _print_row(r)
 
-        # A2: H5a SBI-HighD-Flow on gmm_cond_128d
+        # A2: H5a SBI-HighD-Flow on gmm_cond_128d (matched initial weights via _seed_all(4101))
         _reset_vram(dev)
+        _seed_all(4101)
         m128 = p3_frontier.SBIHighDFlowProposal(128, 128, cond_dim=64, hidden_dim=128, n_components=4)
         tr128, nll128 = p3_frontier.train_exact_proposal(m128, th128_np, y128_np, n_steps=450, batch_size=256, lr=2e-3, opt_name=opt_name, device=dev, seed=11)
         out128 = p3_frontier.run_exact_proposal_indep_mtm(m128, ds128.target, ds128.y, k_tries=16, local_steps=2, n_chains=64, n_burnin=20, n_draws=240, k_steps_graph=10, train_s=tr128, device=dev, seed=11)
-        r = _eval_row(out128, ds128.target, ref128, sampler_name=f"opt_{opt_name}_h5a_128d", regime="amortized", device_str=str(dev), peak_vram_mb=_peak_vram_mb(dev), extra_meta={"opt": opt_name, "family": "h5a_128d", "train_nll": round(nll128, 3)})
+        r = _eval_row(out128, ds128.target, ref128, sampler_name=f"opt_{opt_name}_h5a_128d", regime="amortized", device_str=str(dev), peak_vram_mb=_peak_vram_mb(dev), extra_meta={"opt": opt_name, "family": "h5a_128d", "val_nll": round(nll128, 3), "init_seed": 4101})
         opt_rows.append(r)
         _print_row(r)
 
-        # A3: H3 UHFM-PathISIR on gmm_cond_32d
+        # A3: H3 UHFM-PathISIR on gmm_cond_32d (matched initial weights via _seed_all(4102))
         _reset_vram(dev)
+        _seed_all(4102)
         fm = p3_frontier.FlowMapPosteriorNet(32, 32, hidden=128, mode="uhfm_endpoint", sigma_prior=3.5).to(dev)
         tr_fm = p3_frontier.train_flowmap_denoiser(fm, th32_t, y32_t, n_steps=450, batch_size=256, lr=2e-3, opt_name=opt_name, seed=12)
         out_fm = p3_frontier.run_flowmap_path_isir_sampler(ds32.target, fm, ds32.y, train_s=tr_fm, n_chains=64, n_warmup=20, n_draws=240, k_diff=4, m_cand=16, n_local_barker=2, k_steps_graph=10, device=dev, seed=12)
-        r = _eval_row(out_fm, ds32.target, ref32, sampler_name=f"opt_{opt_name}_h3_32d", regime="amortized", device_str=str(dev), peak_vram_mb=_peak_vram_mb(dev), extra_meta={"opt": opt_name, "family": "h3_32d"})
+        r = _eval_row(out_fm, ds32.target, ref32, sampler_name=f"opt_{opt_name}_h3_32d", regime="amortized", device_str=str(dev), peak_vram_mb=_peak_vram_mb(dev), extra_meta={"opt": opt_name, "family": "h3_32d", "init_seed": 4102})
         opt_rows.append(r)
         _print_row(r)
 
-        # A4: H4 LoopedMesaIRLS on ill_cond_gaussian_100d
+        # A4: H4 LoopedMesaIRLS on ill_cond_gaussian_100d (matched initial weights via _seed_all(4103))
         _reset_vram(dev)
+        _seed_all(4103)
         tgt100 = arena_targets.TARGETS["ill_cond_gaussian_100d"]
         ref100 = _ref_samples(tgt100, n_ref=6000, seed=55555)
         h4m = p3_frontier.LoopedMesaIRLSWarmupNet(rank=4, hidden=32, n_loops=3)
         tr_h4m = h4m.meta_train_fisher(steps=140, lr=3e-3, opt_name=opt_name, device=dev, seed=13)
         out_h4m = tier1.run_traj_causal_warmup_hmc(h4m, tgt100, n_chains=64, t_warm=32, n_draws=240, n_leapfrog=8, k_steps_graph=10, train_s=tr_h4m, device=dev, seed=13)
-        r = _eval_row(out_h4m, tgt100, ref100, sampler_name=f"opt_{opt_name}_h4_100d", regime="amortized", device_str=str(dev), peak_vram_mb=_peak_vram_mb(dev), extra_meta={"opt": opt_name, "family": "h4_100d"})
+        r = _eval_row(out_h4m, tgt100, ref100, sampler_name=f"opt_{opt_name}_h4_100d", regime="amortized", device_str=str(dev), peak_vram_mb=_peak_vram_mb(dev), extra_meta={"opt": opt_name, "family": "h4_100d", "init_seed": 4103})
         opt_rows.append(r)
         _print_row(r)
 
@@ -725,6 +761,7 @@ def run_stage_p3_frontier_ai(dev: torch.device) -> dict[str, Any]:
     ]:
         # DiagStudentT
         _reset_vram(dev)
+        _seed_all(4200 + dim)
         hd = t23.AmortizedStudentTMixtureGlobal(dim, dim, n_components=4, hidden=128).to(dev)
         tr_d = hd.train_mle(torch.tensor(th_np, device=dev, dtype=torch.float32), torch.tensor(y_np, device=dev, dtype=torch.float32), steps=450, batch_size=256, lr=3e-3, seed=20)
         out_d = t23.run_indep_mtm_cycle(hd, ds_c.target, y_obs=torch.tensor(ds_c.y, device=dev, dtype=torch.float32), k_tries=16, local_steps=2, n_chains=64, n_burnin=20, n_draws=240, k_steps_graph=10, train_s=tr_d, device=dev, seed=20)
@@ -733,37 +770,43 @@ def run_stage_p3_frontier_ai(dev: torch.device) -> dict[str, Any]:
 
         # SBI-HighD-Flow
         _reset_vram(dev)
+        _seed_all(4300 + dim)
         hs = p3_frontier.SBIHighDFlowProposal(dim, dim, cond_dim=64, hidden_dim=128, n_components=4)
         tr_s, nll_s = p3_frontier.train_exact_proposal(hs, th_np, y_np, n_steps=450, batch_size=256, lr=2e-3, device=dev, seed=21)
         out_s = p3_frontier.run_exact_proposal_indep_mtm(hs, ds_c.target, ds_c.y, k_tries=16, local_steps=2, n_chains=64, n_burnin=20, n_draws=240, k_steps_graph=10, train_s=tr_s, device=dev, seed=21)
-        arch_rows.append(_eval_row(out_s, ds_c.target, ref_c, sampler_name=f"arch_h5a_sbi_highd_{dim}d", regime="amortized", device_str=str(dev), peak_vram_mb=_peak_vram_mb(dev), extra_meta={"ablation": "h5a_arch", "dim": dim, "train_nll": round(nll_s, 3)}))
+        arch_rows.append(_eval_row(out_s, ds_c.target, ref_c, sampler_name=f"arch_h5a_sbi_highd_{dim}d", regime="amortized", device_str=str(dev), peak_vram_mb=_peak_vram_mb(dev), extra_meta={"ablation": "h5a_arch", "dim": dim, "val_nll": round(nll_s, 3)}))
         _print_row(arch_rows[-1])
 
         # RQS Spline (D=8)
         if dim == 8:
             _reset_vram(dev)
+            _seed_all(4400 + dim)
             hr = p3_frontier.BatchedRqsSplineProposal(dim, dim, cond_dim=48, hidden_dim=96, n_layers=4, num_bins=8)
             tr_r, nll_r = p3_frontier.train_exact_proposal(hr, th_np, y_np, n_steps=450, batch_size=256, lr=2e-3, device=dev, seed=22)
             out_r = p3_frontier.run_exact_proposal_indep_mtm(hr, ds_c.target, ds_c.y, k_tries=16, local_steps=2, n_chains=64, n_burnin=20, n_draws=240, k_steps_graph=10, train_s=tr_r, device=dev, seed=22)
-            arch_rows.append(_eval_row(out_r, ds_c.target, ref_c, sampler_name=f"arch_h5a_rqs_{dim}d", regime="amortized", device_str=str(dev), peak_vram_mb=_peak_vram_mb(dev), extra_meta={"ablation": "h5a_arch", "dim": dim, "train_nll": round(nll_r, 3)}))
+            arch_rows.append(_eval_row(out_r, ds_c.target, ref_c, sampler_name=f"arch_h5a_rqs_{dim}d", regime="amortized", device_str=str(dev), peak_vram_mb=_peak_vram_mb(dev), extra_meta={"ablation": "h5a_arch", "dim": dim, "val_nll": round(nll_r, 3)}))
             _print_row(arch_rows[-1])
 
         # TarFlow (D=8, 32)
         if dim in (8, 32):
             _reset_vram(dev)
+            _seed_all(4500 + dim)
             ht = p3_frontier.TarFlowProposal(dim, dim, n_patches=4, cond_dim=64, d_model=64, n_blocks=2)
             tr_t, nll_t = p3_frontier.train_exact_proposal(ht, th_np, y_np, n_steps=450, batch_size=256, lr=2e-3, device=dev, seed=23)
             out_t = p3_frontier.run_exact_proposal_indep_mtm(ht, ds_c.target, ds_c.y, k_tries=16, local_steps=2, n_chains=64, n_burnin=20, n_draws=240, k_steps_graph=10, train_s=tr_t, device=dev, seed=23)
-            arch_rows.append(_eval_row(out_t, ds_c.target, ref_c, sampler_name=f"arch_h5a_tarflow_{dim}d", regime="amortized", device_str=str(dev), peak_vram_mb=_peak_vram_mb(dev), extra_meta={"ablation": "h5a_arch", "dim": dim, "train_nll": round(nll_t, 3)}))
+            arch_rows.append(_eval_row(out_t, ds_c.target, ref_c, sampler_name=f"arch_h5a_tarflow_{dim}d", regime="amortized", device_str=str(dev), peak_vram_mb=_peak_vram_mb(dev), extra_meta={"ablation": "h5a_arch", "dim": dim, "val_nll": round(nll_t, 3)}))
             _print_row(arch_rows[-1])
 
     print("\n--- Part B2: H1 Local Head (MLP vs SpinorLoopedMacaron on gmm_cond_32d ID & OOD) ---")
+    _seed_all(4600)
     h1_mlp = tier1.EpistemicBarker1NFE(32, 32, m_ens=4, rank=4, n_global_modes=4, hidden=96).to(dev)
     tr_mlp = _train_h1_with_opt(h1_mlp, th32_t, y32_t, _make_grad_fn(fam32), steps=280, batch_size=128, lr=3e-3, seed=30)
+    _seed_all(4600)
     h1_mac = p3_frontier.SpinorLoopedMacaronBarker(32, 32, m_ens=4, rank=4, n_global_modes=4, hidden=96, r_depth=3).to(dev)
     tr_mac = _train_h1_with_opt(h1_mac, th32_t, y32_t, _make_grad_fn(fam32), steps=280, batch_size=128, lr=3e-3, seed=30)
 
-    ood32 = fam32.get_ood_test_bank(1, seed=77771)[0]
+    # Use n_datasets=5 consistently with p3_geometry so OOD ds000 is IDENTICAL across stages!
+    ood32 = fam32.get_ood_test_bank(5, seed=77771)[0]
     ref_ood32 = _ref_samples(ood32.target, n_ref=5000, seed=55555)
     for tag, ds_e, ref_e in [("id", ds32, ref32), ("ood", ood32, ref_ood32)]:
         y_et = torch.tensor(ds_e.y, device=dev, dtype=torch.float32)
@@ -777,6 +820,7 @@ def run_stage_p3_frontier_ai(dev: torch.device) -> dict[str, Any]:
     for dim, ds_c, ref_c, th_t, y_t in [(8, ds8, ref8, th8_t, y8_t), (32, ds32, ref32, th32_t, y32_t)]:
         # Phase 2 DDPM-OU (K=8)
         _reset_vram(dev)
+        _seed_all(4700 + dim)
         ddpm = tier1.CoarsePosteriorDenoiser(dim, dim, hidden=128, k_diff=8, sigma_prior=3.5).to(dev)
         tr_ddpm = ddpm.train_denoiser(th_t, y_t, steps=500, batch_size=256, lr=2e-3, seed=40)
         out_ddpm = tier1.run_path_isir_ddmc(ddpm, ds_c.target, y_obs=torch.tensor(ds_c.y, device=dev, dtype=torch.float32), m_cand=16, local_steps=2, n_chains=64, n_burnin=20, n_draws=240, k_steps_graph=10, train_s=tr_ddpm, device=dev, seed=40)
@@ -785,6 +829,7 @@ def run_stage_p3_frontier_ai(dev: torch.device) -> dict[str, Any]:
 
         for mode in ("meanflow", "uhfm_endpoint"):
             _reset_vram(dev)
+            _seed_all(4800 + dim)
             fm = p3_frontier.FlowMapPosteriorNet(dim, dim, hidden=128, mode=mode, sigma_prior=3.5).to(dev)
             tr_fm = p3_frontier.train_flowmap_denoiser(fm, th_t, y_t, n_steps=500, batch_size=256, lr=2e-3, seed=41)
             for k_diff in (2, 4):
@@ -851,6 +896,7 @@ def run_stage_p3_hybrid(dev: torch.device) -> dict[str, Any]:
         th_t = torch.tensor(th_np, device=dev, dtype=torch.float32)
         y_t = torch.tensor(y_np, device=dev, dtype=torch.float32)
 
+        _seed_all(5100 + dim)
         sbi = p3_frontier.SBIHighDFlowProposal(dim, dim, cond_dim=64, hidden_dim=128, n_components=4)
         tr_sbi, _ = p3_frontier.train_exact_proposal(sbi, th_np, y_np, n_steps=450, batch_size=256, lr=2e-3, device=dev, seed=62)
 
@@ -867,6 +913,7 @@ def run_stage_p3_hybrid(dev: torch.device) -> dict[str, Any]:
 
         # Hybrid B (D <= 128): Global SBI-HighD IMTM + Epistemic Spinor-Macaron Barker (OOD-protected!)
         if dim <= 128:
+            _seed_all(5200 + dim)
             mac = p3_frontier.SpinorLoopedMacaronBarker(dim, dim, m_ens=4, rank=4, n_global_modes=4, hidden=96, r_depth=3).to(dev)
             tr_mac = _train_h1_with_opt(mac, th_t, y_t, _make_grad_fn(fam), steps=260, batch_size=128, lr=3e-3, seed=64)
             _reset_vram(dev)
@@ -879,7 +926,8 @@ def run_stage_p3_hybrid(dev: torch.device) -> dict[str, Any]:
             _print_row(rows[-1])
 
             if dim == 32:
-                ood = fam.get_ood_test_bank(1, seed=77771)[0]
+                # Use n_datasets=5 consistently with p3_geometry so OOD ds000 is IDENTICAL across stages!
+                ood = fam.get_ood_test_bank(5, seed=77771)[0]
                 ref_ood = _ref_samples(ood.target, n_ref=5000, seed=55555)
                 _reset_vram(dev)
                 out_ood = p3_hybrid.run_hybrid_cascade_augment(
@@ -905,6 +953,7 @@ def main() -> None:
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = parser.parse_args()
 
+    _seed_all(2027)
     dev = torch.device(args.device)
     if dev.type == "cuda":
         arena_cg.configure_strict_ieee_fp32()
