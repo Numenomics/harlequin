@@ -709,7 +709,7 @@ def run_stage_p3_frontier_ai(dev: torch.device) -> dict[str, Any]:
         m = p3_frontier.SBIHighDFlowProposal(32, 32, cond_dim=64, hidden_dim=128, n_components=4)
         tr_s, nll = p3_frontier.train_exact_proposal(m, th32_np, y32_np, n_steps=450, batch_size=256, lr=2e-3, opt_name=opt_name, device=dev, seed=10)
         out = p3_frontier.run_exact_proposal_indep_mtm(m, ds32.target, ds32.y, k_tries=16, local_steps=2, n_chains=64, n_burnin=20, n_draws=240, k_steps_graph=10, train_s=tr_s, device=dev, seed=10)
-        r = _eval_row(out, ds32.target, ref32, sampler_name=f"opt_{opt_name}_h5a_32d", regime="amortized", device_str=str(dev), peak_vram_mb=_peak_vram_mb(dev), extra_meta={"opt": opt_name, "family": "h5a_32d", "val_nll": round(nll, 3), "init_seed": 4100})
+        r = _eval_row(out, ds32.target, ref32, sampler_name=f"opt_{opt_name}_h5a_32d", regime="amortized", device_str=str(dev), peak_vram_mb=_peak_vram_mb(dev), extra_meta={"opt": opt_name, "family": "h5a_32d", "train_nll": round(float(getattr(m, "_last_train_nll", float("nan"))), 3), "val_nll": round(nll, 3), "init_seed": 4100})
         opt_rows.append(r)
         _print_row(r)
 
@@ -719,7 +719,7 @@ def run_stage_p3_frontier_ai(dev: torch.device) -> dict[str, Any]:
         m128 = p3_frontier.SBIHighDFlowProposal(128, 128, cond_dim=64, hidden_dim=128, n_components=4)
         tr128, nll128 = p3_frontier.train_exact_proposal(m128, th128_np, y128_np, n_steps=450, batch_size=256, lr=2e-3, opt_name=opt_name, device=dev, seed=11)
         out128 = p3_frontier.run_exact_proposal_indep_mtm(m128, ds128.target, ds128.y, k_tries=16, local_steps=2, n_chains=64, n_burnin=20, n_draws=240, k_steps_graph=10, train_s=tr128, device=dev, seed=11)
-        r = _eval_row(out128, ds128.target, ref128, sampler_name=f"opt_{opt_name}_h5a_128d", regime="amortized", device_str=str(dev), peak_vram_mb=_peak_vram_mb(dev), extra_meta={"opt": opt_name, "family": "h5a_128d", "val_nll": round(nll128, 3), "init_seed": 4101})
+        r = _eval_row(out128, ds128.target, ref128, sampler_name=f"opt_{opt_name}_h5a_128d", regime="amortized", device_str=str(dev), peak_vram_mb=_peak_vram_mb(dev), extra_meta={"opt": opt_name, "family": "h5a_128d", "train_nll": round(float(getattr(m128, "_last_train_nll", float("nan"))), 3), "val_nll": round(nll128, 3), "init_seed": 4101})
         opt_rows.append(r)
         _print_row(r)
 

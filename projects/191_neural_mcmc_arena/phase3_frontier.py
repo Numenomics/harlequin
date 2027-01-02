@@ -506,7 +506,7 @@ class Stage0Transport(nn.Module):
         self.b_vec.copy_(torch.tensor(b_vec, device=dev, dtype=dt))
         self.l_mat.copy_(torch.tensor(l_mat, device=dev, dtype=dt))
         self.l_inv_t.copy_(torch.tensor(l_inv.T, device=dev, dtype=dt))
-        self.log_det_fwd.copy_(torch.tensor(log_det_fwd, device=dev, dtype=torch.float64))
+        self.log_det_fwd = torch.tensor(log_det_fwd, device=dev, dtype=torch.float64)
         return best_lam
 
     def forward_z(self, theta: torch.Tensor, y: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -2032,15 +2032,20 @@ def train_exact_proposal(
     proposal.to(device=dev, dtype=dtype)
     t0 = time.perf_counter()
 
-    # Hold out a clean disjoint validation slice when enough samples exist
+    # Hold out a stratified, distributionally matched disjoint validation slice
+    # (critical when sample_joint concatenates boundary + prior-predictive halves!)
     n_all = len(theta_train_np)
+    rng_split = np.random.default_rng(seed + 1337)
+    perm = rng_split.permutation(n_all)
     use_val = n_all >= 2 * val_split
     if use_val:
-        th_fit_np, y_fit_np = theta_train_np[:-val_split], y_train_np[:-val_split]
-        th_val_np, y_val_np = theta_train_np[-val_split:], y_train_np[-val_split:]
+        fit_idx = perm[:-val_split]
+        val_idx = perm[-val_split:]
+        th_fit_np, y_fit_np = theta_train_np[fit_idx], y_train_np[fit_idx]
+        th_val_np, y_val_np = theta_train_np[val_idx], y_train_np[val_idx]
     else:
-        th_fit_np, y_fit_np = theta_train_np, y_train_np
-        th_val_np, y_val_np = theta_train_np, y_train_np
+        th_fit_np, y_fit_np = theta_train_np[perm], y_train_np[perm]
+        th_val_np, y_val_np = th_fit_np, y_fit_np
 
     if hasattr(proposal, "fit_stage0"):
         proposal.fit_stage0(th_fit_np, y_fit_np)
@@ -2048,13 +2053,19 @@ def train_exact_proposal(
     th_t = torch.tensor(th_fit_np, device=dev, dtype=dtype)
     y_t = torch.tensor(y_fit_np, device=dev, dtype=dtype)
     n_data = th_t.shape[0]
+    # Pre-draw exact minibatch index schedule BEFORE optimizer construction/stepping
+    # so all optimizer arms (including PSGD-Kron with damping noise) see identical minibatches!
+    idx_table = torch.randint(0, n_data, (max(n_steps, 1), batch_size), device=dev)
+    step_ptr = torch.zeros((1,), device=dev, dtype=torch.long)
+
     opt = build_frontier_optimizer(
         proposal, opt_name, lr=lr, weight_decay=1e-4, capturable=(dev.type == "cuda")
     )
     params_list = [p for p in proposal.parameters() if p.requires_grad]
 
     def _one_opt_step(do_psgd_upd: bool | None = None) -> None:
-        idx = torch.randint(0, n_data, (batch_size,), device=dev)
+        idx = torch.index_select(idx_table, 0, step_ptr).squeeze(0)
+        step_ptr.add_(1)
         opt.zero_grad(set_to_none=True)
         lq = proposal.log_prob(th_t[idx], y_t[idx])
         loss = -lq.mean()
@@ -2095,9 +2106,12 @@ def train_exact_proposal(
         torch.cuda.synchronize(dev)
     train_s = time.perf_counter() - t0
 
-    # Evaluate clean full held-out validation NLL (no single-minibatch noise!)
+    # Evaluate clean stratified fit-slice train_nll and held-out val_nll
     with torch.no_grad():
+        n_eval_tr = min(len(th_fit_np), val_split)
+        train_nll = float((-proposal.log_prob(th_t[:n_eval_tr], y_t[:n_eval_tr]).mean()).item())
         th_v = torch.tensor(th_val_np, device=dev, dtype=dtype)
         y_v = torch.tensor(y_val_np, device=dev, dtype=dtype)
         val_nll = float((-proposal.log_prob(th_v, y_v).mean()).item())
+    proposal._last_train_nll = train_nll
     return train_s, val_nll
