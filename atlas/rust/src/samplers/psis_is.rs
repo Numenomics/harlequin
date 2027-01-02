@@ -26,6 +26,7 @@ pub fn push_log_weighted(draws: &mut Draws, reference: &mut f64, x: [f64; 2], lw
             for c in draws.xyw.chunks_exact_mut(3) {
                 c[2] *= f;
             }
+            draws.touch();
         }
         *reference = lw;
     }
@@ -80,6 +81,29 @@ pub fn pareto_k(log_w: &[f64]) -> Option<f64> {
     compute_hz_psis(log_w, TiedWeightsPolicy::Undefined)
         .k_hat
         .filter(|k| k.is_finite())
+}
+
+/// Cached Pareto k̂ updated on a geometric cadence (`every max(64, N/16)` draws) so
+/// `phase()` and `metrics()` stay O(1) instead of sorting all `N` draws at 65Hz.
+#[derive(Clone, Debug, Default)]
+pub struct CachedParetoK {
+    value: Option<f64>,
+    next_n: usize,
+}
+
+impl CachedParetoK {
+    pub fn update(&mut self, log_w: &[f64]) {
+        let n = log_w.len();
+        if n < 64 || n < self.next_n {
+            return;
+        }
+        self.value = pareto_k(log_w);
+        self.next_n = n + (n / 16).max(64);
+    }
+
+    pub fn get(&self) -> Option<f64> {
+        self.value
+    }
 }
 
 /// Plain-language reading of k̂ (Vehtari et al. 2024 thresholds).
@@ -296,6 +320,9 @@ pub struct PsisIs {
     log_w: Vec<f64>,
     draws: Draws,
     smoothed: Smoothed,
+    /// Cached top-M tail indices and top-3 `(raw_share, smoothed_share)` computed once per `refit()`.
+    tail_rings: Vec<(usize, Option<(f64, f64)>)>,
+    next_refit: usize,
     last: Option<([f64; 2], f64)>,
     reference: f64,
     engine_error: Option<String>,
@@ -325,6 +352,8 @@ impl PsisIs {
             log_w: Vec::new(),
             draws: Draws::new(DrawKind::Weighted),
             smoothed: Smoothed::default(),
+            tail_rings: Vec::new(),
+            next_refit: CHUNK,
             last: None,
             reference: f64::NEG_INFINITY,
             engine_error: None,
@@ -379,11 +408,39 @@ impl PsisIs {
             .copied()
             .filter(|v| v.is_finite())
             .fold(f64::NEG_INFINITY, f64::max);
+        self.tail_rings.clear();
         if self.smoothed.k_hat.is_none() {
             return;
         }
         for (c, &w) in self.draws.xyw.chunks_exact_mut(3).zip(&self.smoothed.weights) {
             c[2] = w;
+        }
+        self.draws.touch();
+
+        // Precompute the top-M tail draw indices and top-3 shares once per refit (O(N) selection)
+        // instead of sorting all N draws on every 65Hz scene() call.
+        let n = self.draws.len().min(self.smoothed.weights.len());
+        let tail = self.smoothed.tail.min(n);
+        if tail > 0 {
+            let m = self.reference;
+            let raw: Vec<f64> = self.log_w[..n]
+                .iter()
+                .map(|&v| if v.is_finite() && m.is_finite() { (v - m).exp() } else { 0.0 })
+                .collect();
+            let raw_sum: f64 = raw.iter().sum();
+            let sm_sum: f64 = self.smoothed.weights[..n].iter().sum();
+            let mut order: Vec<usize> = (0..n).collect();
+            if tail < n {
+                order.select_nth_unstable_by(tail - 1, |&a, &b| raw[b].total_cmp(&raw[a]));
+                order.truncate(tail);
+            }
+            order.sort_by(|&a, &b| raw[b].total_cmp(&raw[a]));
+            self.tail_rings.reserve(tail);
+            for (rank, &i) in order.iter().enumerate() {
+                let label_data = (rank < 3 && raw_sum > 0.0 && sm_sum > 0.0)
+                    .then(|| (raw[i] / raw_sum, self.smoothed.weights[i] / sm_sum));
+                self.tail_rings.push((i, label_data));
+            }
         }
     }
 }
@@ -406,6 +463,8 @@ impl Sampler for PsisIs {
             }
             Stage::Smoothing => {
                 self.refit();
+                let n = self.log_w.len();
+                self.next_refit = n + (n / 16).max(CHUNK);
                 self.stage = Stage::Drawing;
                 false
             }
@@ -417,7 +476,7 @@ impl Sampler for PsisIs {
                 // Between refits new draws carry raw weights on the refit's scale.
                 push_log_weighted(&mut self.draws, &mut self.reference, x, lw);
                 self.last = Some((x, lw));
-                if self.log_w.len() % CHUNK == 0 {
+                if self.log_w.len() >= self.next_refit {
                     self.stage = Stage::Smoothing;
                 }
                 true
@@ -549,28 +608,17 @@ impl Sampler for PsisIs {
             [self.mu[0] + self.l[0] * 3.0, self.mu[1] + self.l[1] * 3.0],
             format!("t{:.0} proposal", self.nu),
         );
-        // The Pareto tail: the M largest raw weights, and the top three's raw -> smoothed share.
-        let n = self.draws.len().min(self.smoothed.weights.len());
-        if self.smoothed.k_hat.is_some() && n > 0 {
-            let m = self.log_w.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-            let raw: Vec<f64> = self.log_w[..n]
-                .iter()
-                .map(|&v| if v.is_finite() { (v - m).exp() } else { 0.0 })
-                .collect();
-            let raw_sum: f64 = raw.iter().sum();
-            let sm_sum: f64 = self.smoothed.weights[..n].iter().sum();
-            let mut order: Vec<usize> = (0..n).collect();
-            order.sort_by(|&a, &b| raw[b].total_cmp(&raw[a]));
-            for (rank, &i) in order.iter().take(self.smoothed.tail).enumerate() {
+        // The Pareto tail: cached top-M largest raw weights and top-3 raw -> smoothed shares.
+        if !self.tail_rings.is_empty() {
+            for (rank, &(i, shares)) in self.tail_rings.iter().enumerate() {
                 let x = [self.draws.xyw[3 * i], self.draws.xyw[3 * i + 1]];
                 s.ring(Ink::Secondary, x, 3.5, 0.55);
-                if rank < 3 && raw_sum > 0.0 && sm_sum > 0.0 {
+                if let Some((raw_share, sm_share)) = shares {
                     s.ring(Ink::Focus, x, 7.0 + 3.0 * (2 - rank) as f64, 0.95);
-                    let sm = self.smoothed.weights[i] / sm_sum;
                     s.label(
                         Ink::Focus,
                         x,
-                        format!("{:.0}% → {:.0}%", 100.0 * raw[i] / raw_sum, 100.0 * sm),
+                        format!("{:.0}% → {:.0}%", 100.0 * raw_share, 100.0 * sm_share),
                     );
                 }
             }

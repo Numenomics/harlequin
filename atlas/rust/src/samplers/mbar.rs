@@ -21,12 +21,16 @@ use crate::targets::TargetId;
 use crate::vendored::genbayes::{
     run_genbayes, GenBayesConfig, GenBayesReferenceData, GenBayesStatus, PointwiseEval, PointwiseLogLikOracle,
 };
-use numenomics_algo::nuts::NutsConfig;
+use numenomics_algo::nuts::{
+    run_nuts_segment_until, LowRankDiagMetric, NutsChainOutput, NutsConfig, NutsSegment,
+};
 
 use numenomics_core::result::ResultPayload;
 use numenomics_diag::psis::{compute_hz_psis, TiedWeightsPolicy};
 
 const WARMUP: usize = 150;
+const WARMUP_CHUNK: usize = 25;
+const WARMUP_CHUNKS: usize = WARMUP / WARMUP_CHUNK;
 const PER_ANCHOR: usize = 200;
 const TAIL: usize = 24;
 
@@ -263,46 +267,93 @@ impl PointwiseLogLikOracle for Pointwise<'_> {
 
 /// Free energies by the MBAR self-consistency iteration, then log-weights at η.
 /// The engine solves the same equations inside `run_genbayes` but does not export them.
+/// Uses a zero-allocation 2-pass scalar loop inside the convergence iterations.
 pub fn mbar_log_weights(etas: &[f64], counts: &[usize], ll: &[f64], eta: f64) -> Option<Vec<f64>> {
     let m = etas.len();
     let log_n: Vec<f64> = counts.iter().map(|&c| (c as f64).ln()).collect();
     let mut f = vec![0.0; m];
+    let mut next = vec![0.0; m];
     let mut denom = vec![0.0; ll.len()];
-    let lse = |v: &mut dyn Iterator<Item = f64>| {
-        let v: Vec<f64> = v.collect();
-        let mx = v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        if mx.is_finite() {
-            mx + v.iter().map(|x| (x - mx).exp()).sum::<f64>().ln()
-        } else {
-            mx
-        }
-    };
+
     for _ in 0..5000 {
         for (d, &l) in denom.iter_mut().zip(ll) {
-            *d = lse(&mut (0..m).map(|k| log_n[k] + etas[k] * l + f[k]));
+            let mut mx = f64::NEG_INFINITY;
+            for k in 0..m {
+                let v = log_n[k] + etas[k] * l + f[k];
+                if v > mx {
+                    mx = v;
+                }
+            }
+            *d = if mx.is_finite() {
+                let mut sum = 0.0;
+                for k in 0..m {
+                    sum += (log_n[k] + etas[k] * l + f[k] - mx).exp();
+                }
+                mx + sum.ln()
+            } else {
+                mx
+            };
         }
-        let mut next: Vec<f64> = (0..m)
-            .map(|k| -lse(&mut ll.iter().zip(&denom).map(|(&l, &d)| etas[k] * l - d)))
-            .collect();
+        for k in 0..m {
+            let ek = etas[k];
+            let mut mx = f64::NEG_INFINITY;
+            for (&l, &d) in ll.iter().zip(&denom) {
+                let v = ek * l - d;
+                if v > mx {
+                    mx = v;
+                }
+            }
+            next[k] = if mx.is_finite() {
+                let mut sum = 0.0;
+                for (&l, &d) in ll.iter().zip(&denom) {
+                    sum += (ek * l - d - mx).exp();
+                }
+                -(mx + sum.ln())
+            } else {
+                -mx
+            };
+        }
         let g = next[0];
-        next.iter_mut().for_each(|v| *v -= g);
-        let change = next.iter().zip(&f).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
-        f = next;
-        if !change.is_finite() {
-            return None;
+        let mut change = 0.0_f64;
+        for k in 0..m {
+            next[k] -= g;
+            let diff = (next[k] - f[k]).abs();
+            if !diff.is_finite() {
+                return None;
+            }
+            if diff > change {
+                change = diff;
+            }
+            f[k] = next[k];
         }
         if change < 1e-10 {
             break;
         }
     }
     for (d, &l) in denom.iter_mut().zip(ll) {
-        *d = lse(&mut (0..m).map(|k| log_n[k] + etas[k] * l + f[k]));
+        let mut mx = f64::NEG_INFINITY;
+        for k in 0..m {
+            let v = log_n[k] + etas[k] * l + f[k];
+            if v > mx {
+                mx = v;
+            }
+        }
+        *d = if mx.is_finite() {
+            let mut sum = 0.0;
+            for k in 0..m {
+                sum += (log_n[k] + etas[k] * l + f[k] - mx).exp();
+            }
+            mx + sum.ln()
+        } else {
+            mx
+        };
     }
     Some(ll.iter().zip(&denom).map(|(&l, &d)| eta * l - d).collect())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Stage {
+    Warmup,
     Ready,
     Pooled,
     Failed,
@@ -314,6 +365,9 @@ pub struct Mbar {
     nuts: NutsConfig,
     stage: Stage,
     rounds: u32,
+    /// Chunked warmup segments per anchor so no micro-step stalls on 150-step NUTS warmup.
+    warmup_segments: Vec<Vec<NutsSegment>>,
+    warmup_step: usize,
     /// This round's chains, `[anchor][draw] -> [x, y]`, and their η = 1 weights (mean 1).
     chains: Vec<Vec<[f64; 2]>>,
     states: Vec<NutsChain>,
@@ -347,8 +401,10 @@ impl Mbar {
             split: Split::for_target(o),
             etas,
             nuts: NutsConfig::default(),
-            stage: Stage::Ready,
+            stage: Stage::Warmup,
             rounds: 0,
+            warmup_segments: (0..m).map(|_| Vec::new()).collect(),
+            warmup_step: 0,
             chains: vec![vec![]; m],
             states: (0..m).map(|_| NutsChain::default()).collect(),
             weights: Vec::new(),
@@ -361,6 +417,62 @@ impl Mbar {
             calibrated: Vec::new(),
             draws: Draws::new(DrawKind::Weighted),
             error: None,
+        }
+    }
+
+    fn warmup_chunk(&mut self, o: &Oracle, rng: &mut Rng) {
+        let m = self.etas.len();
+        let k = self.warmup_step % m;
+        let mut eval = Tempered {
+            o,
+            split: &self.split,
+            eta: self.etas[k],
+        };
+        let (theta, metric, eps) = if let Some(prev) = self.warmup_segments[k].last() {
+            let metric = NutsSegment::pooled_metric(2, &self.warmup_segments[k]);
+            (prev.final_theta.clone(), metric, prev.chain.final_step_size)
+        } else {
+            let init = o.target.init_point();
+            (vec![init[0], init[1]], LowRankDiagMetric::diagonal(&[1.0, 1.0]), 0.25)
+        };
+        match run_nuts_segment_until(
+            &mut eval,
+            &theta,
+            metric,
+            eps,
+            WARMUP_CHUNK,
+            0,
+            &self.nuts,
+            rng.next_u64(),
+            0,
+            || false,
+        ) {
+            Ok(seg) => {
+                self.warmup_segments[k].push(seg);
+                if self.warmup_segments[k].len() == WARMUP_CHUNKS {
+                    let last = self.warmup_segments[k].last().unwrap();
+                    let inv_mass = last.chain.inv_mass_diag.clone();
+                    let final_eps = last.chain.final_step_size;
+                    let final_theta = last.final_theta.clone();
+                    self.states[k].state = Some(NutsChainOutput {
+                        draws: final_theta,
+                        energies: Vec::new(),
+                        n_divergent: 0,
+                        n_walnuts_reversibility_rejects: 0,
+                        final_step_size: final_eps,
+                        inv_mass_diag: inv_mass,
+                    });
+                    self.warmup_segments[k].clear();
+                }
+                self.warmup_step += 1;
+                if self.warmup_step >= m * WARMUP_CHUNKS {
+                    self.stage = Stage::Ready;
+                }
+            }
+            Err(e) => {
+                self.error = Some(e.to_string());
+                self.stage = Stage::Failed;
+            }
         }
     }
 
@@ -483,6 +595,13 @@ fn status_name(s: GenBayesStatus) -> &'static str {
 
 impl Sampler for Mbar {
     fn step(&mut self, o: &Oracle, rng: &mut Rng) -> bool {
+        if self.stage == Stage::Failed {
+            return false;
+        }
+        if self.stage == Stage::Warmup {
+            self.warmup_chunk(o, rng);
+            return false;
+        }
         if self.stage == Stage::Pooled {
             for c in &mut self.chains {
                 c.clear();
@@ -524,6 +643,10 @@ impl Sampler for Mbar {
     fn phase(&self) -> Phase {
         match self.stage {
             Stage::Failed => Phase::new(self.error.clone().unwrap_or_default(), Tone::Bad),
+            Stage::Warmup => Phase::new(
+                format!("Warming anchor chains {} / {}", self.warmup_step, self.etas.len() * WARMUP_CHUNKS),
+                Tone::Secondary,
+            ),
             Stage::Ready => Phase::new(
                 format!("Anchor states {} / {}", self.next, self.total()),
                 Tone::Secondary,
@@ -539,9 +662,19 @@ impl Sampler for Mbar {
     fn narrate(&self) -> Narration {
         match self.stage {
             Stage::Failed => Narration::new("Run stopped", self.error.clone().unwrap_or_default(), "Either an anchor chain or the MBAR pooling solve failed."),
-            Stage::Ready if self.next == 0 => Narration::new(
+            Stage::Warmup if self.warmup_step == 0 => Narration::new(
                 "Ready to run tempered chains",
                 format!("{} NUTS chains will sample a ladder of inverse temperatures η up to η = 1.", self.etas.len()),
+                "Lower-η targets flatten the likelihood so chains cross barriers easily; MBAR later combines every anchor.",
+            ),
+            Stage::Warmup => Narration::new(
+                "Warming up tempered anchor chains",
+                format!("Completed warmup chunk {} of {} across the {} temperature anchors.", self.warmup_step, self.etas.len() * WARMUP_CHUNKS, self.etas.len()),
+                "Each anchor adapts its step size and metric to its tempered density before production draws are pooled.",
+            ),
+            Stage::Ready if self.next == 0 => Narration::new(
+                "Warmed up tempered chains",
+                format!("All {} NUTS chains are adapted and ready to collect anchor draws up to η = 1.", self.etas.len()),
                 "Lower-η targets flatten the likelihood so chains cross barriers easily; MBAR later combines every anchor.",
             ),
             Stage::Ready => {
@@ -667,8 +800,8 @@ mod tests {
         let o = Oracle::new(Target::new(TargetId::Logistic, 1));
         let mut s = Mbar::new(&o, [f64::NAN, f64::NAN]);
         let mut rng = Rng::new(7);
-        for _ in 0..s.total() {
-            s.step(&o, &mut rng);
+        while !s.step(&o, &mut rng) {
+            assert_ne!(s.stage, Stage::Failed, "{:?}", s.error);
         }
         assert_eq!(s.stage, Stage::Pooled, "{:?}", s.error);
         assert!(s.mbar_ok, "{:?}", s.status);

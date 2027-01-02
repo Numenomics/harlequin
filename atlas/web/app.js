@@ -1,5 +1,5 @@
 import { terrainGL } from "./terrain-gl.js";
-import { decodeScene, roll, fall, trace, ellipse, isolines, SLICE, LINK, FALL } from "./geometry.js";
+import { decodeScene, roll, fall, trace, ellipse, isolines, SLICE, LINK, FALL, RASTER } from "./geometry.js";
 import init, { target_keys, target_info, density_grid, log_density, surface_grid } from "./pkg/atlas_core.js";
 import { surface } from "./surface.js";
 import { empiricalDensity, exactDensity, stripScale } from "./marginals.js";
@@ -973,63 +973,177 @@ function massLabels(c) {
 // Both curves use densities per unit viewport and a shared linear pixel scale
 // accommodating both curves without clamping. Extend the first and last half-cells
 // horizontally to preserve their area.
-function stripPoints(axis, density, scale) {
+function stripPath(axis, density, scale) {
   const { L, R, T, width, height, strip } = view;
-  const point = (t, d) => {
-    const size = (strip - 6) * (d / scale);
-    return axis ? [R + 5 + size, T + height * t] : [L + width * t, T - 5 - size];
-  };
   const n = density.length;
-  return [point(0, density[0]), ...seq(n, (i) => point((i + 0.5) / n, density[i])), point(1, density[n - 1])];
+  const s = (strip - 6) / scale;
+  const P = new Path2D();
+  if (axis) {
+    P.moveTo(R + 5 + s * density[0], T);
+    for (let i = 0; i < n; i++) P.lineTo(R + 5 + s * density[i], T + (height * (i + 0.5)) / n);
+    P.lineTo(R + 5 + s * density[n - 1], T + height);
+  } else {
+    P.moveTo(L, T - 5 - s * density[0]);
+    for (let i = 0; i < n; i++) P.lineTo(L + (width * (i + 0.5)) / n, T - 5 - s * density[i]);
+    P.lineTo(L + width, T - 5 - s * density[n - 1]);
+  }
+  return P;
+}
+
+function stripFillPath(axis, density, scale) {
+  const { L, R, T, B, width, height, strip } = view;
+  const n = density.length;
+  const s = (strip - 6) / scale;
+  const P = new Path2D();
+  if (axis) {
+    P.moveTo(R + 5, T);
+    P.lineTo(R + 5 + s * density[0], T);
+    for (let i = 0; i < n; i++) P.lineTo(R + 5 + s * density[i], T + (height * (i + 0.5)) / n);
+    P.lineTo(R + 5 + s * density[n - 1], T + height);
+    P.lineTo(R + 5, B);
+  } else {
+    P.moveTo(L, T - 5);
+    P.lineTo(L, T - 5 - s * density[0]);
+    for (let i = 0; i < n; i++) P.lineTo(L + (width * (i + 0.5)) / n, T - 5 - s * density[i]);
+    P.lineTo(L + width, T - 5 - s * density[n - 1]);
+    P.lineTo(R, T - 5);
+  }
+  P.closePath();
+  return P;
 }
 
 function strips(c) {
-  const { L, R, T, B } = view,
-    n = field.k,
+  const n = field.k,
     h = state.marginals,
     count = state.ess;
-  for (const a of [0, 1]) {
-    const exact = view.exact[a],
-      emp = h ? empiricalDensity(a ? h.slice(n).reverse() : h.subarray(0, n), count) : undefined,
-      scale = stripScale(exact, emp),
-      p = stripPoints(a, exact, scale);
-    c.beginPath();
-    c.moveTo(...(a ? [R + 5, T] : [L, T - 5]));
-    for (const q of p) c.lineTo(...q);
-    c.lineTo(...(a ? [R + 5, B] : [R, T - 5]));
-    c.closePath();
-    c.fillStyle = palette.hpd[0.8];
-    c.fill();
-    line(c, p, palette.moss, 1.25);
-    if (emp) line(c, stripPoints(a, emp, scale), palette.plum, 1.7);
+  let sc = view.stripCache;
+  if (!sc || sc.h !== h || sc.count !== count) {
+    const axes = [0, 1].map((a) => {
+      const exact = view.exact[a];
+      let emp;
+      if (h) {
+        let slice;
+        if (a) {
+          slice = new Float64Array(n);
+          for (let i = 0; i < n; i++) slice[i] = h[2 * n - 1 - i];
+        } else {
+          slice = h.subarray(0, n);
+        }
+        emp = empiricalDensity(slice, count);
+      }
+      const scale = stripScale(exact, emp);
+      return {
+        fill: stripFillPath(a, exact, scale),
+        exact: stripPath(a, exact, scale),
+        emp: emp ? stripPath(a, emp, scale) : null,
+      };
+    });
+    sc = view.stripCache = { h, count, axes };
+  }
+  c.fillStyle = palette.hpd[0.8];
+  for (const ax of sc.axes) {
+    c.fill(ax.fill);
+    c.strokeStyle = palette.moss;
+    c.lineWidth = 1.25;
+    c.stroke(ax.exact);
+    if (ax.emp) {
+      c.strokeStyle = palette.plum;
+      c.lineWidth = 1.7;
+      c.stroke(ax.emp);
+    }
   }
 }
 // CROWN-OS cells sit under the draws, light enough that dense cells stay quiet.
+// Cache the rasterized cell layer so 1,024 static cells paint via one drawImage at 65Hz.
 const isCell = ({ op, flags }) => op === 5 && flags & 4;
 function cells(c, commands) {
-  c.fillStyle = palette.copper;
-  for (const { alpha, v } of commands.filter(isCell)) {
-    const [a, b] = view.xy(v),
-      [u, z] = view.xy([v[2], v[3]]);
-    c.globalAlpha = 0.45 * alpha;
-    c.fillRect(a, b, u - a, z - b);
+  let count = 0,
+    first = null,
+    mid = null,
+    last = null;
+  for (let i = 0; i < commands.length; i++) {
+    const cmd = commands[i];
+    if (cmd.op === 5 && cmd.flags & 4) {
+      if (!count) first = cmd;
+      last = cmd;
+      count++;
+    }
   }
-  c.globalAlpha = 1;
+  if (!count) return;
+  if (count > 2) {
+    let seen = 0;
+    const targetMid = count >> 1;
+    for (let i = 0; i < commands.length; i++) {
+      const cmd = commands[i];
+      if (cmd.op === 5 && cmd.flags & 4) {
+        if (seen++ === targetMid) {
+          mid = cmd;
+          break;
+        }
+      }
+    }
+  }
+  const key =
+    count +
+    ":" +
+    first.alpha +
+    ":" +
+    first.v[0] +
+    "," +
+    first.v[2] +
+    ":" +
+    last.alpha +
+    ":" +
+    last.v[0] +
+    "," +
+    last.v[2] +
+    (mid ? ":" + mid.alpha + ":" + mid.v[0] + "," + mid.v[3] : "");
+  const mapW = $("map").width,
+    mapH = $("map").height;
+  let layer = view.cellsLayer;
+  if (!layer || layer.width !== mapW || layer.height !== mapH || view.cellsKey !== key) {
+    layer = view.cellsLayer ??= document.createElement("canvas");
+    if (layer.width !== mapW || layer.height !== mapH) {
+      layer.width = mapW;
+      layer.height = mapH;
+    }
+    const g = layer.getContext("2d");
+    g.setTransform(view.scale, 0, 0, view.scale, 0, 0);
+    g.clearRect(0, 0, view.W, view.H);
+    g.fillStyle = palette.copper;
+    const { X, Y } = view;
+    for (let i = 0; i < commands.length; i++) {
+      const cmd = commands[i];
+      if (cmd.op !== 5 || !(cmd.flags & 4)) continue;
+      const v = cmd.v;
+      const a = X(v[0]),
+        b = Y(v[1]),
+        u = X(v[2]),
+        z = Y(v[3]);
+      g.globalAlpha = 0.45 * cmd.alpha;
+      g.fillRect(a, b, u - a, z - b);
+    }
+    g.globalAlpha = 1;
+    view.cellsKey = key;
+  }
+  c.drawImage(layer, 0, 0, view.W, view.H);
 }
 // The level set of the density at an absolute log-density, in world
-// coordinates. A sampler keeps one level for many moves, so cache the last few.
+// coordinates. A sampler keeps one level for many moves, so cache the last 32 (LRU).
 function shoreline({ values, side, bounds, peak, shores }, level) {
-  if (!shores.has(level)) {
-    if (shores.size > 15) shores.delete(shores.keys().next().value);
-    const [l, r, b, t] = bounds;
-    shores.set(
-      level,
-      isolines(values, side - 1, level - peak, -1e6).map((loop) =>
-        [...loop, loop[0]].map(([u, v, closure]) => (closure ? null : [l + u * (r - l), t - v * (t - b)])),
-      ),
-    );
+  if (shores.has(level)) {
+    const hit = shores.get(level);
+    shores.delete(level);
+    shores.set(level, hit);
+    return hit;
   }
-  return shores.get(level);
+  if (shores.size > 31) shores.delete(shores.keys().next().value);
+  const [l, r, b, t] = bounds;
+  const traced = isolines(values, side - 1, level - peak, -1e6).map((loop) =>
+    [...loop, loop[0]].map(([u, v, closure]) => (closure ? null : [l + u * (r - l), t - v * (t - b)])),
+  );
+  shores.set(level, traced);
+  return traced;
 }
 // Where the chain is now. On the surface it is a ball that rests on the ground.
 function marble(c, [x, y], size, color, resting) {
@@ -1050,87 +1164,383 @@ function marble(c, [x, y], size, color, resting) {
   light.addColorStop(1, "#00000045");
   dot(c, x, cy, r, light);
 }
+// Scratch linked-list buckets for 16-level quantized WDOTS batching (zero GC churn).
+const WDOTS_BUCKETS = 16;
+const wdotsHead = new Int32Array(WDOTS_BUCKETS);
+let wdotsNext = new Int32Array(0);
+function ensureWdotsScratch(n) {
+  if (n > wdotsNext.length) wdotsNext = new Int32Array(Math.max(n, wdotsNext.length * 2, 256));
+}
+
+// Parse `#rrggbb` into `[r, g, b]` for RASTER ImageData baking.
+function hexRgb(hex) {
+  const n = parseInt(hex.slice(1, 7), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+// Cache tiny nx × ny offscreen canvases for op::RASTER so frozen density/interference
+// fields (Fermi Sea, Phase-shift mask) paint via one smooth drawImage at 65Hz.
+const rasterCache = new Map();
+function getRasterCanvas(v, col) {
+  const nx = v[4] | 0,
+    ny = v[5] | 0,
+    total = nx * ny;
+  const step = Math.max(1, total >> 3);
+  let fp = col + ":" + nx + "x" + ny + ":" + v[0] + "," + v[1] + "," + v[2] + "," + v[3];
+  for (let i = 0; i < total; i += step) fp += ":" + v[6 + i];
+  fp += ":" + v[5 + total];
+  let entry = rasterCache.get(fp);
+  if (entry) return entry;
+  if (rasterCache.size > 12) rasterCache.delete(rasterCache.keys().next().value);
+  const canvas = document.createElement("canvas");
+  canvas.width = nx;
+  canvas.height = ny;
+  const ctx = canvas.getContext("2d");
+  const img = ctx.createImageData(nx, ny);
+  const px = img.data;
+  const [r, g, b] = hexRgb(col);
+  let max = 0;
+  for (let i = 0; i < total; i++) {
+    const val = v[6 + i];
+    if (val > max) max = val;
+  }
+  const invMax = max > 0 ? 1 / max : 0;
+  // Payload rows run ymin (iy=0) up to ymax (iy=ny-1); canvas rows run top to bottom.
+  for (let iy = 0; iy < ny; iy++) {
+    const srcRow = 6 + (ny - 1 - iy) * nx;
+    const dstRow = iy * nx * 4;
+    for (let ix = 0; ix < nx; ix++) {
+      const val = v[srcRow + ix];
+      const o = dstRow + ix * 4;
+      px[o] = r;
+      px[o + 1] = g;
+      px[o + 2] = b;
+      px[o + 3] = val > 0 ? Math.min(255, Math.round(255 * Math.sqrt(val * invMax))) : 0;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  rasterCache.set(fp, canvas);
+  return canvas;
+}
+
 function machinery(c, scene, frame) {
-  const { W, L, T, width, height } = view;
+  const { W, L, T, width, height, X, Y } = view;
   const labels = scene.labels;
   const colors = palette.scene;
   const xy = frame ? frame.project : view.xy;
   const pairs = (v) => seq(Math.floor(v.length / 2), (i) => [v[i * 2], v[i * 2 + 1]]);
   const path = (p, flags) => (frame ? trace(frame, p, flags) : p.map(view.xy));
-  for (const command of roll(scene.commands, progress())) {
+  const cmds = roll(scene.commands, progress());
+  for (let ci = 0; ci < cmds.length; ci++) {
+    const command = cmds[ci];
     if (isCell(command)) continue;
     const { op, k, alpha, size, flags, v } = command;
     const col = colors[k],
-      dash = flags & 1 ? [5, 4] : [];
+      dashed = (flags & 1) !== 0,
+      dash = dashed ? [5, 4] : [];
     // Fitted geometry is soft ink. Its labels keep full strength.
-    c.globalAlpha = alpha * (k >= 6 && op !== 10 ? 0.6 : 1);
+    const baseAlpha = alpha * (k >= 6 && op !== 10 ? 0.6 : 1);
+    c.globalAlpha = baseAlpha;
     const history = frame && flags & LINK && (op === 7 || (op === 1 && v.length > 4));
     if (history) c.globalAlpha *= 0.38;
-    if (op === 1 || op === 6) {
-      const world = pairs(v);
-      if (flags & 2) world.push(world[0]);
-      const points = path(world, flags);
-      if (frame && flags & SLICE) {
-        const floor = world.map((p) => xy(p, 0));
-        c.beginPath();
-        for (const p of [...points, ...floor.slice().reverse()]) if (p) c.lineTo(...p);
-        c.closePath();
-        c.fillStyle = palette.copper + "50";
-        c.fill();
-        line(c, floor, palette.ink, 1, dash);
-        c.globalAlpha = 1;
-        line(c, points, palette.moss, 2.4);
+
+    if (op === 1) {
+      if (!frame) {
+        if (v.length >= 4) {
+          c.beginPath();
+          c.moveTo(X(v[0]), Y(v[1]));
+          for (let i = 2; i < v.length; i += 2) c.lineTo(X(v[i]), Y(v[i + 1]));
+          if (flags & 2) c.closePath();
+          if (dashed) c.setLineDash(dash);
+          if (k < 2) {
+            c.strokeStyle = palette.paper + "cc";
+            c.lineWidth = size + 2;
+            c.stroke();
+          }
+          c.strokeStyle = col;
+          c.lineWidth = size;
+          c.stroke();
+          if (dashed) c.setLineDash([]);
+        }
       } else {
-        // The halo separates a path from the draws. In 2D only the active move needs it.
-        if ((frame ? k < 6 : k < 2) && !history) line(c, points, palette.paper + "cc", size + 2, dash);
-        line(c, points, col, size, dash);
+        const world = pairs(v);
+        if (flags & 2) world.push(world[0]);
+        const points = path(world, flags);
+        if (flags & SLICE) {
+          const floor = world.map((p) => xy(p, 0));
+          c.beginPath();
+          for (const p of [...points, ...floor.slice().reverse()]) if (p) c.lineTo(...p);
+          c.closePath();
+          c.fillStyle = palette.copper + "50";
+          c.fill();
+          line(c, floor, palette.ink, 1, dash);
+          c.globalAlpha = 1;
+          line(c, points, palette.moss, 2.4);
+        } else {
+          if (k < 6 && !history) line(c, points, palette.paper + "cc", size + 2, dash);
+          line(c, points, col, size, dash);
+        }
       }
-      if (op === 6 && points.length > 1 && points.at(-1) && points.at(-2)) {
-        const [u, z] = points.at(-1);
-        let i = points.length - 2;
-        while (i > 0 && points[i - 1] && Math.hypot(u - points[i][0], z - points[i][1]) < 4) i--;
-        const angle = Math.atan2(z - points[i][1], u - points[i][0]);
-        for (const s of [-1, 1])
-          line(
-            c,
-            [
-              [u, z],
-              [u - 7 * cos(angle + s * 0.5), z - 7 * sin(angle + s * 0.5)],
-            ],
-            col,
-            size,
-          );
+    } else if (op === 6) {
+      if (!frame) {
+        // Coalesce consecutive 2D arrows sharing ink/alpha/size/flags into a single batched stroke.
+        let end = ci;
+        while (
+          end + 1 < cmds.length &&
+          cmds[end + 1].op === 6 &&
+          cmds[end + 1].k === k &&
+          cmds[end + 1].alpha === alpha &&
+          cmds[end + 1].size === size &&
+          cmds[end + 1].flags === flags
+        ) {
+          end++;
+        }
+        if (dashed) c.setLineDash(dash);
+        if (k < 2) {
+          c.beginPath();
+          for (let j = ci; j <= end; j++) {
+            const av = cmds[j].v;
+            if (av.length < 4) continue;
+            c.moveTo(X(av[0]), Y(av[1]));
+            c.lineTo(X(av[2]), Y(av[3]));
+          }
+          c.strokeStyle = palette.paper + "cc";
+          c.lineWidth = size + 2;
+          c.stroke();
+        }
+        c.beginPath();
+        for (let j = ci; j <= end; j++) {
+          const av = cmds[j].v;
+          if (av.length < 4) continue;
+          const x0 = X(av[0]),
+            y0 = Y(av[1]),
+            u = X(av[2]),
+            z = Y(av[3]);
+          c.moveTo(x0, y0);
+          c.lineTo(u, z);
+          const ang = Math.atan2(z - y0, u - x0);
+          c.moveTo(u, z);
+          c.lineTo(u - 7 * cos(ang - 0.5), z - 7 * sin(ang - 0.5));
+          c.moveTo(u, z);
+          c.lineTo(u - 7 * cos(ang + 0.5), z - 7 * sin(ang + 0.5));
+        }
+        c.strokeStyle = col;
+        c.lineWidth = size;
+        c.stroke();
+        if (dashed) c.setLineDash([]);
+        ci = end;
+      } else {
+        const world = pairs(v);
+        if (flags & 2) world.push(world[0]);
+        const points = path(world, flags);
+        if (k < 6 && !history) line(c, points, palette.paper + "cc", size + 2, dash);
+        // Single batched path for shaft + both arrowhead barbs.
+        c.beginPath();
+        let start = true;
+        for (let i = 0; i < points.length; i++) {
+          const p = points[i];
+          if (!p) {
+            start = true;
+            continue;
+          }
+          if (start) c.moveTo(p[0], p[1]);
+          else c.lineTo(p[0], p[1]);
+          start = false;
+        }
+        if (points.length > 1 && points.at(-1) && points.at(-2)) {
+          const [u, z] = points.at(-1);
+          let i = points.length - 2;
+          while (i > 0 && points[i - 1] && Math.hypot(u - points[i][0], z - points[i][1]) < 4) i--;
+          const angle = Math.atan2(z - points[i][1], u - points[i][0]);
+          c.moveTo(u, z);
+          c.lineTo(u - 7 * cos(angle - 0.5), z - 7 * sin(angle - 0.5));
+          c.moveTo(u, z);
+          c.lineTo(u - 7 * cos(angle + 0.5), z - 7 * sin(angle + 0.5));
+        }
+        if (dashed) c.setLineDash(dash);
+        c.strokeStyle = col;
+        c.lineWidth = size;
+        c.stroke();
+        if (dashed) c.setLineDash([]);
       }
-    }
-    if (op === 2) for (const p of pairs(v)) if (!frame || frame.contains(p)) dot(c, ...xy(p), size, col);
-    if (op === 3) {
-      let max = 0;
-      for (let i = 2; i < v.length; i += 3) max = Math.max(max, v[i]);
-      for (let i = 0; i < v.length; i += 3) {
-        const weight = sqrt(Math.max(0, v[i + 2]) / (max || 1));
-        c.globalAlpha = alpha * weight;
-        dot(c, ...xy([v[i], v[i + 1]]), size * weight, col);
+    } else if (op === 2) {
+      // Batched DOTS: single beginPath() + fill().
+      c.beginPath();
+      if (!frame) {
+        for (let i = 0; i + 1 < v.length; i += 2) {
+          const px = X(v[i]),
+            py = Y(v[i + 1]);
+          c.moveTo(px + size, py);
+          c.arc(px, py, size, 0, tau);
+        }
+      } else {
+        for (let i = 0; i + 1 < v.length; i += 2) {
+          const p = [v[i], v[i + 1]];
+          if (!frame.contains(p)) continue;
+          const [px, py] = xy(p);
+          c.moveTo(px + size, py);
+          c.arc(px, py, size, 0, tau);
+        }
       }
-    }
-    if (op === 4) {
-      const points = frame
-        ? ellipse(frame, v)
-        : seq(61, (i) =>
-            xy([v[0] + v[2] * cos((i * pi) / 30), v[1] + v[3] * cos((i * pi) / 30) + v[4] * sin((i * pi) / 30)]),
-          );
-      if (frame) {
+      c.fillStyle = col;
+      c.fill();
+    } else if (op === 3) {
+      // Quantized 16-bucket batched WDOTS: at most 15 fill() calls regardless of point count.
+      const count = (v.length / 3) | 0;
+      if (count > 0) {
+        let max = 0;
+        for (let i = 2; i < v.length; i += 3) if (v[i] > max) max = v[i];
+        const invMax = max > 0 ? 1 / max : 0;
+        ensureWdotsScratch(count);
+        wdotsHead.fill(-1);
+        for (let idx = 0; idx < count; idx++) {
+          const w = v[idx * 3 + 2];
+          if (!(w > 0)) continue;
+          const weight = sqrt(w * invMax);
+          const b = Math.min(WDOTS_BUCKETS - 1, Math.max(1, (weight * (WDOTS_BUCKETS - 1) + 0.5) | 0));
+          wdotsNext[idx] = wdotsHead[b];
+          wdotsHead[b] = idx;
+        }
+        c.fillStyle = col;
+        for (let b = 1; b < WDOTS_BUCKETS; b++) {
+          let idx = wdotsHead[b];
+          if (idx === -1) continue;
+          const bw = b / (WDOTS_BUCKETS - 1);
+          const r = size * bw;
+          c.globalAlpha = baseAlpha * bw;
+          c.beginPath();
+          if (!frame) {
+            while (idx !== -1) {
+              const px = X(v[idx * 3]),
+                py = Y(v[idx * 3 + 1]);
+              c.moveTo(px + r, py);
+              c.arc(px, py, r, 0, tau);
+              idx = wdotsNext[idx];
+            }
+          } else {
+            while (idx !== -1) {
+              const [px, py] = xy([v[idx * 3], v[idx * 3 + 1]]);
+              c.moveTo(px + r, py);
+              c.arc(px, py, r, 0, tau);
+              idx = wdotsNext[idx];
+            }
+          }
+          c.fill();
+        }
+      }
+    } else if (op === RASTER) {
+      const xmin = v[0],
+        xmax = v[1],
+        ymin = v[2],
+        ymax = v[3],
+        nx = v[4] | 0,
+        ny = v[5] | 0;
+      if (!frame) {
+        const rc = getRasterCanvas(v, col);
+        const x0 = X(xmin),
+          x1 = X(xmax),
+          y0 = Y(ymin),
+          y1 = Y(ymax);
+        c.imageSmoothingEnabled = true;
+        c.drawImage(rc, x0, y1, x1 - x0, y0 - y1);
+      } else {
+        // 3D relief projection: subsample cleanly if grid is dense and batch into 16 buckets.
+        const stepX = Math.max(1, Math.ceil(nx / 40)),
+          stepY = Math.max(1, Math.ceil(ny / 40));
+        const dx = (xmax - xmin) / nx,
+          dy = (ymax - ymin) / ny;
+        let max = 0;
+        for (let i = 6; i < v.length; i++) if (v[i] > max) max = v[i];
+        const invMax = max > 0 ? 1 / max : 0;
+        const ptsX = [],
+          ptsY = [],
+          ptsB = [];
+        for (let iy = 0; iy < ny; iy += stepY) {
+          const wy = ymin + (iy + 0.5) * dy;
+          const row = 6 + iy * nx;
+          for (let ix = 0; ix < nx; ix += stepX) {
+            const val = v[row + ix];
+            if (!(val > 0)) continue;
+            const wx = xmin + (ix + 0.5) * dx;
+            const p = [wx, wy];
+            if (!frame.contains(p)) continue;
+            const b = Math.min(WDOTS_BUCKETS - 1, Math.max(1, (sqrt(val * invMax) * (WDOTS_BUCKETS - 1) + 0.5) | 0));
+            const [px, py] = xy(p);
+            ptsX.push(px);
+            ptsY.push(py);
+            ptsB.push(b);
+          }
+        }
+        const m = ptsX.length;
+        if (m > 0) {
+          ensureWdotsScratch(m);
+          wdotsHead.fill(-1);
+          for (let i = 0; i < m; i++) {
+            const b = ptsB[i];
+            wdotsNext[i] = wdotsHead[b];
+            wdotsHead[b] = i;
+          }
+          c.fillStyle = col;
+          for (let b = 1; b < WDOTS_BUCKETS; b++) {
+            let idx = wdotsHead[b];
+            if (idx === -1) continue;
+            const bw = b / (WDOTS_BUCKETS - 1);
+            const r = 4.0 * bw;
+            c.globalAlpha = baseAlpha * bw;
+            c.beginPath();
+            while (idx !== -1) {
+              const px = ptsX[idx],
+                py = ptsY[idx];
+              c.moveTo(px + r, py);
+              c.arc(px, py, r, 0, tau);
+              idx = wdotsNext[idx];
+            }
+            c.fill();
+          }
+        }
+      }
+    } else if (op === 4) {
+      if (!frame) {
+        c.beginPath();
+        for (let i = 0; i <= 60; i++) {
+          const a = (i * pi) / 30,
+            ca = cos(a),
+            sa = sin(a);
+          const px = X(v[0] + v[2] * ca),
+            py = Y(v[1] + v[3] * ca + v[4] * sa);
+          if (i === 0) c.moveTo(px, py);
+          else c.lineTo(px, py);
+        }
+        c.closePath();
+        if (dashed) c.setLineDash(dash);
+        c.strokeStyle = col;
+        c.lineWidth = 1.6;
+        c.stroke();
+        if (dashed) c.setLineDash([]);
+      } else {
+        const points = ellipse(frame, v);
         line(c, points, palette.paper + "a0", 3, dash);
         // A short set of ties makes the difference from a density contour visible.
+        c.beginPath();
         for (const i of [0, 24, 48, 72]) {
           const a = (i * pi) / 48;
           const p = [v[0] + v[2] * cos(a), v[1] + v[3] * cos(a) + v[4] * sin(a)];
-          line(c, [points[i], xy(p)], col + "80", 0.9, [2, 3]);
+          const [qx, qy] = xy(p);
+          c.moveTo(points[i][0], points[i][1]);
+          c.lineTo(qx, qy);
         }
+        c.strokeStyle = col + "80";
+        c.lineWidth = 0.9;
+        c.setLineDash([2, 3]);
+        c.stroke();
+        c.setLineDash([]);
+        line(c, points, col, 1.6, dash);
       }
-      line(c, points, col, 1.6, dash);
-    }
-    if (op === 5) {
-      const [x, y, r, t] = v;
+    } else if (op === 5) {
+      const x = v[0],
+        y = v[1],
+        r = v[2],
+        t = v[3];
       if (frame)
         line(
           c,
@@ -1151,41 +1561,107 @@ function machinery(c, scene, frame) {
       else {
         // A tail cell can be hundreds of plots wide. Cut it just outside the
         // plot, or stroking its dashes stalls the page.
-        const near = ([px, py]) => [
-          Math.min(L + width + 9, Math.max(L - 9, px)),
-          Math.min(T + height + 9, Math.max(T - 9, py)),
-        ];
-        const [a, b] = near(xy([x, y])),
-          [u, z] = near(xy([r, t]));
+        const a = Math.min(L + width + 9, Math.max(L - 9, X(x))),
+          b = Math.min(T + height + 9, Math.max(T - 9, Y(y))),
+          u = Math.min(L + width + 9, Math.max(L - 9, X(r))),
+          z = Math.min(T + height + 9, Math.max(T - 9, Y(t)));
         c.strokeStyle = col;
-        c.setLineDash(dash);
+        c.lineWidth = 1;
+        if (dashed) c.setLineDash(dash);
         c.strokeRect(a, b, u - a, z - b);
-        c.setLineDash([]);
+        if (dashed) c.setLineDash([]);
       }
-    }
-    if (op === FALL) {
-      const points = frame ? fall(frame, v) : seq(v.length / 3, (i) => view.xy([v[3 * i], v[3 * i + 1]]));
-      if (k < 2) line(c, points, palette.paper + "cc", size + 2, dash);
-      line(c, points, col, size, dash);
-      // The outline of the upper plane is a frame, not a particle.
-      if (k < 6) dot(c, ...points.at(-1), size + 1.2, col);
-    }
-    if (op === 7) {
-      for (let i = 0; i < v.length; i += 4)
-        line(
-          c,
-          path(
+    } else if (op === FALL) {
+      if (!frame) {
+        // Coalesce consecutive 2D FALL commands sharing ink/alpha/size/flags into 1 stroke + 1 dot fill.
+        let end = ci;
+        while (
+          end + 1 < cmds.length &&
+          cmds[end + 1].op === FALL &&
+          cmds[end + 1].k === k &&
+          cmds[end + 1].alpha === alpha &&
+          cmds[end + 1].size === size &&
+          cmds[end + 1].flags === flags
+        ) {
+          end++;
+        }
+        c.beginPath();
+        let hasPath = false;
+        for (let j = ci; j <= end; j++) {
+          const fv = cmds[j].v;
+          if (fv.length < 6) continue;
+          hasPath = true;
+          c.moveTo(X(fv[0]), Y(fv[1]));
+          for (let i = 3; i + 1 < fv.length; i += 3) c.lineTo(X(fv[i]), Y(fv[i + 1]));
+        }
+        if (hasPath) {
+          if (dashed) c.setLineDash(dash);
+          if (k < 2) {
+            c.strokeStyle = palette.paper + "cc";
+            c.lineWidth = size + 2;
+            c.stroke();
+          }
+          c.strokeStyle = col;
+          c.lineWidth = size;
+          c.stroke();
+          if (dashed) c.setLineDash([]);
+        }
+        if (k < 6) {
+          const r = size + 1.2;
+          c.beginPath();
+          for (let j = ci; j <= end; j++) {
+            const fv = cmds[j].v;
+            if (fv.length < 3) continue;
+            const px = X(fv[fv.length - 3]),
+              py = Y(fv[fv.length - 2]);
+            c.moveTo(px + r, py);
+            c.arc(px, py, r, 0, tau);
+          }
+          c.fillStyle = col;
+          c.fill();
+        }
+        ci = end;
+      } else {
+        const points = fall(frame, v);
+        if (k < 2) line(c, points, palette.paper + "cc", size + 2, dash);
+        line(c, points, col, size, dash);
+        if (k < 6) dot(c, ...points.at(-1), size + 1.2, col);
+      }
+    } else if (op === 7) {
+      // Batched SEGS: single beginPath() + stroke().
+      c.beginPath();
+      if (!frame) {
+        for (let i = 0; i + 3 < v.length; i += 4) {
+          c.moveTo(X(v[i]), Y(v[i + 1]));
+          c.lineTo(X(v[i + 2]), Y(v[i + 3]));
+        }
+      } else {
+        for (let i = 0; i + 3 < v.length; i += 4) {
+          const pts = trace(
+            frame,
             [
               [v[i], v[i + 1]],
               [v[i + 2], v[i + 3]],
             ],
             flags,
-          ),
-          col,
-          size,
-        );
-    }
-    if (op === 11) {
+          );
+          let start = true;
+          for (let j = 0; j < pts.length; j++) {
+            const p = pts[j];
+            if (!p) {
+              start = true;
+              continue;
+            }
+            if (start) c.moveTo(p[0], p[1]);
+            else c.lineTo(p[0], p[1]);
+            start = false;
+          }
+        }
+      }
+      c.strokeStyle = col;
+      c.lineWidth = size;
+      c.stroke();
+    } else if (op === 11) {
       const plane = frame ? field.relief : field.plane;
       const place = frame ? (p) => frame.project(p, frame.level(v[0] - plane.peak)) : view.xy;
       for (const shore of shoreline(plane, v[0])) {
@@ -1193,25 +1669,56 @@ function machinery(c, scene, frame) {
         line(c, points, palette.paper + "b0", size + 2, dash);
         line(c, points, col, size, dash);
       }
-    }
-    if (op === 8 && (!frame || frame.contains(v))) dot(c, ...xy(v), size, "transparent", col, 1.75);
-    if (op === 9 || op === 12) {
-      const at = op === 12 ? v.slice(-2) : v;
+    } else if (op === 8) {
+      // Coalesce consecutive RING commands sharing ink/alpha/size into one batched stroke (zero fill).
+      let end = ci;
+      while (
+        end + 1 < cmds.length &&
+        cmds[end + 1].op === 8 &&
+        cmds[end + 1].k === k &&
+        cmds[end + 1].alpha === alpha &&
+        cmds[end + 1].size === size
+      ) {
+        end++;
+      }
+      c.beginPath();
+      if (!frame) {
+        for (let j = ci; j <= end; j++) {
+          const rv = cmds[j].v;
+          const px = X(rv[0]),
+            py = Y(rv[1]);
+          c.moveTo(px + size, py);
+          c.arc(px, py, size, 0, tau);
+        }
+      } else {
+        for (let j = ci; j <= end; j++) {
+          const rv = cmds[j].v;
+          if (!frame.contains(rv)) continue;
+          const [px, py] = xy(rv);
+          c.moveTo(px + size, py);
+          c.arc(px, py, size, 0, tau);
+        }
+      }
+      c.strokeStyle = col;
+      c.lineWidth = 1.75;
+      c.stroke();
+      ci = end;
+    } else if (op === 9 || op === 12) {
+      const at = op === 12 ? [v[v.length - 2], v[v.length - 1]] : [v[0], v[1]];
       if (!frame || frame.contains(at)) marble(c, xy(at), size, col, !!frame);
-    }
-    if (op === 10) {
+    } else if (op === 10) {
       const [x, y] = xy(v);
-      const text = labels[v[2]];
+      const txt = labels[v[2]];
       if (frame) {
         if (!frame.contains(v)) continue;
         c.font = "italic 14px Alegreya";
-        const width = c.measureText(text).width;
-        const left = Math.max(4, Math.min(x + 7, W - width - 6));
+        const w = c.measureText(txt).width;
+        const left = Math.max(4, Math.min(x + 7, W - w - 6));
         const top = Math.max(12, y - 10);
         c.fillStyle = palette.paper + "c9";
-        c.fillRect(left - 2, top - 8, width + 4, 16);
-        label(c, text, left, top, "left", "italic 14px Alegreya", col);
-      } else label(c, text, x + 7, y - 10, "left", "italic 14px Alegreya", col);
+        c.fillRect(left - 2, top - 8, w + 4, 16);
+        label(c, txt, left, top, "left", "italic 14px Alegreya", col);
+      } else label(c, txt, x + 7, y - 10, "left", "italic 14px Alegreya", col);
     }
   }
   c.globalAlpha = 1;
@@ -1221,28 +1728,45 @@ function machinery(c, scene, frame) {
 // Keep that coordinate system independent of the camera.
 function diagnostics(c, ops, labels, colors, W, H) {
   const [l, r, b, t] = field.bounds;
-  const screen = ([x, y]) => [12 + ((W - 24) * (x - l)) / (r - l), H - 8 - ((H - 16) * (y - b)) / (t - b)];
+  const sx = (x) => 12 + ((W - 24) * (x - l)) / (r - l);
+  const sy = (y) => H - 8 - ((H - 16) * (y - b)) / (t - b);
   let row = 0;
   for (const { op, k, v, alpha, size } of ops) {
     const col = colors[k];
     c.globalAlpha = alpha;
     if (op === 10) {
-      const text = labels[v[2]];
+      const txt = labels[v[2]];
       const caption = (v[1] - b) / (t - b) > 0.5;
-      const [x, y] = caption ? [12, 15 + row++ * 18] : screen(v);
+      const x = caption ? 12 : sx(v[0]),
+        y = caption ? 15 + row++ * 18 : sy(v[1]);
       c.font = "italic 14px Alegreya";
-      const width = Math.min(W - 24, c.measureText(text).width);
-      const left = Math.max(12, Math.min(x, W - 12 - width));
+      const w = Math.min(W - 24, c.measureText(txt).width);
+      const left = Math.max(12, Math.min(x, W - 12 - w));
       c.fillStyle = palette.paper + "eb";
-      c.fillRect(left - 3, y - 9, width + 6, 18);
+      c.fillRect(left - 3, y - 9, w + 6, 18);
       c.fillStyle = col;
       c.textBaseline = "middle";
       c.textAlign = "left";
-      c.fillText(text, left, y, W - 24);
-    } else {
-      const pts = seq(v.length / 2, (i) => screen([v[2 * i], v[2 * i + 1]]));
-      if (op === 2) for (const p of pts) dot(c, ...p, size, col);
-      if (op === 7) for (let i = 0; i < pts.length; i += 2) line(c, pts.slice(i, i + 2), col, size);
+      c.fillText(txt, left, y, W - 24);
+    } else if (op === 2) {
+      c.beginPath();
+      for (let i = 0; i + 1 < v.length; i += 2) {
+        const px = sx(v[i]),
+          py = sy(v[i + 1]);
+        c.moveTo(px + size, py);
+        c.arc(px, py, size, 0, tau);
+      }
+      c.fillStyle = col;
+      c.fill();
+    } else if (op === 7) {
+      c.beginPath();
+      for (let i = 0; i + 3 < v.length; i += 4) {
+        c.moveTo(sx(v[i]), sy(v[i + 1]));
+        c.lineTo(sx(v[i + 2]), sy(v[i + 3]));
+      }
+      c.strokeStyle = col;
+      c.lineWidth = size;
+      c.stroke();
     }
   }
   c.globalAlpha = 1;
@@ -1478,14 +2002,21 @@ function drawSurface(c, W, H, scene) {
   if (frame.mesh) c.drawImage(frame.mesh, 0, 0, W, H);
   return frame;
 }
-function sampleDisc(scale, radius, color) {
-  const disc = document.createElement("canvas");
-  disc.width = disc.height = 2 * Math.ceil((radius + 1) * scale);
-  const c = disc.getContext("2d");
+const SCATTER_LEVELS = 16;
+function sampleSheet(scale, radius, color) {
+  const cellPx = 2 * Math.ceil((radius + 1) * scale);
+  const sheet = document.createElement("canvas");
+  sheet.width = cellPx * SCATTER_LEVELS;
+  sheet.height = cellPx;
+  const c = sheet.getContext("2d");
   c.scale(scale, scale);
-  const center = disc.width / (2 * scale);
-  dot(c, center, center, radius, color, palette.paper + "ad", 0.65);
-  return disc;
+  const side = cellPx / scale;
+  const half = side / 2;
+  for (let b = 0; b < SCATTER_LEVELS; b++) {
+    const r = radius * (0.4 + 0.6 * (b / (SCATTER_LEVELS - 1)));
+    dot(c, b * side + half, half, r, color, palette.paper + "ad", 0.65);
+  }
+  return { sheet, cellPx, side, half };
 }
 // Camera motion does not change the chain. Retain the last WASM snapshot
 // until the sampler advances or the view or layer selection changes.
@@ -1495,40 +2026,85 @@ function snapshotForView() {
   scene.labels = state.labels.split("\x1f");
   const samples = state.samples;
   let max = 0;
-  for (let i = 2; i < samples.length; i += 3) max = Math.max(max, samples[i]);
+  if (samples) {
+    for (let i = 2; i < samples.length; i += 3) if (samples[i] > max) max = samples[i];
+  }
   return { scene, samples, max };
 }
-function scatter(c, samples, max, frame) {
-  const { scale, small } = view;
-  const xy = frame ? frame.project : view.xy;
+function scatterRange(c, samples, startIdx, max, frame) {
+  const { scale, small, X, Y } = view;
   const radius = small ? 1.65 : 2.4;
   const color = palette.plum + (frame ? "b0" : "c9");
-  // Uniform draws share a prepainted disc. Keep individual alpha blending
-  // at overlaps, and exact radii for importance-weighted samples.
-  const disc = (view[frame ? "spatialDot" : "planarDot"] ??= sampleDisc(scale, radius, color));
-  const side = disc.width / scale;
-  for (let i = 0; i < samples.length; i += 3) {
-    const w = samples[i + 2];
-    if (w <= 0) continue;
-    const p = [samples[i], samples[i + 1]];
-    if (frame && !frame.contains(p)) continue;
-    const [x, y] = xy(p);
-    if (w === max)
-      c.drawImage(disc, round(x * scale) / scale - side / 2, round(y * scale) / scale - side / 2, side, side);
-    else dot(c, x, y, radius * (0.4 + 0.6 * sqrt(w / max)), color, palette.paper + "ad", 0.65);
+  // Pre-baked 16-level quantized sprite sheet eliminates per-draw beginPath/arc/stroke
+  // for all Markov, Exact, and Weighted samplers (< 0.1 px radius quantization error).
+  const { sheet, cellPx, side, half } = (view[frame ? "spatialSheet" : "planarSheet"] ??= sampleSheet(
+    scale,
+    radius,
+    color,
+  ));
+  const invMax = 1 / max;
+  const topBucket = SCATTER_LEVELS - 1;
+  if (!frame) {
+    for (let i = startIdx; i < samples.length; i += 3) {
+      const w = samples[i + 2];
+      if (!(w > 0)) continue;
+      const x = X(samples[i]),
+        y = Y(samples[i + 1]);
+      const b = w === max ? topBucket : Math.min(topBucket, (sqrt(w * invMax) * topBucket + 0.5) | 0);
+      c.drawImage(sheet, b * cellPx, 0, cellPx, cellPx, round(x * scale) / scale - half, round(y * scale) / scale - half, side, side);
+    }
+  } else {
+    const { project, contains } = frame;
+    for (let i = startIdx; i < samples.length; i += 3) {
+      const w = samples[i + 2];
+      if (!(w > 0)) continue;
+      const p = [samples[i], samples[i + 1]];
+      if (!contains(p)) continue;
+      const [x, y] = project(p);
+      const b = w === max ? topBucket : Math.min(topBucket, (sqrt(w * invMax) * topBucket + 0.5) | 0);
+      c.drawImage(sheet, b * cellPx, 0, cellPx, cellPx, round(x * scale) / scale - half, round(y * scale) / scale - half, side, side);
+    }
   }
 }
+function scatter(c, samples, max, frame) {
+  scatterRange(c, samples, 0, max, frame);
+}
 // The plane does not move, so the draws need new pixels only when they change.
-// Most frames show a trajectory growing over the same draws.
+// Resize the backing store only when dimensions change, and incrementally stamp
+// newly appended draws whenever `drawRewriteEpoch` proves the existing prefix is
+// unchanged (works for Markov, Exact, AND all Weighted samplers!).
 function planarDraws(samples, max) {
   if (view.drawn !== samples) {
-    view.drawn = samples;
+    const mapW = $("map").width,
+      mapH = $("map").height;
     const layer = (view.draws ??= document.createElement("canvas"));
-    layer.width = $("map").width;
-    layer.height = $("map").height;
+    const resized = layer.width !== mapW || layer.height !== mapH;
+    if (resized) {
+      layer.width = mapW;
+      layer.height = mapH;
+    }
     const c = layer.getContext("2d");
-    c.scale(view.scale, view.scale);
-    scatter(c, samples, max);
+    c.setTransform(view.scale, 0, 0, view.scale, 0, 0);
+    const prevLen = view.drawnLen || 0;
+    const canAppend =
+      !resized &&
+      prevLen > 0 &&
+      samples.length > prevLen &&
+      state.count <= 4000 &&
+      view.drawnRun === state.run &&
+      view.drawnRewrite === state.drawRewriteEpoch &&
+      view.drawnMax === max;
+    if (canAppend) {
+      scatterRange(c, samples, prevLen, max, null);
+    } else {
+      c.clearRect(0, 0, view.W, view.H);
+      scatterRange(c, samples, 0, max, null);
+    }
+    view.drawn = samples;
+    view.drawnLen = samples.length;
+    view.drawnRun = state.run;
+    view.drawnRewrite = state.drawRewriteEpoch;
+    view.drawnMax = max;
   }
   return view.draws;
 }
@@ -1751,7 +2327,7 @@ worker.onmessage = ({ data }) => {
     return;
   }
   if (data.grid) transport = data.grid;
-  // The worker sends the draws only when they change.
+  // The worker sends the draws only when draw_epoch changes.
   if (data.samples) held = { samples: data.samples, marginals: data.marginals };
   // A snapshot from before the last control is stale. Free the worker to send the next.
   if (data.revision !== revision) {
@@ -1763,7 +2339,16 @@ worker.onmessage = ({ data }) => {
     rollTime = data.step > state.step ? (data.running ? data.beat : 180) : 0;
     rollStart = performance.now();
   }
-  state = { ...data, ...held };
+  const prevNarration = state?.narration,
+    prevChart = state?.chart,
+    prevMetrics = state?.metrics;
+  state = {
+    ...data,
+    ...held,
+    narration: data.narration ?? prevNarration,
+    chart: data.chart ?? prevChart,
+    metrics: data.metrics ?? prevMetrics,
+  };
   snapshot = null;
   stateDirty = true;
   if (refitting === run) {
@@ -1842,13 +2427,23 @@ function scrub() {
   const rows = state?.stages ? records(state.stages) : [];
   if (!rows.length) return restart();
   refitAgain = false;
-  refitting = ++run;
-  revision = 0;
+  refitting = run;
   rollTime = 0;
-  start(rows.length - 1);
-  syncPlayback();
+  if (view) view.drawnLen = 0;
+  worker.postMessage({
+    type: "refit",
+    run,
+    revision: ++revision,
+    params: [...params],
+    stage: rows.length - 1,
+    rate: speed(),
+    running: playing && !menu && !document.hidden,
+    pauseStage: $("pauseStage").checked,
+  });
+  schedule();
 }
 function checkpoint(i) {
+  if (view) view.drawnLen = 0;
   setPlayback(false);
   syncPlayback("checkpoint", i);
 }
@@ -2007,6 +2602,7 @@ for (const button of document.querySelectorAll("[data-step]"))
 document.addEventListener("themechange", () => {
   palette = readPalette();
   previews.clear();
+  rasterCache.clear();
   thumb($("thumbnail"), tid);
   glyph();
   resize();

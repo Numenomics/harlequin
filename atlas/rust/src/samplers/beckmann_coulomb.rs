@@ -22,7 +22,7 @@ use std::f64::consts::TAU;
 
 /// Particles that fall together.
 const FLOCK: usize = 16;
-const CHARGES: usize = 320;
+const CHARGES: usize = 96;
 /// RK4 steps from the upper plane to the ground, and how many one micro-step takes.
 const STEPS: usize = 32;
 const STRIDE: usize = 4;
@@ -115,8 +115,8 @@ pub struct BeckmannCoulomb {
     eps: f64,
     pilot: Pilot,
     charges: Option<Charges>,
-    /// The field direction on a coarse lattice, for the picture.
-    compass: Vec<[f64; 4]>,
+    /// The field direction on a coarse lattice as batched `[x0, y0, x1, y1]*` segments (shaft + barbs).
+    compass_segs: Vec<f64>,
     ground: [f64; 4],
     flock: Vec<Particle>,
     fallen: usize,
@@ -132,7 +132,7 @@ impl BeckmannCoulomb {
             eps: slider(params[1], 0.15, 0.02, 0.5),
             pilot: Pilot::new(&o.target),
             charges: None,
-            compass: Vec::new(),
+            compass_segs: Vec::new(),
             ground: o.target.domain(),
             flock: Vec::new(),
             fallen: 0,
@@ -151,23 +151,41 @@ impl BeckmannCoulomb {
         ((self.height(i) - self.eps) / self.z0).clamp(0.0, 1.0)
     }
 
-    fn place_charges(&mut self, rng: &mut Rng) {
-        let (at, w) = self.pilot.condense(CHARGES, rng);
-        let charges = Charges { at, w };
+    fn build_compass(&mut self) {
+        let Some(charges) = &self.charges else { return };
         let f = self.pilot.frame;
         let [l, r, b, t] = f.box_u(self.ground);
         let n = 11;
         let (dx, dy) = ((r - l) / n as f64, (t - b) / n as f64);
+        self.compass_segs.clear();
+        self.compass_segs.reserve(n * n * 12);
+        let head = 0.28 * dx.min(dy);
         for i in 0..n * n {
             let u = [l + dx * ((i % n) as f64 + 0.5), b + dy * ((i / n) as f64 + 0.5)];
             let (v, _) = charges.slope(u, 0.35 * self.z0);
             let long = v[0].hypot(v[1]);
             let k = 0.42 * dx.min(dy) / (long + 0.6);
             let tip = [u[0] - k * v[0], u[1] - k * v[1]];
-            let (a, b) = (f.to_x(u), f.to_x(tip));
-            self.compass.push([a[0], a[1], b[0], b[1]]);
+            let (a, b_pt) = (f.to_x(u), f.to_x(tip));
+            self.compass_segs.extend_from_slice(&[a[0], a[1], b_pt[0], b_pt[1]]);
+            let du = [tip[0] - u[0], tip[1] - u[1]];
+            let len = du[0].hypot(du[1]);
+            if len > 1e-6 {
+                let ang = du[1].atan2(du[0]);
+                let barb = (head).min(0.45 * len);
+                for s in [-0.5_f64, 0.5_f64] {
+                    let (sa, ca) = (ang + s).sin_cos();
+                    let p = f.to_x([tip[0] - barb * ca, tip[1] - barb * sa]);
+                    self.compass_segs.extend_from_slice(&[b_pt[0], b_pt[1], p[0], p[1]]);
+                }
+            }
         }
-        self.charges = Some(charges);
+    }
+
+    fn place_charges(&mut self, rng: &mut Rng) {
+        let (at, w) = self.pilot.condense(CHARGES, rng);
+        self.charges = Some(Charges { at, w });
+        self.build_compass();
     }
 
     fn launch(&mut self, rng: &mut Rng) {
@@ -291,9 +309,7 @@ impl Sampler for BeckmannCoulomb {
         let Some(c) = &self.charges else {
             return self.pilot.scene(s);
         };
-        for a in &self.compass {
-            s.arrow(Ink::Field, [a[0], a[1]], [a[2], a[3]], 1.0, 0.5);
-        }
+        s.segments(Ink::Field, &self.compass_segs, 1.0, 0.5);
         s.weighted_dots(Ink::Secondary, &self.pilot.frame.flat_weighted(&c.at, &c.w), 3.2, 0.45);
         // The upper plane. In 2D its outline coincides with the edge of the surface.
         let [l, r, b, t] = self.ground;
@@ -310,6 +326,20 @@ impl Sampler for BeckmannCoulomb {
             let xyw = &self.out.draws.xyw;
             s.weighted_dots(Ink::Accept, &xyw[xyw.len() - 3 * FLOCK..], 5.5, 0.95);
         }
+    }
+
+    fn refit_params(&mut self, params: [f64; 2], _o: &Oracle, _rng: &mut Rng) -> bool {
+        if !self.pilot.done() || self.charges.is_none() {
+            return false;
+        }
+        self.z0 = slider(params[0], 3.0, 1.0, 6.0);
+        self.eps = slider(params[1], 0.15, 0.02, 0.5);
+        self.build_compass();
+        self.flock.clear();
+        self.before.clear();
+        self.fallen = 0;
+        self.out = Weighted::new();
+        true
     }
 }
 

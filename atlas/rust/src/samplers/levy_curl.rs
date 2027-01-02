@@ -2,7 +2,9 @@
 use crate::core::{at, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::nmx::NmxTarget;
 use crate::rng::Rng;
-use crate::samplers::psis_is::{engine_seed, kish_ess_log, log_sum_exp, pareto_k, push_log_weighted, weighted_particles};
+use crate::samplers::psis_is::{
+    engine_seed, kish_ess_log, log_sum_exp, push_log_weighted, weighted_particles, CachedParetoK,
+};
 use crate::scene::{flag, Ink, Scene};
 use crate::vendored::levy_curl::{
     fit_levy_curl_plan, run_levy_curl_with_plan, summarize_levy_curl_evidence, FittedTransportPlan, LevyCurlConfig,
@@ -54,6 +56,7 @@ pub struct LevyCurl {
 
     trails: VecDeque<Particle>,
     log_w: Vec<f64>,
+    pareto_k: CachedParetoK,
     draws: Draws,
     reference: f64,
     field: Vec<f64>,
@@ -87,6 +90,7 @@ impl LevyCurl {
 
             trails: VecDeque::new(),
             log_w: Vec::new(),
+            pareto_k: CachedParetoK::default(),
             draws: Draws::new(DrawKind::Weighted),
             reference: f64::NEG_INFINITY,
             field: Vec::new(),
@@ -166,6 +170,7 @@ impl LevyCurl {
                         push_log_weighted(&mut self.draws, &mut self.reference, end, w);
                         self.trails.push_back(Particle { start, end, log_w: w });
                     }
+                    self.pareto_k.update(&self.log_w);
                 }
             }
             Err(e) => self.engine_error = Some(e),
@@ -255,7 +260,7 @@ impl Sampler for LevyCurl {
         if let Some(ev) = summarize_levy_curl_evidence(&self.log_w) {
             out.push(Metric::new("log Ẑ", format!("{:.2}", ev.log_z_hat_biased)));
         }
-        if let Some(k) = pareto_k(&self.log_w) {
+        if let Some(k) = self.pareto_k.get() {
             out.push(Metric::new("Pareto k̂", format!("{:.2}", k)));
         }
         if let Some(e) = &self.engine_error {

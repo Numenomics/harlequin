@@ -104,15 +104,18 @@ pub struct Draws {
     pub kind: DrawKind,
     /// `[x, y, w]*`
     pub xyw: Vec<f64>,
+    epoch: u64,
+    rewrite_epoch: u64,
 }
 
 impl Draws {
     pub fn new(kind: DrawKind) -> Self {
-        Self { kind, xyw: Vec::new() }
+        Self { kind, xyw: Vec::new(), epoch: 0, rewrite_epoch: 0 }
     }
 
     pub fn push(&mut self, x: [f64; 2], w: f64) {
         self.xyw.extend_from_slice(&[x[0], x[1], w]);
+        self.epoch = self.epoch.wrapping_add(1);
     }
 
     pub fn len(&self) -> usize {
@@ -125,6 +128,25 @@ impl Draws {
 
     pub fn clear(&mut self) {
         self.xyw.clear();
+        self.epoch = self.epoch.wrapping_add(1);
+        self.rewrite_epoch = self.rewrite_epoch.wrapping_add(1);
+    }
+
+    /// Mark existing draws/weights as rewritten in place (e.g. rescaled or smoothed) so
+    /// renderers know they cannot reuse the previously stamped prefix incrementally.
+    pub fn touch(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.rewrite_epoch = self.rewrite_epoch.wrapping_add(1);
+    }
+
+    /// Monotonic counter incremented on every mutation of the draw store.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// Monotonic counter incremented only when existing prefix entries are cleared or rewritten.
+    pub fn rewrite_epoch(&self) -> u64 {
+        self.rewrite_epoch
     }
 
     /// Effective sample size appropriate to the kind of draws.
@@ -275,6 +297,12 @@ pub trait Sampler {
     }
     fn stages(&self) -> Vec<(String, u8)> {
         Vec::new()
+    }
+    /// Update live slider parameters in-place while preserving expensive frozen setup (such as
+    /// a completed pilot) whenever possible. Returns `true` if handled in-place; returns `false`
+    /// if the caller should fall back to rebuilding the sampler from scratch.
+    fn refit_params(&mut self, _params: [f64; 2], _o: &Oracle, _rng: &mut Rng) -> bool {
+        false
     }
 }
 

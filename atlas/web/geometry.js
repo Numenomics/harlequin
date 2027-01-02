@@ -9,7 +9,8 @@ export const LINK = 8,
 // The marble. Flagged commands move with it. See `roll`.
 export const ROLL = 1024,
   HEAD = 12,
-  FALL = 13;
+  FALL = 13,
+  RASTER = 14;
 
 // Height of the rim on screen, relative to half the width of the ground.
 export const RELIEF = 0.62;
@@ -31,25 +32,63 @@ export function valley(v, density = false) {
 // path. `t` runs from 0 to 1. A path ends at the marble, its newest dot waits
 // for it, and an arrow travels with it.
 export function roll(commands, t) {
-  const head = t < 1 && commands.find(({ op }) => op === HEAD);
+  if (t >= 1) return commands;
+  let head = null;
+  for (let i = 0; i < commands.length; i++) {
+    if (commands[i].op === HEAD) {
+      head = commands[i];
+      break;
+    }
+  }
   if (!head) return commands;
-  const legs = head.v.length / 2 - 1,
-    leg = Math.floor(t * legs),
-    rest = t * legs - leg;
-  const [ax, ay, cx, cy] = head.v.slice(2 * leg, 2 * leg + 4),
-    [bx, by] = head.v.slice(-2);
+  const hv = head.v;
+  const legs = (hv.length >> 1) - 1;
+  const scaled = t * legs;
+  const leg = Math.floor(scaled);
+  const rest = scaled - leg;
+  const off = leg << 1;
+  const ax = hv[off],
+    ay = hv[off + 1],
+    cx = hv[off + 2],
+    cy = hv[off + 3];
+  const bx = hv[hv.length - 2],
+    by = hv[hv.length - 1];
   const x = ax + (cx - ax) * rest,
     y = ay + (cy - ay) * rest;
-  const done = [...head.v.slice(0, 2 * leg + 2), x, y];
-  return commands.map((command) => {
+  const doneLen = off + 4;
+  const done = new Array(doneLen);
+  for (let i = 0; i < off + 2; i++) done[i] = hv[i];
+  done[off + 2] = x;
+  done[off + 3] = y;
+  const out = new Array(commands.length);
+  const dx = x - bx,
+    dy = y - by;
+  for (let i = 0; i < commands.length; i++) {
+    const command = commands[i];
+    if (command === head) {
+      out[i] = { op: command.op, k: command.k, alpha: command.alpha, size: command.size, flags: command.flags, v: done };
+      continue;
+    }
     const { op, flags, v } = command;
-    if (command === head) return { ...command, v: done };
-    if (!(flags & ROLL)) return command;
-    if (op === 1) return { ...command, v: [...v.slice(0, -head.v.length), ...done] };
-    if (op === 2) return { ...command, v: v.slice(0, -2) };
-    if (op === 6) return { ...command, v: [v[0] + x - bx, v[1] + y - by, v[2] + x - bx, v[3] + y - by] };
-    return command;
-  });
+    if (!(flags & ROLL)) {
+      out[i] = command;
+      continue;
+    }
+    if (op === 1) {
+      const keep = Math.max(0, v.length - hv.length);
+      const nv = new Array(keep + doneLen);
+      for (let j = 0; j < keep; j++) nv[j] = v[j];
+      for (let j = 0; j < doneLen; j++) nv[keep + j] = done[j];
+      out[i] = { op, k: command.k, alpha: command.alpha, size: command.size, flags, v: nv };
+    } else if (op === 2) {
+      out[i] = { op, k: command.k, alpha: command.alpha, size: command.size, flags, v: v.subarray(0, Math.max(0, v.length - 2)) };
+    } else if (op === 6) {
+      out[i] = { op, k: command.k, alpha: command.alpha, size: command.size, flags, v: [v[0] + dx, v[1] + dy, v[2] + dx, v[3] + dy] };
+    } else {
+      out[i] = command;
+    }
+  }
+  return out;
 }
 
 // A particle falling onto the surface, from `[x, y, h]` triples. `h` is 1 on a
@@ -71,11 +110,22 @@ export function decodeScene(ops, layers, spatial) {
     overlays = [],
     cells = [];
   for (let a = 0; a + 6 <= ops.length; ) {
-    const [op, k, alpha, size, flags, n] = ops.subarray(a, a + 6);
+    const op = ops[a],
+      k = ops[a + 1],
+      alpha = ops[a + 2],
+      size = ops[a + 3],
+      flags = ops[a + 4],
+      n = ops[a + 5];
     if (!Number.isInteger(n) || n < 0 || a + 6 + n > ops.length) break;
     const v = ops.subarray(a + 6, a + 6 + n);
     a += 6 + n;
     if (op === FALL && (!n || n % 3)) continue;
+    if (op === RASTER) {
+      if (n < 6) continue;
+      const nx = v[4],
+        ny = v[5];
+      if (!Number.isInteger(nx) || !Number.isInteger(ny) || nx <= 0 || ny <= 0 || n !== 6 + nx * ny) continue;
+    }
     if (!(k >= 6 ? layers.frame : layers.path)) continue;
     if (spatial && flags & GRID) {
       grid = flags & GRID;
@@ -173,70 +223,229 @@ export function ellipse(frame, v) {
   });
 }
 
+// Reusable flat typed-array scratch tables for `isolines` (zero Map/object churn).
+let isoCap = 0;
+let isoEdgeA = new Int32Array(0);
+let isoEdgeB = new Int32Array(0);
+let isoPosU = new Float64Array(0);
+let isoPosV = new Float64Array(0);
+let isoPosC = new Uint8Array(0);
+let isoActive = new Int32Array(0);
+
+function ensureIsoBuffers(maxEdges) {
+  if (maxEdges <= isoCap) return;
+  isoCap = maxEdges;
+  isoEdgeA = new Int32Array(maxEdges).fill(-1);
+  isoEdgeB = new Int32Array(maxEdges).fill(-1);
+  isoPosU = new Float64Array(maxEdges);
+  isoPosV = new Float64Array(maxEdges);
+  isoPosC = new Uint8Array(maxEdges);
+  isoActive = new Int32Array(maxEdges);
+}
+
 // Trace a level set on an (n + 1)² grid. Stitch interpolated crossings by
-// grid-edge number. A border of `outside` closes clipped regions. Returns
-// loops of points `[u, v, closure]` with both axes from 0 to 1. `closure` marks a
-// point that only closes a loop at the frame and is not on the level set.
+// grid-edge number using flat typed arrays (zero Map allocations). A border of
+// `outside` closes clipped regions. Returns loops of points `[u, v, closure]`
+// with both axes from 0 to 1. `closure` marks a point that only closes a loop
+// at the frame and is not on the level set.
 export function isolines(values, n, level, outside = 0) {
   const k = n + 1,
     stride = k + 2,
-    edges = new Map(),
-    pos = new Map(),
-    loops = [];
-  const unit = (v) => Math.max(0, Math.min(1, (v + 0.5) / k));
-  const at = (i, j) => (i < 0 || j < 0 || i > n || j > n ? outside : values[i + j * k]);
-  const beyond = (x, y) => x < 0 || y < 0 || x > n || y > n;
-  function link(a, b) {
-    const links = edges.get(a);
-    if (links) links.push(b);
-    else edges.set(a, [b]);
-  }
-  for (let j = -1; j <= n; j++) {
-    // Slide the cell along the row. Most cells do not meet the level, and a new
-    // trajectory asks for a new level, so a miss must cost only two reads.
-    let b = at(-1, j),
-      c = at(-1, j + 1);
-    const inner = j >= 0 && j < n;
+    invK = 1 / k;
+  const maxEdges = ((n + 2) * stride + n + 2) * 2 + 4;
+  ensureIsoBuffers(maxEdges);
+
+  const edgeA = isoEdgeA,
+    edgeB = isoEdgeB,
+    posU = isoPosU,
+    posV = isoPosV,
+    posC = isoPosC,
+    active = isoActive;
+  let activeLen = 0;
+
+  let id0 = 0,
+    id1 = 0,
+    id2 = 0,
+    id3 = 0;
+
+  const link = (p, q) => {
+    if (edgeA[p] === -1) {
+      edgeA[p] = q;
+      active[activeLen++] = p;
+    } else {
+      edgeB[p] = q;
+    }
+    if (edgeA[q] === -1) {
+      edgeA[q] = p;
+      active[activeLen++] = q;
+    } else {
+      edgeB[q] = p;
+    }
+  };
+
+  const emitCell = (i, j, a, b, c, e, h) => {
+    const ab = a >= level;
+    const bb = b >= level;
+    const cb = c >= level;
+    const eb = e >= level;
+    let count = 0;
+
+    if (ab !== bb) {
+      const x = i + (level - a) / (b - a);
+      const u = (x + 0.5) * invK;
+      const v = (j + 0.5) * invK;
+      posU[h] = u < 0 ? 0 : u > 1 ? 1 : u;
+      posV[h] = v < 0 ? 0 : v > 1 ? 1 : v;
+      posC[h] = x < 0 || j < 0 || x > n || j > n ? 1 : 0;
+      id0 = h;
+      count = 1;
+    }
+    if (bb !== cb) {
+      const id = h + 3;
+      const y = j + (level - b) / (c - b);
+      const x = i + 1;
+      const u = (x + 0.5) * invK;
+      const v = (y + 0.5) * invK;
+      posU[id] = u < 0 ? 0 : u > 1 ? 1 : u;
+      posV[id] = v < 0 ? 0 : v > 1 ? 1 : v;
+      posC[id] = x < 0 || y < 0 || x > n || y > n ? 1 : 0;
+      if (count === 0) id0 = id;
+      else id1 = id;
+      count++;
+    }
+    if (eb !== cb) {
+      const id = h + 2 * stride;
+      const x = i + (level - e) / (c - e);
+      const y = j + 1;
+      const u = (x + 0.5) * invK;
+      const v = (y + 0.5) * invK;
+      posU[id] = u < 0 ? 0 : u > 1 ? 1 : u;
+      posV[id] = v < 0 ? 0 : v > 1 ? 1 : v;
+      posC[id] = x < 0 || y < 0 || x > n || y > n ? 1 : 0;
+      if (count === 0) id0 = id;
+      else if (count === 1) id1 = id;
+      else id2 = id;
+      count++;
+    }
+    if (ab !== eb) {
+      const id = h + 1;
+      const y = j + (level - a) / (e - a);
+      const u = (i + 0.5) * invK;
+      const v = (y + 0.5) * invK;
+      posU[id] = u < 0 ? 0 : u > 1 ? 1 : u;
+      posV[id] = v < 0 ? 0 : v > 1 ? 1 : v;
+      posC[id] = i < 0 || y < 0 || i > n || y > n ? 1 : 0;
+      if (count === 1) id1 = id;
+      else id3 = id;
+      count++;
+    }
+
+    if (count === 2) {
+      link(id0, id1);
+    } else if (count === 4) {
+      if (((a + b + c + e) * 0.25 >= level) !== ab) {
+        link(id1, id2);
+        link(id3, id0);
+      } else {
+        link(id0, id1);
+        link(id2, id3);
+      }
+    }
+  };
+
+  // Top border row (j = -1)
+  {
+    let b = outside,
+      c = outside;
+    const outAbove = outside >= level;
     for (let i = -1; i <= n; i++) {
       const a = b,
         e = c;
-      if (inner && i < n) {
-        b = values[i + 1 + j * k];
-        c = values[i + 1 + (j + 1) * k];
-      } else {
-        b = at(i + 1, j);
-        c = at(i + 1, j + 1);
-      }
-      const above = a >= level;
-      if (above === b >= level && above === c >= level && above === e >= level) continue;
-      const h = ((j + 1) * stride + i + 1) * 2,
-        ids = [];
-      const cross = (id, x, y) => {
-        ids.push(id);
-        pos.set(id, [unit(x), unit(y), beyond(x, y)]);
-      };
-      if (above !== b >= level) cross(h, i + (level - a) / (b - a), j);
-      if (b >= level !== c >= level) cross(h + 3, i + 1, j + (level - b) / (c - b));
-      if (e >= level !== c >= level) cross(h + 2 * stride, i + (level - e) / (c - e), j + 1);
-      if (above !== e >= level) cross(h + 1, i, j + (level - a) / (e - a));
-      if (ids.length === 4 && (a + b + c + e) / 4 >= level !== above) ids.push(ids.shift());
-      for (let m = 0; m < ids.length; m += 2) {
-        link(ids[m], ids[m + 1]);
-        link(ids[m + 1], ids[m]);
-      }
+      b = outside;
+      c = i + 1 <= n ? values[i + 1] : outside;
+      if ((a >= level) === outAbove && (c >= level) === outAbove && (e >= level) === outAbove) continue;
+      emitCell(i, -1, a, b, c, e, (i + 1) * 2);
     }
   }
-  for (const first of edges.keys()) {
+
+  // Interior rows (0 <= j < n): branch-free inner scan over [0..n-1]
+  for (let j = 0; j < n; j++) {
+    const row0 = j * k;
+    const row1 = row0 + k;
+    const hBase = (j + 1) * stride * 2;
+    // Left border cell (i = -1)
+    {
+      const b = values[row0],
+        c = values[row1];
+      const ab = outside >= level;
+      if (ab !== (b >= level) || ab !== (c >= level)) emitCell(-1, j, outside, b, c, outside, hBase);
+    }
+    // Tight interior cells (0 <= i < n)
+    let a = values[row0],
+      e = values[row1];
+    let ab = a >= level,
+      eb = e >= level;
+    for (let i = 0; i < n; i++) {
+      const b = values[row0 + i + 1];
+      const c = values[row1 + i + 1];
+      const bb = b >= level;
+      const cb = c >= level;
+      if (ab !== bb || ab !== cb || ab !== eb) {
+        emitCell(i, j, a, b, c, e, hBase + (i + 1) * 2);
+      }
+      a = b;
+      e = c;
+      ab = bb;
+      eb = cb;
+    }
+    // Right border cell (i = n)
+    {
+      const ob = outside >= level;
+      if (ab !== ob || eb !== ob) emitCell(n, j, a, outside, outside, e, hBase + (n + 1) * 2);
+    }
+  }
+
+  // Bottom border row (j = n)
+  {
+    let b = outside,
+      c = outside;
+    const row0 = n * k;
+    const hBase = (n + 1) * stride * 2;
+    const outAbove = outside >= level;
+    for (let i = -1; i <= n; i++) {
+      const a = b,
+        e = c;
+      b = i + 1 <= n ? values[row0 + i + 1] : outside;
+      c = outside;
+      if ((a >= level) === outAbove && (b >= level) === outAbove && (e >= level) === outAbove) continue;
+      emitCell(i, n, a, b, c, e, hBase + (i + 1) * 2);
+    }
+  }
+
+  const loops = [];
+  for (let idx = 0; idx < activeLen; idx++) {
+    const first = active[idx];
+    if (edgeA[first] < 0) continue;
     let id = first;
-    const loop = [pos.get(id)];
-    while (edges.has(id)) {
-      const links = edges.get(id);
-      edges.delete(id);
-      id = edges.has(links[0]) ? links[0] : links[1];
-      if (!pos.has(id)) break;
-      loop.push(pos.get(id));
+    const loop = [[posU[id], posV[id], posC[id] !== 0]];
+    while (edgeA[id] >= 0) {
+      const n0 = edgeA[id],
+        n1 = edgeB[id];
+      edgeA[id] = -2;
+      const next = n0 >= 0 && edgeA[n0] >= 0 ? n0 : n1;
+      if (next < 0) break;
+      id = next;
+      loop.push([posU[id], posV[id], posC[id] !== 0]);
     }
     loops.push(loop);
   }
+
+  // O(contour_length) cleanup of touched slots only.
+  for (let idx = 0; idx < activeLen; idx++) {
+    const id = active[idx];
+    edgeA[id] = -1;
+    edgeB[id] = -1;
+  }
+
   return loops;
 }

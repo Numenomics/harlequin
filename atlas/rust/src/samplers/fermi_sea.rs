@@ -59,6 +59,7 @@ fn dist2(a: [f64; 2], b: [f64; 2]) -> f64 {
 
 pub struct FermiSea {
     bounds: [f64; 4],
+    raster_bounds: [f64; 4],
     axes: [Axis; 2],
     length: f64,
     budget: usize,
@@ -67,6 +68,8 @@ pub struct FermiSea {
     remaining: Vec<f64>,
     basis: Vec<Vec<f64>>,
     mass: Vec<f64>,
+    cdf: Vec<f64>,
+    mass_raster: Vec<f64>,
     draws: Draws,
     reference: f64,
 }
@@ -74,9 +77,17 @@ pub struct FermiSea {
 impl FermiSea {
     pub fn new(o: &Oracle, [length, budget]: [f64; 2]) -> Self {
         let (v, d) = (o.target.bounds(), o.target.domain());
+        let axes = [0, 2].map(|j| Axis::new([v[j], v[j + 1]], [d[j], d[j + 1]]));
+        let raster_bounds = [
+            v[0] + axes[0].lo * (v[1] - v[0]),
+            v[0] + (axes[0].lo + axes[0].tiles as f64 / SIDE as f64) * (v[1] - v[0]),
+            v[2] + axes[1].lo * (v[3] - v[2]),
+            v[2] + (axes[1].lo + axes[1].tiles as f64 / SIDE as f64) * (v[3] - v[2]),
+        ];
         Self {
             bounds: v,
-            axes: [0, 2].map(|j| Axis::new([v[j], v[j + 1]], [d[j], d[j + 1]])),
+            raster_bounds,
+            axes,
             length: if length.is_finite() {
                 length.clamp(0.025, 0.1)
             } else {
@@ -92,6 +103,8 @@ impl FermiSea {
             remaining: Vec::new(),
             basis: Vec::new(),
             mass: Vec::new(),
+            cdf: Vec::new(),
+            mass_raster: Vec::new(),
             draws: Draws::new(DrawKind::Weighted),
             reference: f64::NEG_INFINITY,
         }
@@ -188,8 +201,21 @@ impl FermiSea {
             .collect();
         let total: f64 = self.mass.iter().sum();
         let flat = 1.0 / self.tiles() as f64;
+        self.cdf.clear();
+        self.cdf.reserve(self.mass.len());
+        let mut acc = 0.0;
         for m in &mut self.mass {
             *m = if total > 0.0 { *m / total } else { flat };
+            acc += *m;
+            self.cdf.push(acc);
+        }
+        // Cache row-major raster once frozen so 65Hz scene() does zero per-tile work.
+        let (nx, ny) = (self.axes[0].tiles, self.axes[1].tiles);
+        self.mass_raster = vec![0.0; nx * ny];
+        for i in 0..nx {
+            for j in 0..ny {
+                self.mass_raster[j * nx + i] = self.mass[i * ny + j];
+            }
         }
     }
 
@@ -199,15 +225,8 @@ impl FermiSea {
         let uv = if rng.uniform() < DEFENSIVE {
             [0.5 + 0.5 * rng.normal(), 0.5 + 0.5 * rng.normal()]
         } else {
-            let mut r = rng.uniform();
-            let i = self
-                .mass
-                .iter()
-                .position(|m| {
-                    r -= m;
-                    r <= 0.0
-                })
-                .unwrap_or(self.tiles() - 1);
+            let r = rng.uniform();
+            let i = self.cdf.partition_point(|&c| c < r).min(self.tiles() - 1);
             self.center(i).map(|u| u + (rng.uniform() - 0.5) / SIDE as f64)
         };
         let mut q = DEFENSIVE * (-2.0 * dist2(uv, [0.5; 2])).exp() / (TAU * 0.25);
@@ -349,18 +368,32 @@ impl Sampler for FermiSea {
 
     fn scene(&self, s: &mut Scene) {
         let drawing = !self.mass.is_empty();
-        let weights = if drawing { &self.mass } else { &self.remaining };
-        let mut dots = Vec::with_capacity(3 * weights.len());
-        for (i, &weight) in weights.iter().enumerate() {
-            dots.extend(self.world(self.center(i)));
-            dots.push(weight);
-        }
-        s.weighted_dots(Ink::Secondary, &dots, 4.0, if drawing { 0.18 } else { 0.65 });
-        if !drawing {
-            for (i, &(uv, _)) in self.probes.iter().enumerate() {
-                let ink = if i < self.pilot().1 { Ink::Frame } else { Ink::Primary };
-                s.dots(ink, &self.world(uv), 2.3, 0.8);
+        let (nx, ny) = (self.axes[0].tiles, self.axes[1].tiles);
+        if drawing {
+            s.raster(Ink::Secondary, self.raster_bounds, nx, ny, &self.mass_raster, 0.28);
+        } else if !self.remaining.is_empty() {
+            let mut grid = vec![0.0; nx * ny];
+            for i in 0..nx {
+                for j in 0..ny {
+                    grid[j * nx + i] = self.remaining[i * ny + j];
+                }
             }
+            s.raster(Ink::Secondary, self.raster_bounds, nx, ny, &grid, 0.65);
+        }
+        if !drawing {
+            let pilot_n = self.pilot().1;
+            let mut pilot_pts = Vec::with_capacity(2 * self.probes.len().min(pilot_n));
+            let mut adaptive_pts = Vec::with_capacity(2 * self.probes.len().saturating_sub(pilot_n));
+            for (i, &(uv, _)) in self.probes.iter().enumerate() {
+                let xy = self.world(uv);
+                if i < pilot_n {
+                    pilot_pts.extend_from_slice(&xy);
+                } else {
+                    adaptive_pts.extend_from_slice(&xy);
+                }
+            }
+            s.dots(Ink::Frame, &pilot_pts, 2.3, 0.8);
+            s.dots(Ink::Primary, &adaptive_pts, 2.3, 0.8);
             if let Some(&(uv, _)) = self.probes.last() {
                 s.marker(Ink::Focus, self.world(uv), 5.0);
             }

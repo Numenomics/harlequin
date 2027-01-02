@@ -32,6 +32,7 @@ pub struct Engine {
     seed: u32,
     params: [f64; 2],
     labels: Vec<String>,
+    narration_chart: Vec<f64>,
 }
 
 #[wasm_bindgen]
@@ -54,6 +55,20 @@ impl Engine {
             seed,
             params: [p1, p2],
             labels: Vec::new(),
+            narration_chart: Vec::new(),
+        }
+    }
+
+    /// Update live slider parameters in-place when the sampler supports preserving its frozen
+    /// pilot. Returns `true` if handled in-place; returns `false` if the caller should fall back
+    /// to constructing a fresh `Engine`.
+    pub fn refit_params(&mut self, p1: f64, p2: f64) -> bool {
+        if self.sampler.refit_params([p1, p2], &self.oracle, &mut self.rng) {
+            self.params = [p1, p2];
+            self.draws_done = self.sampler.draws().len() as u64;
+            true
+        } else {
+            false
         }
     }
 
@@ -199,6 +214,16 @@ impl Engine {
         self.sampler.draws().len() as u32
     }
 
+    /// Monotonic counter incremented whenever draws are pushed, cleared, or reweighted.
+    pub fn draw_epoch(&self) -> f64 {
+        self.sampler.draws().epoch() as f64
+    }
+
+    /// Monotonic counter incremented only when existing prefix draws/weights are cleared or rewritten.
+    pub fn draw_rewrite_epoch(&self) -> f64 {
+        self.sampler.draws().rewrite_epoch() as f64
+    }
+
     /// 0 = Markov chain, 1 = weighted, 2 = exact.
     pub fn draw_kind(&self) -> u32 {
         match self.sampler.draws().kind {
@@ -281,23 +306,26 @@ impl Engine {
     /// The last micro-step in words: `title, what, why` joined by U+001F, then the facts as
     /// `label U+001F value` records, all joined by U+001E.
     pub fn narration(&self) -> String {
-        let n = self.sampler.narrate();
-        std::iter::once([n.title, n.what, n.why].join("\u{1f}"))
-            .chain(n.facts.iter().map(|m| format!("{}\u{1f}{}", m.label, m.value)))
-            .collect::<Vec<_>>()
-            .join("\u{1e}")
+        format_narration(&self.sampler.narrate())
     }
 
     /// The chart that goes with `narration`: a kind (0 none, 1 energy, 2 ladder, 3 bands), then data.
     /// Energy data starts with the total at the start of the path, then has `U, K` per step.
     pub fn narration_chart(&self) -> Vec<f64> {
-        let (kind, data) = match self.sampler.narrate().chart {
-            Chart::None => (0.0, Vec::new()),
-            Chart::Energy { start, steps } => (1.0, std::iter::once(start).chain(steps).collect()),
-            Chart::Ladder(v) => (2.0, v),
-            Chart::Bands(v) => (3.0, v),
-        };
-        std::iter::once(kind).chain(data).collect()
+        encode_chart(self.sampler.narrate().chart)
+    }
+
+    /// Evaluate `narrate()` once, caching its chart for `take_narration_chart()`.
+    pub fn narrate_step(&mut self) -> String {
+        let n = self.sampler.narrate();
+        let text = format_narration(&n);
+        self.narration_chart = encode_chart(n.chart);
+        text
+    }
+
+    /// Drain the chart captured by the last `narrate_step()` call.
+    pub fn take_narration_chart(&mut self) -> Vec<f64> {
+        std::mem::take(&mut self.narration_chart)
     }
 
     /// The method's stage itinerary as `label U+001F state` records joined by U+001E; empty for
@@ -469,6 +497,23 @@ fn grid_in(t: &Target, b: [f64; 4], nx: usize, ny: usize) -> Vec<f64> {
     out.into_iter()
         .map(|v| if v.is_finite() { v - m } else { -1e9 })
         .collect()
+}
+
+fn format_narration(n: &crate::core::Narration) -> String {
+    std::iter::once([n.title.as_str(), n.what.as_str(), n.why.as_str()].join("\u{1f}"))
+        .chain(n.facts.iter().map(|m| format!("{}\u{1f}{}", m.label, m.value)))
+        .collect::<Vec<_>>()
+        .join("\u{1e}")
+}
+
+fn encode_chart(chart: Chart) -> Vec<f64> {
+    let (kind, data) = match chart {
+        Chart::None => (0.0, Vec::new()),
+        Chart::Energy { start, steps } => (1.0, std::iter::once(start).chain(steps).collect()),
+        Chart::Ladder(v) => (2.0, v),
+        Chart::Bands(v) => (3.0, v),
+    };
+    std::iter::once(kind).chain(data).collect()
 }
 
 /// Normalize a phase label by stripping numeric counters so transitions between

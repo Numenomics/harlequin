@@ -24,7 +24,7 @@
 
 use crate::core::{at, mat, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
-use crate::samplers::psis_is::{kish_ess_log, log_sum_exp, pareto_k, push_log_weighted};
+use crate::samplers::psis_is::{kish_ess_log, log_sum_exp, push_log_weighted, CachedParetoK};
 use crate::scene::{flag, Ink, Scene};
 
 const N_FIT1: usize = 2048;
@@ -103,10 +103,13 @@ pub struct LaguerreSdot {
     max_cell_err: f64,
     // Fitted proposal.
     cells: Vec<Cell>,
+    /// Cached Laguerre cell edges `[x0, y0, x1, y1]*`, rebuilt only when `sites` or `psi` change.
+    cached_edges: Vec<f64>,
     // Draws and readouts.
     draws: Draws,
     w_ref: f64,
     log_w: Vec<f64>,
+    pareto_k: CachedParetoK,
     recent: Vec<f64>,
     label: String,
     tone: Tone,
@@ -160,9 +163,11 @@ impl LaguerreSdot {
             step_scale: 1.0,
             max_cell_err: 0.0,
             cells: Vec::new(),
+            cached_edges: Vec::new(),
             draws: Draws::new(DrawKind::Weighted),
             w_ref: f64::NEG_INFINITY,
             log_w: Vec::new(),
+            pareto_k: CachedParetoK::default(),
             recent: Vec::new(),
             label: "Discovering support sites by multi-start gradient ascent".into(),
             tone: Tone::Secondary,
@@ -274,6 +279,7 @@ impl LaguerreSdot {
         self.nn_scale = if ds.is_empty() { 0.1 * self.span } else { ds[ds.len() / 2].max(1e-3) };
         self.sites = sites;
         self.psi = vec![0.0; self.k];
+        self.rebuild_edges();
     }
 
     // -- Stage 2: the concave Kantorovich dual ----------------------------------------------
@@ -310,6 +316,7 @@ impl LaguerreSdot {
         }
         self.max_cell_err = mass.iter().map(|&m| (m - nu).abs()).fold(0.0, f64::max);
         self.dual_iter += 1;
+        self.rebuild_edges();
     }
 
     /// Recompute the assignment at the final potentials before fitting (as the project does).
@@ -442,6 +449,7 @@ impl LaguerreSdot {
         self.dual_iter = 0;
         self.dual_total = (self.dual_iters / 2).max(10);
         self.step_scale = median(&self.cost) * 0.8 + 1e-6;
+        self.rebuild_edges();
     }
 
     // -- Stage 3: anisotropic per-cell Gaussian fit ------------------------------------------
@@ -532,6 +540,7 @@ impl LaguerreSdot {
         push_log_weighted(&mut self.draws, &mut self.w_ref, x, lw);
         if lw.is_finite() {
             self.log_w.push(lw);
+            self.pareto_k.update(&self.log_w);
         }
         let w = self.draws.xyw[self.draws.xyw.len() - 1];
         self.recent.extend_from_slice(&[x[0], x[1], w]);
@@ -582,13 +591,21 @@ impl LaguerreSdot {
         (t0 < t1).then(|| [p[0] + t0 * d[0], p[1] + t0 * d[1], p[0] + t1 * d[0], p[1] + t1 * d[1]])
     }
 
-    fn draw_edges(&self, s: &mut Scene) {
+    fn rebuild_edges(&mut self) {
         let k = self.sites.len();
-        let segs: Vec<f64> = (0..k)
-            .flat_map(|i| (i + 1..k).filter_map(move |j| self.edge(i, j)))
-            .flatten()
-            .collect();
-        s.segments(Ink::Frame, &segs, 1.2, 0.65);
+        let mut segs = Vec::new();
+        for i in 0..k {
+            for j in i + 1..k {
+                if let Some(e) = self.edge(i, j) {
+                    segs.extend_from_slice(&e);
+                }
+            }
+        }
+        self.cached_edges = segs;
+    }
+
+    fn draw_edges(&self, s: &mut Scene) {
+        s.segments(Ink::Frame, &self.cached_edges, 1.2, 0.65);
     }
 }
 
@@ -744,10 +761,8 @@ impl Sampler for LaguerreSdot {
                 format!("{:.2}", kish_ess_log(&self.log_w) / self.log_w.len() as f64),
             ));
         }
-        if self.log_w.len() >= 64 {
-            if let Some(k) = pareto_k(&self.log_w) {
-                out.push(Metric::new("Pareto k̂", format!("{:.2}", k)));
-            }
+        if let Some(k) = self.pareto_k.get() {
+            out.push(Metric::new("Pareto k̂", format!("{:.2}", k)));
         }
         out.push(Metric::new("Draws", self.draws.len().to_string()));
     }

@@ -12,7 +12,7 @@
 
 use crate::core::{at, mat, signed, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
-use crate::samplers::psis_is::{kish_ess_log, log_sum_exp, pareto_k, push_log_weighted};
+use crate::samplers::psis_is::{kish_ess_log, log_sum_exp, push_log_weighted, CachedParetoK};
 use crate::scene::{flag, Ink, Scene};
 use std::f64::consts::TAU;
 
@@ -68,6 +68,7 @@ pub struct Pathfinder {
     did: Did,
     last: Option<([f64; 2], f64, usize)>,
     log_w: Vec<f64>,
+    pareto_k: CachedParetoK,
     draws: Draws,
     reference: f64,
     error: Option<String>,
@@ -98,6 +99,7 @@ impl Pathfinder {
             did: Did::Nothing,
             last: None,
             log_w: Vec::new(),
+            pareto_k: CachedParetoK::default(),
             draws: Draws::new(DrawKind::Weighted),
             reference: f64::NEG_INFINITY,
             error: None,
@@ -196,6 +198,7 @@ impl Pathfinder {
         let parts: Vec<f64> = self.winners.iter().map(|g| g.log_q(x)).collect();
         let lw = o.lp(x) - (log_sum_exp(&parts) - (parts.len() as f64).ln());
         self.log_w.push(lw);
+        self.pareto_k.update(&self.log_w);
         push_log_weighted(&mut self.draws, &mut self.reference, x, lw);
         self.last = Some((x, lw, k));
         self.did = Did::Drew;
@@ -369,7 +372,7 @@ impl Sampler for Pathfinder {
         if !self.log_w.is_empty() {
             out.push(Metric::new("Weighted ESS", format!("{:.0}", kish_ess_log(&self.log_w))));
         }
-        if let Some(k) = (self.log_w.len() >= 64).then(|| pareto_k(&self.log_w)).flatten() {
+        if let Some(k) = self.pareto_k.get() {
             out.push(Metric::new("Pareto k̂", format!("{k:.2}")));
         }
     }

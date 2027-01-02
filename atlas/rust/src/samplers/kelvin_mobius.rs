@@ -72,6 +72,8 @@ pub struct KelvinMobius {
     /// Each candidate with its expected squared jump from every jury point.
     auditions: Vec<(Mirror, Vec<f64>)>,
     mirrors: Vec<Mirror>,
+    /// Cached world-coordinate outlines for the frozen mirrors (zero trig at 65Hz).
+    mirror_outlines: Vec<Vec<f64>>,
     q: [f64; 2],
     lp: f64,
     last: Last,
@@ -96,6 +98,7 @@ impl KelvinMobius {
             pairs: Vec::new(),
             auditions: Vec::new(),
             mirrors: Vec::new(),
+            mirror_outlines: Vec::new(),
             last: Last::None,
             recent: x.to_vec(),
             reflections: (0, 0),
@@ -145,6 +148,8 @@ impl KelvinMobius {
             served.iter_mut().zip(s).for_each(|(a, b)| *a += b);
             self.mirrors.push(m);
         }
+        let f = &self.pilot.frame;
+        self.mirror_outlines = self.mirrors.iter().map(|m| m.outline(f)).collect();
     }
 
     fn reflect(&mut self, o: &Oracle, rng: &mut Rng) {
@@ -292,14 +297,16 @@ impl Sampler for KelvinMobius {
             }
             _ => {}
         }
-        for m in &self.mirrors {
-            circle(s, Ink::Frame, m, 1.2, 0.6);
+        for (m, outline) in self.mirrors.iter().zip(&self.mirror_outlines) {
+            s.path_flags(Ink::Frame, outline, 1.2, 0.6, flag::CLOSED);
+            s.dots(Ink::Frame, &f.to_x(m.c), 2.4, 0.6);
         }
         s.with_role(flag::LINK, |s| s.path(Ink::Ghost, &self.recent, 1.0, 0.35));
         match self.last {
             Last::Reflection(m, a, b, ok, ..) => {
                 let mirror = &self.mirrors[m];
-                circle(s, Ink::Focus, mirror, 2.4, 0.95);
+                s.path_flags(Ink::Focus, &self.mirror_outlines[m], 2.4, 0.95, flag::CLOSED);
+                s.dots(Ink::Focus, &f.to_x(mirror.c), 2.4, 0.95);
                 // The ray from the centre through both points. The jump itself is the thick part.
                 let far = if dist2(a, mirror.c) > dist2(b, mirror.c) { a } else { b };
                 let ray = f.flat(&[mirror.c, far]);

@@ -247,13 +247,33 @@ impl AttPsm {
                 bright.intensity(self.pilot.points[i], -1.0) / z * self.pilot.area(i) - self.pilot.weights[i]
             })
             .collect();
+        // Precompute smoothed excess once on a strided candidate subset (near(u) is invariant across
+        // assist picks, and terms beyond dist2 > 4.5 contribute < 1.2e-4).
+        let stride = (self.pilot.points.len() / 192).max(1);
+        let candidates: Vec<(f64, [f64; 2])> = self
+            .pilot
+            .points
+            .iter()
+            .step_by(stride)
+            .map(|&u| {
+                let mut sum = 0.0;
+                for (p, &e) in self.pilot.points.iter().zip(&excess) {
+                    let d2 = dist2(*p, u);
+                    if d2 <= 4.5 {
+                        sum += e * (-2.0 * d2).exp();
+                    }
+                }
+                (sum, u)
+            })
+            .collect();
         for _ in 0..ASSIST {
-            let near = |u: [f64; 2]| -> f64 {
-                self.pilot.points.iter().zip(&excess).map(|(p, e)| e * (-0.5 * dist2(*p, u) / 0.25).exp()).sum()
-            };
             let taken = lobes.len();
             let apart = |u: &[f64; 2]| lobes[self.cores.len()..taken].iter().all(|l| dist2(l.mean, *u) > 1.2);
-            let spot = self.pilot.points.iter().filter(|u| apart(u)).map(|u| (near(*u), *u)).max_by(|a, b| a.0.total_cmp(&b.0));
+            let spot = candidates
+                .iter()
+                .filter(|(_, u)| apart(u))
+                .copied()
+                .max_by(|a, b| a.0.total_cmp(&b.0));
             let Some((gain, u)) = spot.filter(|s| s.0 > 0.004) else { break };
             let field: f64 = lobes.iter().zip(&a).map(|(l, a)| a * (0.5 * l.log_pdf(u)).exp()).sum();
             lobes.push(Lobe { weight: gain, ..Lobe::round(u, 0.65) });
@@ -323,18 +343,18 @@ impl AttPsm {
     }
 }
 
-/// Dots sized by the amplitude, and the lines along which the two groups cancel.
+/// Amplitude raster on a `SCREEN × SCREEN` grid, and the lines along which the two groups cancel.
 fn picture(wave: &Wave, f: &Frame, [l, r, b, t]: [f64; 4], phase: f64) -> (Vec<f64>, Vec<f64>) {
     let n = SCREEN;
     let (dx, dy) = ((r - l) / n as f64, (t - b) / n as f64);
     let cell = |i: usize, j: usize| [l + dx * (i as f64 + 0.5), b + dy * (j as f64 + 0.5)];
     let groups: Vec<[f64; 2]> = (0..n * n).map(|k| wave.groups(cell(k % n, k / n))).collect();
     let top = groups.iter().map(|g| g[0] + g[1]).fold(0.0, f64::max);
-    let mut dots = Vec::with_capacity(3 * n * n);
-    for (k, _) in groups.iter().enumerate() {
-        let u = cell(k % n, k / n);
-        dots.extend(f.to_x(u));
-        dots.push(wave.intensity(u, phase.cos()).sqrt());
+    let cos = phase.cos();
+    let mut raster = Vec::with_capacity(n * n);
+    for &[p, neg] in &groups {
+        let intensity = (p - neg).powi(2) + 2.0 * p * neg * (1.0 + cos);
+        raster.push(intensity.max(0.0).sqrt());
     }
     let mut nodes = Vec::new();
     // Below a quarter turn from π the trough is too shallow to call a node.
@@ -362,7 +382,7 @@ fn picture(wave: &Wave, f: &Frame, [l, r, b, t]: [f64; 4], phase: f64) -> (Vec<f
             }
         }
     }
-    (dots, nodes)
+    (raster, nodes)
 }
 
 impl Sampler for AttPsm {
@@ -471,7 +491,7 @@ impl Sampler for AttPsm {
             }
             return;
         };
-        s.weighted_dots(Ink::Focus, &self.screen, 5.0, 0.7);
+        s.raster(Ink::Focus, self.ground, SCREEN, SCREEN, &self.screen, 0.7);
         s.segments(Ink::Secondary, &self.nodes, 1.8, 0.85);
         let top = wave.a.iter().map(|a| a.abs()).fold(0.0, f64::max);
         for (l, a) in wave.lobes.iter().zip(&wave.a) {
@@ -485,6 +505,44 @@ impl Sampler for AttPsm {
             Some((false, x)) => s.ring(Ink::Reject, x, 5.0, 1.0),
             None => {}
         }
+    }
+
+    fn refit_params(&mut self, params: [f64; 2], _o: &Oracle, _rng: &mut Rng) -> bool {
+        if !self.pilot.done() {
+            return false;
+        }
+        let new_phase = slider(params[0], PI, 0.0, PI);
+        let new_eps = slider(params[1], 0.08, 0.01, 0.25);
+        let eps_changed = (new_eps - self.eps).abs() > 1e-12;
+        self.phase = new_phase;
+        self.eps = new_eps;
+        self.out = Weighted::new();
+        self.refused.clear();
+        self.last = None;
+        self.tally = (0, 0);
+
+        if self.wave.is_some() && self.fitted == FIT_ROUNDS && !eps_changed {
+            // Fast path: dragging φ only re-exposes the frozen wave (< 0.2 ms).
+            self.expose();
+            return true;
+        }
+        // Finish EM if the user scrubbed mid-lobe-fit, then refit amplitudes for new ε.
+        while self.em < EM_ROUNDS {
+            for _ in 0..5 {
+                em_step(&mut self.cores, &self.cloud.0, &self.cloud.1, 0.05);
+            }
+            self.em += 1;
+        }
+        self.compose();
+        self.fitted = 0;
+        let (wave, fit) = (self.wave.as_mut().unwrap(), self.fit.as_mut().unwrap());
+        for _ in 0..FIT_ROUNDS * FIT_STRIDE {
+            fit.step(wave, self.eps);
+        }
+        wave.a = fit.best.1.clone();
+        self.fitted = FIT_ROUNDS;
+        self.expose();
+        true
     }
 }
 

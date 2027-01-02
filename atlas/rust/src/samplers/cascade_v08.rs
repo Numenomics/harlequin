@@ -23,7 +23,7 @@ use serde_json::Value;
 use std::sync::{Arc, Mutex};
 
 const INITIAL_DRAWS: usize = 500;
-const REFILL_DRAWS: usize = 1000;
+const REFILL_DRAWS: usize = 300;
 const NAMES: [&str; 4] = [
     "Scout & symmetry",
     "Warmup & basin evidence",
@@ -218,6 +218,9 @@ pub struct CascadeV08 {
     cursor: usize,
     shown: usize,
     landed: bool,
+    /// Incrementally maintained trajectory sides for the active orbit (avoids rebuilding on 65Hz calls).
+    front: Side,
+    back: Side,
     draws: Draws,
     error: Option<String>,
 }
@@ -256,8 +259,28 @@ impl CascadeV08 {
             cursor: 0,
             shown: 0,
             landed: false,
+            front: Side::default(),
+            back: Side::default(),
             draws: Draws::new(DrawKind::Markov),
             error: None,
+        }
+    }
+
+    fn reset_flight(&mut self) {
+        self.front.clear();
+        self.back.clear();
+        if let Some(orbit) = self.orbits.get(self.cursor) {
+            self.front.init(orbit.start);
+            self.back.init(orbit.start);
+        }
+    }
+
+    fn extend_flight(&mut self, move_idx: usize) {
+        if let Some(Move::Step { forward, to, drift, .. }) =
+            self.orbits.get(self.cursor).and_then(|o| o.moves.get(move_idx))
+        {
+            let side = if *forward { &mut self.front } else { &mut self.back };
+            side.push(*to, drift);
         }
     }
 
@@ -350,6 +373,7 @@ impl CascadeV08 {
         self.cursor = 0;
         self.shown = 0;
         self.landed = false;
+        self.reset_flight();
         self.solved = true;
     }
 
@@ -388,6 +412,8 @@ impl CascadeV08 {
                 if self.error.is_some() {
                     return false;
                 }
+            } else {
+                self.reset_flight();
             }
         }
         if self
@@ -395,7 +421,9 @@ impl CascadeV08 {
             .get(self.cursor)
             .is_some_and(|orbit| self.shown < orbit.moves.len())
         {
+            let idx = self.shown;
             self.shown += 1;
+            self.extend_flight(idx);
             return false;
         }
         self.landed = true;
@@ -403,28 +431,16 @@ impl CascadeV08 {
         true
     }
 
-    /// The trajectory on screen, up to the last move made.
+    /// Borrowed view of the incrementally maintained trajectory on screen.
     fn flight(&self) -> Option<Flight<'_>> {
         let orbit = self.orbits.get(self.cursor)?;
-        let side = || Side {
-            visits: vec![orbit.start],
-            path: orbit.start.x.to_vec(),
-        };
-        let mut f = Flight {
+        let last = self.shown.checked_sub(1).and_then(|i| orbit.moves.get(i));
+        Some(Flight {
             orbit,
-            front: side(),
-            back: side(),
-            last: None,
-        };
-        for m in &orbit.moves[..self.shown] {
-            if let Move::Step { forward, to, drift, .. } = m {
-                let side = if *forward { &mut f.front } else { &mut f.back };
-                side.visits.push(*to);
-                side.path.extend(drift.as_flattened());
-            }
-            f.last = Some(m);
-        }
-        Some(f)
+            front: &self.front,
+            back: &self.back,
+            last,
+        })
     }
 
     /// The draw before the current one in this batch. Batches are independent.
@@ -435,15 +451,37 @@ impl CascadeV08 {
 
 struct Flight<'a> {
     orbit: &'a Orbit,
-    front: Side,
-    back: Side,
+    front: &'a Side,
+    back: &'a Side,
     last: Option<&'a Move>,
 }
 
 /// One end of the trajectory, from the starting state outwards.
+#[derive(Default)]
 struct Side {
     visits: Vec<Visit>,
+    visits_xy: Vec<f64>,
     path: Vec<f64>,
+}
+
+impl Side {
+    fn clear(&mut self) {
+        self.visits.clear();
+        self.visits_xy.clear();
+        self.path.clear();
+    }
+
+    fn init(&mut self, start: Visit) {
+        self.visits.push(start);
+        self.visits_xy.extend_from_slice(&start.x);
+        self.path.extend_from_slice(&start.x);
+    }
+
+    fn push(&mut self, to: Visit, drift: &[[f64; 2]]) {
+        self.visits.push(to);
+        self.visits_xy.extend_from_slice(&to.x);
+        self.path.extend(drift.as_flattened());
+    }
 }
 
 impl Flight<'_> {
@@ -827,7 +865,7 @@ impl CascadeV08 {
         let start = f.orbit.start;
         if self.landed {
             let q = self.chain[self.cursor];
-            for side in [&f.front, &f.back] {
+            for side in [f.front, f.back] {
                 s.path(Ink::Accept, &side.path, 2.0, 0.7);
             }
             s.ring(Ink::Accept, f.orbit.chosen, 9.0, 0.9);
@@ -846,15 +884,10 @@ impl CascadeV08 {
             Some(Move::Step { forward, .. }) => Some(*forward),
             _ => None,
         };
-        for (forward, ink, side) in [(true, Ink::Primary, &f.front), (false, Ink::Secondary, &f.back)] {
+        for (forward, ink, side) in [(true, Ink::Primary, f.front), (false, Ink::Secondary, f.back)] {
             s.with_role(if grown == Some(forward) { flag::ROLL } else { 0 }, |s| {
                 s.path(ink, &side.path, 2.0, 0.95);
-                s.dots(
-                    ink,
-                    &side.visits.iter().flat_map(|v| v.x).collect::<Vec<f64>>(),
-                    1.8,
-                    0.8,
-                );
+                s.dots(ink, &side.visits_xy, 1.8, 0.8);
             });
         }
         s.ring(Ink::Frame, start.x, 6.0, 0.7);
