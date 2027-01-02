@@ -1,0 +1,2 @@
+timestamp	git_commit	status	held_in_score	held_out_score	gate_pass	wall_sec	notes
+2027-01-02T01:21:09+00:00	f55673d	ok	6.978067	-0.057332	True	494.10	track_c_final_cpu_suite | hi_ess1k=7.02 hi_swd=0.0892 ho_ess1k=0.34 ho_swd=0.7893
