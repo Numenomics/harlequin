@@ -1,0 +1,54 @@
+benchmark	dim	method	embed_size	accept	step_size	setup_ms	total_sec	min_ess	med_ess	max_rhat	ess_per_sec	sample_ess_per_sec	evals_per_ess	swd_vs_ref	mean_err_vs_ref	notes
+1d_matern32_poisson	64	unwhitened_diag_hmc	64	0.840	0.1069	23.55	0.950	26.8	113.7	1.0844	28.22	43.87	525.2	NA	NA	
+1d_matern32_poisson	64	cholesky_whitened_hmc	64	0.834	0.2418	0.21	0.625	929.8	1400.0	1.0055	1486.95	2418.04	15.1	0.0000	0.0000	
+1d_matern32_poisson	64	circulant_whitened_hmc	128	0.831	0.2328	0.25	1.780	1024.8	1400.0	1.0039	575.59	943.05	13.9	0.0352	0.0318	
+1d_matern32_poisson	64	fourier_accel_hmc	128	0.817	0.4638	0.32	1.544	610.0	1059.3	1.0062	395.07	524.23	23.3	0.0347	0.0420	
+1d_matern32_poisson	256	unwhitened_diag_hmc	256	0.795	0.0428	14.93	0.720	4.4	5.1	3.2453	6.16	10.07	3161.8	NA	NA	
+1d_matern32_poisson	256	cholesky_whitened_hmc	256	0.824	0.2512	180.59	1.044	968.0	1273.7	1.0025	927.45	1647.57	14.5	0.0000	0.0000	
+1d_matern32_poisson	256	circulant_whitened_hmc	512	0.817	0.2509	0.24	1.481	950.2	1324.7	1.0050	641.54	879.76	14.7	0.0360	0.0442	
+1d_matern32_poisson	256	fourier_accel_hmc	512	0.783	0.3718	0.20	1.428	780.7	1194.9	1.0047	546.86	793.77	17.9	0.0373	0.0347	
+1d_matern32_poisson	1024	unwhitened_diag_hmc	1024	0.793	0.0415	65.03	2.279	4.2	5.0	4.3099	1.85	2.75	3332.9	NA	NA	
+1d_matern32_poisson	1024	cholesky_whitened_hmc	1024	0.816	0.2022	25.05	3.791	989.1	1292.8	1.0034	260.88	356.06	14.2	NA	NA	
+1d_matern32_poisson	1024	circulant_whitened_hmc	2048	0.811	0.1949	0.28	2.424	810.6	1211.8	1.0061	334.39	541.10	17.2	NA	NA	
+1d_matern32_poisson	1024	fourier_accel_hmc	2048	0.831	0.2327	0.17	2.404	897.0	1400.0	1.0013	373.20	482.00	15.6	NA	NA	
+1d_matern32_poisson	4096	cholesky_whitened_hmc	4096	0.856	0.1530	787.45	25.780	27.7	160.0	1.0373	1.08	1.62	56.1	NA	NA	dense_cap_2c_80s
+1d_matern32_poisson	4096	circulant_whitened_hmc	8192	0.784	0.1605	0.24	4.303	798.6	1229.1	1.0068	185.59	268.62	17.4	NA	NA	
+1d_matern32_poisson	4096	fourier_accel_hmc	8192	0.788	0.1761	0.32	4.319	266.6	1400.0	1.0122	61.71	87.96	52.0	NA	NA	
+1d_matern32_poisson	16384	circulant_whitened_hmc	32768	0.769	0.1192	0.35	16.696	677.0	970.0	1.0086	40.55	56.25	20.8	NA	NA	
+1d_matern32_poisson	16384	fourier_accel_hmc	32768	0.766	0.1229	0.70	18.887	153.3	427.0	1.0253	8.12	11.33	91.8	NA	NA	
+1d_matern32_bernoulli	64	unwhitened_diag_hmc	64	0.805	0.0865	0.37	0.475	10.1	46.1	1.2889	21.22	29.59	1396.9	NA	NA	
+1d_matern32_bernoulli	64	cholesky_whitened_hmc	64	0.772	0.5521	0.21	0.476	662.7	855.5	1.0071	1391.08	1961.26	21.2	0.0000	0.0000	
+1d_matern32_bernoulli	64	circulant_whitened_hmc	128	0.811	0.4672	0.14	1.756	795.6	986.7	1.0065	453.11	610.52	17.8	0.0597	0.0934	
+1d_matern32_bernoulli	64	fourier_accel_hmc	128	0.811	0.4881	0.24	2.239	663.8	995.8	1.0053	296.43	368.14	21.4	0.0652	0.0886	
+1d_matern32_bernoulli	256	unwhitened_diag_hmc	256	0.819	0.0409	2.17	0.992	4.2	5.5	4.2752	4.28	6.20	3302.3	NA	NA	
+1d_matern32_bernoulli	256	cholesky_whitened_hmc	256	0.785	0.3361	1.51	1.132	768.9	1043.8	1.0072	679.46	1002.52	18.2	0.0000	0.0000	
+1d_matern32_bernoulli	256	circulant_whitened_hmc	512	0.768	0.3197	0.23	2.142	786.5	1022.7	1.0054	367.19	492.70	17.8	0.0362	0.0444	
+1d_matern32_bernoulli	256	fourier_accel_hmc	512	0.814	0.3411	0.21	1.607	962.5	1356.8	1.0047	598.79	903.50	14.5	0.0370	0.0769	
+1d_matern32_bernoulli	1024	unwhitened_diag_hmc	1024	0.794	0.0416	203.06	6.519	4.3	4.9	4.1841	0.65	1.05	3295.9	NA	NA	
+1d_matern32_bernoulli	1024	cholesky_whitened_hmc	1024	0.820	0.1822	33.55	5.468	794.6	1249.0	1.0035	145.30	194.75	17.7	NA	NA	
+1d_matern32_bernoulli	1024	circulant_whitened_hmc	2048	0.789	0.1796	0.19	2.440	550.8	1158.6	1.0076	225.71	325.73	25.4	NA	NA	
+1d_matern32_bernoulli	1024	fourier_accel_hmc	2048	0.837	0.2306	0.21	2.384	618.2	1400.0	1.0012	259.34	376.98	22.6	NA	NA	
+1d_matern32_bernoulli	4096	cholesky_whitened_hmc	4096	0.831	0.0827	532.85	24.091	11.4	95.5	1.1149	0.47	0.70	136.9	NA	NA	dense_cap_2c_80s
+1d_matern32_bernoulli	4096	circulant_whitened_hmc	8192	0.804	0.0952	0.31	5.795	496.2	781.7	1.0097	85.61	120.47	28.0	NA	NA	
+1d_matern32_bernoulli	4096	fourier_accel_hmc	8192	0.786	0.1791	0.25	6.007	168.2	1400.0	1.0121	28.01	37.81	82.5	NA	NA	
+1d_matern32_bernoulli	16384	circulant_whitened_hmc	32768	0.796	0.0506	0.38	24.493	54.6	304.1	1.0416	2.23	3.14	257.7	NA	NA	
+1d_matern32_bernoulli	16384	fourier_accel_hmc	32768	0.783	0.1197	0.64	23.570	32.2	745.1	1.0687	1.37	1.95	436.1	NA	NA	
+2d_lgcp_matern32	64	unwhitened_diag_hmc	64	0.813	0.5140	0.50	0.326	627.1	1059.3	1.0058	1921.20	2746.76	22.4	NA	NA	8x8
+2d_lgcp_matern32	64	cholesky_whitened_hmc	64	0.799	0.1722	0.32	0.372	738.8	1400.0	1.0047	1984.09	2775.48	19.1	0.0000	0.0000	8x8
+2d_lgcp_matern32	64	circulant_whitened_hmc	256	0.829	0.1573	0.24	2.874	1079.4	1400.0	1.0032	375.61	550.35	13.0	0.0357	0.0659	8x8
+2d_lgcp_matern32	64	fourier_accel_hmc	256	0.796	0.3268	0.25	3.314	717.5	1197.3	1.0086	216.48	478.17	19.5	0.0381	0.0759	8x8
+2d_lgcp_matern32	256	unwhitened_diag_hmc	256	0.809	0.1748	3.08	0.604	145.5	325.7	1.0292	240.81	340.32	96.3	NA	NA	16x16
+2d_lgcp_matern32	256	cholesky_whitened_hmc	256	0.817	0.1773	2.43	0.779	1087.9	1400.0	1.0048	1397.28	1951.31	12.9	0.0000	0.0000	16x16
+2d_lgcp_matern32	256	circulant_whitened_hmc	1024	0.826	0.1747	0.27	2.305	1081.1	1400.0	1.0055	468.99	690.31	13.0	0.0358	0.0474	16x16
+2d_lgcp_matern32	256	fourier_accel_hmc	1024	0.766	0.3010	0.27	2.487	651.6	1377.2	1.0086	262.01	365.38	21.6	0.0408	0.0622	16x16
+2d_lgcp_matern32	1024	unwhitened_diag_hmc	1024	0.766	0.0651	88.35	2.072	4.8	7.6	2.6164	2.33	3.31	2916.0	NA	NA	32x32
+2d_lgcp_matern32	1024	cholesky_whitened_hmc	1024	0.806	0.1946	50.63	2.953	872.6	1400.0	1.0059	295.44	427.04	16.1	NA	NA	32x32
+2d_lgcp_matern32	1024	circulant_whitened_hmc	4096	0.783	0.1722	0.25	4.315	519.9	1335.0	1.0062	120.50	187.10	26.9	NA	NA	32x32
+2d_lgcp_matern32	1024	fourier_accel_hmc	4096	0.780	0.2069	0.43	5.409	937.4	1400.0	1.0077	173.29	255.70	14.9	NA	NA	32x32
+2d_lgcp_matern32	4096	cholesky_whitened_hmc	4096	0.875	0.0850	1263.67	24.851	10.6	81.6	1.1157	0.43	0.70	146.2	NA	NA	64x64_dense_cap_2c_80s
+2d_lgcp_matern32	4096	circulant_whitened_hmc	65536	0.781	0.0945	1.37	24.256	369.9	565.3	1.0162	15.25	21.25	37.9	NA	NA	64x64
+2d_lgcp_matern32	4096	fourier_accel_hmc	65536	0.816	0.0947	1.73	25.212	301.5	555.0	1.0246	11.96	17.10	46.5	NA	NA	64x64
+1d_strong_lik_periodic	1024	circulant_whitened_hmc	1024	0.866	0.0258	0.11	1.469	19.1	97.9	1.1304	12.99	18.41	736.7	NA	NA	periodic=True,h_bar~5
+1d_strong_lik_periodic	1024	fourier_accel_hmc	1024	0.785	0.3148	0.18	1.661	627.9	1211.8	1.0080	377.93	554.17	22.4	NA	NA	periodic=True,h_bar~5
+1d_strong_lik_toeplitz	1024	circulant_whitened_hmc	2048	0.838	0.0277	0.06	2.607	20.5	115.2	1.1150	7.87	10.02	681.0	NA	NA	periodic=False,h_bar~5
+1d_strong_lik_toeplitz	1024	fourier_accel_hmc	2048	0.796	0.2551	0.16	2.063	44.0	1400.0	1.0490	21.32	30.24	317.6	NA	NA	periodic=False,h_bar~5
