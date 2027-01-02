@@ -3,10 +3,10 @@
   "gpu_name": "NVIDIA GeForce RTX 5090",
   "k_inner_steps_per_replay": 200,
   "replays": 334,
-  "wall_s": 10.010058209998533,
-  "replays_per_sec": 33.366439334626904,
+  "wall_s": 10.021079522004584,
+  "replays_per_sec": 33.32974249596492,
   "peak_vram_mb": 0.04345703125,
-  "host_cpu_pct": 15.993902996496507,
+  "host_cpu_pct": 31.51424946848709,
   "pure_tensor_cholesky_captured": true,
   "passed": true
 }

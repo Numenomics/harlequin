@@ -6,7 +6,7 @@ A fair, exact-guarantee benchmark arena and GPU prototype shootout evaluating **
 | :--- | :--- |
 | Output | Correlated exact chains (`mcmc_stream`) + unbiased $\log Z$ for `H6` (`weighted_particles`) |
 | Exactness tier | `T2`, asymptotically exact (`< 1e-6` fp64 involution / Jacobian / detailed-balance gates + `FreezeGuard`) |
-| Hardware & VMBus safety | RTX 5090 (`sm_120`, strict IEEE fp32 proposals + fp64 MH acceptance), multi-step CUDA Graphs (`33.37 Hz < 50 Hz` canary PASS, `0.043 MB` canary VRAM / `<= 8 GB` budget, zero cuSOLVER inside capture) |
+| Hardware & VMBus safety | RTX 5090 (`sm_120`, strict IEEE fp32 proposals + fp64 MH acceptance), multi-step CUDA Graphs (`33.33 Hz < 50 Hz` canary PASS, `0.043 MB` canary VRAM / `<= 8 GB` budget, zero cuSOLVER inside capture) |
 | CPU exactness suite | **53/53 pytest gates PASS** (including adversarial negative tests, stereographic Jacobian, `LocalMTM` exactness, and constant-chain frozen-sampler regression) |
 
 ## Quickstart
@@ -43,7 +43,8 @@ flock /tmp/rtx5090.lock env PYTHONUNBUFFERED=1 PATH="/usr/lib/wsl/lib:$PATH" \
 To prevent metric mixing across tables:
 - **`t400_on` (`online_time_to_400_ess_ms`)**: wall-clock ms to reach `400` Bias-ESS including `train_s + warmup_s + (400 / BiasESS) * sample_s`.
 - **`t400_am` (`amortized_infer_time_to_400_ess_ms`)**: per-dataset inference ms to reach `400` Bias-ESS (`warmup_s + (400 / BiasESS) * sample_s`, excluding one-time `train_s`).
-- **`Ev/bESS` (`evals_per_min_ess` in JSON)**: `(oracle_eval_calls + oracle_grad_calls) / BiasESS`, where `BiasESS = min(MinESS, 1 / max(0, bias^2 - 4 * mc_floor))`.
+- **`Ev/bESS` (`evals_per_min_ess` in JSON)**: `(oracle_eval_calls + oracle_grad_calls) / BiasESS`, where `BiasESS = 1 / (1 / MinESS + max_j excess_bias_j^2)` with `excess_bias_j^2 = max(0, z_mean_j^2 - 4 * mc_mean_floor) + 0.5 * max(0, z_std_j^2 - 4 * mc_std_floor)` (the `4×` / $2\sigma$ finite-sample floor prevents unbiased exact chains from taking spurious penalty across high-dimensional coordinates).
+- **CUDA-Graph Capture Accounting**: Each CUDA-graph runner snapshots and restores `CountedOracle` counters across its single eager `compile(warmup_steps=1)` capture pass; note that this eager warmup replay still advances the state by one graph chunk (`k_graph` transitions of untimed burn-in, ~1–17% of sampling steps depending on `k_graph`).
 - **`K*`**: exact break-even number of unseen datasets where amortized `train_s + K * t400_am` beats online baseline `K * t400_on`.
 
 ## Empirical RTX 5090 + Compiled Cascade Results
@@ -78,7 +79,7 @@ All raw post-patch JSON telemetry is archived in [`results/`](results/): [`gpu_a
 | :--- | :--- | :--- |
 | **`H2a` Palindromic 1-Grad `G-SympNet`** | **KILLED** | Exact `< 1e-6` involution, but 1 midpoint kick + shallow shears collapsed on `neals_funnel_20d` ($\widehat{R}=15.610$, BiasESS `2.7`) and `lotka_volterra_ode_4d` (BiasESS `0.0`, SW1 `2.941`, `acc=0.3%`). |
 | **`H5b` Block-Causal AR (`b=4, 8`) on Funnels** | **KILLED (Hub Graphs)** | Disjoint train/test evaluation on `neals_funnel_20d`: splitting the global star-graph hub $v$ across blocks stalled (`b=4`: MinESS `85.0`, $\widehat{R}=2.094$; `b=8`: MinESS `92.1`, $\widehat{R}=1.895$); full-AR `b=20` jumped `10.1×–11.0×` in bulk MinESS (`933.4`, $\widehat{R}=1.048$, BiasESS `3.8`) at **`4.65×` slower training** (`12.31 s` vs `2.65 s`), pinpointing sparse local Markov blankets as the only valid Block-AR regime. |
-| **`H6` Online `ExactDivPotential` + SCLD LV + RN-SMC** | **KILLED (Online)** | Crushed by CUDA-graphed `gpu_nrpt_hmc_online` across all 3 online targets: `gmm40_10d_asym` (`27/40` missing modes, `log_z_err = 1.63`, `t400_on = 114.0 s` vs `2.20 s` = **`51.9×` slower**), `manywell_32d` (`2/4` missing modes, `log_z_err = 8.83`, `t400_on = 360.3 s` vs `1.64 s` = **`219.9×` slower**), `neals_funnel_20d` (`log_z_err = 19.64`, `t400_on = 237.3 s` vs `25.3 s` = **`9.38×` slower**). |
+| **`H6` Online `ExactDivPotential` + SCLD LV + RN-SMC** | **KILLED (Online)** | Crushed by CUDA-graphed `gpu_nrpt_hmc_online` across all 3 online targets: `gmm40_10d_asym` (`26/40` missing modes, `log_z_err = 2.26`, `t400_on = 309.5 s` vs `2.12 s` = **`146.3×` slower**), `manywell_32d` (`2/4` missing modes, `log_z_err = 8.83`, `t400_on = 303.7 s` vs `1.48 s` = **`205.1×` slower**), `neals_funnel_20d` (`log_z_err = 19.64`, `t400_on = 206.9 s` vs `25.1 s` = **`8.26×` slower**). |
 | **`H1` Single-Target Online ODE (`lotka_volterra_ode_4d`)** | **MIXED / HONEST CAVEAT** | Under strict disjoint train/test seeds (`train_oracle_grad_calls = 26,944`, `train_s = 10.10 s`), `h1_epistemic_barker_ode` beat `gpu_hmc_ode` by **`15.6×` on `Ev/bESS`** (`85.2k` vs `1.33M`, SW1 `0.831` vs `1.097`), **but trailed plain non-neural `gpu_barker_ode`** (`Ev/bESS = 59.6k`, SW1 `0.655`, `BiasESS = 0.4` vs `0.2`). `H1` earns its keep in **amortized multi-dataset + OOD regimes**, not single-target online training from scratch. |
 
 ### 4. Scientific Honesty Notes
