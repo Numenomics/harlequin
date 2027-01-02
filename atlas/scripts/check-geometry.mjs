@@ -3,7 +3,7 @@
 import { meshIndices, pacer } from "../web/terrain-gl.js";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import init, { Engine, surface_grid, density_grid, log_density, target_keys } from "../web/pkg/atlas_core.js";
+import init, { Engine, surface_grid, density_grid, log_density, target_keys, method_keys } from "../web/pkg/atlas_core.js";
 import { decodeScene, fall, trace, ellipse, isolines, roll, valley, HEAD, LOCAL, LINK, PROFILE, ROLL, SLICE } from "../web/geometry.js";
 import { METHODS } from "../web/methods.js";
 import { POSTERIORS, POSTERIOR_FAMILIES, METHOD_FAMILIES, indexOf } from "../web/catalog.js";
@@ -416,16 +416,70 @@ check(
     assert.ok(Math.abs(ax * by - ay * bx) < 1e-6 * r2);
   },
 );
+// Top-10 visual showcase geometry checks: every new sampler emits its signature geometry.
+for (const [method, target, predicate] of [
+  ["bohmian_pilot_wave", "four_modes", (c) => c.some((o) => o.op === 7) && c.some((o) => o.op === 14)],
+  ["physarum_slime_mold", "donut", (c) => c.some((o) => o.op === 7) && c.some((o) => o.op === 4)],
+  ["ring_polymer", "four_modes", (c) => c.some((o) => o.op === 1 && (o.flags & 2) !== 0) && c.some((o) => o.op === 9)],
+  ["lorentz_magnetic_hmc", "banana", (c) => c.some((o) => o.op === 1) && c.some((o) => o.op === 6)],
+  ["romanesco_phyllotaxis", "four_modes", (c) => c.some((o) => o.op === 7) && c.some((o) => o.op === 4)],
+  ["breathing_mass_barostat", "funnel", (c) => c.some((o) => o.op === 4) && c.some((o) => o.op === 1)],
+  ["quark_chromodynamics", "funnel", (c) => c.some((o) => o.op === 7) && c.some((o) => o.op === 2)],
+  ["zonotope_cftp", "stiff_gaussian", (c) => c.some((o) => o.op === 1 && (o.flags & 2) !== 0) && c.some((o) => o.op === 9)],
+  ["lifted_ecmc_wolff_cluster", "donut", (c) => c.some((o) => o.op === 1) && c.some((o) => o.op === 6)],
+  ["ald_ale_conformal_shells", "funnel", (c) => c.filter((o) => o.op === 11).length >= 4],
+]) {
+  check(
+    method,
+    target,
+    [NaN, NaN],
+    (e) => {
+      e.step_draws(2);
+      if (method === "lorentz_magnetic_hmc" || method === "breathing_mass_barostat") {
+        e.step_micro();
+        e.step_micro();
+        e.step_micro();
+      }
+    },
+    (spatial, { commands }) => {
+      assert.ok(predicate(commands), `${method} on ${target} missing expected visual signature`);
+    },
+  );
+}
+// Verify rolling marble contract on Lorentz-Magnetic HMC and Breathing-Mass Barostat too.
+for (const method of ["lorentz_magnetic_hmc", "breathing_mass_barostat"])
+  for (const target of ["banana", "funnel"])
+    check(
+      method,
+      target,
+      [NaN, NaN],
+      (e) => {
+        e.step_draws(1);
+        for (let i = 0; i < 4; i++) e.step_micro();
+      },
+      (spatial, { commands }) => {
+        const marbles = commands.filter((o) => o.op === HEAD);
+        assert.equal(marbles.length, 1, `${method} on ${target}: missing rolling HEAD`);
+        const path = commands.find((o) => o.op === 1 && o.flags & ROLL);
+        assert.ok(path && path.v.length >= 4, `${method} on ${target}: missing rolling PATH`);
+      },
+    );
 // The catalogue, the engine and the text must list the same entries.
 const same = (a, b) => assert.deepEqual([...a].sort(), [...b].sort());
 const posteriors = target_keys().split(",");
+const engineMethods = method_keys().split(",");
+assert.equal(engineMethods.length, 37, `expected 37 methods, got ${engineMethods.length}`);
 same(posteriors, Object.keys(POSTERIORS));
 same(posteriors, POSTERIOR_FAMILIES.flatMap(([, keys]) => keys));
+same(engineMethods, METHODS.map((m) => m.key));
 same(METHODS.map((m) => m.key), METHOD_FAMILIES.flatMap(([, keys]) => keys));
+// Verify every method has an explicit glyph mapping in app.js.
+const appSrc = await readFile(new URL("../web/app.js", import.meta.url), "utf8");
 for (const { key, geometry } of METHODS) {
   const e = new Engine("banana", 1, key, 1, NaN, NaN);
   assert.equal(e.method(), key);
   assert.ok(geometry);
+  assert.ok(appSrc.includes(`${key}:`), `${key} missing explicit glyph entry in app.js`);
   e.free();
 }
 assert.equal(METHODS[indexOf(METHODS, "sota", "hmc")].key, "cascade_v08");

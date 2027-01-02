@@ -59,6 +59,10 @@ for (const [method, draws, limit, settings] of [
   ["smo_sadp", 6000, 0.06, [[NaN, NaN], [1.2, 0.4]]],
   ["snell_billiard", 120000, 0.06, [[NaN, NaN], [4, 0.7]]],
   ["kelvin_mobius", 120000, 0.06, [[NaN, NaN], [0.25, 0.6]]],
+  ["romanesco_phyllotaxis", 6000, 0.06, [[NaN, NaN]]],
+  ["physarum_slime_mold", 6000, 0.08, [[NaN, NaN]]],
+  ["ald_ale_conformal_shells", 6000, 0.08, [[NaN, NaN]]],
+  ["bohmian_pilot_wave", 6000, 0.10, [[NaN, NaN]]],
 ])
   for (const key of ["banana", "donut", "four_modes", "funnel"]) {
     const grid = density_grid(key, 1, n, n);

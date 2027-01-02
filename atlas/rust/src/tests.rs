@@ -360,8 +360,23 @@ fn cached_pareto_k_matches_direct_pareto_k_on_cadence() {
 #[test]
 fn curated_sampler_roster_matches_expected() {
     let keys = samplers::METHOD_KEYS;
-    assert_eq!(keys.len(), 27, "expected 27 curated samplers, got {}", keys.len());
-    for kept in ["fermi_sea", "litho_ilt", "mams", "kelvin_mobius"] {
+    assert_eq!(keys.len(), 37, "expected 37 curated samplers, got {}", keys.len());
+    for kept in [
+        "fermi_sea",
+        "litho_ilt",
+        "mams",
+        "kelvin_mobius",
+        "bohmian_pilot_wave",
+        "physarum_slime_mold",
+        "ring_polymer",
+        "lorentz_magnetic_hmc",
+        "romanesco_phyllotaxis",
+        "breathing_mass_barostat",
+        "quark_chromodynamics",
+        "zonotope_cftp",
+        "lifted_ecmc_wolff_cluster",
+        "ald_ale_conformal_shells",
+    ] {
         assert!(keys.contains(&kept), "required sampler {kept} missing from METHOD_KEYS");
     }
     let o = Oracle::new(Target::new(TargetId::Banana, 1));
@@ -373,6 +388,69 @@ fn curated_sampler_roster_matches_expected() {
             "samplers::build must not construct removed sampler {removed}"
         );
     }
+}
+
+const TOP10_SHOWCASES: &[&str] = &[
+    "bohmian_pilot_wave",
+    "physarum_slime_mold",
+    "ring_polymer",
+    "lorentz_magnetic_hmc",
+    "romanesco_phyllotaxis",
+    "breathing_mass_barostat",
+    "quark_chromodynamics",
+    "zonotope_cftp",
+    "lifted_ecmc_wolff_cluster",
+    "ald_ale_conformal_shells",
+];
+
+#[test]
+fn top10_showcases_emit_distinct_scene_geometry_across_standard_targets() {
+    for &method in TOP10_SHOWCASES {
+        for target in ["banana", "four_modes", "funnel", "student_t"] {
+            let mut e = Engine::new(target, 1, method, 42, f64::NAN, f64::NAN);
+            assert_eq!(e.step_draws(5), 5, "{method} on {target}: failed to produce 5 draws");
+            assert!(e.sample_count() >= 5, "{method} on {target}: sample_count {}", e.sample_count());
+            let ops = e.scene();
+            assert!(!ops.is_empty(), "{method} on {target}: empty scene");
+            assert!(ops.iter().all(|v| v.is_finite()), "{method} on {target}: non-finite scene");
+            check_scene_layout(&ops, method, target);
+        }
+    }
+}
+
+#[test]
+fn back_replay_is_bit_exact_for_all_top10_showcases() {
+    std::thread::scope(|s| {
+        for &method in TOP10_SHOWCASES {
+            s.spawn(move || {
+                for target in ["banana", "four_modes"] {
+                    let mut live = Engine::new(target, 1, method, 1710, f64::NAN, f64::NAN);
+                    for cp in [1u64, 5, 18, 45] {
+                        while (live.micro_steps() as u64) < cp {
+                            live.step_micro();
+                        }
+                        let expected_samples = live.samples(10_000);
+                        let expected_scene = live.scene();
+                        let expected_narration = live.narration();
+                        let expected_evals = live.evals();
+
+                        // Advance one more micro-step and simulate Back by replaying a fresh Engine to `cp`.
+                        live.step_micro();
+                        assert_eq!(live.micro_steps() as u64, cp + 1);
+
+                        let mut replay = Engine::new(target, 1, method, 1710, f64::NAN, f64::NAN);
+                        while (replay.micro_steps() as u64) < cp {
+                            replay.step_micro();
+                        }
+                        assert_eq!(replay.samples(10_000), expected_samples, "{method}/{target}@{cp}: samples");
+                        assert_eq!(replay.scene(), expected_scene, "{method}/{target}@{cp}: scene");
+                        assert_eq!(replay.narration(), expected_narration, "{method}/{target}@{cp}: narration");
+                        assert_eq!(replay.evals(), expected_evals, "{method}/{target}@{cp}: evals");
+                    }
+                }
+            });
+        }
+    });
 }
 
 #[test]

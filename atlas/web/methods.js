@@ -98,6 +98,58 @@ export const METHODS = [
     formula: "u̇ = (I − uuᵀ) ∇log π(x) / (d − 1),  ‖u‖ = 1,  α = min(1, e<sup>Δlog π + log |J|</sup>)",
   },
   {
+    key: "lorentz_magnetic_hmc",
+    geometry: "Magnetic gyro-orbits",
+    name: "Lorentz–magnetic HMC",
+    short: "Magnetic HMC",
+    engine: false,
+    params: [
+      {
+        label: "Magnetic field ω",
+        min: 0,
+        max: 3,
+        step: 0.1,
+        def: 1.2,
+      },
+      {
+        label: "Step size ε",
+        min: 0.03,
+        max: 0.4,
+        step: 0.01,
+        def: 0.14,
+      },
+    ],
+    summary:
+      "Adds an antisymmetric Lorentz force σ G p perpendicular to momentum, bending Hamiltonian trajectories into circular eddies without doing work. Flipping the field sign σ ∈ {−1, +1} before each trajectory preserves generalized reversibility and exact Metropolis–Hastings balance.",
+    formula: "q̇ = p,  ṗ = ∇log π(q) + σ G p,  pᵀGp = 0,  det J = 1",
+  },
+  {
+    key: "breathing_mass_barostat",
+    geometry: "Breathing metric",
+    name: "Breathing-mass barostat HMC",
+    short: "Breathing barostat",
+    engine: false,
+    params: [
+      {
+        label: "Barostat mass mₛ",
+        min: 0.2,
+        max: 4,
+        step: 0.1,
+        def: 1,
+      },
+      {
+        label: "Step size ε",
+        min: 0.03,
+        max: 0.35,
+        step: 0.01,
+        def: 0.14,
+      },
+    ],
+    summary:
+      "Augments position with per-coordinate breathing log-scales s and conjugate momenta under a canonical NPT barostat Hamiltonian. A Hessian-free virial force compresses the metric ellipse dynamically against steep walls while preserving the exact target marginal.",
+    formula: "H = U(q) + Σ[½ e<sup>2sᵢ</sup> pᵢ² − sᵢ − log p₀(sᵢ) + ½ p<sub>s,i</sub>² / mₛ]",
+  },
+  {
     key: "slice_billiards",
     geometry: "Water line",
     name: "Slice billiards",
@@ -201,6 +253,32 @@ export const METHODS = [
       "Moves each coordinate at constant speed ±1 and flips its sign when climbing into lower density. With positive stickiness κ, a coordinate pauses at zero for an exponential wait time to produce exact zeros.",
     formula:
       "λ<sub>i</sub>(t) = [v<sub>i</sub> ∂<sub>i</sub>Ψ(x(t))]<sup>+</sup>,  stick at x<sub>i</sub> = 0, release ~ Exp(κ<sub>i</sub>)",
+  },
+  {
+    key: "lifted_ecmc_wolff_cluster",
+    geometry: "Event chains & flips",
+    name: "Lifted ECMC & Wolff reflection",
+    short: "Lifted ECMC",
+    engine: false,
+    params: [
+      {
+        label: "Reflection share",
+        min: 0,
+        max: 0.5,
+        step: 0.05,
+        def: 0.15,
+      },
+      {
+        label: "Travel interval T",
+        min: 0.2,
+        max: 3,
+        step: 0.1,
+        def: 1.2,
+      },
+    ],
+    summary:
+      "Moves one active coordinate ballistically until a Poisson event transfers the velocity baton to the other coordinate without reversing (rejection-free α ≡ 1), interleaved with embedded Fortuin–Kasteleyn cluster and hyperplane reflections across symmetric barriers.",
+    formula: "λₐ(t) = max(0, v ∂ₐU),  p<sub>handoff</sub> = min(1, |g<sub>b</sub>| / |gₐ|),  p<sub>ij</sub> = 1 − e<sup>−[ΔU]⁺</sup>",
   },
   {
     key: "smc",
@@ -325,6 +403,110 @@ export const METHODS = [
     summary:
       "Inverts points through circular mirrors audited on a frozen pilot, alternating with local random-walk moves. Large-radius mirrors act as volume-preserving flat midplane reflections between separated modes, while compact circles rescale volume to connect narrow necks with wide mouths.",
     formula: "x′ = c + R² (x − c) / ‖x − c‖²,  α = min(1, π(x′) / π(x) · (R / ‖x − c‖)⁴)",
+  },
+  {
+    key: "bohmian_pilot_wave",
+    geometry: "Non-crossing flow",
+    name: "Bohmian pilot-wave flow",
+    short: "Bohmian pilot-wave",
+    engine: false,
+    params: [
+      {
+        label: "Planck scale ℏ",
+        min: 0.4,
+        max: 4,
+        step: 0.1,
+        def: 1.6,
+      },
+      {
+        label: "Particles N",
+        min: 24,
+        max: 96,
+        step: 8,
+        def: 64,
+      },
+    ],
+    summary:
+      "Evolves a compact wavepacket under classical gradients plus a Hyvärinen score-matched Bohmian quantum potential Q[ρ] with CFL step control so particle streamlines never cross, then polishes the converged wavepacket with local k-NN KDE importance weights.",
+    formula: "v̇ = −∇U − ∇Q[ρ] − γv,  Q = −(ℏ²/4m)(∇·s + ½‖s‖²),  w = π / q",
+  },
+  {
+    key: "ring_polymer",
+    geometry: "Spring necklace",
+    name: "Ring-polymer HMC",
+    short: "Ring polymer",
+    engine: false,
+    params: [
+      {
+        label: "Beads P",
+        min: 4,
+        max: 12,
+        step: 1,
+        def: 8,
+      },
+      {
+        label: "Spring stiffness κ",
+        min: 0,
+        max: 0.5,
+        step: 0.02,
+        def: 0.08,
+      },
+    ],
+    summary:
+      "Couples a closed necklace of tempered beads with harmonic springs integrated analytically in normal-mode coordinates, then swaps adjacent beads at zero oracle cost so barrier crossings on hot beads transfer to the exact cold physical bead.",
+    formula: "Π(Q) ∝ ∏<sub>k</sub> π(q<sub>k</sub>)<sup>β<sub>k</sub></sup>,  β₀ = 1 > … > β<sub>P−1</sub>,  α<sub>swap</sub> = min(1, e<sup>(β<sub>k</sub>−β<sub>k+1</sub>)Δlog π</sup>)",
+  },
+  {
+    key: "quark_chromodynamics",
+    geometry: "RGB flux tubes",
+    name: "SU(3) quark color confinement",
+    short: "Quark triplets",
+    engine: false,
+    params: [
+      {
+        label: "Flux-tube gain γ",
+        min: 0,
+        max: 1.2,
+        step: 0.05,
+        def: 0.42,
+      },
+      {
+        label: "Step size ε",
+        min: 0.1,
+        max: 0.7,
+        step: 0.02,
+        def: 0.34,
+      },
+    ],
+    summary:
+      "Groups twelve walkers into four Red–Green–Blue baryon triplets and sweeps one color at a time. Frozen complementary diquarks define local asymptotic-freedom scales, rank-1 flux-tube directions, and involutive midpoint reflections while preserving exact product invariance.",
+    formula: "L(v) = s<sub>AF</sub> ⊙ v + γ (δ̂ᵀv)δ̂,  q′ = 2μ<sub>diquark</sub> − q,  |det(−I)| = 1",
+  },
+  {
+    key: "zonotope_cftp",
+    geometry: "Shrinking hull",
+    name: "Contractive zonotope CFTP",
+    short: "Zonotope CFTP",
+    engine: false,
+    params: [
+      {
+        label: "Coalescence radius ε",
+        min: 0.03,
+        max: 0.4,
+        step: 0.01,
+        def: 0.12,
+      },
+      {
+        label: "Step scale",
+        min: 0.3,
+        max: 2,
+        step: 0.1,
+        def: 1,
+      },
+    ],
+    summary:
+      "Pushes an enclosing zonotope and coupled boundary vertices forward from backward horizon −T to 0 through the contractive implicit-midpoint Langevin map, doubling T while reusing the past noise tape until the bounding hull collapses below ε.",
+    formula: "y − ½h ∇log π(y) = x + ½h ∇log π(x) + √(2h) ξ<sub>t</sub>,  Z<sub>−T</sub> → c₀",
   },
   {
     key: "pathfinder",
@@ -585,6 +767,84 @@ export const METHODS = [
     summary:
       "Reads the diffraction pattern of a frozen pilot. Strong poles steer lobes onto separate modes. Otherwise it fits a curve through the mass, the mandrel, and grows a spacer along each wall. The collar stays inside the curve's reach, so the density is exact.",
     formula: "Φ(t, r) = γ(t) + r n(t),  |det DΦ| = ‖γ′(t)‖ |1 − κ(t) r|,  w = π / q",
+  },
+  {
+    key: "physarum_slime_mold",
+    geometry: "Vascular network",
+    name: "Physarum slime-mold transport",
+    short: "Physarum mold",
+    engine: false,
+    params: [
+      {
+        label: "Poiseuille exponent μ",
+        min: 1,
+        max: 2,
+        step: 0.05,
+        def: 1.35,
+      },
+      {
+        label: "Vascular tubes K",
+        min: 8,
+        max: 36,
+        step: 2,
+        def: 24,
+      },
+    ],
+    summary:
+      "Settles chemotactic spores onto posterior ridges, prunes cross-void chords via Kirchhoff–Poiseuille shuttle streaming on a k-NN graph, and wraps surviving arteries in tangent-aligned Gaussian cylinders plus a defensive tail for exact importance sampling.",
+    formula: "L(D/R) p = b,  D ← (1 − γ)D + γ Q̄<sup>μ</sup> / (κ<sup>μ</sup> + Q̄<sup>μ</sup>),  w = π / q",
+  },
+  {
+    key: "romanesco_phyllotaxis",
+    geometry: "Fibonacci spirals",
+    name: "Romanesco phyllotaxis spirals",
+    short: "Romanesco spirals",
+    engine: false,
+    params: [
+      {
+        label: "Primary scale R₀",
+        min: 1,
+        max: 3.5,
+        step: 0.1,
+        def: 2.1,
+      },
+      {
+        label: "Fitted florets K",
+        min: 8,
+        max: 28,
+        step: 2,
+        def: 18,
+      },
+    ],
+    summary:
+      "Explores the density gradient-free along three self-similar generations of golden-angle (137.5°) Rayleigh–Vogel Fibonacci spirals, pools all florets under deterministic-mixture AMIS weights, and fits an anisotropic floret mixture for importance sampling.",
+    formula: "φ<sub>gold</sub> = 2π / φ²,  r<sub>k</sub> = R √(−2 ln(1 − u<sub>k</sub>)),  w = π / q",
+  },
+  {
+    key: "ald_ale_conformal_shells",
+    geometry: "Conformal shells",
+    name: "ALD/ALE conformal shell peeling",
+    short: "Conformal shells",
+    engine: false,
+    params: [
+      {
+        label: "Conformal shells K",
+        min: 4,
+        max: 12,
+        step: 1,
+        def: 8,
+      },
+      {
+        label: "Gordon (L/D)² gain c",
+        min: 0,
+        max: 1.5,
+        step: 0.05,
+        def: 0.4,
+      },
+    ],
+    summary:
+      "Peels iso-energy monolayers S<sub>k</sub> = {u<sub>k−1</sub> ≤ U < u<sub>k</sub>}, measures coarea thickness Δu / ‖∇U‖ and throat aspect ratio L/D, routes dose quadratically into narrow throats via Gordon's (L/D)² law with Langmuir saturation, and scores draws by balance-heuristic MIS.",
+    formula: "E<sub>sat,k</sub> = 1 + c(L<sub>k</sub>/D<sub>k</sub>)²,  θ<sub>k</sub> = 1 − e<sup>−N<sub>k</sub>/τ<sub>k</sub></sup>,  w = π / Σ α<sub>m</sub> q<sub>m</sub>",
   },
   {
     key: "cascade_v08",
