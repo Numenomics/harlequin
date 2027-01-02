@@ -6,7 +6,7 @@
 
 use crate::core::{mat, DrawKind, Draws, Metric, Oracle};
 use crate::rng::Rng;
-use crate::samplers::psis_is::{log_sum_exp, push_log_weighted};
+use crate::samplers::weights::{log_sum_exp, push_log_weighted};
 use crate::scene::{Ink, Scene};
 use crate::targets::Target;
 use std::f64::consts::{PI, TAU};

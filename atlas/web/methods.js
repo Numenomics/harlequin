@@ -73,7 +73,7 @@ export const METHODS = [
   },
   {
     key: "mams",
-    geometry: "Adapted scales",
+    geometry: "Microcanonical orbits",
     name: "Microcanonical sampler (MAMS)",
     short: "MAMS",
     engine: true,
@@ -94,8 +94,8 @@ export const METHODS = [
       },
     ],
     summary:
-      "Moves a particle at constant speed while the density gradient steers its direction toward higher probability.",
-    formula: "u̇ = (I − uuᵀ) ∇log π(x) / (d − 1),  ẋ = u,  ‖u‖ = 1",
+      "Integrates constant-speed microcanonical orbits with symmetric MN2 spherical kicks, keeping velocity persistent across accepted moves and checking the exact spherical Jacobian with Metropolis–Hastings.",
+    formula: "u̇ = (I − uuᵀ) ∇log π(x) / (d − 1),  ‖u‖ = 1,  α = min(1, e<sup>Δlog π + log |J|</sup>)",
   },
   {
     key: "slice_billiards",
@@ -301,34 +301,8 @@ export const METHODS = [
     formula: "π̃(x) ∝ π(x) e<sup>V(U(x))</sup>,  V(E) ← V(E) − f on each visit,  w ∝ e<sup>−V(U(x))</sup>",
   },
   {
-    key: "teleport",
-    geometry: "Reflections",
-    name: "Mode teleportation",
-    short: "Teleportation",
-    engine: false,
-    params: [
-      {
-        label: "Share of moves that teleport",
-        min: 0,
-        max: 0.9,
-        step: 0.05,
-        def: 0.3,
-      },
-      {
-        label: "HMC step size ε",
-        min: 0.02,
-        max: 0.6,
-        step: 0.02,
-        def: 0.15,
-      },
-    ],
-    summary:
-      "Alternates local HMC moves with mirror reflections across the midplane between pairs of discovered modes. Because each reflection is its own inverse and preserves volume, the acceptance probability is simply the density ratio.",
-    formula: "R(x) = x − 2 n nᵀ(x − m),  α = min(1, π(R x) / π(x))",
-  },
-  {
     key: "kelvin_mobius",
-    geometry: "Curved mirrors",
+    geometry: "Circular & flat mirrors",
     name: "Kelvin–Möbius kaleidoscope",
     short: "Kelvin–Möbius",
     engine: false,
@@ -349,35 +323,8 @@ export const METHODS = [
       },
     ],
     summary:
-      "Reflects points in a few circular mirrors, chosen on a frozen pilot, and takes random-walk steps in between. Unlike a flat mirror, a circular one changes scale, so one jump can join a narrow neck to a wide mouth.",
+      "Inverts points through circular mirrors audited on a frozen pilot, alternating with local random-walk moves. Large-radius mirrors act as volume-preserving flat midplane reflections between separated modes, while compact circles rescale volume to connect narrow necks with wide mouths.",
     formula: "x′ = c + R² (x − c) / ‖x − c‖²,  α = min(1, π(x′) / π(x) · (R / ‖x − c‖)⁴)",
-  },
-  {
-    key: "mbar",
-    geometry: "Temperature path",
-    name: "MBAR path bridge",
-    short: "MBAR bridge",
-    engine: true,
-    params: [
-      {
-        label: "Anchor temperatures",
-        min: 2,
-        max: 5,
-        step: 1,
-        def: 3,
-      },
-      {
-        label: "Lowest η",
-        min: 0.1,
-        max: 0.9,
-        step: 0.05,
-        def: 0.3,
-      },
-    ],
-    summary:
-      "Runs NUTS chains across a ladder of temperatures η from a flatter target up to η = 1. MBAR pools all chains and computes importance weights for the full posterior.",
-    formula:
-      "w<sub>i</sub>(η) ∝ e<sup>η ℓ(θ<sub>i</sub>)</sup> / Σ<sub>k</sub> N<sub>k</sub> e<sup>η<sub>k</sub> ℓ(θ<sub>i</sub>) − f<sub>k</sub></sup>,  R(η̂*) = 1",
   },
   {
     key: "pathfinder",
@@ -397,33 +344,6 @@ export const METHODS = [
     summary:
       "Runs quasi-Newton optimization from several starts, fitting a local Gaussian from the BFGS curvature at each step. Keeps the highest-ELBO Gaussian from each path as a mixture proposal and corrects its draws with importance weights.",
     formula: "ELBO = E<sub>q</sub>[log π(x) − log q(x)],  w = π / q",
-  },
-  {
-    key: "psis_is",
-    geometry: "Student-t chart",
-    name: "Hurwitz-debiased PSIS",
-    short: "HZ-PSIS",
-    engine: true,
-    params: [
-      {
-        label: "Proposal inflation",
-        min: 0.3,
-        max: 6,
-        step: 0.1,
-        def: 1.6,
-      },
-      {
-        label: "Proposal ν",
-        min: 1,
-        max: 60,
-        step: 1,
-        def: 5,
-      },
-    ],
-    summary:
-      "Draws from a Laplace-fitted Student-t proposal and fits a generalized Pareto distribution to the largest importance weights. Smoothing those tail weights lowers variance, and the shape parameter k̂ flags when the proposal is unreliable.",
-    formula:
-      "w̃<sub>(S−M+j)</sub> = u + F<sup>−1</sup><sub>k̂,σ̂</sub>((j − δ)/M),  δ = ½ → δ<sub>reg</sub> as k̂ passes 0.68",
   },
   {
     key: "jet_is",
@@ -696,35 +616,6 @@ export const METHODS = [
     formula: "M_G⁻¹ = |G|⁻¹ ∑_{g∈G} Q_g M⁻¹ Q_gᵀ,  a_j = [1 + (e_j / δ)⁶]⁻¹",
   },
   {
-    key: "cascade_v04",
-    geometry: "Frozen map",
-    name: "Cascade v0.4 · Frozen Transport",
-    short: "Cascade v0.4",
-    engine: true,
-    params: [
-      {
-        label: "Pilot draws",
-        min: 100,
-        max: 1000,
-        step: 50,
-        def: 500,
-      },
-      {
-        label: "Shell family",
-        type: "choice",
-        def: 0,
-        options: [
-          [0, "Conditional shell"],
-          [1, "Cloud mixture"],
-          [2, "Affine Gaussian"],
-        ],
-      },
-    ],
-    summary:
-      "Runs a NUTS pilot chain, fits a fixed transport map to the pilot cloud, and uses it to propose independent jumps corrected by a Metropolis test.",
-    formula: "α = min(1, π(y) q(x) / (π(x) q(y)))",
-  },
-  {
     key: "reparam_hmc",
     geometry: "Coordinate grid",
     name: "Compiler reparameterization",
@@ -775,32 +666,6 @@ export const METHODS = [
     summary:
       "Runs two lagged chains with coupled randomness until they meet at the exact same point. Their differences before meeting remove finite-run bias from expectation estimates.",
     formula: "H = h(X<sub>k</sub>) + Σ<sub>t=k+L</sub><sup>τ−1</sup> [h(X<sub>t</sub>) − h(Y<sub>t−L</sub>)]",
-  },
-  {
-    key: "speculative",
-    geometry: "Draft paths",
-    name: "Speculative parallel-in-time HMC",
-    short: "Speculative HMC",
-    engine: true,
-    params: [
-      {
-        label: "Lookahead K",
-        min: 1,
-        max: 16,
-        step: 1,
-        def: 8,
-      },
-      {
-        label: "Draft steps L",
-        min: 1,
-        max: 20,
-        step: 1,
-        def: 6,
-      },
-    ],
-    summary:
-      "Uses a quadratic Laplace surrogate to draft several HMC moves ahead, then verifies the batch in parallel against the true density and discards every draft after the first rejection.",
-    formula: "αᵢ = min(1, exp(−ΔHᵢ))",
   },
   {
     key: "levy_curl",

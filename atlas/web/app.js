@@ -201,7 +201,6 @@ function glyph(canvas = $("glyph"), id = mid) {
   const key = methods[id].key;
   const type = {
     cascade_v08: "cascade08",
-    cascade_v04: "map",
     mams: "orbit",
     nuts: "tree",
     hmc: "flight",
@@ -209,16 +208,12 @@ function glyph(canvas = $("glyph"), id = mid) {
     jet_is: "jet",
     levy_curl: "curl",
     crown_os: "box",
-    psis_is: "tail",
     reparam_hmc: "map",
     inla: "nested",
-    mbar: "ladder",
     bps: "bounce",
-    teleport: "swap",
     nested: "nested",
     laguerre_sdot: "cells",
     coalescence: "couple",
-    speculative: "draft",
     fermi_sea: "points",
     sticky_zigzag: "zig",
     smc: "cloud",
@@ -256,10 +251,7 @@ function glyph(canvas = $("glyph"), id = mid) {
       [136, 37],
     ]);
   } else if (type === "map") {
-    const project = (x, y) =>
-      key === "cascade_v04"
-        ? [85 + 62 * x + 14 * sin(5 * y), 15 + y * 88]
-        : [85 + x * 69, 81 - 45 * x * x + (y - 0.5) * 53];
+    const project = (x, y) => [85 + x * 69, 81 - 45 * x * x + (y - 0.5) * 53];
     for (let i = 0; i < 7; i++) {
       stroke(
         curve((t) => project(i / 3 - 1, t)),
@@ -295,30 +287,6 @@ function glyph(canvas = $("glyph"), id = mid) {
       [142, 12],
       [127, 15],
     ]);
-  } else if (type === "swap" || type === "ladder") {
-    for (let i = 1; i <= 2; i++) {
-      oval(41, 77, i * 18, i * 12, -0.55);
-      oval(129, 43, i * 17, i * 12, -0.55);
-    }
-    if (type === "ladder") for (let i = 1; i < 4; i++) oval(42 + 22 * i, 77 - 8 * i, 24, 14, -0.55, palette.copper);
-    if (type === "swap")
-      stroke(
-        [
-          [72, 10],
-          [101, 109],
-        ],
-        palette.copper,
-        2,
-        [5, 6],
-      );
-    stroke(
-      curve((t) => [41 + 88 * t, 77 - 34 * t - (type === "swap" ? 0 : 38 * sin(t * pi))]),
-      palette.clay,
-      3.6,
-      [7, 5],
-    );
-    dot(c, 41, 77, 5, palette.plum);
-    dot(c, 129, 43, 6, palette.clay);
   } else if (type === "box" || type === "cells") {
     c.strokeStyle = palette.moss;
     c.lineWidth = 2.5;
@@ -373,7 +341,7 @@ function glyph(canvas = $("glyph"), id = mid) {
         stroke(p);
     dot(c, 102, 67, 5, palette.clay);
     dot(c, 37, 42, 4, palette.plum);
-  } else if (type === "couple" || type === "draft") {
+  } else if (type === "couple") {
     path(
       [
         [11, 94],
@@ -393,31 +361,6 @@ function glyph(canvas = $("glyph"), id = mid) {
       [117, 35],
       [152, 43],
     ]);
-    if (type === "draft")
-      stroke(
-        [
-          [60, 85],
-          [99, 96],
-          [146, 76],
-        ],
-        palette.copper,
-        3,
-        [5, 5],
-      );
-  } else if (type === "tail") {
-    stroke(
-      curve((t) => [12 + 146 * t, 104 - 86 * exp(-((t - 0.35) ** 2) / 0.049)]),
-      palette.moss,
-    );
-    for (let i = 1; i < 12; i++)
-      stroke(
-        [
-          [13 + i * 12, 105],
-          [13 + i * 12, 100 - 65 * exp(-((i - 4) ** 2) / 8) - i * 1.3],
-        ],
-        i > 7 ? palette.clay : palette.plum,
-        5,
-      );
   } else if (type === "cloud") {
     // Three temperatures: a wide even cloud that narrows onto two modes.
     for (let k = 0; k < 3; k++)

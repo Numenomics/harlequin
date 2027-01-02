@@ -24,7 +24,7 @@
 
 use crate::core::{at, mat, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
-use crate::samplers::psis_is::{kish_ess_log, log_sum_exp, push_log_weighted, CachedParetoK};
+use crate::samplers::weights::{kish_ess_log, log_sum_exp, push_log_weighted, CachedParetoK};
 use crate::scene::{flag, Ink, Scene};
 
 const N_FIT1: usize = 2048;
