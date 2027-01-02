@@ -6,22 +6,26 @@ A fair, exact-guarantee benchmark arena and GPU prototype shootout evaluating **
 | :--- | :--- |
 | Output | Correlated exact chains (`mcmc_stream`) + unbiased $\log Z$ for `H6` (`weighted_particles`) |
 | Exactness tier | `T2`, asymptotically exact (`< 1e-6` fp64 involution / Jacobian / detailed-balance gates + `FreezeGuard`) |
-| Hardware & VMBus safety | RTX 5090 (`sm_120`, strict IEEE fp32 proposals + fp64 MH acceptance), multi-step CUDA Graphs (`33.33 Hz < 50 Hz` canary PASS, `0.043 MB` canary VRAM / `<= 8 GB` budget, zero cuSOLVER inside capture) |
-| CPU exactness suite | **53/53 pytest gates PASS** (including adversarial negative tests, stereographic Jacobian, `LocalMTM` exactness, and constant-chain frozen-sampler regression) |
+| Hardware & VMBus safety | RTX 5090 (`sm_120`, strict IEEE fp32 proposals + fp64 MH acceptance), multi-step CUDA Graphs (`33.33 Hz < 50 Hz` canary PASS, `17.5–590.5 MiB` peak VRAM across all Phase 2–3 runs up to `D = 512`, `<= 8 GB` budget, zero cuSOLVER inside capture) |
+| CPU exactness suite | **76/76 pytest gates PASS** (`53` Phase 2 + `23` Phase 3: `< 1e-6` FP64 bijections, `Stage0Transport`, `ConformalMobius`, `LowRankWoodbury`, `RQS`, `TarFlow`, routed optimizers, `FlowMap` Path-iSIR, `HybridCascadeAugment`, & constant-chain frozen-sampler regression) |
 
 ## Quickstart
 
 ```bash
-# 1. Run 100% CPU-only FP64 exactness, stationarity, and arena verification gates (53 tests)
+# 1. Run 100% CPU-only FP64 exactness, stationarity, and arena verification gates (76 tests)
 CUDA_VISIBLE_DEVICES="" OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=4 \
   /path/to/venv/bin/pytest -v projects/191_neural_mcmc_arena/tests/
 
 # 2. Run compiled native Numenomics Cascade CPU baseline
 CUDA_VISIBLE_DEVICES="" python projects/191_neural_mcmc_arena/run_gpu_arena.py --stage cascade_cpu --device cpu
 
-# 3. Run VMBus-safe RTX 5090 canary + baselines + Tier 1-3 sweeps (strictly under GPU lock)
+# 3. Run VMBus-safe RTX 5090 Phase 2 canary + baselines + Tier 1-3 sweeps (strictly under GPU lock)
 flock /tmp/rtx5090.lock env PYTHONUNBUFFERED=1 PATH="/usr/lib/wsl/lib:$PATH" \
   python -u projects/191_neural_mcmc_arena/run_gpu_arena.py --stage canary --device cuda
+
+# 4. Run Phase 3 scaling (D=8..512), 5-pathology geometry, frontier AI & hybrid sweeps
+flock /tmp/rtx5090.lock env PYTHONUNBUFFERED=1 PATH="/usr/lib/wsl/lib:$PATH" \
+  python -u projects/191_neural_mcmc_arena/run_phase3_gpu.py --stage all --device cuda
 ```
 
 ## Architecture
@@ -37,6 +41,9 @@ flock /tmp/rtx5090.lock env PYTHONUNBUFFERED=1 PATH="/usr/lib/wsl/lib:$PATH" \
 - [`baselines.py`](baselines.py): Real compiled native `numenomics` Cascade CLI adapter + CUDA-graphed GPU MALA, GPU Barker, GPU HMC, GPU Palindromic MN2 MAMS (exact zero-sqrt $\mathrm{Spin}^+(D,1)$ Möbius kick), and GPU Non-Reversible Parallel Tempering HMC (DEO swap ladder).
 - [`tier1_kernels.py`](tier1_kernels.py): `H1` (`EpistemicBarker1NFE`), `H3` (`CoarsePosteriorDenoiser` + OU-anchored `PathISIRDDMC`), and `H4` (`TrajCausalWarmupNet` → frozen Householder-rotated HMC).
 - [`tier2_tier3_kernels.py`](tier2_tier3_kernels.py): `H2a` (`PalindromicGSympNet1NFE`), `H2b` (`StereographicConformalMAMS`), `H5` (`AmortizedStudentTMixtureGlobal` + `IndepMTM`, `BlockCausalARProposal`, 2-stage masked `DR-MH`, and honest locally balanced `LocalMTM` Pozza–Zanella control), and `H6` (`ExactDivPotentialNet` + online SCLD off-policy log-variance + exact RN-SMC).
+- [`phase3_targets.py`](phase3_targets.py): Phase 3 scaling & geometry targets — Ladder A `amortized_gmm_cond_{8,32,64,128,256,512}d` (4 separated modes + correlated 2×2 rotated tails, exact analytical posterior & $O(D)$ `.num`), Ladder B `ill_cond_rot_{32..512}d` ($\kappa=10^4$), `hier_funnel_64d` (both black-box and white-box `.num`), `gmm_64d` (8-mode asymmetric high-barrier), and `student_t_32d` ($\nu \in \{3, 16, 32, 40\}$).
+- [`phase3_frontier.py`](phase3_frontier.py): Exact SBI & PFN cross-pollinated primitives — strict `ParamGroupKind` routed optimizers (`CautiousAdamW`, 5-step `1.01`-safe `RoutedMuonOptimizer`, branchless zero-sync `RoutedPsgdKronOptimizer`), `Stage0Transport` ($T_0$), cancellation-free `Spin+(D,1)` `ConformalMobiusLayer`, cuSOLVER-free `LowRankWoodburyBase`, `SBIHighDFlowProposal`, 8-bin `BatchedRqsSplineProposal`, 4-patch causal `TarFlowProposal`, `LoopedMesaIRLSWarmupNet`, `SpinorLoopedMacaronBarker`, and Exact-JVP `MeanFlow` / JVP-free `UhfmFlowMap` (`EndpointX`) wrapped in exact linear-Gaussian `PathISIRDDMC`.
+- [`phase3_hybrid.py`](phase3_hybrid.py) & [`run_phase3_gpu.py`](run_phase3_gpu.py): Strictly `T2`-invariant `FreezeGuard`-protected `HybridCascadeAugment` + 4-stage RTX 5090 Phase 3 benchmark driver (`p3_scaling`, `p3_geometry`, `p3_frontier_ai`, `p3_hybrid`).
 
 ## Metric Accounting Conventions
 
@@ -88,10 +95,52 @@ All raw post-patch JSON telemetry is archived in [`results/`](results/): [`gpu_a
 2. **Black-Box Cascade Label:** `neals_funnel_20d` is written via `z ~ flat(); potential(z) += ...` in `.num`, testing `cascade_blackbox` (hiding the hierarchical DAG from Cascade's white-box non-centering pass).
 3. **SLCP Finite-Reference Variance:** On `amortized_slcp_5d_ds000`, all 3 GPU samplers (`gpu_nrpt`, `h1`, `h3`) achieve `0` missing modes (`H3` best mode TV `0.088`, `H1` `53.4×` fewer `Ev/bESS` than `gpu_nrpt`) while sharing `W2 ≈ 8.86–8.91` (`BiasESS = 2.0`) due to extreme finite-reference tail variance.
 
-## Recommendations for `numenomics` Rust Graduation
+## Phase 3: Dimension Scaling (`D = 8..512`), 5-Pathology Matrix & Frontier AI Cross-Pollination
 
-Only genuine decisive winners warrant Rust graduation (zero duds):
-1. **Promote `H5a` (Independent Multimodal MTM $K=8..16$) + `H3` (OU-Anchored Path-Space `i-SIR` Polisher)** onto `numenomics-sbi`'s existing `ChartMixtureRqs` / `OrthoAffineFlow` to upgrade amortized `T4` neural posteriors into exact `T2` zero-bias draws at **$K^* = 1\text{–}3$ datasets** break-even.
-2. **Promote `H1` (`M=4` Fused-`bmm` Epistemic-Gated Householder-Barker)** for **amortized multi-dataset** expensive-likelihood & OOD-sensitive regimes (`4.54×` ID call reduction vs GPU NRPT; `5.24×` OOD Bias-ESS protection vs `M=1` ungated).
-3. **Promote `H4` (32-step Trajectory-Causal Warmup)** as a `FreezeGuard`-protected, zero-stationary-overhead GPU warmup initializer for `numenomics` MAMS/HMC on high-$D$ ill-conditioned & spatial GP posteriors (`K* = 9` break-even vs 180-step standard warmup on `gp_latent_spatial_64d`).
-4. **Gate `H2b` (Stereographic `Spin+(D,1)` MAMS)** strictly behind a tail-index diagnostic ($\nu \ge D$), where it delivers `3.18×` higher Bias-ESS and `3.18×` fewer `Ev/bESS` on `student_t_32d_nu40` without North-Pole tail degradation.
+All raw Phase 3 RTX 5090 JSON telemetry (deterministic matched-init, stratified train/val split, bit-identical minibatch schedules across optimizer arms, strict RFC-8259 JSON with zero `Infinity`/`NaN` tokens) is archived in [`results/`](results/): [`phase3_scaling.json`](results/phase3_scaling.json) (77 rows), [`phase3_geometry.json`](results/phase3_geometry.json) (66 rows + 5-dataset 32D OOD summary), [`phase3_frontier_ai.json`](results/phase3_frontier_ai.json) (16 matched-init optimizer + 27 architecture rows), and [`phase3_hybrid.json`](results/phase3_hybrid.json) (14 composable hybrid rows). Peak VRAM stayed **`17.5–590.5 MiB`** across all runs up to `D = 512`.
+
+### 1. Ladder A — Amortized Multimodal + Correlated Scaling (`D = 8 → 512`, `phase3_scaling.json` & `phase3_hybrid.json`)
+
+| Dim | Strongest Baseline (`Cascade` CPU / `gpu_nrpt_hmc`) | `h5a_sbi_highd_flow` (AdamW / **PSGD-Kron**) | `hybrid_sbi_mesa_hmc` (`H5a` + Frozen `H4` HMC) | `h3_uhfm` / `h1_m4` (Killed above `D=8`) |
+|---:|---|---|---|---|
+| **8** | `cascade` **PASS** (`t400 = 4.7 ms`, `bESS 595.4`); `nrpt` **PASS** (`bESS 2738.0`, `Ev 140.3`) | **PASS** (`Rhat 1.003`, `bESS 10522.6`, `Ev 30.1`, `t400_am 422.9 ms`, `K* = 3`) | **PASS** (`Rhat 1.001`, `bESS 15360.0`, `Ev 21.3`, `267.5 ms`, `global_acc 94.9%`); `hybrid_sbi_macaron` **PASS** (`bESS 12824.6`, `Ev 23.0`) | `h3_uhfm` `bESS 17.5` (`Ev 17.1k`); `h1_m4` `bESS 416.1` (`Ev 41.7`) *(note: `h3_ddpm_k8` in `phase3_frontier_ai.json` **PASS** `bESS 5988.1`, `Ev 50.0`)* |
+| **32** | `cascade` (`bESS 133.1`, `75.2 ms`); `nrpt` (`bESS 564.6`, `Ev 680.6`, `1220.7 ms`) | AdamW: `bESS 854.8` (`Ev 370.0`, `K* = 11`). **PSGD-Kron (`frontier_ai`):** **`bESS 3841.0`** (`Ev 82.3`, `783.9 ms`). **`TarFlow` (AdamW, `frontier_ai`):** `Rhat 1.012`, **`bESS 5325.0`**, **`Ev 59.4`**, `tr 1.40 s` | **PASS** (`Rhat 1.004`, **`bESS 10554.6`**, **`Ev 31.0`** [`22.0×` fewer calls than `nrpt`!], **`t400_am = 673.0 ms`**, `global_acc 62.3%`) | `h3_uhfm` `bESS 3.4` (`Ev 88.2k`); `h1_m4` `bESS 0.7` (`Ev 25.0k`) — **COLLAPSE** |
+| **64** | `cascade` (`bESS 357.4`, `30.2 ms`); `nrpt` (`bESS 1030.1`, `Ev 373.0`, `1031.7 ms`) | `bESS 192.2` (`Ev 1645.5`, `1748.7 ms`) | — | `h3` full/partial `bESS 0.5 / 1.2`; `h1_m4` `bESS 0.2` — **COLLAPSE** |
+| **128** | `cascade` (`bESS 67.7`, `271.8 ms`); `nrpt` (`bESS 467.4`, `Ev 822.1`, `1085.3 ms`) | AdamW: `bESS 118.4` (`Ev 2671.0`). **PSGD-Kron (`frontier_ai`):** **`bESS 223.1`** (`Ev 1417.4`, `1834.6 ms`) vs `DiagStudentT` (`frontier_ai`) `bESS 1.6` | **`bESS 997.1`** (`Rhat 1.045`, `Ev 327.7`, **`t400_am = 508.6 ms`**, `global_acc 0.42%`) vs `hybrid_sbi_macaron` `bESS 2.0` | `h3` full/partial `bESS 0.8 / 0.9`; `h1_m4` `bESS 0.1` — **COLLAPSE** |
+| **256** | `cascade` (`bESS 296.9`, `137.5 ms`); `nrpt` (`bESS 441.4`, `Ev 638.6`, `1149.5 ms`) | `bESS 0.6` (`Ev 374.3k`) | `bESS 332.1` (`Ev 660.0`, `905.0 ms`, **`global_acc = 0.00%`** — see Forensic Note 1!) | `h3` full/partial `bESS 0.1 / 0.2`; `h1_m4` `bESS 0.1` — **COLLAPSE** |
+| **512** | `cascade` (`bESS 167.2`, `402.0 ms`); `nrpt` (`bESS 88.2`, `Ev 3196.5`, `1436.7 ms`) | `bESS 2.1` (`Ev 51.7k`, `406.1 MiB` VRAM) | — | `h3` full/partial `bESS 0.1 / 0.1`; `h1_m4` `bESS 0.1` — **COLLAPSE** |
+
+### 2. Ladder B & 5-Pathology Geometry Matrix (`phase3_scaling.json` & `phase3_geometry.json`)
+
+- **Full-Block Rotated Anisotropy (`ill_cond_rot_{32,64,128,256,512}d`, $\kappa=10^4$):** Native compiled Rust **`numenomics_cascade` dominates at every dimension** (`SW1 0.012–0.014`, `bESS 154.5–323.6`, `t400 = 200.2–1800.9 ms` in `phase3_scaling.json`), while rank-4 Householder `H4` (`TrajCausal` & `LoopedMesaIRLS`) hits an exact algebraic rank ceiling on $D/2$ independent rotated 2×2 blocks (`bESS 0.00–1.15` on Ladder B; `0.04–0.17` in `phase3_geometry.json`). On axis-aligned `ill_cond_gaussian_100d` (`phase3_geometry.json`), `H4` (`TrajCausal` `Ev 2797.2`, `LoopedMesaIRLS` `Ev 2755.5`) still cuts GPU oracle calls **`1.76×–1.79×`** vs `gpu_hmc_warm180` (`Ev 4931.7`); on smooth `gp_latent_spatial_64d`, `arch_h4_traj_causal` hits `bESS 460.3` (`Ev 280.4`), `arch_h4_looped_mesa` hits **`bESS 1100.3`** (`Ev 117.3`, `SW1 0.012`, `t400 391.5 ms` in `phase3_frontier_ai.json`), and `hybrid_cascade_auto` hits **`bESS 1227.8`** (`Ev 105.1` in `phase3_hybrid.json`).
+- **Heavy-Tail Boundary Sweep (`student_t_32d`, $\rho=0.6$, $\nu \in \{3, 16, 32, 40\}$):** **`H2b` Stereographic `Spin+(D,1)` MAMS PASSED ALL 4 regimes** ($\widehat{R}=1.003\text{–}1.009$), delivering **`13.5×–20.8×` higher `BiasESS` & fewer `Ev/bESS` than Euclidean MAMS** at $\nu \ge 16$ (`nu=16`: `bESS 5305.9` vs `255.7`, `Ev 40.5` vs `841.3`; `nu=32`: `3035.3` vs `224.3`, `Ev 70.9` vs `959.2`; `nu=40`: `3187.6` vs `219.6`, `Ev 67.5` vs `979.4`) and `2.71×` even at `nu=3` (`bESS 77.2` vs `28.5`, though still attenuated **`39×–69×`** by North-Pole curvature relative to $\nu \ge 16$).
+- **Funnels (`neals_funnel_20d`, `hier_funnel_64d`, `amortized_hier_funnel_10d`):** Centered funnels remain unsolved for all black-box samplers (`bESS 0.0–6.0`), and `gpu_hmc` (`bESS 99.4`) beats unconstrained amortized neural proposals (`bESS 2.2–7.0`) by `14×–45×` on `amortized_hier_funnel_10d`.
+- **High-Barrier Online Multimodal (`gmm40_10d_asym`, `manywell_32d`, `gmm_64d`):** Without amortized training data, CUDA-graphed **`gpu_nrpt_hmc`** remains the undisputed online multimodal king (`m = 2/0/0`, `bESS 103.0 / 76.3 / 111.1`, `1.88–2.39 s`), while Cascade misses `38/40`, `2/4`, and `5/8` modes.
+- **32D OOD Prior Shift (5 shifted datasets on `amortized_gmm_cond_32d`):** **`h5a_sbi_highd_flow`** (`median bESS 15.4`, `0` missing modes, `Ev 17.3k`, `t400 12.0 s`) beat `h1_m4_gated` (`median bESS 0.034`, `0` missing modes, despite `eps` spiking to `0.650`) by **`453×`** because **`Stage0Transport` ($T_0$)** gives exact linear equivariance under observation shifts whereas isotropic Student-$t$ Barker fallback collapses in 32D!
+
+### 3. Frontier AI Cross-Pollination (`phase3_frontier_ai.json`, Matched Init, Stratified Split & Identical Minibatches)
+
+- **Optimizer Shootout (`AdamW` vs `C-AdamW` vs `Muon` vs `PSGD-Kron` on `H5a` `SBIHighDFlow`, identical initial weights and pre-drawn minibatch schedule across all 4 arms; 1024-sample stratified `train_nll` and held-out `val_nll`):**
+  - `32D`: **`PSGD-Kron`** (`bESS 3841.0`, `Ev 82.3`, `tr 4.26 s`, `train_nll 23.874`, **`val_nll 25.563`**, gap `+1.69`) > `AdamW` (`476.7`, `Ev 663.4`, `train_nll 22.345`, `val_nll 26.429`, gap `+4.08`) > `C-AdamW` (`289.6`, `Ev 1091.9`, `train_nll 21.960`, `val_nll 26.964`, gap `+5.00`) > `Muon` (`185.4`, `Ev 1705.5`, **`train_nll 19.769`**, `val_nll 30.887`, gap **`+11.12`**).
+  - `128D`: **`PSGD-Kron`** (`bESS 223.1`, `Ev 1417.4`, `tr 8.37 s`, `train_nll 87.753`, **`val_nll 97.218`**, gap `+9.47`) > `C-AdamW` (`34.9`, `Ev 9070.2`, `train_nll 82.369`, `val_nll 107.189`, gap `+24.82`) > `AdamW` (`28.4`, `Ev 11145.9`, `train_nll 82.789`, `val_nll 105.779`, gap `+22.99`) > `Muon` (`18.3`, `Ev 17283.5`, **`train_nll 80.704`**, `val_nll 111.284`, gap **`+30.58`**).
+  - **`PSGD-Kron` delivers `8.06×` (`32D`) and `7.86×` (`128D`) higher MCMC `BiasESS` than `AdamW`** (**`20.72×` and `12.19×` over `Muon`**) at matched initial weights, identical minibatches, and exact 450-step CUDA-graphed budgets, while achieving the **smallest train/val generalization gap and lowest held-out `val_nll`** at both dimensions. On `H3` (`32D`), ALL 4 optimizers scored identical `bESS = 1.0`, proving `H3`'s 32D cliff is structural, not optimization-limited.
+- **Architecture Shootout:**
+  - `H5a` Proposals: `D=8` **`TarFlow`** **PASS** (`bESS 14,193.3`, `Ev 22.3`, `val_nll 7.147`) > **`BatchedRqsSpline`** **PASS** (`13,399.9`, `Ev 23.6`, `val_nll 7.181`) > `DiagStudentT` **PASS** (`9,144.6`) > `SBIHighDFlow` **PASS** (`7,803.4`). `D=32` **`TarFlow`** (4-patch causal transformer flow) led all AdamW architectures (`Rhat 1.012`, **`bESS 5,325.0`**, **`Ev 59.4`**, `tr 1.40 s`, `val_nll 25.048`, `tv 0.011`) > `SBIHighDFlow` (`818.5`) > `DiagStudentT` (`293.8`). `D=128`: `SBIHighDFlow` (`bESS 11.4`, `Ev 27.8k`) outperformed `DiagStudentT` (`1.6`, `Ev 195.7k`).
+  - `H3` Denoisers: Phase 2 exact path-space KL **`DDPM-OU (K=8)`** (`8D` **PASS** `bESS 5,988.1`; `32D` `bESS 166.6`) beat BOTH Exact-JVP `MeanFlow` (`8D`: `1097.3 / 29.5`; `32D`: `17.3 / 8.4`) and JVP-free `UhfmFlowMap` (`8D`: `773.1 / 13.3`; `32D`: `9.5 / 1.9`). Deterministic ODE flow-maps accumulate stochastic bridge mismatch as `K` rises (`K=2` beats `K=4`).
+  - `H1` (`32D`): `SpinorLoopedMacaron` (`bESS 0.3` ID, `0.0` OOD) vs `MLP` (`0.4` ID, `0.0` OOD) — could not rescue `H1`'s 32D collapse.
+  - `H4`: On `gp_latent_spatial_64d`, **`LoopedMesaIRLS`** (`bESS 1,100.3`, `Ev 117.3`, `SW1 0.012`, `t400 391.5 ms`) beat `TrajCausalWarmupNet` (`460.3`, `Ev 280.4`) by **`2.39×`**; on `ill_cond_gaussian_100d`, `TrajCausal` (`57.0`) edged `LoopedMesaIRLS` (`43.4`); and on `neals_funnel_20d` (`phase3_geometry.json`), `LoopedMesaIRLS`'s Tukey OOD shield edged `TrajCausal` (`5.96` vs `4.52`).
+
+### 4. Phase 3 Forensic Notes (Full Scientific Honesty)
+
+1. **Exact $O(D)$ Full-Space IMTM Wall at `D = 256` (`phase3_hybrid.json`):** `hybrid_sbi_mesa_hmc` had true live global mode-hopping at `8D` (`global_acc = 94.9%`, **PASS**, `bESS 15,360.0`), **`32D` (`62.3%`, PASS, `bESS 10,554.6`, `Ev 31.0`)**, and thin live hopping at **`128D` (`0.42%`, `bESS 997.1`)**, **but `global_accept_rate = 0.00%` at `256D`!** Its `bESS = 332.1` at `256D` came entirely from amortized warm-start initialization (`init ~ q_phi`) + frozen rotated HMC (`local_acc = 85.7%`), motivating a mandatory pre-freeze warmup acceptance gate (`use_global = false` if `< 1%`) + subspace/block IMTM for `D >= 128`.
+2. **Pilot Kurtosis Mis-Routing (`hybrid_cascade_auto`):** On `student_t_32d_nu3`, 32 un-converged pilot Barker steps failed to visit the heavy tails and estimated `pilot_nu_hat = 67.2` (falling inside `0.85D..4.5D` with `kurt_excess = 0.095 > 0.08`), erroneously routing `nu=3` INTO `stereographic_mams` (`bESS 30.9`); on `student_t_32d_nu40`, it estimated `pilot_nu_hat = inf` (`null` in RFC-8259 JSON, `kurt_excess = 0.0`), routing `nu=40` OUT into `rotated_hmc` (`bESS 890.7` vs specialist `H2b` `3,187.6`). `H2b` must be opt-in or gated by a *converged* tail diagnostic — never a 32-step un-converged pilot!
+3. **White-Box Funnel Compiler Observation (`hier_funnel_64d_whitebox`):** `cascade_whitebox` produced identical sampling metrics to numerical precision (`Rhat 1.230`, `mESS 14.7`, `bESS 3.9`, `SW1 1.290`; `t400 11.9 s` vs `16.0 s`) compared to `cascade_blackbox`, indicating `numenomics` v0.8.0 did not auto-non-center `alpha: real[G] ~ normal(mu, exp(0.5 * v))` — a separate non-neural `.num` compiler opportunity.
+4. **Overfitting Gap vs. Mass-Covering MH Efficiency (`PSGD-Kron` vs `Muon`):** Under matched initialization, stratified train/val split, and bit-identical minibatches, `Muon` achieved the **lowest `train_nll`** (`19.769` at `32D`, `80.704` at `128D`) yet the **largest generalization gap** (`val_nll = 30.887` [`+11.12`] / `111.284` [`+30.58`]) and the worst MCMC `BiasESS` (`185.4` / `18.3`). By contrast, `PSGD-Kron` had higher `train_nll` (`23.874` / `87.753`) yet the **smallest generalization gap** (`+1.69` / `+9.47`), the **lowest held-out `val_nll`** (`25.563` / `97.218`), and **`8.06×` (`32D`) / `7.86×` (`128D`) higher `BiasESS` than `AdamW`** (**`20.72×` / `12.19×` over `Muon`**) because Lie-group whitening prevents tail collapse and preserves the mass-covering tails required for low-variance importance weights $\pi / q$.
+
+## Final Verdict for `numenomics` Rust Graduation (Modular Hooks — NOT a Monolith)
+
+Do **not** replace Cascade or graduate a blind auto-routing monolith. Graduate **3 orthogonal, strictly `T2`-exact modular trait hooks** (and **KILL `H1` above `D=8` and `H3` as a general sampler**):
+
+1. **`GlobalProposalIMTMHook` (Priority 1 — Flagship):** Consumes `numenomics-sbi` posteriors (`Stage0Transport T_0` + `BatchedRqsSpline` [$D\le 8$] / `TarFlow` or `SBIHighDFlow` [$D>8$], trained with **`PSGD-Kron`** or `C-AdamW`) inside a $K=8..16$ Independent Multimodal MTM cycle interleaved with Cascade's native HMC/MAMS local kernel, guarded by a pre-freeze warmup `global_acc >= 1%` gate (retaining warm-start init without wasted full-space IMTM evals at `D >= 256`).
+2. **`StereographicConformalMamsHook` (Priority 2 — Heavy-Tail Specialist):** Exact `Spin+(D,1)` stereographic projection onto $\mathbb{S}^D$ + geodesic MAMS (`13.5×–20.8×` win on Student-$t$ $\nu \ge 16$ at $D=32$), exposed strictly as an opt-in mode or behind a *converged* tail-index diagnostic.
+3. **`FrozenWarmupInitializerHook` (Priority 3 — Scoped GPU Batch Warmup):** H4 warmup family — preferring **`LoopedMesaIRLSWarmupNet`** on smooth/funnel targets (`2.39×` higher `BiasESS` than `TrajCausalWarmupNet` on `gp_latent_spatial_64d`, plus Tukey OOD shielding) — behind hard `FreezeGuard` (zero stationary NN overhead), scoped strictly to smooth/axis-aligned/low-rank GPU targets and deferring to Cascade's native dense/block Fisher metric on rotated full-block anisotropy (`ill_cond_rot`).
