@@ -465,19 +465,17 @@ impl Sampler for Mams {
             ];
             let theta = self.whiten_forward(self.x_prop);
             self.theta_prop = theta;
-            if !(theta[0].is_finite() && theta[1].is_finite()) || theta[0].abs() > 1e3 || theta[1].abs() > 1e3 {
+            if !(theta[0].is_finite() && theta[1].is_finite()) {
                 self.finish_invalid(rng, true);
                 return true;
             }
             self.traj.extend_from_slice(&theta);
 
             let (lp, g) = o.lp_grad(theta);
-            if !lp.is_finite() {
+            if !lp.is_finite() || !(g[0].is_finite() && g[1].is_finite()) {
+                // Matches `NmxEval::log_density_grad` -> `EvalOutcome::OutsideSupport`:
+                // valid zero-density MH rejection rather than a numerical divergence.
                 self.finish_invalid(rng, false);
-                return true;
-            }
-            if !(g[0].is_finite() && g[1].is_finite()) {
-                self.finish_invalid(rng, true);
                 return true;
             }
             let force_x = self.whiten_force(g);
@@ -499,7 +497,7 @@ impl Sampler for Mams {
         ];
         let theta = self.whiten_forward(self.x_prop);
         self.theta_prop = theta;
-        if !(theta[0].is_finite() && theta[1].is_finite()) || theta[0].abs() > 1e3 || theta[1].abs() > 1e3 {
+        if !(theta[0].is_finite() && theta[1].is_finite()) {
             self.finish_invalid(rng, true);
             return true;
         }
@@ -621,7 +619,7 @@ impl Sampler for Mams {
                 let mut n = Narration::new(
                     "Rejected microcanonical orbit",
                     what,
-                    "On rejection, MAMS flips the persistent velocity u → −u before partial spherical refresh so detailed balance holds exactly.",
+                    "On rejection, MAMS flips the persistent velocity u → −u before the Unif(S¹)-invariant partial spherical refresh; together they preserve exact stationarity of the extended target distribution.",
                 );
                 if self.last_de.is_finite() {
                     n = n
@@ -633,7 +631,7 @@ impl Sampler for Mams {
             }
             Stage::Diverged => Narration::new(
                 "Microcanonical orbit diverged",
-                "The step size exceeded local stability along this orbit; the chain stayed at its starting point and flipped velocity.",
+                "The step size exceeded local stability along this orbit; the chain stayed at its starting point, flipped velocity u → −u, and applied the partial spherical refresh.",
                 "Sharp local curvature can amplify finite MN2 kicks; lowering the step size or raising target acceptance restores stability.",
             )
             .fact("Step size ε", format!("{:.3}", self.eps))
@@ -807,5 +805,27 @@ mod tests {
             "expected genuinely curved non-collinear orbit segments, max deviation/chord = {max_curvature_ratio:.5}"
         );
         assert!(saw_tangent_arrow, "expected velocity tangent arrow during orbit integration");
+    }
+
+    #[test]
+    fn outside_support_is_non_divergent_rejection_and_preserves_stationarity_copy() {
+        let o = Oracle::new(Target::new(TargetId::Banana, 1));
+        let mut rng = Rng::new(7);
+        let mut mams = Mams::new(&o, [f64::NAN, f64::NAN], &mut rng);
+        assert!(!mams.step(&o, &mut rng)); // warmup
+        mams.begin(&mut rng);
+        mams.finish_invalid(&mut rng, false);
+        assert!(mams.stage == Stage::Rejected);
+        assert_eq!(mams.n_divergent, 0);
+        let rej = mams.narrate();
+        assert!(rej.why.contains("stationarity"), "rejection why: {}", rej.why);
+        assert!(!rej.why.contains("detailed balance"), "non-reversible chain must not claim detailed balance: {}", rej.why);
+
+        mams.begin(&mut rng);
+        mams.finish_invalid(&mut rng, true);
+        assert!(mams.stage == Stage::Diverged);
+        assert_eq!(mams.n_divergent, 1);
+        let div = mams.narrate();
+        assert!(div.what.contains("partial spherical refresh"), "divergence what: {}", div.what);
     }
 }

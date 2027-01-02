@@ -66,6 +66,8 @@ enum Last {
     None,
     /// `(mirror, from, to, accepted, log ratio, log Jacobian)`
     Reflection(usize, [f64; 2], [f64; 2], bool, f64, f64),
+    /// Reflection rejected symmetrically because `‖u − c‖² / R²` fell outside `(1e-9, 1e9)`.
+    ReflectionBlocked(usize, [f64; 2]),
     Walk([f64; 2], [f64; 2], bool, f64),
 }
 
@@ -163,7 +165,7 @@ impl KelvinMobius {
         let m = (rng.uniform() * self.mirrors.len() as f64) as usize % self.mirrors.len();
         self.reflections.0 += 1;
         let Some((v, log_jac)) = self.mirrors[m].reflect(self.q) else {
-            self.last = Last::Reflection(m, self.q, self.q, false, f64::NEG_INFINITY, 0.0);
+            self.last = Last::ReflectionBlocked(m, self.q);
             return;
         };
         let lp = o.lp(self.pilot.frame.to_x(v));
@@ -228,6 +230,7 @@ impl Sampler for KelvinMobius {
             (_, Last::None) => Phase::new("Mirrors frozen", Tone::Secondary),
             (_, Last::Reflection(_, _, _, true, ..)) => Phase::new("Reflection accepted", Tone::Good),
             (_, Last::Reflection(..)) => Phase::new("Reflection rejected", Tone::Bad),
+            (_, Last::ReflectionBlocked(..)) => Phase::new("Reflection rejected (outside mirror domain)", Tone::Bad),
             (_, Last::Walk(_, _, true, _)) => Phase::new("Local step accepted", Tone::Active),
             (_, Last::Walk(..)) => Phase::new("Local step rejected", Tone::Bad),
         }
@@ -279,6 +282,16 @@ impl Sampler for KelvinMobius {
                 .fact("Local magnification", format!("{mag:.2}×"))
                 .fact("Mirror radius R", format!("{:.2}", self.mirrors[*m].r))
             }
+            (_, Last::ReflectionBlocked(m, a)) => Narration::new(
+                "Rejected reflection outside mirror domain",
+                format!(
+                    "Mirror {} could not invert {} because its squared distance ratio to the center fell outside the symmetric cutoff (1e−9, 1e9).",
+                    m + 1,
+                    at(f.to_x(*a))
+                ),
+                "Points arbitrarily close to a mirror center map to infinity and points at infinity map to the center; rejecting both reciprocal limits symmetrically preserves reversibility.",
+            )
+            .fact("Mirror radius R", format!("{:.2}", self.mirrors[*m].r)),
             (_, Last::Walk(a, b, ok, log_ratio)) => Narration::new(
                 if *ok { "Accepted a local step" } else { "Rejected a local step" },
                 format!("Proposed a random step from {} to {} with acceptance probability {}.", at(f.to_x(*a)), at(f.to_x(*b)), chance(*log_ratio)),
@@ -340,6 +353,12 @@ impl Sampler for KelvinMobius {
                 if !ok {
                     s.ring(Ink::Reject, f.to_x(b), 5.0, 0.9);
                 }
+            }
+            Last::ReflectionBlocked(m, a) => {
+                let mirror = &self.mirrors[m];
+                s.path_flags(Ink::Focus, &self.mirror_outlines[m], 2.4, 0.95, flag::CLOSED);
+                s.dots(Ink::Focus, &f.to_x(mirror.c), 2.4, 0.95);
+                s.ring(Ink::Reject, f.to_x(a), 6.0, 0.9);
             }
             Last::Walk(a, b, true, _) => s.path(Ink::Primary, &f.flat(&[a, b]), 1.8, 0.9),
             Last::Walk(a, b, ..) => s.dashed(Ink::Reject, &f.flat(&[a, b]), 1.4, 0.8),
@@ -410,5 +429,24 @@ mod tests {
         let points: Vec<_> = s.draws.xyw.chunks_exact(3).map(|d| [d[0], d[1]]).collect();
         let (m, c) = moments(&points, &vec![1.0; points.len()]);
         assert!(m[1].abs() < 0.1 && (c[1][1].sqrt() - 1.35).abs() < 0.1, "{m:?} {c:?}");
+    }
+
+    #[test]
+    fn blocked_reflection_narrates_domain_cutoff_not_flat_mirror() {
+        let o = Oracle::new(Target::new(TargetId::FourModes, 1));
+        let mut rng = Rng::new(7);
+        let mut s = KelvinMobius::new(&o, [0.8, f64::NAN]);
+        while s.stage() < 2 {
+            s.step(&o, &mut rng);
+        }
+        // Place state exactly on mirror 0's center so Mirror::reflect returns None.
+        let c = s.mirrors[0].c;
+        s.q = c;
+        s.last = Last::ReflectionBlocked(0, c);
+        assert!(s.mirrors[0].reflect(c).is_none());
+        let n = s.narrate();
+        assert!(n.title.contains("outside mirror domain"), "title: {}", n.title);
+        assert!(!n.why.contains("flat midplane"), "must not misreport blocked reflection as flat mirror: {}", n.why);
+        assert!(!n.facts.iter().any(|m| m.label == "Local magnification"));
     }
 }

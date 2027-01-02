@@ -429,5 +429,10 @@ for (const { key, geometry } of METHODS) {
   e.free();
 }
 assert.equal(METHODS[indexOf(METHODS, "sota", "hmc")].key, "cascade_v08");
+assert.equal(METHODS[indexOf(METHODS, "teleport", "hmc")].key, "kelvin_mobius");
+assert.equal(METHODS[indexOf(METHODS, "cascade_v04", "hmc")].key, "cascade_v08");
+assert.equal(METHODS[indexOf(METHODS, "mbar", "hmc")].key, "jet_is");
+assert.equal(METHODS[indexOf(METHODS, "psis_is", "hmc")].key, "jet_is");
+assert.equal(METHODS[indexOf(METHODS, "speculative", "hmc")].key, "cascade_v08");
 assert.equal(METHODS[indexOf(METHODS, "no_such_method", "hmc")].key, "hmc");
 console.log("Spatial geometry checks passed.");

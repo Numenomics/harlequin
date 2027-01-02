@@ -73,6 +73,11 @@ const MOVED = {
   krylov_magnus: "hmc",
   sheaf_atlas: "laguerre_sdot",
   enzyme_catalysis: "kelvin_mobius",
+  teleport: "kelvin_mobius",
+  cascade_v04: "cascade_v08",
+  mbar: "jet_is",
+  psis_is: "jet_is",
+  speculative: "cascade_v08",
 };
 
 export function indexOf(items, key, fallback) {
