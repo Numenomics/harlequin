@@ -205,12 +205,31 @@ impl Smc {
     }
 
     /// Conditional ESS of a step of size `db`, as a share of N (Zhou, Johansen & Aston 2016).
-    /// It asks how uneven the *multipliers* are under the current weights, so the answer does
-    /// not depend on whether the cloud was resampled a moment ago.
+    /// Zero-allocation 2-pass scalar computation.
     fn cess(&self, db: f64) -> f64 {
-        let first: Vec<f64> = self.cloud.iter().map(|p| p.lw + p.increment(db)).collect();
-        let second: Vec<f64> = self.cloud.iter().map(|p| p.lw + 2.0 * p.increment(db)).collect();
-        let v = (2.0 * log_sum_exp(&first) - log_sum_exp(&second)).exp();
+        let mut m1 = f64::NEG_INFINITY;
+        let mut m2 = f64::NEG_INFINITY;
+        for p in &self.cloud {
+            let inc = p.increment(db);
+            let a = p.lw + inc;
+            let b = p.lw + 2.0 * inc;
+            if a > m1 {
+                m1 = a;
+            }
+            if b > m2 {
+                m2 = b;
+            }
+        }
+        if !m1.is_finite() || !m2.is_finite() {
+            return 0.0;
+        }
+        let (mut s1, mut s2) = (0.0, 0.0);
+        for p in &self.cloud {
+            let inc = p.increment(db);
+            s1 += (p.lw + inc - m1).exp();
+            s2 += (p.lw + 2.0 * inc - m2).exp();
+        }
+        let v = (2.0 * (m1 + s1.ln()) - (m2 + s2.ln())).exp();
         if v.is_finite() {
             v
         } else {

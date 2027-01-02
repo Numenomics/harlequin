@@ -11,7 +11,7 @@
 
 use crate::core::{at, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
-use crate::samplers::pilot::{categorical, dist2, itinerary, slider, Pilot, Tail, Weighted};
+use crate::samplers::pilot::{categorical, dist2, itinerary, slider, Pilot, Tail, Weighted, PILOT_STEPS};
 use crate::scene::{Ink, Scene};
 use std::f64::consts::TAU;
 
@@ -43,19 +43,24 @@ impl Mask {
     /// One correction. Every pilot point splits its mass among the pixels that could have printed
     /// it. A pixel then takes the mass it was given and moves to the centre of that mass.
     /// Returns the cross-entropy of the print *before* the update, which can only fall.
-    fn correct(&mut self, points: &[[f64; 2]], w: &[f64]) -> f64 {
+    fn correct(&mut self, points: &[[f64; 2]], w: &[f64], tail_pdf: &[f64]) -> f64 {
         let n = self.at.len();
         let (mut mass, mut sum, mut loss) = (vec![0.0; n], vec![[0.0; 2]; n], 0.0);
         let mut share = vec![0.0; n];
-        for (u, w) in points.iter().zip(w) {
-            let mut q = FLARE * self.tail.pdf(*u);
+        let inv_2s2 = -0.5 / (self.sigma * self.sigma);
+        let norm = (1.0 - FLARE) / (TAU * self.sigma * self.sigma);
+        for ((u, &w), &tp) in points.iter().zip(w).zip(tail_pdf) {
+            let mut q = FLARE * tp;
             for j in 0..n {
-                share[j] = (1.0 - FLARE) * self.m[j] * self.lens(*u, self.at[j]);
-                q += share[j];
+                let d2 = dist2(*u, self.at[j]);
+                let s = norm * self.m[j] * (inv_2s2 * d2).exp();
+                share[j] = s;
+                q += s;
             }
             loss -= w * q.ln();
+            let scale = w / q;
             for j in 0..n {
-                let r = w * share[j] / q;
+                let r = scale * share[j];
                 mass[j] += r;
                 sum[j][0] += r * u[0];
                 sum[j][1] += r * u[1];
@@ -76,7 +81,13 @@ pub struct LithoIlt {
     sigma: f64,
     iterations: usize,
     pilot: Pilot,
+    post_pilot_rng: Option<Rng>,
+    post_setup_rng: Option<Rng>,
     cloud: (Vec<[f64; 2]>, Vec<f64>),
+    /// Precomputed `tail.pdf(u)` for every cloud point.
+    tail_pdf: Vec<f64>,
+    /// Initial condensed mask saved so live slider refits preserve the pilot and initial layout.
+    init_mask: Option<(Vec<[f64; 2]>, Vec<f64>, Tail)>,
     mask: Option<Mask>,
     done: usize,
     /// Cross-entropy of the print, one per correction.
@@ -95,7 +106,11 @@ impl LithoIlt {
             sigma: slider(params[0], 0.4, 0.15, 1.0),
             iterations: slider(params[1], 20.0, 0.0, 50.0).round() as usize,
             pilot: Pilot::new(&o.target),
+            post_pilot_rng: None,
+            post_setup_rng: None,
             cloud: (Vec::new(), Vec::new()),
+            tail_pdf: Vec::new(),
+            init_mask: None,
             mask: None,
             done: 0,
             loss: Vec::new(),
@@ -146,16 +161,21 @@ impl Sampler for LithoIlt {
         match self.stage() {
             0 => {
                 if self.pilot.step(o, rng) {
+                    self.post_pilot_rng = Some(rng.clone());
                     self.cloud = self.pilot.cloud();
                 }
             }
             1 => {
                 let (at, m) = self.pilot.condense(PIXELS, rng);
-                self.mask = Some(Mask { drawn: at.clone(), at, m, sigma: self.sigma, tail: Tail::fit(&self.pilot) });
+                self.post_setup_rng = Some(rng.clone());
+                let tail = Tail::fit(&self.pilot);
+                self.tail_pdf = self.cloud.0.iter().map(|u| tail.pdf(*u)).collect();
+                self.init_mask = Some((at.clone(), m.clone(), tail));
+                self.mask = Some(Mask { drawn: at.clone(), at, m, sigma: self.sigma, tail });
                 self.frozen = self.iterations == 0;
             }
             2 => {
-                let loss = self.mask.as_mut().unwrap().correct(&self.cloud.0, &self.cloud.1);
+                let loss = self.mask.as_mut().unwrap().correct(&self.cloud.0, &self.cloud.1, &self.tail_pdf);
                 self.loss.push(loss);
                 self.done += 1;
                 self.frozen = self.done == self.iterations;
@@ -260,6 +280,59 @@ impl Sampler for LithoIlt {
             }
             s.marker(Ink::Accept, x, 4.5);
         }
+    }
+
+    fn refit_params(&mut self, params: [f64; 2], _o: &Oracle, rng: &mut Rng) -> Option<u64> {
+        let post_pilot = self.post_pilot_rng.as_ref()?.clone();
+        let new_sigma = slider(params[0], 0.4, 0.15, 1.0);
+        let new_iterations = slider(params[1], 20.0, 0.0, 50.0).round() as usize;
+        let same_sigma = (new_sigma - self.sigma).abs() < 1e-12;
+        self.sigma = new_sigma;
+        self.iterations = new_iterations;
+        self.out = Weighted::new();
+        self.recent.clear();
+        self.pixel = None;
+
+        if self.init_mask.is_none() {
+            let mut r = post_pilot;
+            let (at, m) = self.pilot.condense(PIXELS, &mut r);
+            self.post_setup_rng = Some(r);
+            let tail = Tail::fit(&self.pilot);
+            self.tail_pdf = self.cloud.0.iter().map(|u| tail.pdf(*u)).collect();
+            self.init_mask = Some((at, m, tail));
+        }
+        *rng = self.post_setup_rng.as_ref().unwrap().clone();
+        let base_steps = PILOT_STEPS + 1 + new_iterations as u64;
+
+        if same_sigma && self.mask.is_some() && new_iterations >= self.done {
+            // Incremental continuation when dragging iterations upward at fixed σ.
+            let mask = self.mask.as_mut().unwrap();
+            while self.done < new_iterations {
+                let loss = mask.correct(&self.cloud.0, &self.cloud.1, &self.tail_pdf);
+                self.loss.push(loss);
+                self.done += 1;
+            }
+            self.frozen = true;
+            return Some(base_steps);
+        }
+        let (at, m, tail) = self.init_mask.as_ref().unwrap();
+        let mut mask = Mask {
+            drawn: at.clone(),
+            at: at.clone(),
+            m: m.clone(),
+            sigma: self.sigma,
+            tail: *tail,
+        };
+        self.loss.clear();
+        self.done = 0;
+        while self.done < new_iterations {
+            let loss = mask.correct(&self.cloud.0, &self.cloud.1, &self.tail_pdf);
+            self.loss.push(loss);
+            self.done += 1;
+        }
+        self.mask = Some(mask);
+        self.frozen = true;
+        Some(base_steps)
     }
 }
 

@@ -94,6 +94,8 @@ pub struct ReparamHmc {
     exact_dag: bool,
     bij: Option<Arc<FlatteningBijection>>,
     diag: Option<CompilerDiagnostics>,
+    /// Cached warped coordinate grid lines `(pts, width, alpha)` built once when `bij` freezes.
+    cached_grid: Vec<(Vec<f64>, f64, f64)>,
     chain: NutsChain,
     /// The last few z draws, for the mapped segments.
     tail_z: Vec<[f64; 2]>,
@@ -125,6 +127,7 @@ impl ReparamHmc {
             exact_dag: false,
             bij: None,
             diag: None,
+            cached_grid: Vec::new(),
             chain: NutsChain::default(),
             tail_z: Vec::new(),
             draws: Draws::new(DrawKind::Markov),
@@ -150,13 +153,12 @@ impl ReparamHmc {
         let (bij, diag) = fit_flattening_bijection(&NmxTarget::new(o), self.plan.as_ref(), &cfg)?;
         self.bij = Some(Arc::new(bij));
         self.diag = Some(diag);
-        Ok(())
-    }
-
-    fn grid(&self, s: &mut Scene) {
+        self.cached_grid.clear();
         let n = 40;
         for line in 0..13 {
             let c = -3.0 + 0.5 * line as f64;
+            let width = if line == 6 { 1.1 } else { 0.8 };
+            let alpha = if line == 6 { 0.55 } else { 0.22 };
             for axis in 0..2 {
                 let mut pts = Vec::with_capacity(2 * (n + 1));
                 for k in 0..=n {
@@ -166,9 +168,15 @@ impl ReparamHmc {
                         pts.extend_from_slice(&th);
                     }
                 }
-                let alpha = if line == 6 { 0.55 } else { 0.22 };
-                s.path(Ink::Frame, &pts, if line == 6 { 1.1 } else { 0.8 }, alpha);
+                self.cached_grid.push((pts, width, alpha));
             }
+        }
+        Ok(())
+    }
+
+    fn grid(&self, s: &mut Scene) {
+        for (pts, width, alpha) in &self.cached_grid {
+            s.path(Ink::Frame, pts, *width, *alpha);
         }
     }
 

@@ -263,40 +263,86 @@ impl PointwiseLogLikOracle for Pointwise<'_> {
 
 /// Free energies by the MBAR self-consistency iteration, then log-weights at η.
 /// The engine solves the same equations inside `run_genbayes` but does not export them.
+/// Uses a zero-allocation 2-pass scalar loop inside the convergence iterations.
 pub fn mbar_log_weights(etas: &[f64], counts: &[usize], ll: &[f64], eta: f64) -> Option<Vec<f64>> {
     let m = etas.len();
     let log_n: Vec<f64> = counts.iter().map(|&c| (c as f64).ln()).collect();
     let mut f = vec![0.0; m];
+    let mut next = vec![0.0; m];
     let mut denom = vec![0.0; ll.len()];
-    let lse = |v: &mut dyn Iterator<Item = f64>| {
-        let v: Vec<f64> = v.collect();
-        let mx = v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        if mx.is_finite() {
-            mx + v.iter().map(|x| (x - mx).exp()).sum::<f64>().ln()
-        } else {
-            mx
-        }
-    };
+
     for _ in 0..5000 {
         for (d, &l) in denom.iter_mut().zip(ll) {
-            *d = lse(&mut (0..m).map(|k| log_n[k] + etas[k] * l + f[k]));
+            let mut mx = f64::NEG_INFINITY;
+            for k in 0..m {
+                let v = log_n[k] + etas[k] * l + f[k];
+                if v > mx {
+                    mx = v;
+                }
+            }
+            *d = if mx.is_finite() {
+                let mut sum = 0.0;
+                for k in 0..m {
+                    sum += (log_n[k] + etas[k] * l + f[k] - mx).exp();
+                }
+                mx + sum.ln()
+            } else {
+                mx
+            };
         }
-        let mut next: Vec<f64> = (0..m)
-            .map(|k| -lse(&mut ll.iter().zip(&denom).map(|(&l, &d)| etas[k] * l - d)))
-            .collect();
+        for k in 0..m {
+            let ek = etas[k];
+            let mut mx = f64::NEG_INFINITY;
+            for (&l, &d) in ll.iter().zip(&denom) {
+                let v = ek * l - d;
+                if v > mx {
+                    mx = v;
+                }
+            }
+            next[k] = if mx.is_finite() {
+                let mut sum = 0.0;
+                for (&l, &d) in ll.iter().zip(&denom) {
+                    sum += (ek * l - d - mx).exp();
+                }
+                -(mx + sum.ln())
+            } else {
+                -mx
+            };
+        }
         let g = next[0];
-        next.iter_mut().for_each(|v| *v -= g);
-        let change = next.iter().zip(&f).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
-        f = next;
-        if !change.is_finite() {
-            return None;
+        let mut change = 0.0_f64;
+        for k in 0..m {
+            next[k] -= g;
+            let diff = (next[k] - f[k]).abs();
+            if !diff.is_finite() {
+                return None;
+            }
+            if diff > change {
+                change = diff;
+            }
+            f[k] = next[k];
         }
         if change < 1e-10 {
             break;
         }
     }
     for (d, &l) in denom.iter_mut().zip(ll) {
-        *d = lse(&mut (0..m).map(|k| log_n[k] + etas[k] * l + f[k]));
+        let mut mx = f64::NEG_INFINITY;
+        for k in 0..m {
+            let v = log_n[k] + etas[k] * l + f[k];
+            if v > mx {
+                mx = v;
+            }
+        }
+        *d = if mx.is_finite() {
+            let mut sum = 0.0;
+            for k in 0..m {
+                sum += (log_n[k] + etas[k] * l + f[k] - mx).exp();
+            }
+            mx + sum.ln()
+        } else {
+            mx
+        };
     }
     Some(ll.iter().zip(&denom).map(|(&l, &d)| eta * l - d).collect())
 }

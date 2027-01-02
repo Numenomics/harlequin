@@ -15,7 +15,7 @@
 use crate::core::{at, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::{norm_cdf, norm_pdf, Rng};
 use crate::samplers::pilot::{
-    categorical, itinerary, moments, refit, slider, spread_lobes, Lobe, Pilot, Tail, Weighted,
+    categorical, itinerary, moments, refit, slider, spread_lobes, Lobe, Pilot, Tail, Weighted, PILOT_STEPS,
 };
 use crate::scene::{flag, Ink, Scene};
 use std::f64::consts::PI;
@@ -87,9 +87,18 @@ fn jacobian([_, d, dd]: &Jet, r: f64) -> f64 {
 /// Bounds on a polynomial over `[m − h, m + h]`, from its expansion about `m`. They hold for every
 /// point of the interval, not only for sampled ones.
 fn enclose(p: &[f64], m: f64, h: f64) -> [f64; 2] {
-    let mut c = p.to_vec();
-    for k in 0..c.len() {
-        for i in (k..c.len() - 1).rev() {
+    let n = p.len();
+    let mut stack = [0.0; 8];
+    let mut heap: Vec<f64>;
+    let c: &mut [f64] = if n <= stack.len() {
+        stack[..n].copy_from_slice(p);
+        &mut stack[..n]
+    } else {
+        heap = p.to_vec();
+        &mut heap
+    };
+    for k in 0..n {
+        for i in (k..n - 1).rev() {
             c[i] += m * c[i + 1];
         }
     }
@@ -112,30 +121,45 @@ fn certified_reach(p: &[f64], span: [f64; 2]) -> f64 {
     let step = (span[1] - span[0]) / TABLE as f64;
     let flattest = |[lo, hi]: [f64; 2]| if lo <= 0.0 && hi >= 0.0 { 0.0 } else { lo.abs().min(hi.abs()) };
     let steepest = |[lo, hi]: [f64; 2]| lo.abs().max(hi.abs());
-    let pieces: Vec<([f64; 2], f64)> = (0..TABLE)
-        .map(|i| {
-            let m = span[0] + step * (i as f64 + 0.5);
-            (enclose(&d, m, 0.5 * step), steepest(enclose(&dd, m, 0.5 * step)))
-        })
-        .collect();
+    let mut pieces = [([0.0; 2], 0.0); TABLE];
+    for i in 0..TABLE {
+        let m = span[0] + step * (i as f64 + 0.5);
+        pieces[i] = (enclose(&d, m, 0.5 * step), steepest(enclose(&dd, m, 0.5 * step)));
+    }
     let mut reach = f64::INFINITY;
     for (i, &(slope, bend)) in pieces.iter().enumerate() {
         let v = 1f64.hypot(flattest(slope));
         // Within a step of a foot the squared distance stays convex, so its slope changes sign once.
         reach = reach.min(v * v / bend - step * 1f64.hypot(steepest(slope)));
-        for side in [(i..TABLE).collect::<Vec<_>>(), (0..=i).rev().collect()] {
-            let (mut hull, mut most) = (slope, bend);
-            for j in side {
-                let (s, b) = pieces[j];
-                hull = [hull[0].min(s[0]), hull[1].max(s[1])];
-                most = most.max(b);
-                let rise = 1.0 + flattest(hull).powi(2);
-                let gap = step * i.abs_diff(j).saturating_sub(1) as f64;
-                reach = reach.min((v * rise / most).max(0.5 * gap * rise.sqrt()));
-            }
+        let (mut hull, mut most) = (slope, bend);
+        for j in i..TABLE {
+            let (s, b) = pieces[j];
+            hull = [hull[0].min(s[0]), hull[1].max(s[1])];
+            most = most.max(b);
+            let rise = 1.0 + flattest(hull).powi(2);
+            let gap = step * j.saturating_sub(i + 1) as f64;
+            reach = reach.min((v * rise / most).max(0.5 * gap * rise.sqrt()));
+        }
+        let (mut hull, mut most) = (slope, bend);
+        for j in (0..=i).rev() {
+            let (s, b) = pieces[j];
+            hull = [hull[0].min(s[0]), hull[1].max(s[1])];
+            most = most.max(b);
+            let rise = 1.0 + flattest(hull).powi(2);
+            let gap = step * i.saturating_sub(j + 1) as f64;
+            reach = reach.min((v * rise / most).max(0.5 * gap * rise.sqrt()));
         }
     }
     reach
+}
+
+/// A precomputed candidate curve with its certified reach and jet lookup table.
+#[derive(Clone, Debug)]
+struct Candidate {
+    curve: Curve,
+    span: [f64; 2],
+    reach: f64,
+    table: Vec<Jet>,
 }
 
 /// The mandrel with its spacers: a normalized density on the collar around the curve.
@@ -151,9 +175,39 @@ struct Collar {
     /// Distance of each spacer from the mandrel, and its width.
     offset: f64,
     width: f64,
+    /// Cached world-coordinate polylines `[wall_neg, wall_pos, mandrel, spacer_neg, spacer_pos]`.
+    lines: Option<[Vec<f64>; 5]>,
 }
 
 impl Collar {
+    fn from_parts(
+        curve: Curve,
+        span: [f64; 2],
+        reach: f64,
+        table: Vec<Jet>,
+        points: &[[f64; 2]],
+        w: &[f64],
+        delta: f64,
+        share: f64,
+    ) -> Option<Self> {
+        if reach.is_nan() || reach <= 0.0 {
+            return None;
+        }
+        let along = vec![1.0 / BINS as f64; BINS];
+        let mut c = Self {
+            curve,
+            span,
+            table,
+            wall: share * reach.min(4.0),
+            along,
+            offset: 0.0,
+            width: 1.0,
+            lines: None,
+        };
+        c.grow(points, w, delta).then_some(c)
+    }
+
+    #[cfg(test)]
     fn new(curve: Curve, span: [f64; 2], points: &[[f64; 2]], w: &[f64], delta: f64, share: f64) -> Option<Self> {
         let reach = match &curve {
             Curve::Circle { r, .. } => *r,
@@ -165,9 +219,17 @@ impl Collar {
         }
         let step = (span[1] - span[0]) / TABLE as f64;
         let table = (0..=TABLE).map(|i| curve.jet(span[0] + step * i as f64)).collect();
-        let along = vec![1.0 / BINS as f64; BINS];
-        let mut c = Self { curve, span, table, wall: share * reach.min(4.0), along, offset: 0.0, width: 1.0 };
-        c.grow(points, w, delta).then_some(c)
+        Self::from_parts(curve, span, reach, table, points, w, delta, share)
+    }
+
+    fn cache_lines(&mut self, f: &crate::samplers::pilot::Frame) {
+        self.lines = Some([
+            f.flat(&self.parallel(-self.wall)),
+            f.flat(&self.parallel(self.wall)),
+            f.flat(&self.parallel(0.0)),
+            f.flat(&self.parallel(-self.offset)),
+            f.flat(&self.parallel(self.offset)),
+        ]);
     }
 
     /// Fit the density along the curve and the spacers to the points inside the collar.
@@ -519,8 +581,14 @@ pub struct SmoSadp {
     delta: f64,
     reach: f64,
     pilot: Pilot,
+    post_pilot_rng: Option<Rng>,
+    post_setup_rng: Option<Rng>,
     cloud: (Vec<[f64; 2]>, Vec<f64>),
     light: Option<Light>,
+    /// Cached candidate curves + precomputed reaches & jet tables (independent of δ / reach).
+    candidates: Option<Vec<Candidate>>,
+    seed_lobes: Vec<Lobe>,
+    tail: Option<Tail>,
     print: Option<Print>,
     /// `Print::fixed` at every point of the cloud.
     fixed: Vec<[f64; 2]>,
@@ -536,8 +604,13 @@ impl SmoSadp {
             delta: slider(params[0], 0.55, 0.0, 1.5),
             reach: slider(params[1], 0.7, 0.25, 0.85),
             pilot: Pilot::new(&o.target),
+            post_pilot_rng: None,
+            post_setup_rng: None,
             cloud: (Vec::new(), Vec::new()),
             light: None,
+            candidates: None,
+            seed_lobes: Vec::new(),
+            tail: None,
             print: None,
             fixed: Vec::new(),
             rounds: 0,
@@ -550,21 +623,54 @@ impl SmoSadp {
     fn lay(&mut self) {
         let (points, w) = (&self.cloud.0, &self.cloud.1);
         let light = self.light.as_ref().unwrap();
-        let tail = Tail::fit(&self.pilot);
+        let tail = *self.tail.get_or_insert_with(|| Tail::fit(&self.pilot));
         let split = light.pupil == Pupil::Quadrupole;
-        let seeds = if split { light.spots() } else { Vec::new() };
-        let lobes = spread_lobes(points, w, LOBES, &seeds);
+        if self.seed_lobes.is_empty() {
+            let seeds = if split { light.spots() } else { Vec::new() };
+            self.seed_lobes = spread_lobes(points, w, LOBES, &seeds);
+        }
+        let lobes = &self.seed_lobes;
         let mut best = Print { collar: None, share: 0.0, lobes: lobes.clone(), tail };
         if !split {
+            if self.candidates.is_none() {
+                // Precompute exact certified reach and jet table for every candidate curve once;
+                // all candidates are scored on the full cloud (zero subsampling or truncation).
+                let mut cands = Vec::new();
+                for (curve, span) in curves(points, w) {
+                    let reach = match &curve {
+                        Curve::Circle { r, .. } => *r,
+                        Curve::Graph { p, .. } => certified_reach(p, span),
+                    };
+                    if reach.is_nan() || reach <= 0.0 {
+                        continue;
+                    }
+                    let step = (span[1] - span[0]) / TABLE as f64;
+                    let table: Vec<Jet> = (0..=TABLE).map(|i| curve.jet(span[0] + step * i as f64)).collect();
+                    cands.push(Candidate { curve, span, reach, table });
+                }
+                self.candidates = Some(cands);
+            }
             let mut score = f64::NEG_INFINITY;
-            for (curve, span) in curves(points, w) {
-                let collar = Collar::new(curve, span, points, w, self.delta, self.reach);
+            for cand in self.candidates.as_ref().unwrap() {
+                let collar = Collar::from_parts(
+                    cand.curve.clone(),
+                    cand.span,
+                    cand.reach,
+                    cand.table.clone(),
+                    points,
+                    w,
+                    self.delta,
+                    self.reach,
+                );
                 let print = Print { share: 0.85, collar, lobes: lobes.clone(), tail };
                 let fit = print.fit(points, w);
                 if print.collar.is_some() && fit > score {
                     (score, best) = (fit, print);
                 }
             }
+        }
+        if let Some(c) = &mut best.collar {
+            c.cache_lines(&self.pilot.frame);
         }
         self.fixed = points.iter().map(|u| best.fixed(*u)).collect();
         self.print = Some(best);
@@ -613,11 +719,13 @@ impl Sampler for SmoSadp {
         match self.stage() {
             0 => {
                 if self.pilot.step(o, rng) {
+                    self.post_pilot_rng = Some(rng.clone());
                     self.cloud = self.pilot.cloud();
                 }
             }
             1 => {
                 let (points, w) = self.pilot.condense(256, rng);
+                self.post_setup_rng = Some(rng.clone());
                 self.light = Some(Light::read(&points, &w));
             }
             2 => self.lay(),
@@ -738,12 +846,20 @@ impl Sampler for SmoSadp {
         }
         let Some(p) = &self.print else { return };
         if let Some(c) = &p.collar {
-            for r in [-c.wall, c.wall] {
-                s.path(Ink::Frame, &f.flat(&c.parallel(r)), 1.0, 0.45);
-            }
-            s.dashed(Ink::Frame, &f.flat(&c.parallel(0.0)), 1.8, 1.0);
-            for r in [-c.offset, c.offset] {
-                s.path(Ink::Secondary, &f.flat(&c.parallel(r)), 2.4, 0.9);
+            if let Some(lines) = &c.lines {
+                s.path(Ink::Frame, &lines[0], 1.0, 0.45);
+                s.path(Ink::Frame, &lines[1], 1.0, 0.45);
+                s.dashed(Ink::Frame, &lines[2], 1.8, 1.0);
+                s.path(Ink::Secondary, &lines[3], 2.4, 0.9);
+                s.path(Ink::Secondary, &lines[4], 2.4, 0.9);
+            } else {
+                for r in [-c.wall, c.wall] {
+                    s.path(Ink::Frame, &f.flat(&c.parallel(r)), 1.0, 0.45);
+                }
+                s.dashed(Ink::Frame, &f.flat(&c.parallel(0.0)), 1.8, 1.0);
+                for r in [-c.offset, c.offset] {
+                    s.path(Ink::Secondary, &f.flat(&c.parallel(r)), 2.4, 0.9);
+                }
             }
         }
         for l in p.lobes.iter().filter(|l| l.weight * (1.0 - p.share) > 0.01) {
@@ -753,6 +869,28 @@ impl Sampler for SmoSadp {
         if let Some((x, _)) = self.out.last() {
             s.marker(Ink::Accept, x, 4.5);
         }
+    }
+
+    fn refit_params(&mut self, params: [f64; 2], _o: &Oracle, rng: &mut Rng) -> Option<u64> {
+        let post_pilot = self.post_pilot_rng.as_ref()?.clone();
+        self.delta = slider(params[0], 0.55, 0.0, 1.5);
+        self.reach = slider(params[1], 0.7, 0.25, 0.85);
+        self.out = Weighted::new();
+        self.rounds = 0;
+        if self.light.is_none() {
+            let mut r = post_pilot;
+            let (points, w) = self.pilot.condense(256, &mut r);
+            self.post_setup_rng = Some(r);
+            self.light = Some(Light::read(&points, &w));
+        }
+        *rng = self.post_setup_rng.as_ref().unwrap().clone();
+        self.lay();
+        let print = self.print.as_mut().unwrap();
+        for _ in 0..FIT_ROUNDS * 4 {
+            print.refine(&self.cloud.0, &self.cloud.1, &self.fixed);
+        }
+        self.rounds = FIT_ROUNDS;
+        Some(PILOT_STEPS + 2 + FIT_ROUNDS as u64)
     }
 }
 

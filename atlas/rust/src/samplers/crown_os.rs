@@ -31,11 +31,12 @@ use crate::targets::{
     Target, TargetId, BOD_DAYS, BOD_DEMAND, BOD_SIGMA, COMB_SIGMA, COMB_T, COMB_Y, FAITHFUL_MIN, MIXTURE_SIGMA,
     SPIKE_SLAB,
 };
-use numenomics_algo::crown_os::{run_crown_os, CrownOsConfig, CrownOsRunOutput};
 use numenomics_core::cert::{
-    CrownOsCell, CrownOsTargetSpec, GuaranteeLevel, Interval, IntervalBoundTarget, ProofInputs,
+    verify_to_guarantee, CrownOsCell, CrownOsProofArtifact, CrownOsTargetSpec, GuaranteeLevel, Interval,
+    IntervalBoundTarget, ProofInputs, ProofKind, UnverifiedProofArtifact, VerificationTarget,
 };
-
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashSet};
 use std::f64::consts::PI;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -996,6 +997,340 @@ impl IntervalBoundTarget for AtlasBox {
 }
 
 // ---------------------------------------------------------------------------
+// Incremental BSP partition (mirrors `numenomics_algo::crown_os::run_crown_os`
+// bit-for-bit, resuming the priority queue across doubling budgets instead of
+// restarting from 1 cell on every step, and verifying via `CrownOsVerifier`).
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug)]
+struct OrderedGap(f64);
+
+impl PartialEq for OrderedGap {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_bits() == other.0.to_bits()
+    }
+}
+impl Eq for OrderedGap {}
+impl PartialOrd for OrderedGap {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for OrderedGap {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct BspCell {
+    lower: Vec<f64>,
+    upper: Vec<f64>,
+    linear_slope: Vec<f64>,
+    linear_intercept: f64,
+    mass_lo: f64,
+    mass_hi: f64,
+}
+
+fn eval_point_log_target(target: &dyn IntervalBoundTarget, x: &[f64]) -> Option<f64> {
+    let v = target.eval_log_density_point(x)?;
+    v.is_finite().then_some(v)
+}
+
+fn estimate_cell_slope(
+    target: &dyn IntervalBoundTarget,
+    lower: &[f64],
+    upper: &[f64],
+    mid: &mut [f64],
+) -> Vec<f64> {
+    let d = lower.len();
+    for j in 0..d {
+        mid[j] = f64::midpoint(lower[j], upper[j]);
+    }
+    let mut slope = vec![0.0; d];
+    for j in 0..d {
+        let width = upper[j] - lower[j];
+        let h = (width * 0.25).min(1e-4);
+        if h <= 0.0 || !h.is_finite() {
+            continue;
+        }
+        let orig = mid[j];
+        mid[j] = (orig + h).min(upper[j]);
+        let f_plus = eval_point_log_target(target, mid);
+        let x_plus = mid[j];
+        mid[j] = (orig - h).max(lower[j]);
+        let f_minus = eval_point_log_target(target, mid);
+        let x_minus = mid[j];
+        mid[j] = orig;
+        if let (Some(fp), Some(fm)) = (f_plus, f_minus) {
+            let dx = x_plus - x_minus;
+            if dx > 0.0 {
+                let g = (fp - fm) / dx;
+                if g.is_finite() {
+                    slope[j] = g;
+                }
+            }
+        }
+    }
+    slope
+}
+
+fn build_bsp_cell(
+    target: &dyn IntervalBoundTarget,
+    lower: Vec<f64>,
+    upper: Vec<f64>,
+    transcendental_env: f64,
+    use_tilted: bool,
+    mid_scratch: &mut [f64],
+) -> Result<BspCell, String> {
+    let dim = lower.len();
+    let slope = if use_tilted {
+        estimate_cell_slope(target, &lower, &upper, mid_scratch)
+    } else {
+        vec![0.0; dim]
+    };
+    let raw_intercept = target
+        .log_target_minus_affine_upper(&lower, &upper, &slope, 0.0)
+        .ok_or_else(|| "IntervalBoundTarget returned non-finite affine upper bound".to_owned())?;
+    let mut intercept = raw_intercept.next_up().next_up();
+    for _ in 0..8 {
+        let check = target
+            .log_target_minus_affine_upper(&lower, &upper, &slope, intercept)
+            .ok_or_else(|| "IntervalBoundTarget returned non-finite residual check".to_owned())?;
+        if check <= 0.0 {
+            break;
+        }
+        intercept = (intercept + check).next_up().next_up();
+    }
+    let mut log_vol = Interval::point(0.0);
+    let mut lin_max = Interval::point(intercept);
+    for j in 0..dim {
+        let lo = lower[j];
+        let hi = upper[j];
+        let a = slope[j];
+        let width = Interval::point(hi).sub(Interval::point(lo));
+        let log_w = Interval {
+            lo: Interval::ln_lower(width.lo),
+            hi: Interval::ln_upper(width.hi),
+        };
+        log_vol = Interval {
+            lo: if log_vol.lo.is_finite() && log_w.lo.is_finite() {
+                (log_vol.lo + log_w.lo).next_down()
+            } else {
+                f64::NEG_INFINITY
+            },
+            hi: (log_vol.hi + log_w.hi).next_up(),
+        };
+        let corner = if a >= 0.0 { hi } else { lo };
+        lin_max = lin_max.add(Interval::point(a).mul(Interval::point(corner)));
+    }
+    let log_iv = target
+        .log_target_interval(&lower, &upper)
+        .ok_or_else(|| "IntervalBoundTarget returned non-finite log_target_interval".to_owned())?;
+    let log_mass_lo = if log_vol.lo.is_finite() {
+        (log_iv.lo + log_vol.lo).next_down()
+    } else {
+        f64::NEG_INFINITY
+    };
+    let mass_lo = (Interval::exp_lower(log_mass_lo) - transcendental_env)
+        .next_down()
+        .next_down()
+        .max(0.0);
+    let log_mass_hi = (lin_max.hi + log_vol.hi).next_up();
+    let mass_hi = (Interval::exp_upper(log_mass_hi) + transcendental_env)
+        .next_up()
+        .next_up();
+    if !mass_lo.is_finite() || !mass_hi.is_finite() {
+        return Err("CROWN-OS* cell mass bounds overflowed to non-finite".to_owned());
+    }
+    Ok(BspCell {
+        lower,
+        upper,
+        linear_slope: slope,
+        linear_intercept: intercept,
+        mass_lo,
+        mass_hi,
+    })
+}
+
+struct BspPartition {
+    tilted: bool,
+    transcendental_env: f64,
+    target_relative_gap: f64,
+    exterior_tail: f64,
+    total_lo: f64,
+    total_hi: f64,
+    cells: Vec<BspCell>,
+    heap: BinaryHeap<(OrderedGap, Reverse<usize>)>,
+    mid_scratch: Vec<f64>,
+    failed: Option<String>,
+}
+
+impl BspPartition {
+    fn new(tilted: bool) -> Self {
+        Self {
+            tilted,
+            transcendental_env: 1e-12,
+            target_relative_gap: 1e-3,
+            exterior_tail: 0.0,
+            total_lo: 0.0,
+            total_hi: 0.0,
+            cells: Vec::new(),
+            heap: BinaryHeap::new(),
+            mid_scratch: vec![0.0; 2],
+            failed: None,
+        }
+    }
+
+    /// Resume splitting until `cells.len() == max_cells` or the relative gap converges.
+    fn advance(&mut self, target: &AtlasBox, max_cells: usize) -> Result<(), String> {
+        if let Some(e) = &self.failed {
+            return Err(e.clone());
+        }
+        if self.cells.is_empty() {
+            self.exterior_tail = target
+                .exterior_tail_upper_bound(&target.lo, &target.hi)
+                .ok_or_else(|| "target did not supply a finite exterior tail upper bound".to_owned())?;
+            match build_bsp_cell(
+                target,
+                target.lo.to_vec(),
+                target.hi.to_vec(),
+                self.transcendental_env,
+                self.tilted,
+                &mut self.mid_scratch,
+            ) {
+                Ok(root) => {
+                    self.total_lo = root.mass_lo;
+                    self.total_hi = self.exterior_tail + root.mass_hi;
+                    self.heap.push((OrderedGap((root.mass_hi - root.mass_lo).max(0.0)), Reverse(0)));
+                    self.cells.push(root);
+                }
+                Err(e) => {
+                    self.failed = Some(e.clone());
+                    return Err(e);
+                }
+            }
+        }
+        while self.cells.len() < max_cells {
+            if self.total_hi > 0.0 && (self.total_hi - self.total_lo) / self.total_hi <= self.target_relative_gap {
+                break;
+            }
+            let Some((OrderedGap(worst_gap), Reverse(worst_idx))) = self.heap.pop() else {
+                break;
+            };
+            if worst_gap <= 0.0 {
+                break;
+            }
+            let parent = &self.cells[worst_idx];
+            let mut split_axis = 0_usize;
+            let mut best_score = -1.0_f64;
+            for j in 0..2 {
+                let width = parent.upper[j] - parent.lower[j];
+                let score = width * (1.0 + parent.linear_slope[j].abs());
+                if score > best_score {
+                    best_score = score;
+                    split_axis = j;
+                }
+            }
+            let mid = f64::midpoint(parent.lower[split_axis], parent.upper[split_axis]);
+            if !(mid > parent.lower[split_axis] && mid < parent.upper[split_axis]) {
+                break;
+            }
+            let mut left_hi = parent.upper.clone();
+            left_hi[split_axis] = mid;
+            let mut right_lo = parent.lower.clone();
+            right_lo[split_axis] = mid;
+            let left_lo = parent.lower.clone();
+            let right_hi = parent.upper.clone();
+            let left_cell = match build_bsp_cell(
+                target,
+                left_lo,
+                left_hi,
+                self.transcendental_env,
+                self.tilted,
+                &mut self.mid_scratch,
+            ) {
+                Ok(c) => c,
+                Err(e) => {
+                    self.failed = Some(e.clone());
+                    return Err(e);
+                }
+            };
+            let right_cell = match build_bsp_cell(
+                target,
+                right_lo,
+                right_hi,
+                self.transcendental_env,
+                self.tilted,
+                &mut self.mid_scratch,
+            ) {
+                Ok(c) => c,
+                Err(e) => {
+                    self.failed = Some(e.clone());
+                    return Err(e);
+                }
+            };
+            self.total_lo =
+                (self.total_lo - self.cells[worst_idx].mass_lo + left_cell.mass_lo + right_cell.mass_lo).max(0.0);
+            self.total_hi = (self.total_hi - self.cells[worst_idx].mass_hi + left_cell.mass_hi + right_cell.mass_hi)
+                .max(self.exterior_tail);
+            let left_gap = (left_cell.mass_hi - left_cell.mass_lo).max(0.0);
+            let right_gap = (right_cell.mass_hi - right_cell.mass_lo).max(0.0);
+            self.cells[worst_idx] = left_cell;
+            let right_idx = self.cells.len();
+            self.cells.push(right_cell);
+            self.heap.push((OrderedGap(left_gap), Reverse(worst_idx)));
+            self.heap.push((OrderedGap(right_gap), Reverse(right_idx)));
+        }
+        Ok(())
+    }
+
+    fn export(&self) -> (Vec<CrownOsCell>, f64, f64) {
+        let mut total_lo = 0.0_f64;
+        let mut total_hi = 0.0_f64;
+        let mut proof_cells = Vec::with_capacity(self.cells.len());
+        for c in &self.cells {
+            total_lo = (total_lo + c.mass_lo).next_down().max(0.0);
+            total_hi = (total_hi + c.mass_hi).next_up();
+            proof_cells.push(CrownOsCell {
+                lower: c.lower.clone(),
+                upper: c.upper.clone(),
+                linear_slope: c.linear_slope.clone(),
+                linear_intercept: c.linear_intercept,
+                claimed_cell_mass_upper: c.mass_hi,
+            });
+        }
+        let claimed_lower = total_lo.next_down().max(0.0);
+        let claimed_upper = (total_hi + self.exterior_tail).next_up().next_up();
+        (proof_cells, claimed_lower, claimed_upper)
+    }
+
+    fn verify(&self, target: &Arc<AtlasBox>) -> (Vec<CrownOsCell>, f64, f64, GuaranteeLevel) {
+        let (proof_cells, claimed_lower, claimed_upper) = self.export();
+        let spec = CrownOsTargetSpec {
+            domain_lower: target.lo.to_vec(),
+            domain_upper: target.hi.to_vec(),
+            target: target.clone(),
+        };
+        let artifact = UnverifiedProofArtifact {
+            target_digest: target.target_digest(),
+            claimed_lower,
+            claimed_upper,
+            proof_kind: ProofKind::CrownOs,
+            proof_inputs: ProofInputs::CrownOs(CrownOsProofArtifact {
+                domain_lower: spec.domain_lower.clone(),
+                domain_upper: spec.domain_upper.clone(),
+                cells: proof_cells.clone(),
+                exterior_tail_ceiling: self.exterior_tail,
+                transcendental_error_envelope: self.transcendental_env,
+            }),
+        };
+        let guarantee = verify_to_guarantee(&artifact, &VerificationTarget::CrownOs(&spec));
+        (proof_cells, claimed_lower, claimed_upper, guarantee)
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The sampler
 // ---------------------------------------------------------------------------
 
@@ -1013,10 +1348,14 @@ pub struct CrownOs {
     /// The tilted envelope was the tighter one in the last refinement.
     tilt_kept: bool,
     target: Arc<AtlasBox>,
+    flat_bsp: BspPartition,
+    tilted_bsp: Option<BspPartition>,
     budgets: Vec<usize>,
     next_budget: usize,
     stage: Stage,
     cells: Vec<CrownOsCell>,
+    /// Precomputed `(world_rect, alpha)` for each cell so 65Hz `scene()` avoids `exp_m1` per cell.
+    cached_rects: Vec<([f64; 4], f64)>,
     new_cells: Vec<bool>,
     z: Option<(f64, f64)>,
     certificate: String,
@@ -1063,15 +1402,19 @@ impl CrownOs {
             budgets.push(b);
             b *= 2;
         }
+        let tilted = params[1].is_finite() && params[1] >= 0.5;
         Self {
             max_cells,
-            tilted: params[1].is_finite() && params[1] >= 0.5,
+            tilted,
             tilt_kept: false,
             target,
+            flat_bsp: BspPartition::new(false),
+            tilted_bsp: tilted.then(|| BspPartition::new(true)),
             budgets,
             next_budget: 0,
             stage: if supported { Stage::Survey } else { Stage::Failed },
             cells: Vec::new(),
+            cached_rects: Vec::new(),
             new_cells: Vec::new(),
             z: None,
             certificate: String::new(),
@@ -1162,80 +1505,70 @@ impl CrownOs {
         ok
     }
 
-    /// Partition into at most `max_cells` cells, with a certified envelope on each.
-    fn partition(&self, max_cells: usize, tilted: bool) -> Result<(CrownOsRunOutput, Vec<CrownOsCell>), String> {
-        let spec = CrownOsTargetSpec {
-            domain_lower: self.target.lo.to_vec(),
-            domain_upper: self.target.hi.to_vec(),
-            target: self.target.clone(),
-        };
-        let config = CrownOsConfig {
-            max_cells,
-            n_exact_samples: 0,
-            use_tilted_envelopes: tilted,
-            ..CrownOsConfig::default()
-        };
-        let out = run_crown_os(&spec, &config).map_err(|e| e.to_string())?;
-        match &out.proof_artifact.proof_inputs {
-            ProofInputs::CrownOs(p) => {
-                let cells = p.cells.clone();
-                Ok((out, cells))
-            }
-            _ => Err("The engine returned no partition.".into()),
-        }
-    }
-
-    /// Refine to `max_cells` and keep the tighter envelope. Every certified envelope gives exact
-    /// draws, but the engine takes a tilt from the slope at the centre of a cell, and on a wide
-    /// cell that can be far looser than no tilt, or overflow.
+    /// Incrementally refine to `max_cells` and keep the tighter certified envelope. Every
+    /// certified envelope gives exact draws, but the engine takes a tilt from the slope at the
+    /// centre of a cell, and on a wide cell that can be far looser than no tilt, or overflow.
     fn refine(&mut self, o: &Oracle, max_cells: usize) -> bool {
         let before = self.target.point_evals();
-        let mut best = self.partition(max_cells, false);
+
+        let flat_res = self.flat_bsp.advance(&self.target, max_cells);
+        let tilted_res = self
+            .tilted_bsp
+            .as_mut()
+            .map(|b| b.advance(&self.target, max_cells));
+
+        let mass = |cells: &[CrownOsCell]| log_masses(cells).map(f64::exp).sum::<f64>();
         self.tilt_kept = false;
-        if self.tilted {
-            let mass = |cells: &[CrownOsCell]| log_masses(cells).map(f64::exp).sum::<f64>();
-            if let Ok(tilted) = self.partition(max_cells, true) {
-                let certified = matches!(tilted.0.evidence_result.guarantee(), GuaranteeLevel::Certified(_));
-                if certified && best.as_ref().map_or(true, |flat| mass(&tilted.1) < mass(&flat.1)) {
-                    best = Ok(tilted);
-                    self.tilt_kept = true;
-                }
+
+        // Verify via CrownOsVerifier at every budget (matching run_crown_os exactly so
+        // intermediate frames always display certified bounds and never select an uncertified tilt).
+        let mut best = flat_res.map(|()| self.flat_bsp.verify(&self.target));
+        if let Some(Ok(())) = tilted_res {
+            let (t_cells, t_lo, t_hi, t_g) = self.tilted_bsp.as_ref().unwrap().verify(&self.target);
+            let certified = matches!(t_g, GuaranteeLevel::Certified(_));
+            if certified && best.as_ref().map_or(true, |f| mass(&t_cells) < mass(&f.0)) {
+                best = Ok((t_cells, t_lo, t_hi, t_g));
+                self.tilt_kept = true;
             }
         }
+        let chosen = best.map(|(cells, claimed_lo, claimed_hi, g)| {
+            let (lo, hi, cert) = match g {
+                GuaranteeLevel::Certified(c) => (c.verified_lower(), c.verified_upper(), "certified".to_string()),
+                GuaranteeLevel::Uncertified { reason } => {
+                    (claimed_lo, claimed_hi, format!("not certified: {reason:?}"))
+                }
+                other => (claimed_lo, claimed_hi, format!("{other:?}")),
+            };
+            (cells, lo, hi, cert)
+        });
+
         o.tick(self.target.point_evals() - before);
-        let (out, cells) = match best {
-            Ok(best) => best,
+        let (cells, lo, hi, cert) = match chosen {
+            Ok(v) => v,
             Err(e) => {
                 self.error = Some(e);
                 self.stage = Stage::Failed;
                 return false;
             }
         };
-        let old: Vec<[f64; 4]> = self
-            .cells
-            .iter()
-            .map(|c| [c.lower[0], c.lower[1], c.upper[0], c.upper[1]])
-            .collect();
+
+        let key = |c: &CrownOsCell| [c.lower[0].to_bits(), c.lower[1].to_bits(), c.upper[0].to_bits(), c.upper[1].to_bits()];
+        let old: HashSet<[u64; 4]> = self.cells.iter().map(key).collect();
         self.cells = cells;
-        self.new_cells = self
+        self.new_cells = self.cells.iter().map(|c| !old.contains(&key(c))).collect();
+        let total: f64 = self.cells.iter().map(|c| c.claimed_cell_mass_upper).sum();
+        let n = self.cells.len().max(1) as f64;
+        self.cached_rects = self
             .cells
             .iter()
-            .map(|c| !old.contains(&[c.lower[0], c.lower[1], c.upper[0], c.upper[1]]))
+            .map(|c| {
+                let r = self.target.rect(c);
+                let share = if total > 0.0 { c.claimed_cell_mass_upper / total } else { 0.0 };
+                let a = 0.15 + 0.85 * (share * n / 4.0).sqrt().min(1.0);
+                (r, a)
+            })
             .collect();
         let shift = self.target.shift;
-        let (lo, hi, cert) = match out.evidence_result.guarantee() {
-            GuaranteeLevel::Certified(c) => (c.verified_lower(), c.verified_upper(), "certified".to_string()),
-            GuaranteeLevel::Uncertified { reason } => (
-                out.proof_artifact.claimed_lower,
-                out.proof_artifact.claimed_upper,
-                format!("not certified: {reason:?}"),
-            ),
-            other => (
-                out.proof_artifact.claimed_lower,
-                out.proof_artifact.claimed_upper,
-                format!("{other:?}"),
-            ),
-        };
         self.z = Some((lo.ln() + shift, hi.ln() + shift));
         self.certificate = cert;
         true
@@ -1373,16 +1706,7 @@ impl Sampler for CrownOs {
     }
 
     fn scene(&self, s: &mut Scene) {
-        let total: f64 = self.cells.iter().map(|c| c.claimed_cell_mass_upper).sum();
-        let n = self.cells.len().max(1) as f64;
-        for (c, &fresh) in self.cells.iter().zip(&self.new_cells) {
-            let r = self.target.rect(c);
-            let share = if total > 0.0 {
-                c.claimed_cell_mass_upper / total
-            } else {
-                0.0
-            };
-            let a = 0.15 + 0.85 * (share * n / 4.0).sqrt().min(1.0);
+        for (&(r, a), &fresh) in self.cached_rects.iter().zip(&self.new_cells) {
             s.rect(Ink::Field, r, a, flag::FILLED);
             if fresh && self.stage == Stage::Refine {
                 s.rect(Ink::Focus, r, 0.9, flag::DASHED);
@@ -1390,7 +1714,7 @@ impl Sampler for CrownOs {
         }
         if let Some(x) = self.last {
             let holds = |r: &[f64; 4]| (0..2).all(|j| x[j] >= r[j] && x[j] <= r[j + 2]);
-            if let Some(r) = self.cells.iter().map(|c| self.target.rect(c)).find(holds) {
+            if let Some(&(r, _)) = self.cached_rects.iter().find(|(r, _)| holds(r)) {
                 s.rect(Ink::Focus, r, 0.9, 0);
             }
             s.ring(Ink::Accept, x, 6.0, 0.95);
@@ -1682,5 +2006,62 @@ mod tests {
         // Beyond radius 30 the exact share is (1 + 900 / 1.8)^-0.9 = 0.37%.
         let far = xy().filter(|c| quad(c) > 900.0).count() as f64 / n as f64;
         assert!((far - 0.00371).abs() < 0.0012, "student_t: {far} beyond radius 30");
+    }
+
+    #[test]
+    fn incremental_bsp_matches_run_crown_os_bit_for_bit() {
+        use numenomics_algo::crown_os::{run_crown_os, CrownOsConfig};
+        for (id, tilted) in [
+            (TargetId::Banana, false),
+            (TargetId::FourModes, false),
+            (TargetId::FourModes, true),
+        ] {
+            let mut raw = AtlasBox::new(Target::new(id, 1));
+            // Match CrownOs::survey() scale shift so wide cells stay in finite exponent range.
+            let [l, r, b, top] = raw.target.bounds();
+            let mut shift = f64::NEG_INFINITY;
+            for i in 0..=32 {
+                for j in 0..=32 {
+                    shift = shift.max(raw.target.log_prob([
+                        l + (r - l) * i as f64 / 32.0,
+                        b + (top - b) * j as f64 / 32.0,
+                    ]));
+                }
+            }
+            raw.shift = shift;
+            let t = Arc::new(raw);
+            let spec = CrownOsTargetSpec {
+                domain_lower: t.lo.to_vec(),
+                domain_upper: t.hi.to_vec(),
+                target: t.clone(),
+            };
+            let cfg = CrownOsConfig {
+                max_cells: 128,
+                n_exact_samples: 0,
+                use_tilted_envelopes: tilted,
+                ..CrownOsConfig::default()
+            };
+            let full = run_crown_os(&spec, &cfg).unwrap();
+            let ProofInputs::CrownOs(ref full_inputs) = full.proof_artifact.proof_inputs else {
+                panic!("missing CrownOs proof inputs");
+            };
+
+            let mut inc = BspPartition::new(tilted);
+            for budget in [1, 2, 4, 8, 16, 32, 64, 128] {
+                inc.advance(&t, budget).unwrap();
+            }
+            let (inc_cells, inc_lo, inc_hi, guarantee) = inc.verify(&t);
+            assert!(matches!(guarantee, GuaranteeLevel::Certified(_)));
+            assert_eq!(inc_cells.len(), full_inputs.cells.len());
+            assert_eq!(inc_lo.to_bits(), full.proof_artifact.claimed_lower.to_bits());
+            assert_eq!(inc_hi.to_bits(), full.proof_artifact.claimed_upper.to_bits());
+            for (a, b) in inc_cells.iter().zip(&full_inputs.cells) {
+                assert_eq!(a.lower, b.lower);
+                assert_eq!(a.upper, b.upper);
+                assert_eq!(a.linear_slope, b.linear_slope);
+                assert_eq!(a.linear_intercept.to_bits(), b.linear_intercept.to_bits());
+                assert_eq!(a.claimed_cell_mass_upper.to_bits(), b.claimed_cell_mass_upper.to_bits());
+            }
+        }
     }
 }

@@ -20,7 +20,7 @@ use crate::core::{at, mat, modes, DrawKind, Draws, Metric, Narration, Oracle, Ph
 use crate::nmx::NmxTarget;
 use crate::rng::Rng;
 use crate::samplers::psis_is::{
-    engine_seed, k_regime, k_tone, kish_ess_log, log_sum_exp, pareto_k, push_log_weighted, weighted_particles,
+    engine_seed, k_regime, k_tone, kish_ess_log, log_sum_exp, push_log_weighted, weighted_particles, CachedParetoK,
 };
 use crate::scene::{flag, Ink, Scene};
 use numenomics_algo::jet_sheaf::{run_jet_sheaf_local, AffineChartSpec, JetSheafConfig};
@@ -88,6 +88,7 @@ pub struct JetIs {
     recent: VecDeque<Ray>,
     per_chart: Vec<usize>,
     log_w: Vec<f64>,
+    pareto_k: CachedParetoK,
     draws: Draws,
     reference: f64,
     engine_error: Option<String>,
@@ -117,6 +118,7 @@ impl JetIs {
             recent: VecDeque::new(),
             per_chart: Vec::new(),
             log_w: Vec::new(),
+            pareto_k: CachedParetoK::default(),
             draws: Draws::new(DrawKind::Weighted),
             reference: f64::NEG_INFINITY,
             engine_error: None,
@@ -222,6 +224,7 @@ impl Sampler for JetIs {
                     return false;
                 };
                 self.log_w.push(r.log_w);
+                self.pareto_k.update(&self.log_w);
                 if let Some(n) = self.per_chart.get_mut(r.chart) {
                     *n += 1;
                 }
@@ -246,7 +249,7 @@ impl Sampler for JetIs {
                 ),
                 Tone::Secondary,
             ),
-            Stage::Draw => match (self.log_w.len() >= 64).then(|| pareto_k(&self.log_w)).flatten() {
+            Stage::Draw => match self.pareto_k.get() {
                 Some(k) => Phase::new(
                     format!(
                         "Jet rays from {} charts, k̂ = {:.2} ({})",
@@ -312,7 +315,7 @@ impl Sampler for JetIs {
             let lz = log_sum_exp(&self.log_w) - (self.log_w.len() as f64).ln();
             out.push(Metric::new("log Ẑ", format!("{:.2}", lz)));
         }
-        if let Some(k) = pareto_k(&self.log_w) {
+        if let Some(k) = self.pareto_k.get() {
             out.push(Metric::new("Pareto k̂", format!("{:.2}", k)));
         }
         if let Some(e) = &self.engine_error {

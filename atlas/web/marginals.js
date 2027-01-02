@@ -3,47 +3,92 @@ export function exactDensity(mass, total) {
   return mass.map((v) => (v / (total || 1)) * mass.length);
 }
 
-// Distribute each bin's mass over its own truncated kernel, including at the edges.
-function smoothBins(mass, sigma) {
-  const n = mass.length,
-    radius = Math.min(n - 1, Math.ceil(4 * sigma)),
-    kernel = Array.from({ length: radius + 1 }, (_, i) => Math.exp(-0.5 * (i / sigma) ** 2)),
-    out = new Float64Array(n);
-  for (let j = 0; j < n; j++) {
-    if (!mass[j]) continue;
-    const lo = Math.max(0, j - radius),
-      hi = Math.min(n - 1, j + radius);
-    let sum = 0;
-    for (let i = lo; i <= hi; i++) sum += kernel[Math.abs(i - j)];
-    for (let i = lo; i <= hi; i++) out[i] += (mass[j] / sum) * kernel[Math.abs(i - j)];
+// Reusable scratch buffers (zero per-call GC allocations).
+let cap = 0;
+let massBuf = new Float64Array(0);
+let pilotBuf = new Float64Array(0);
+let kernelBuf = new Float64Array(0);
+let kPrefixBuf = new Float64Array(0);
+
+function ensureScratch(n) {
+  if (n <= cap) return;
+  cap = n;
+  massBuf = new Float64Array(n);
+  pilotBuf = new Float64Array(n);
+  kernelBuf = new Float64Array(n);
+  kPrefixBuf = new Float64Array(n);
+}
+
+// Distribute each bin's mass over its exact truncated Gaussian kernel, including
+// at the edges, using preallocated scratch buffers and O(1) prefix-sum normalization.
+function smoothBinsInto(mass, n, sigma, out) {
+  const radius = Math.min(n - 1, Math.ceil(4 * sigma));
+  const inv2s2 = -0.5 / (sigma * sigma);
+  const kernel = kernelBuf;
+  const kPrefix = kPrefixBuf;
+  let kp = 0;
+  for (let d = 0; d <= radius; d++) {
+    const kv = Math.exp(inv2s2 * d * d);
+    kernel[d] = kv;
+    kp += kv;
+    kPrefix[d] = kp;
   }
-  return out;
+  out.fill(0, 0, n);
+  for (let j = 0; j < n; j++) {
+    const mj = mass[j];
+    if (!mj) continue;
+    const lo = j > radius ? j - radius : 0;
+    const hi = j + radius < n ? j + radius : n - 1;
+    const sum = kPrefix[hi - j] + kPrefix[j - lo] - 1.0;
+    const scale = mj / sum;
+    for (let i = lo; i <= j; i++) out[i] += scale * kernel[j - i];
+    for (let i = j + 1; i <= hi; i++) out[i] += scale * kernel[i - j];
+  }
 }
 
 export function empiricalDensity(hist, count) {
-  const n = hist.length,
-    total = hist.reduce((a, b) => a + b, 0);
+  const n = hist.length;
+  let total = 0;
+  for (let i = 0; i < n; i++) total += hist[i];
   if (!total) return new Float64Array(n);
-  const mass = hist.map((v) => v / total),
-    samples = Math.max(1, count ?? total);
+  ensureScratch(n);
+  const mass = massBuf;
+  const invTotal = 1 / total;
+  let mean = 0;
+  for (let i = 0; i < n; i++) {
+    const p = hist[i] * invTotal;
+    mass[i] = p;
+    mean += p * i;
+  }
+  let variance = 0;
+  for (let i = 0; i < n; i++) {
+    const d = i - mean;
+    variance += mass[i] * d * d;
+  }
+  const samples = Math.max(1, count ?? total);
   // Gaussian plug-in bandwidth in bins. Estimate integrated squared curvature
   // on a pilot curve so narrow modes get less blur than smooth marginals.
   const floor = Math.max(0.55, (0.18 * n) / samples ** 0.6);
-  const mean = mass.reduce((sum, p, i) => sum + p * i, 0);
-  const variance = mass.reduce((sum, p, i) => sum + p * (i - mean) ** 2, 0);
   let sigma = Math.max(floor, Math.sqrt(variance) * samples ** -0.2);
+  const twoSqrtPi = 2 * Math.sqrt(Math.PI);
   for (let pass = 0; pass < 4; pass++) {
-    const pilot = smoothBins(mass, sigma);
+    smoothBinsInto(mass, n, sigma, pilotBuf);
     let roughness = 0;
-    for (let i = 1; i < n - 1; i++) roughness += (pilot[i - 1] - 2 * pilot[i] + pilot[i + 1]) ** 2;
-    sigma = Math.max(floor, Math.min(n / 8, (2 * Math.sqrt(Math.PI) * samples * roughness) ** -0.2));
+    for (let i = 1; i < n - 1; i++) {
+      const c = pilotBuf[i - 1] - 2 * pilotBuf[i] + pilotBuf[i + 1];
+      roughness += c * c;
+    }
+    sigma = Math.max(floor, Math.min(n / 8, (twoSqrtPi * samples * roughness) ** -0.2));
   }
-  return smoothBins(mass, sigma).map((v) => v * n);
+  const out = new Float64Array(n);
+  smoothBinsInto(mass, n, sigma, out);
+  for (let i = 0; i < n; i++) out[i] *= n;
+  return out;
 }
 
 export function stripScale(exact, empirical = []) {
   let max = 0;
-  for (const v of exact) if (v > max) max = v;
-  for (const v of empirical) if (v > max) max = v;
+  for (let i = 0; i < exact.length; i++) if (exact[i] > max) max = exact[i];
+  for (let i = 0; i < empirical.length; i++) if (empirical[i] > max) max = empirical[i];
   return 1.15 * (max || 1);
 }

@@ -133,6 +133,8 @@ pub fn moments(points: &[[f64; 2]], w: &[f64]) -> ([f64; 2], [[f64; 2]; 2]) {
 const SIDE: usize = 16;
 /// Kernel widths of the later rounds, in strata.
 const WIDTHS: [f64; 4] = [0.5, 0.3, 0.18, 0.12];
+/// Exact number of `Pilot::step` micro-steps needed to complete a pilot survey.
+pub const PILOT_STEPS: u64 = (SIDE + WIDTHS.len()) as u64;
 const KERNELS: usize = 128;
 /// Kernels start from a tempered cloud with at least this effective size.
 const SPREAD: f64 = 40.0;

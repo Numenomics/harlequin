@@ -41,6 +41,9 @@ pub mod op {
     /// A falling particle: a path of `[x, y, h]` triples with a disc at its end. `h` is 1 on a
     /// plane above the surface and 0 on the ground. The planar plot shows its shadow.
     pub const FALL: u32 = 13;
+    /// A compact regular-grid scalar field `[xmin, xmax, ymin, ymax, nx, ny, v_0, ..., v_{nx*ny-1}]`,
+    /// row-major from `ymin` (row 0) up to `ymax` (row `ny - 1`). Rendered as a smooth texture in 2D.
+    pub const RASTER: u32 = 14;
 }
 
 pub mod flag {
@@ -265,5 +268,16 @@ impl Scene {
         self.labels.push(text.into());
         self.header(op::LABEL, ink, 1.0, 1.0, 0, 3);
         self.ops.extend_from_slice(&[at[0], at[1], idx as f64]);
+    }
+
+    /// A regular-grid scalar field over `bounds = [xmin, xmax, ymin, ymax]` with `nx * ny`
+    /// non-negative values in row-major order from `ymin` (row 0) up to `ymax` (row `ny - 1`).
+    pub fn raster(&mut self, ink: Ink, bounds: [f64; 4], nx: usize, ny: usize, values: &[f64], alpha: f64) {
+        if nx == 0 || ny == 0 || values.len() != nx * ny || !Self::finite(&bounds) || !Self::finite(values) {
+            return;
+        }
+        self.header(op::RASTER, ink, alpha, 0.0, 0, 6 + values.len());
+        self.ops.extend_from_slice(&[bounds[0], bounds[1], bounds[2], bounds[3], nx as f64, ny as f64]);
+        self.ops.extend_from_slice(values);
     }
 }

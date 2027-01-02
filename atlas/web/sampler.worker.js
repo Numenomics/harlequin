@@ -15,9 +15,8 @@ let running = false,
 let sent = 0,
   acknowledged = 0,
   lastPublication = 0,
-  lastSamples;
-
-const same = (a, b) => a.length === b?.length && a.every((v, i) => v === b[i]);
+  lastReadout = 0,
+  lastEpoch = -1;
 
 // The worker owns the only live chain. Backpressure limits the number of
 // snapshots in transit without coupling the number of steps to the display.
@@ -26,13 +25,22 @@ function publish(force = false, skipped = false) {
   if (!force && (sent !== acknowledged || now - lastPublication < 1000 / 65)) return;
   const ops = engine.scene();
   const count = engine.sample_count();
+  const drawKind = engine.draw_kind();
   const transfer = [ops.buffer];
-  // Most steps extend a trajectory and add no draw. Send the draws only when
-  // they change, so the page can keep its buffers and its histograms.
-  const latest = engine.samples(4000);
-  const samples = same(latest, lastSamples) ? undefined : (lastSamples = latest);
-  const marginals = samples && count ? engine.marginals(bins) : null;
-  if (marginals) transfer.push(marginals.buffer);
+  // Check monotonic draw_epoch in O(1) instead of scanning 12,000 floats at 65Hz.
+  // Transfer samples.buffer and marginals.buffer zero-copy whenever draws change.
+  const epoch = engine.draw_epoch();
+  let samples,
+    marginals = null;
+  if (epoch !== lastEpoch) {
+    lastEpoch = epoch;
+    samples = engine.samples(4000);
+    transfer.push(samples.buffer);
+    if (count) {
+      marginals = engine.marginals(bins);
+      transfer.push(marginals.buffer);
+    }
+  }
   let grid;
   if (surface) {
     for (let i = 0; i < ops.length; i += 6 + ops[i + 5]) {
@@ -44,6 +52,17 @@ function publish(force = false, skipped = false) {
       break;
     }
   }
+  // Single narrate() evaluation via narrate_step() + take_narration_chart().
+  // Throttle narration & metrics string formatting during fast playback (rate > 1).
+  const sendReadout = force || !running || rate <= 1 || now - lastReadout >= 50;
+  let narration, chart, metrics;
+  if (sendReadout) {
+    narration = engine.narrate_step();
+    chart = engine.take_narration_chart();
+    transfer.push(chart.buffer);
+    metrics = engine.metrics();
+    lastReadout = now;
+  }
   self.postMessage(
     {
       run,
@@ -54,16 +73,18 @@ function publish(force = false, skipped = false) {
       ops,
       samples,
       count,
+      drawKind,
+      drawRewriteEpoch: engine.draw_rewrite_epoch(),
       marginals,
       grid,
-      ess: count && engine.draw_kind() === 1 ? engine.ess() : undefined,
+      ess: count && drawKind === 1 ? engine.ess() : undefined,
       labels: engine.scene_labels(),
       stages: engine.stages(),
       phase: engine.phase_label(),
       evals: engine.evals(),
-      narration: engine.narration(),
-      chart: engine.narration_chart(),
-      metrics: engine.metrics(),
+      narration,
+      chart,
+      metrics,
       halted: engine.halted(),
       step: engine.micro_steps(),
       beat: beat(),
@@ -88,6 +109,7 @@ function rewind() {
   engine.free();
   engine = next;
   gridKind = 0;
+  lastEpoch = -1;
   const { then } = replay;
   replay = null;
   if (then) control(then);
@@ -144,7 +166,8 @@ self.onmessage = async ({ data: m }) => {
     bins = m.bins;
     surface = null;
     gridKind = 0;
-    lastSamples = null;
+    lastEpoch = -1;
+    lastReadout = 0;
     args = m.args;
     engine = new Engine(...args);
     if (m.stage !== undefined) engine.advance_to_stage(m.stage);
@@ -182,7 +205,7 @@ function control(m) {
     }
     return rewind();
   }
-  if (m.type === "checkpoint") cancelReplay();
+  if (m.type === "checkpoint" || m.type === "refit") cancelReplay();
   if (replay) {
     // Finish the replay first. A plain control must not replace a queued step.
     const queued = replay.then?.type;
@@ -192,9 +215,23 @@ function control(m) {
   const wasRunning = running;
   rate = m.rate;
   let skipped = false;
-  if (m.type === "checkpoint") {
+  if (m.type === "refit") {
+    const [p1, p2] = m.params;
+    args = [args[0], args[1], args[2], args[3], p1, p2];
+    if (!engine.refit_params(p1, p2)) {
+      // Fallback when pilot isn't frozen yet or method needs full rebuild.
+      engine.free();
+      engine = new Engine(...args);
+      if (m.stage !== undefined) engine.advance_to_stage(m.stage);
+    }
+    gridKind = 0;
+    lastEpoch = -1;
+  } else if (m.type === "checkpoint") {
     skipped = !engine.advance_to_stage(m.index);
-    if (!skipped) gridKind = 0;
+    if (!skipped) {
+      gridKind = 0;
+      lastEpoch = -1;
+    }
   } else if (m.type === "step") engine.step_micro();
   else if (m.type === "phase") engine.step_next_phase();
   else if (m.type === "draw") engine.step_draws(1);
