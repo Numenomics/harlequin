@@ -23,7 +23,7 @@ use serde_json::Value;
 use std::sync::{Arc, Mutex};
 
 const INITIAL_DRAWS: usize = 500;
-const REFILL_DRAWS: usize = 300;
+const REFILL_DRAWS: usize = 1000;
 const NAMES: [&str; 4] = [
     "Scout & symmetry",
     "Warmup & basin evidence",

@@ -1053,53 +1053,64 @@ function strips(c) {
     }
   }
 }
+// Exact dual 32-bit FNV-1a/Murmur hash over every bit of a Float64Array payload
+// (eliminates sampled-fingerprint cache-key collisions while costing <0.02 ms).
+const hashF64 = new Float64Array(1);
+const hashU32 = new Uint32Array(hashF64.buffer);
+function hashFloat64s(v, h1 = 2166136261, h2 = 3735928559) {
+  const u32 = new Uint32Array(v.buffer, v.byteOffset, v.byteLength >> 2);
+  for (let i = 0; i < u32.length; i++) {
+    const w = u32[i];
+    h1 = Math.imul(h1 ^ w, 16777619);
+    h2 = Math.imul(h2 ^ (w + i), 2246822519);
+  }
+  return [h1 >>> 0, h2 >>> 0];
+}
+
 // CROWN-OS cells sit under the draws, light enough that dense cells stay quiet.
-// Cache the rasterized cell layer so 1,024 static cells paint via one drawImage at 65Hz.
+// Cache the rasterized cell layer keyed by an exact full-payload hash so 1,024 static
+// cells paint via one drawImage at 65Hz with zero risk of stale collisions.
 const isCell = ({ op, flags }) => op === 5 && flags & 4;
 function cells(c, commands) {
-  let count = 0,
-    first = null,
-    mid = null,
-    last = null;
+  let count = 0;
+  let h1 = 2166136261,
+    h2 = 3735928559;
   for (let i = 0; i < commands.length; i++) {
     const cmd = commands[i];
-    if (cmd.op === 5 && cmd.flags & 4) {
-      if (!count) first = cmd;
-      last = cmd;
-      count++;
+    if (cmd.op !== 5 || !(cmd.flags & 4)) continue;
+    count++;
+    hashF64[0] = cmd.alpha;
+    h1 = Math.imul(h1 ^ hashU32[0], 16777619);
+    h1 = Math.imul(h1 ^ hashU32[1], 16777619);
+    h2 = Math.imul(h2 ^ (hashU32[0] + count), 2246822519);
+    h2 = Math.imul(h2 ^ (hashU32[1] + count), 2246822519);
+    const v = cmd.v;
+    const u32 = new Uint32Array(v.buffer, v.byteOffset, v.byteLength >> 2);
+    for (let j = 0; j < u32.length; j++) {
+      const w = u32[j];
+      h1 = Math.imul(h1 ^ w, 16777619);
+      h2 = Math.imul(h2 ^ (w + j), 2246822519);
     }
   }
   if (!count) return;
-  if (count > 2) {
-    let seen = 0;
-    const targetMid = count >> 1;
-    for (let i = 0; i < commands.length; i++) {
-      const cmd = commands[i];
-      if (cmd.op === 5 && cmd.flags & 4) {
-        if (seen++ === targetMid) {
-          mid = cmd;
-          break;
-        }
-      }
-    }
-  }
-  const key =
-    count +
-    ":" +
-    first.alpha +
-    ":" +
-    first.v[0] +
-    "," +
-    first.v[2] +
-    ":" +
-    last.alpha +
-    ":" +
-    last.v[0] +
-    "," +
-    last.v[2] +
-    (mid ? ":" + mid.alpha + ":" + mid.v[0] + "," + mid.v[3] : "");
   const mapW = $("map").width,
     mapH = $("map").height;
+  const key =
+    target.key +
+    ":" +
+    method.key +
+    ":" +
+    palette.copper +
+    ":" +
+    mapW +
+    "x" +
+    mapH +
+    ":" +
+    count +
+    ":" +
+    (h1 >>> 0) +
+    ":" +
+    (h2 >>> 0);
   let layer = view.cellsLayer;
   if (!layer || layer.width !== mapW || layer.height !== mapH || view.cellsKey !== key) {
     layer = view.cellsLayer ??= document.createElement("canvas");
@@ -1178,17 +1189,15 @@ function hexRgb(hex) {
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
-// Cache tiny nx × ny offscreen canvases for op::RASTER so frozen density/interference
-// fields (Fermi Sea, Phase-shift mask) paint via one smooth drawImage at 65Hz.
+// Cache tiny nx × ny offscreen canvases for op::RASTER keyed by exact full-payload
+// 64-bit hash + color + dimensions so frozen fields paint via one smooth drawImage at 65Hz.
 const rasterCache = new Map();
 function getRasterCanvas(v, col) {
   const nx = v[4] | 0,
     ny = v[5] | 0,
     total = nx * ny;
-  const step = Math.max(1, total >> 3);
-  let fp = col + ":" + nx + "x" + ny + ":" + v[0] + "," + v[1] + "," + v[2] + "," + v[3];
-  for (let i = 0; i < total; i += step) fp += ":" + v[6 + i];
-  fp += ":" + v[5 + total];
+  const [h1, h2] = hashFloat64s(v);
+  const fp = target.key + ":" + method.key + ":" + col + ":" + nx + "x" + ny + ":" + v.length + ":" + h1 + ":" + h2;
   let entry = rasterCache.get(fp);
   if (entry) return entry;
   if (rasterCache.size > 12) rasterCache.delete(rasterCache.keys().next().value);

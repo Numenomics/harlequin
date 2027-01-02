@@ -242,15 +242,12 @@ impl Smc {
         let mut db = left;
         if self.cess(left) < self.cess_share {
             let (mut lo, mut hi) = (0.0, left);
-            for iter in 0..50 {
+            for _ in 0..50 {
                 let mid = 0.5 * (lo + hi);
                 if self.cess(mid) >= self.cess_share {
                     lo = mid;
                 } else {
                     hi = mid;
-                }
-                if iter >= 15 && lo > 0.0 {
-                    break;
                 }
             }
             db = lo;

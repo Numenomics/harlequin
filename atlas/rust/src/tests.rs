@@ -305,6 +305,43 @@ fn refit_params_preserves_frozen_pilot_for_live_sliders() {
     }
 }
 
+/// Stepping -> refit_params -> stepping 5 more micro-steps -> clicking Back (replaying a fresh
+/// Engine from the same seed with the new params to `micro_steps() - 1`) must reproduce the exact
+/// `step_4` state bit-for-bit across all four live-slider samplers.
+#[test]
+fn back_replay_after_refit_params_matches_fresh_engine_bit_for_bit() {
+    for (method, target, p_init, p_new) in [
+        ("att_psm", "four_modes", [3.14, 0.08], [1.2, 0.08]),
+        ("att_psm", "four_modes", [3.14, 0.08], [2.1, 0.15]),
+        ("beckmann_coulomb", "four_modes", [3.0, 0.15], [4.5, 0.25]),
+        ("litho_ilt", "banana", [0.4, 20.0], [0.4, 30.0]),
+        ("litho_ilt", "banana", [0.4, 20.0], [0.6, 10.0]),
+        ("smo_sadp", "banana", [0.55, 0.7], [1.1, 0.5]),
+    ] {
+        let mut e = Engine::new(target, 1, method, 1710, p_init[0], p_init[1]);
+        assert_eq!(e.step_draws(3), 3, "{method}");
+        assert!(e.refit_params(p_new[0], p_new[1]), "{method}");
+        for _ in 0..4 {
+            e.step_micro();
+        }
+        let expected_samples = e.samples(10_000);
+        let expected_scene = e.scene();
+        let expected_narration = e.narration();
+        let expected_count = e.sample_count();
+        // Take a 5th micro-step, then simulate Back: replay a fresh Engine to `micro_steps() - 1`.
+        e.step_micro();
+        let target_step = e.micro_steps() as u64 - 1;
+        let mut replay = Engine::new(target, 1, method, 1710, p_new[0], p_new[1]);
+        while (replay.micro_steps() as u64) < target_step {
+            replay.step_micro();
+        }
+        assert_eq!(replay.sample_count(), expected_count, "{method}: draw count mismatch after Back");
+        assert_eq!(replay.samples(10_000), expected_samples, "{method}: samples mismatch after Back");
+        assert_eq!(replay.scene(), expected_scene, "{method}: scene mismatch after Back");
+        assert_eq!(replay.narration(), expected_narration, "{method}: narration mismatch after Back");
+    }
+}
+
 #[test]
 fn mbar_zero_alloc_lse_matches_reference() {
     use crate::samplers::mbar::mbar_log_weights;

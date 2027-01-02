@@ -15,7 +15,7 @@
 use crate::core::{at, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::{norm_cdf, norm_pdf, Rng};
 use crate::samplers::pilot::{
-    categorical, itinerary, moments, refit, slider, spread_lobes, Lobe, Pilot, Tail, Weighted,
+    categorical, itinerary, moments, refit, slider, spread_lobes, Lobe, Pilot, Tail, Weighted, PILOT_STEPS,
 };
 use crate::scene::{flag, Ink, Scene};
 use std::f64::consts::PI;
@@ -581,6 +581,8 @@ pub struct SmoSadp {
     delta: f64,
     reach: f64,
     pilot: Pilot,
+    post_pilot_rng: Option<Rng>,
+    post_setup_rng: Option<Rng>,
     cloud: (Vec<[f64; 2]>, Vec<f64>),
     light: Option<Light>,
     /// Cached candidate curves + precomputed reaches & jet tables (independent of δ / reach).
@@ -602,6 +604,8 @@ impl SmoSadp {
             delta: slider(params[0], 0.55, 0.0, 1.5),
             reach: slider(params[1], 0.7, 0.25, 0.85),
             pilot: Pilot::new(&o.target),
+            post_pilot_rng: None,
+            post_setup_rng: None,
             cloud: (Vec::new(), Vec::new()),
             light: None,
             candidates: None,
@@ -629,13 +633,10 @@ impl SmoSadp {
         let mut best = Print { collar: None, share: 0.0, lobes: lobes.clone(), tail };
         if !split {
             if self.candidates.is_none() {
-                // Quick 64-pt subsample pre-screen before running full certified_reach + full grow().
-                let stride = (points.len() / 64).max(1);
-                let sub_pts: Vec<[f64; 2]> = points.iter().step_by(stride).copied().collect();
-                let sub_w: Vec<f64> = w.iter().step_by(stride).copied().collect();
-                let raw_curves = curves(points, w);
-                let mut scored: Vec<(f64, Candidate)> = Vec::new();
-                for (curve, span) in raw_curves {
+                // Precompute exact certified reach and jet table for every candidate curve once;
+                // all candidates are scored on the full cloud (zero subsampling or truncation).
+                let mut cands = Vec::new();
+                for (curve, span) in curves(points, w) {
                     let reach = match &curve {
                         Curve::Circle { r, .. } => *r,
                         Curve::Graph { p, .. } => certified_reach(p, span),
@@ -645,29 +646,9 @@ impl SmoSadp {
                     }
                     let step = (span[1] - span[0]) / TABLE as f64;
                     let table: Vec<Jet> = (0..=TABLE).map(|i| curve.jet(span[0] + step * i as f64)).collect();
-                    let collar = Collar::from_parts(
-                        curve.clone(),
-                        span,
-                        reach,
-                        table.clone(),
-                        &sub_pts,
-                        &sub_w,
-                        self.delta,
-                        self.reach,
-                    );
-                    let cand = Candidate { curve, span, reach, table };
-                    if collar.is_some() {
-                        let print = Print { share: 0.85, collar, lobes: lobes.clone(), tail };
-                        let s = print.fit(&sub_pts, &sub_w);
-                        scored.push((s, cand));
-                    } else {
-                        scored.push((f64::NEG_INFINITY, cand));
-                    }
+                    cands.push(Candidate { curve, span, reach, table });
                 }
-                scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-                // Keep top 3 candidates for full-cloud evaluation and future live-slider refits.
-                scored.truncate(3);
-                self.candidates = Some(scored.into_iter().map(|(_, c)| c).collect());
+                self.candidates = Some(cands);
             }
             let mut score = f64::NEG_INFINITY;
             for cand in self.candidates.as_ref().unwrap() {
@@ -738,11 +719,13 @@ impl Sampler for SmoSadp {
         match self.stage() {
             0 => {
                 if self.pilot.step(o, rng) {
+                    self.post_pilot_rng = Some(rng.clone());
                     self.cloud = self.pilot.cloud();
                 }
             }
             1 => {
                 let (points, w) = self.pilot.condense(256, rng);
+                self.post_setup_rng = Some(rng.clone());
                 self.light = Some(Light::read(&points, &w));
             }
             2 => self.lay(),
@@ -888,25 +871,26 @@ impl Sampler for SmoSadp {
         }
     }
 
-    fn refit_params(&mut self, params: [f64; 2], _o: &Oracle, rng: &mut Rng) -> bool {
-        if !self.pilot.done() {
-            return false;
-        }
+    fn refit_params(&mut self, params: [f64; 2], _o: &Oracle, rng: &mut Rng) -> Option<u64> {
+        let post_pilot = self.post_pilot_rng.as_ref()?.clone();
         self.delta = slider(params[0], 0.55, 0.0, 1.5);
         self.reach = slider(params[1], 0.7, 0.25, 0.85);
         self.out = Weighted::new();
         self.rounds = 0;
         if self.light.is_none() {
-            let (points, w) = self.pilot.condense(256, rng);
+            let mut r = post_pilot;
+            let (points, w) = self.pilot.condense(256, &mut r);
+            self.post_setup_rng = Some(r);
             self.light = Some(Light::read(&points, &w));
         }
+        *rng = self.post_setup_rng.as_ref().unwrap().clone();
         self.lay();
         let print = self.print.as_mut().unwrap();
         for _ in 0..FIT_ROUNDS * 4 {
             print.refine(&self.cloud.0, &self.cloud.1, &self.fixed);
         }
         self.rounds = FIT_ROUNDS;
-        true
+        Some(PILOT_STEPS + 2 + FIT_ROUNDS as u64)
     }
 }
 

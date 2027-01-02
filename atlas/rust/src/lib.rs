@@ -60,12 +60,13 @@ impl Engine {
     }
 
     /// Update live slider parameters in-place when the sampler supports preserving its frozen
-    /// pilot. Returns `true` if handled in-place; returns `false` if the caller should fall back
-    /// to constructing a fresh `Engine`.
+    /// pilot. Restores `micro_steps` and `rng` to the exact post-setup state so `Back`/replay
+    /// remains bit-exact. Returns `true` if handled in-place; `false` if the caller should rebuild.
     pub fn refit_params(&mut self, p1: f64, p2: f64) -> bool {
-        if self.sampler.refit_params([p1, p2], &self.oracle, &mut self.rng) {
+        if let Some(base_micro_steps) = self.sampler.refit_params([p1, p2], &self.oracle, &mut self.rng) {
             self.params = [p1, p2];
             self.draws_done = self.sampler.draws().len() as u64;
+            self.micro_steps = base_micro_steps;
             true
         } else {
             false

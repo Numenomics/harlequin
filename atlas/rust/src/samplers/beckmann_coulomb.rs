@@ -16,13 +16,13 @@
 
 use crate::core::{at, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
-use crate::samplers::pilot::{categorical, dist2, itinerary, slider, Pilot, Weighted};
+use crate::samplers::pilot::{categorical, dist2, itinerary, slider, Pilot, Weighted, PILOT_STEPS};
 use crate::scene::{Ink, Scene};
 use std::f64::consts::TAU;
 
 /// Particles that fall together.
 const FLOCK: usize = 16;
-const CHARGES: usize = 96;
+const CHARGES: usize = 320;
 /// RK4 steps from the upper plane to the ground, and how many one micro-step takes.
 const STEPS: usize = 32;
 const STRIDE: usize = 4;
@@ -115,6 +115,8 @@ pub struct BeckmannCoulomb {
     eps: f64,
     pilot: Pilot,
     charges: Option<Charges>,
+    /// RNG snapshot right after `place_charges` completes, for bit-exact replay after refit.
+    post_setup_rng: Option<Rng>,
     /// The field direction on a coarse lattice as batched `[x0, y0, x1, y1]*` segments (shaft + barbs).
     compass_segs: Vec<f64>,
     ground: [f64; 4],
@@ -132,6 +134,7 @@ impl BeckmannCoulomb {
             eps: slider(params[1], 0.15, 0.02, 0.5),
             pilot: Pilot::new(&o.target),
             charges: None,
+            post_setup_rng: None,
             compass_segs: Vec::new(),
             ground: o.target.domain(),
             flock: Vec::new(),
@@ -184,6 +187,7 @@ impl BeckmannCoulomb {
 
     fn place_charges(&mut self, rng: &mut Rng) {
         let (at, w) = self.pilot.condense(CHARGES, rng);
+        self.post_setup_rng = Some(rng.clone());
         self.charges = Some(Charges { at, w });
         self.build_compass();
     }
@@ -328,9 +332,10 @@ impl Sampler for BeckmannCoulomb {
         }
     }
 
-    fn refit_params(&mut self, params: [f64; 2], _o: &Oracle, _rng: &mut Rng) -> bool {
-        if !self.pilot.done() || self.charges.is_none() {
-            return false;
+    fn refit_params(&mut self, params: [f64; 2], _o: &Oracle, rng: &mut Rng) -> Option<u64> {
+        let saved_rng = self.post_setup_rng.as_ref()?.clone();
+        if self.charges.is_none() {
+            return None;
         }
         self.z0 = slider(params[0], 3.0, 1.0, 6.0);
         self.eps = slider(params[1], 0.15, 0.02, 0.5);
@@ -339,7 +344,8 @@ impl Sampler for BeckmannCoulomb {
         self.before.clear();
         self.fallen = 0;
         self.out = Weighted::new();
-        true
+        *rng = saved_rng;
+        Some(PILOT_STEPS + 1)
     }
 }
 

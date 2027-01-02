@@ -15,7 +15,9 @@
 
 use crate::core::{at, mat, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
-use crate::samplers::pilot::{categorical, dist2, em_step, itinerary, slider, spread_lobes, Frame, Lobe, Pilot, Tail, Weighted};
+use crate::samplers::pilot::{
+    categorical, dist2, em_step, itinerary, slider, spread_lobes, Frame, Lobe, Pilot, Tail, Weighted, PILOT_STEPS,
+};
 use crate::scene::{flag, Ink, Scene};
 use std::f64::consts::PI;
 
@@ -181,6 +183,8 @@ pub struct AttPsm {
     phase: f64,
     eps: f64,
     pilot: Pilot,
+    /// RNG snapshot right after pilot completes (stages 1-2 do not consume RNG) for exact replay after refit.
+    post_pilot_rng: Option<Rng>,
     cloud: (Vec<[f64; 2]>, Vec<f64>),
     tail: Option<Tail>,
     cores: Vec<Lobe>,
@@ -206,6 +210,7 @@ impl AttPsm {
             phase: slider(params[0], PI, 0.0, PI),
             eps: slider(params[1], 0.08, 0.01, 0.25),
             pilot: Pilot::new(&o.target),
+            post_pilot_rng: None,
             cloud: (Vec::new(), Vec::new()),
             tail: None,
             cores: Vec::new(),
@@ -247,23 +252,21 @@ impl AttPsm {
                 bright.intensity(self.pilot.points[i], -1.0) / z * self.pilot.area(i) - self.pilot.weights[i]
             })
             .collect();
-        // Precompute smoothed excess once on a strided candidate subset (near(u) is invariant across
-        // assist picks, and terms beyond dist2 > 4.5 contribute < 1.2e-4).
-        let stride = (self.pilot.points.len() / 192).max(1);
+        // Precompute exact smoothed excess at every pilot point once outside the ASSIST loop
+        // (`near(u)` depends only on `pilot.points` and `excess`, so hoisting is bit-identical).
         let candidates: Vec<(f64, [f64; 2])> = self
             .pilot
             .points
             .iter()
-            .step_by(stride)
             .map(|&u| {
-                let mut sum = 0.0;
-                for (p, &e) in self.pilot.points.iter().zip(&excess) {
-                    let d2 = dist2(*p, u);
-                    if d2 <= 4.5 {
-                        sum += e * (-2.0 * d2).exp();
-                    }
-                }
-                (sum, u)
+                let near: f64 = self
+                    .pilot
+                    .points
+                    .iter()
+                    .zip(&excess)
+                    .map(|(p, e)| e * (-0.5 * dist2(*p, u) / 0.25).exp())
+                    .sum();
+                (near, u)
             })
             .collect();
         for _ in 0..ASSIST {
@@ -390,6 +393,7 @@ impl Sampler for AttPsm {
         match self.stage() {
             0 => {
                 if self.pilot.step(o, rng) {
+                    self.post_pilot_rng = Some(rng.clone());
                     self.cloud = self.pilot.cloud();
                     self.cores = spread_lobes(&self.cloud.0, &self.cloud.1, BRIGHT, &[]);
                 }
@@ -507,10 +511,8 @@ impl Sampler for AttPsm {
         }
     }
 
-    fn refit_params(&mut self, params: [f64; 2], _o: &Oracle, _rng: &mut Rng) -> bool {
-        if !self.pilot.done() {
-            return false;
-        }
+    fn refit_params(&mut self, params: [f64; 2], _o: &Oracle, rng: &mut Rng) -> Option<u64> {
+        let saved_rng = self.post_pilot_rng.as_ref()?.clone();
         let new_phase = slider(params[0], PI, 0.0, PI);
         let new_eps = slider(params[1], 0.08, 0.01, 0.25);
         let eps_changed = (new_eps - self.eps).abs() > 1e-12;
@@ -520,11 +522,13 @@ impl Sampler for AttPsm {
         self.refused.clear();
         self.last = None;
         self.tally = (0, 0);
+        *rng = saved_rng;
+        let base_steps = PILOT_STEPS + EM_ROUNDS as u64 + 1 + FIT_ROUNDS as u64;
 
         if self.wave.is_some() && self.fitted == FIT_ROUNDS && !eps_changed {
             // Fast path: dragging φ only re-exposes the frozen wave (< 0.2 ms).
             self.expose();
-            return true;
+            return Some(base_steps);
         }
         // Finish EM if the user scrubbed mid-lobe-fit, then refit amplitudes for new ε.
         while self.em < EM_ROUNDS {
@@ -542,7 +546,7 @@ impl Sampler for AttPsm {
         wave.a = fit.best.1.clone();
         self.fitted = FIT_ROUNDS;
         self.expose();
-        true
+        Some(base_steps)
     }
 }
 

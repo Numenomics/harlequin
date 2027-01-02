@@ -1505,12 +1505,11 @@ impl CrownOs {
         ok
     }
 
-    /// Incrementally refine to `max_cells` and keep the tighter envelope. Every certified envelope
-    /// gives exact draws, but the engine takes a tilt from the slope at the centre of a cell, and
-    /// on a wide cell that can be far looser than no tilt, or overflow.
+    /// Incrementally refine to `max_cells` and keep the tighter certified envelope. Every
+    /// certified envelope gives exact draws, but the engine takes a tilt from the slope at the
+    /// centre of a cell, and on a wide cell that can be far looser than no tilt, or overflow.
     fn refine(&mut self, o: &Oracle, max_cells: usize) -> bool {
         let before = self.target.point_evals();
-        let final_budget = max_cells == self.max_cells;
 
         let flat_res = self.flat_bsp.advance(&self.target, max_cells);
         let tilted_res = self
@@ -1521,40 +1520,27 @@ impl CrownOs {
         let mass = |cells: &[CrownOsCell]| log_masses(cells).map(f64::exp).sum::<f64>();
         self.tilt_kept = false;
 
-        let chosen: Result<(Vec<CrownOsCell>, f64, f64, String), String> = if final_budget {
-            let mut best = flat_res.map(|()| {
-                let (cells, lo, hi, g) = self.flat_bsp.verify(&self.target);
-                (cells, lo, hi, g)
-            });
-            if let Some(Ok(())) = tilted_res {
-                let (t_cells, t_lo, t_hi, t_g) = self.tilted_bsp.as_ref().unwrap().verify(&self.target);
-                let certified = matches!(t_g, GuaranteeLevel::Certified(_));
-                if certified && best.as_ref().map_or(true, |f| mass(&t_cells) < mass(&f.0)) {
-                    best = Ok((t_cells, t_lo, t_hi, t_g));
-                    self.tilt_kept = true;
-                }
+        // Verify via CrownOsVerifier at every budget (matching run_crown_os exactly so
+        // intermediate frames always display certified bounds and never select an uncertified tilt).
+        let mut best = flat_res.map(|()| self.flat_bsp.verify(&self.target));
+        if let Some(Ok(())) = tilted_res {
+            let (t_cells, t_lo, t_hi, t_g) = self.tilted_bsp.as_ref().unwrap().verify(&self.target);
+            let certified = matches!(t_g, GuaranteeLevel::Certified(_));
+            if certified && best.as_ref().map_or(true, |f| mass(&t_cells) < mass(&f.0)) {
+                best = Ok((t_cells, t_lo, t_hi, t_g));
+                self.tilt_kept = true;
             }
-            best.map(|(cells, claimed_lo, claimed_hi, g)| {
-                let (lo, hi, cert) = match g {
-                    GuaranteeLevel::Certified(c) => (c.verified_lower(), c.verified_upper(), "certified".to_string()),
-                    GuaranteeLevel::Uncertified { reason } => {
-                        (claimed_lo, claimed_hi, format!("not certified: {reason:?}"))
-                    }
-                    other => (claimed_lo, claimed_hi, format!("{other:?}")),
-                };
-                (cells, lo, hi, cert)
-            })
-        } else {
-            let mut best = flat_res.map(|()| self.flat_bsp.export());
-            if let Some(Ok(())) = tilted_res {
-                let t = self.tilted_bsp.as_ref().unwrap().export();
-                if best.as_ref().map_or(true, |f| mass(&t.0) < mass(&f.0)) {
-                    best = Ok(t);
-                    self.tilt_kept = true;
+        }
+        let chosen = best.map(|(cells, claimed_lo, claimed_hi, g)| {
+            let (lo, hi, cert) = match g {
+                GuaranteeLevel::Certified(c) => (c.verified_lower(), c.verified_upper(), "certified".to_string()),
+                GuaranteeLevel::Uncertified { reason } => {
+                    (claimed_lo, claimed_hi, format!("not certified: {reason:?}"))
                 }
-            }
-            best.map(|(cells, lo, hi)| (cells, lo, hi, String::new()))
-        };
+                other => (claimed_lo, claimed_hi, format!("{other:?}")),
+            };
+            (cells, lo, hi, cert)
+        });
 
         o.tick(self.target.point_evals() - before);
         let (cells, lo, hi, cert) = match chosen {

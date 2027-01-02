@@ -299,10 +299,12 @@ pub trait Sampler {
         Vec::new()
     }
     /// Update live slider parameters in-place while preserving expensive frozen setup (such as
-    /// a completed pilot) whenever possible. Returns `true` if handled in-place; returns `false`
-    /// if the caller should fall back to rebuilding the sampler from scratch.
-    fn refit_params(&mut self, _params: [f64; 2], _o: &Oracle, _rng: &mut Rng) -> bool {
-        false
+    /// a completed pilot) whenever possible. Returns `Some(base_micro_steps)` — the exact
+    /// micro-step count matching a fresh run replayed to the start of the Draw stage with the
+    /// updated parameters (having restored `rng` to the exact post-setup state) — or `None` if
+    /// the caller should fall back to rebuilding the sampler from scratch.
+    fn refit_params(&mut self, _params: [f64; 2], _o: &Oracle, _rng: &mut Rng) -> Option<u64> {
+        None
     }
 }
 
