@@ -1,4 +1,4 @@
-# 167 · Parameter-Space FFT: Circulant-Embedding Whitening & Fourier-Accelerated HMC (`harlequin#83`)
+# 189 · Parameter-Space FFT: Circulant-Embedding Whitening & Fourier-Accelerated HMC (`harlequin#83`)
 
 **Primary output representation:** `mcmc_stream`
 **Exactness tier:** `T2` (asymptotically exact HMC with fixed post-warmup step size & mass matrix; machine-precision $< 10^{-12}$ prior covariance embedding)
@@ -23,7 +23,7 @@ For a uniform 1D grid ($D$ points, spacing $h$) or 2D tensor grid ($n_1 \times n
   - **Forward map** ($w \sim \mathcal{N}(0, I_M) \mapsto f \in \mathbb{R}^D$): $f(w) = P\,\operatorname{irfft}(\sqrt{\lambda} \odot Q^{-1} w)$ — **1 `irfft`**.
   - **Adjoint map** ($g_f = \nabla_f \log p(y \mid f) \mapsto \nabla_w$): $\nabla_w = Q(\sqrt{\lambda} \odot \operatorname{rfft}(P^\top g_f))$ — **1 `rfft`**.
   - Exact covariance identity: $\operatorname{Cov}(f) = P C^{1/2} (C^{1/2})^\top P^\top = P C P^\top = K$ to machine precision ($< 10^{-12}$), with zero periodic boundary bias.
-- **Lattice-QCD Fourier Acceleration:** In packed Fourier coordinates $w$, the $k$-space mass matrix $M_w(k) = 1 + \frac{D}{M}\bar{h}_{\text{lik}}\lambda(k)$ (equivalent in $f$-space to $M_f(k) = S(k)^{-1} + \frac{D}{M}\bar{h}_{\text{lik}}$) is **strictly diagonal** — acting in $O(M)$ elementwise arithmetic with **zero extra FFTs**.
+- **Lattice-QCD Fourier Acceleration:** In packed Fourier coordinates $w$, the $k$-space mass matrix $M_w(k) = 1 + \frac{D}{M}\bar{h}_{\text{lik}}\lambda(k)$ is **strictly diagonal** — acting in $O(M)$ elementwise arithmetic with **zero extra FFTs** (on periodic embeddings $M = D$, $A^\top A$ is exactly diagonal and this corresponds identically in $f$-space to $M_f(k) = S(k)^{-1} + \bar{h}_{\text{lik}}$; on padded non-periodic embeddings $M > D$, $M_w(k)$ serves as a valid SPD Fourier-domain diagonal preconditioner).
 
 ### 2. Mandatory Negative Control Guard
 `validate_uniform_grid_1d` / `validate_stationarity_1d` / `validate_uniform_grid_2d` check grid spacing uniformity (`rtol=1e-7`) and kernel shift-invariance before building any embedding. Irregular grids or non-stationary kernels (spatially varying variance or Gibbs varying lengthscale) raise `NonStationaryGridError` immediately. Bypassing this guard on a 64-point irregular 1D grid induces a **`27.6%` relative Frobenius covariance error**.

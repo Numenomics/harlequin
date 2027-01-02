@@ -123,6 +123,14 @@ class LaplaceProposal:
     gamma_damp: float = 0.25
     T_cubic: np.ndarray | None = None  # (d, d, d) in whitened coordinates u
 
+    def __post_init__(self) -> None:
+        if not np.isfinite(self.nu) or self.nu <= 0.0:
+            raise ValueError(f"nu must be positive and finite, got {self.nu}")
+        if not np.isfinite(self.delta) or not (0.0 <= self.delta < 1.0):
+            raise ValueError(f"delta must lie in [0, 1), got {self.delta}")
+        if not np.isfinite(self.gamma_damp) or self.gamma_damp < 0.0:
+            raise ValueError(f"gamma_damp must be non-negative and finite, got {self.gamma_damp}")
+
     @classmethod
     def fit(
         cls,

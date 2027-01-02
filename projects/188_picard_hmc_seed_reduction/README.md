@@ -1,6 +1,6 @@
-# 166 · Parallel Depth-2 Chebyshev–Lobatto Picard HMC & Exact Pathwise Seed-Covariance Reduction
+# 188 · Parallel Depth-2 Chebyshev–Lobatto Picard HMC & Exact Pathwise Seed-Covariance Reduction
 
-- **Issue:** [`Numenomics/harlequin#85`](https://github.com/Numenomics/harlequin/issues/85) (Track C — Priority A Frontier Prototype)
+- **Issue:** [`Numenomics/harlequin#85`](https://github.com/Numenomics/harlequin/issues/85)
 - **Primary Output Representation:** `mcmc_stream` (`templates/harness_mcmc_stream.py`)
 - **Primary Exactness Tiers:**
   - **Variant 1B** (Deterministic Symplectic Gauss–Legendre / Lobatto IIIA–IIIB Picard Collocation + Exact MH & Reversibility Guard): **`T2`** (asymptotically exact; `gate_asymptotic_exact`)

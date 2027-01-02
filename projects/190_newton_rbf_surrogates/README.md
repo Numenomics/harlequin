@@ -1,4 +1,4 @@
-# 168 · Newton-Basis Gaussian/Student-$t$ RBF Surrogates & Student-$t$ 3rd-Order Skewness Edgeworth (`harlequin#84`)
+# 190 · Newton-Basis Gaussian/Student-$t$ RBF Surrogates & Student-$t$ 3rd-Order Skewness Edgeworth (`harlequin#84`)
 
 **Primary output representation:** `mcmc_stream` (DA-HMC / Stein ZV-CV) & `tractable_density` $\to$ `weighted_particles` (Skew-$t$ 3rd-Order Edgeworth IS/IMH)
 **Exactness tier:** `T2` (exact detailed-balance Delayed-Acceptance HMC; strictly cross-fitted Stein ZV-CV; analytically normalized exact-sampling Skew-$t$ IS/IMH)

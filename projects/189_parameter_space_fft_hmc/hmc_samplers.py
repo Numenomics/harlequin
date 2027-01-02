@@ -495,7 +495,8 @@ def run_gp_hmc_1d(
             adapt_fn = None
         else:
             # Lattice QCD Fourier acceleration: M_w(k) = 1 + (D/M) * h_bar * lambda(k)
-            # In f-space this corresponds exactly to M_f(k) = S(k)^{-1} + (D/M) * h_bar!
+            # Exact f-space equivalence M_f(k) = S(k)^{-1} + h_bar holds for periodic (M = D);
+            # for padded non-periodic embeddings (M > D), this is a valid SPD Fourier preconditioner.
             frac = float(emb.dim) / float(emb.embed_size)
             h0 = likelihood.mean_neg_hessian_diag(np.zeros(d))
             mass_init = 1.0 + frac * h0 * emb.eigvals_packed
