@@ -227,6 +227,16 @@ function glyph(canvas = $("glyph"), id = mid) {
     att_psm: "waves",
     litho_ilt: "mask",
     smo_sadp: "spacers",
+    bohmian_pilot_wave: "bohmian",
+    physarum_slime_mold: "physarum",
+    ring_polymer: "necklace",
+    lorentz_magnetic_hmc: "magnetic",
+    romanesco_phyllotaxis: "phyllotaxis",
+    breathing_mass_barostat: "barostat",
+    quark_chromodynamics: "quarks",
+    zonotope_cftp: "zonotope",
+    lifted_ecmc_wolff_cluster: "ecmc",
+    ald_ale_conformal_shells: "shells",
   }[key];
   if (type === "cascade08") {
     for (let i = 1; i <= 2; i++) {
@@ -520,6 +530,122 @@ function glyph(canvas = $("glyph"), id = mid) {
       palette.clay,
       3,
     );
+  } else if (type === "bohmian") {
+    // Non-crossing laminar streamlines fanning symmetrically from a central wavepacket.
+    for (let i = -3; i <= 3; i++) {
+      if (i === 0) continue;
+      const s = Math.sign(i),
+        k = Math.abs(i);
+      const pts = curve((t) => [
+        85 + s * (6 + 68 * t),
+        60 + (k - 2) * (10 + 26 * t * t) + s * 10 * sin(t * pi),
+      ]);
+      stroke(pts, k === 2 ? palette.clay : palette.moss, k === 2 ? 2.8 : 2.1);
+      dot(c, ...pts.at(-1), 3.4, palette.plum);
+    }
+    oval(85, 60, 12, 12, 0, palette.copper);
+  } else if (type === "physarum") {
+    // Adaptive vascular tube web with thick arteries and faint pruned chords.
+    const pts = [
+      [22, 60],
+      [54, 28],
+      [85, 22],
+      [118, 30],
+      [148, 60],
+      [118, 92],
+      [85, 98],
+      [54, 90],
+    ];
+    stroke([pts[0], pts[4]], palette.contour, 1.4, [4, 5]);
+    stroke([pts[2], pts[6]], palette.contour, 1.4, [4, 5]);
+    stroke([pts[1], pts[5]], palette.contour, 1.4, [4, 5]);
+    for (let i = 0; i < pts.length; i++) {
+      stroke([pts[i], pts[(i + 1) % pts.length]], i % 2 ? palette.moss : palette.clay, 4.2);
+    }
+    pts.forEach((p) => dot(c, ...p, 4.2, palette.plum, palette.paper, 0.8));
+  } else if (type === "necklace") {
+    // Closed ring-polymer necklace of spring-coupled beads with cold bead highlighted.
+    const beads = seq(8, (i) => {
+      const a = (i * tau) / 8 - 0.3;
+      const rx = i === 0 || i === 4 ? 54 : 44,
+        ry = 36 + (i % 2 ? 6 : -4);
+      return [85 + rx * cos(a), 60 + ry * sin(a)];
+    });
+    beads.forEach((p) => stroke([[85, 60], p], palette.contour, 1.3));
+    stroke([...beads, beads[0]], palette.moss, 2.8);
+    beads.forEach((p, i) => dot(c, ...p, i === 0 ? 6.5 : 4, i === 0 ? palette.clay : i < 4 ? palette.copper : palette.plum, palette.paper, 1));
+    dot(c, 85, 60, 3.2, palette.ink);
+  } else if (type === "magnetic") {
+    // Sweeping clockwise & counterclockwise Lorentz cyclotron arcs.
+    const arc1 = curve((t) => [85 + 56 * cos(pi * (0.95 - 0.9 * t)), 74 - 52 * sin(pi * (0.95 - 0.9 * t))]);
+    const arc2 = curve((t) => [85 + 46 * cos(pi * (0.1 + 0.85 * t)), 48 + 46 * sin(pi * (0.1 + 0.85 * t))]);
+    stroke(arc2, palette.plum, 3.0);
+    stroke(arc1, palette.clay, 3.6);
+    dot(c, ...arc1.at(-1), 6, palette.clay, palette.paper, 1.2);
+    // Orthogonal Lorentz force tick at apex.
+    stroke([[85, 22], [85, 44]], palette.copper, 2.6);
+    dot(c, 85, 22, 4.2, palette.copper);
+  } else if (type === "phyllotaxis") {
+    // Self-similar golden-angle Fibonacci spiral florets.
+    const g = pi * (3 - sqrt(5));
+    const buds = seq(36, (i) => {
+      const r = 8 * sqrt(i + 1),
+        a = i * g;
+      return [85 + r * cos(a) * 1.15, 60 + r * sin(a) * 0.85];
+    });
+    for (let i = 0; i < buds.length - 5; i++) stroke([buds[i], buds[i + 5]], palette.contour, 1.5);
+    for (let i = 0; i < buds.length - 3; i++) stroke([buds[i], buds[i + 3]], palette.moss, 1.7);
+    buds.forEach((p, i) => dot(c, ...p, i < 8 ? 4.4 : 3.0, i % 5 === 0 ? palette.clay : palette.plum));
+  } else if (type === "barostat") {
+    // Breathing metric ellipses compressing from wide mouth into a narrow throat.
+    const spine = curve((t) => [20 + 130 * t, 88 - 54 * t * t]);
+    stroke(spine, palette.clay, 3.4);
+    const specs = [
+      [34, 86, 22, 18, -0.2],
+      [68, 80, 17, 11, -0.35],
+      [104, 65, 13, 6.5, -0.55],
+      [136, 42, 11, 3.5, -0.75],
+    ];
+    specs.forEach(([x, y, a, b, ang], i) =>
+      oval(x, y, a, b, ang, i === 3 ? palette.copper : palette.moss),
+    );
+    dot(c, 136, 42, 5.5, palette.clay, palette.paper, 1.1);
+  } else if (type === "quarks") {
+    // RGB color-confined baryon triangles with glowing flux-tube chords.
+    const tris = [
+      [[24, 92], [58, 30], [74, 86]],
+      [[96, 34], [148, 28], [134, 92]],
+    ];
+    for (const [r, g, b] of tris) {
+      stroke([r, g, b, r], palette.contour, 2.2);
+      stroke([g, b], palette.copper, 3.4);
+      dot(c, ...r, 5.5, palette.clay, palette.paper, 1);
+      dot(c, ...g, 5.5, palette.moss, palette.paper, 1);
+      dot(c, ...b, 5.5, palette.plum, palette.paper, 1);
+    }
+  } else if (type === "zonotope") {
+    // Nested shrinking zonotope polygons collapsing onto a single exact point.
+    const scales = [1.0, 0.62, 0.32];
+    const base = [[-56, -34], [48, -42], [58, 32], [-46, 40]];
+    scales.forEach((s, idx) => {
+      const poly = base.map(([dx, dy]) => [85 + s * (dx + 8 * (1 - s)), 60 + s * (dy - 4 * (1 - s))]);
+      stroke([...poly, poly[0]], idx === 2 ? palette.clay : palette.moss, idx === 2 ? 3.2 : 2.1, idx === 0 ? [5, 4] : []);
+    });
+    dot(c, 85, 60, 6, palette.clay, palette.paper, 1.2);
+  } else if (type === "ecmc") {
+    // Orthogonal Manhattan event-chain rays with baton handoffs & mirror reflection jump.
+    stroke([[85, 10], [85, 110]], palette.contour, 2, [4, 5]);
+    const chain = [[20, 92], [68, 92], [68, 32], [116, 32], [116, 76], [150, 76]];
+    stroke(chain, palette.clay, 3.4);
+    chain.slice(1, -1).forEach((p) => dot(c, ...p, 4.5, palette.copper, palette.paper, 1));
+    stroke([[52, 62], [118, 62]], palette.moss, 2.8, [3, 4]);
+    dot(c, ...chain.at(-1), 6, palette.clay, palette.paper, 1.2);
+  } else if (type === "shells") {
+    // Concentric ALD/ALE conformal monolayer shells tightening asymmetrically around a throat.
+    for (let i = 4; i >= 1; i--) {
+      oval(76 + 5 * i, 60, 14 * i + 10, 9 * i + 4, -0.25, i <= 2 ? palette.clay : palette.moss);
+    }
+    dot(c, 81, 60, 5.2, palette.copper, palette.paper, 1);
   } else {
     ring();
     if (key === "inla") {

@@ -1,6 +1,6 @@
 # Inference Atlas
 
-[Inference Atlas](https://atlas.numenomics.com) runs 27 Bayesian samplers on 19 two-dimensional posteriors. Pick a posterior and an algorithm, then pause or slow down the run to inspect individual moves. Rust computes the target densities, draws, and sampler geometry in WebAssembly; JavaScript renders the plot and handles the controls.
+[Inference Atlas](https://atlas.numenomics.com) runs 37 Bayesian samplers on 19 two-dimensional posteriors. Pick a posterior and an algorithm, then pause or slow down the run to inspect individual moves. Rust computes the target densities, draws, and sampler geometry in WebAssembly; JavaScript renders the plot and handles the controls.
 
 ## Reading the plot
 
@@ -77,16 +77,26 @@ A single micro-step may finish a library call that requires several evaluations.
 | Harlequin 04 | Multi-path Pathfinder | [`projects/04`](../projects/04_beating_pathfinder) | 2D kernel |
 | Harlequin 16 | Nested sampling | [`projects/16`](../projects/16_branchless_nested) | 2D kernel |
 | Harlequin 21 | Slice billiards | [`projects/21`](../projects/21_manifold_billiards) | 2D kernel |
+| Harlequin 40 | Ring-polymer HMC | [`projects/40`](../projects/40_ring_polymer) | 2D kernel |
+| Harlequin 78 | Contractive zonotope CFTP | [`projects/78`](../projects/78_zonotope_cftp) | 2D kernel |
 | Harlequin 81 | Flat-histogram walk (Wang–Landau) | [`projects/81`](../projects/81_continuous_wl) | 2D kernel |
 | Harlequin 82 | Laguerre SDOT | [`projects/82`](../projects/82_laguerre_sdot) | 2D kernel |
 | Harlequin 118 | Windowed sticky Zig-Zag | [`projects/118`](../projects/118_windowed_sticky_zigzag) | 2D kernel |
+| Harlequin 126 | Romanesco phyllotaxis spirals | [`projects/126`](../projects/126_romanesco_phyllotaxis) | 2D kernel |
+| Harlequin 128 | SU(3) quark color confinement | [`projects/128`](../projects/128_quark_chromodynamics) | 2D kernel |
+| Harlequin 131 | Physarum slime-mold transport | [`projects/131`](../projects/131_physarum_slime_mold) | 2D kernel |
 | Harlequin 159 | Fermi Sea | [`projects/159`](../projects/159_fermi_sea) | 2D kernel |
 | Harlequin 166 | Snell billiard | [`projects/166`](../projects/166_snell_fresnel_billiard) | 2D kernel |
 | Harlequin 167 | Kelvin–Möbius kaleidoscope | [`projects/167`](../projects/167_kelvin_mobius_kaleidoscope) | 2D kernel (circular & flat-limit mirrors) |
+| Harlequin 168 | Breathing-mass barostat HMC | [`projects/168`](../projects/168_breathing_mass_barostat) | 2D kernel |
+| Harlequin 169 | Lorentz–magnetic HMC | [`projects/169`](../projects/169_lorentz_magnetic_hmc) | 2D kernel |
+| Harlequin 171 | Lifted ECMC & Wolff reflection | [`projects/171`](../projects/171_lifted_ecmc_wolff_cluster) | 2D kernel |
 | Harlequin 174 | Beckmann–Coulomb flow | [`projects/174`](../projects/174_beckmann_coulomb_flow) | 2D kernel |
+| Harlequin 175 | Bohmian pilot-wave flow | [`projects/175`](../projects/175_bohmian_pilot_wave) | 2D kernel |
 | Harlequin 178 | Attenuated phase-shift mask | [`projects/178`](../projects/178_att_psm_interference) | 2D kernel |
 | Harlequin 179 | Inverse lithography mask | [`projects/179`](../projects/179_litho_ilt_deconvolution) | 2D kernel |
 | Harlequin 180 | Pupil steering and spacers | [`projects/180`](../projects/180_smo_sadp_spacers) | 2D kernel |
+| Harlequin 185 | ALD/ALE conformal shell peeling | [`projects/185`](../projects/185_ald_ale_conformal_shells) | 2D kernel |
 | Baseline | NUTS, static HMC, random-walk Metropolis, tempered SMC | — | 2D kernels |
 
 ## Build and preview

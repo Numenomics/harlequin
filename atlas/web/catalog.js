@@ -33,9 +33,22 @@ export const POSTERIOR_FAMILIES = [
 ];
 
 export const METHOD_FAMILIES = [
-  ["Markov chains", ["rwm", "hmc", "nuts", "mams"]],
-  ["Bouncing particles", ["slice_billiards", "snell_billiard", "bps", "sticky_zigzag"]],
-  ["Populations and tempering", ["smc", "svgd", "nested", "flat_histogram", "kelvin_mobius"]],
+  ["Markov chains", ["rwm", "hmc", "nuts", "mams", "lorentz_magnetic_hmc", "breathing_mass_barostat"]],
+  ["Bouncing particles", ["slice_billiards", "snell_billiard", "bps", "sticky_zigzag", "lifted_ecmc_wolff_cluster"]],
+  [
+    "Populations and tempering",
+    [
+      "smc",
+      "svgd",
+      "nested",
+      "flat_histogram",
+      "kelvin_mobius",
+      "bohmian_pilot_wave",
+      "ring_polymer",
+      "quark_chromodynamics",
+      "zonotope_cftp",
+    ],
+  ],
   [
     "Fit, then draw",
     [
@@ -49,6 +62,9 @@ export const METHOD_FAMILIES = [
       "att_psm",
       "litho_ilt",
       "smo_sadp",
+      "physarum_slime_mold",
+      "romanesco_phyllotaxis",
+      "ald_ale_conformal_shells",
     ],
   ],
   [

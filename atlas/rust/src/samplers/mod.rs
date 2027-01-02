@@ -4,9 +4,12 @@
 use crate::core::{Oracle, Sampler};
 use crate::rng::Rng;
 
+pub mod ald_ale_conformal_shells;
 pub mod att_psm;
 pub mod beckmann_coulomb;
+pub mod bohmian_pilot_wave;
 pub mod bps;
+pub mod breathing_mass_barostat;
 pub mod cascade_v08;
 pub mod coalescence;
 pub mod crown_os;
@@ -18,13 +21,19 @@ pub mod jet_is;
 pub mod kelvin_mobius;
 pub mod laguerre_sdot;
 pub mod levy_curl;
+pub mod lifted_ecmc_wolff_cluster;
 pub mod litho_ilt;
+pub mod lorentz_magnetic_hmc;
 pub mod mams;
 pub mod nested;
 pub mod nuts;
 pub mod pathfinder;
+pub mod physarum_slime_mold;
 pub mod pilot;
+pub mod quark_chromodynamics;
 pub mod reparam_hmc;
+pub mod ring_polymer;
+pub mod romanesco_phyllotaxis;
 pub mod rwm;
 pub mod slice_billiards;
 pub mod smc;
@@ -33,13 +42,17 @@ pub mod snell_billiard;
 pub mod sticky_zigzag;
 pub mod svgd;
 pub mod weights;
+pub mod zonotope_cftp;
 
 /// Every method key the page may request.
 pub const METHOD_KEYS: &[&str] = &[
-    "rwm", "hmc", "nuts", "mams", "slice_billiards", "snell_billiard", "bps", "sticky_zigzag",
+    "rwm", "hmc", "nuts", "mams", "lorentz_magnetic_hmc", "breathing_mass_barostat",
+    "slice_billiards", "snell_billiard", "bps", "sticky_zigzag", "lifted_ecmc_wolff_cluster",
     "smc", "svgd", "nested", "flat_histogram", "kelvin_mobius",
+    "bohmian_pilot_wave", "ring_polymer", "quark_chromodynamics", "zonotope_cftp",
     "pathfinder", "jet_is", "laguerre_sdot", "fermi_sea", "inla", "crown_os",
     "beckmann_coulomb", "att_psm", "litho_ilt", "smo_sadp",
+    "physarum_slime_mold", "romanesco_phyllotaxis", "ald_ale_conformal_shells",
     "cascade_v08", "reparam_hmc", "coalescence", "levy_curl",
 ];
 
@@ -72,6 +85,16 @@ pub fn build(key: &str, o: &Oracle, params: [f64; 2], rng: &mut Rng) -> Option<B
         "att_psm" => Box::new(att_psm::AttPsm::new(o, params)),
         "litho_ilt" => Box::new(litho_ilt::LithoIlt::new(o, params)),
         "smo_sadp" => Box::new(smo_sadp::SmoSadp::new(o, params)),
+        "bohmian_pilot_wave" => Box::new(bohmian_pilot_wave::BohmianPilotWave::new(o, params)),
+        "physarum_slime_mold" => Box::new(physarum_slime_mold::PhysarumSlimeMold::new(o, params)),
+        "ring_polymer" => Box::new(ring_polymer::RingPolymer::new(o, params)),
+        "lorentz_magnetic_hmc" => Box::new(lorentz_magnetic_hmc::LorentzMagneticHmc::new(o, params)),
+        "romanesco_phyllotaxis" => Box::new(romanesco_phyllotaxis::RomanescoPhyllotaxis::new(o, params)),
+        "breathing_mass_barostat" => Box::new(breathing_mass_barostat::BreathingMassBarostat::new(o, params)),
+        "quark_chromodynamics" => Box::new(quark_chromodynamics::QuarkChromodynamics::new(o, params)),
+        "zonotope_cftp" => Box::new(zonotope_cftp::ZonotopeCftp::new(o, params)),
+        "lifted_ecmc_wolff_cluster" => Box::new(lifted_ecmc_wolff_cluster::LiftedEcmcWolff::new(o, params, rng)),
+        "ald_ale_conformal_shells" => Box::new(ald_ale_conformal_shells::AldAleConformalShells::new(o, params)),
         _ => return None,
     })
 }
