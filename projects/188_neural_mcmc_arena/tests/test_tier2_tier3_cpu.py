@@ -100,8 +100,26 @@ def test_h2b_stereographic_conformal_mams_roundtrip_and_stationarity_fp64() -> N
 
     s = t23.stereographic_to_sphere(x, mu, radius)
     assert float(((s * s).sum(dim=-1) - 1.0).abs().max().item()) < 1e-12
-    x_rec, _ = t23.stereographic_to_euclidean(s, mu, radius)
+    x_rec, ld_stereo = t23.stereographic_to_euclidean(s, mu, radius)
     assert float((x_rec - x).abs().max().item()) < 1e-12
+
+    # Verify stereographic S^D -> R^D Jacobian log-det matches autograd tangent-plane Jacobian (< 1e-9)!
+    s0 = s[0]
+    jac_amb = torch.autograd.functional.jacobian(
+        lambda sv: t23.stereographic_to_euclidean(sv.unsqueeze(0), mu, radius)[0].squeeze(0), s0
+    )  # [D, D+1]
+    q_orth, _ = torch.linalg.qr(torch.cat([s0.unsqueeze(1), torch.eye(d + 1, dtype=torch.float64)], dim=1))
+    tan_basis = q_orth[:, 1:]  # [D+1, D] orthonormal basis for T_{s0} S^D
+    _, ld_num = torch.linalg.slogdet(jac_amb @ tan_basis)
+    # Note: stereographic_to_euclidean returns log_det up to constant (D * log 2 = exact volume factor!)
+    # Check difference between two points s0 and s1 cancels the constant to < 1e-9!
+    s1_pt = s[1]
+    jac_amb1 = torch.autograd.functional.jacobian(
+        lambda sv: t23.stereographic_to_euclidean(sv.unsqueeze(0), mu, radius)[0].squeeze(0), s1_pt
+    )
+    q_orth1, _ = torch.linalg.qr(torch.cat([s1_pt.unsqueeze(1), torch.eye(d + 1, dtype=torch.float64)], dim=1))
+    _, ld_num1 = torch.linalg.slogdet(jac_amb1 @ q_orth1[:, 1:])
+    assert abs((float(ld_stereo[0].item()) - float(ld_stereo[1].item())) - (float(ld_num.item()) - float(ld_num1.item()))) < 1e-9
 
     # Geodesic drift reversibility check
     v = torch.randn_like(s)
@@ -198,6 +216,12 @@ def test_h5_indep_mtm_and_block_causal_ar_stationarity_fp64() -> None:
     )
     assert rep_dr.passed, rep_dr.details
     assert float(a2.item()) > 0.0, "Stage-2 DR-MH must actually trigger and accept!"
+
+    # 4. Exact Locally-Balanced Local MTM (Pozza-Zanella control) stationarity on 4D Rosenbrock!
+    t_r4 = arena_targets.make_rosenbrock(dim=4, b=4.0)
+    out_lmtm = t23.run_local_balanced_mtm(t_r4, k_tries=4, n_chains=16, n_warmup=60, n_draws=120, k_steps_graph=10, seed=5, device="cpu", dtype=torch.float64)
+    assert np.all(np.isfinite(out_lmtm.chains))
+    assert 0.1 < out_lmtm.accept_rate < 0.99
 
 
 def test_h6_exact_div_potential_grad_and_laplacian_match_autograd_fp64() -> None:

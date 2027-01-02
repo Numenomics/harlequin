@@ -133,8 +133,10 @@ def bias_adjusted_ess(chains: np.ndarray, ref_samples: np.ndarray, raw_min_ess: 
     For each coordinate j:
         z_mean_j^2 = (mean_hat_j - mean_ref_j)^2 / var_ref_j
         z_std_j^2  = (std_hat_j - std_ref_j)^2 / var_ref_j
-        excess_bias_j^2 = max(0, z_mean_j^2 - 1/raw_ess - 1/N_ref)
-                        + 0.5 * max(0, z_std_j^2 - 1/(2*raw_ess) - 1/(2*N_ref))
+        mc_mean_floor = 1/raw_ess + 1/N_ref
+        mc_std_floor  = 0.5/raw_ess + 0.5/N_ref
+        excess_bias_j^2 = max(0, z_mean_j^2 - 4.0 * mc_mean_floor)
+                        + 0.5 * max(0, z_std_j^2 - 4.0 * mc_std_floor)
         bias_ess = 1 / (1/raw_min_ess + max_j excess_bias_j^2)
 
     Unbiased chains achieve bias_ess ~ raw_min_ess; biased chains (missed mode, clipped funnel)

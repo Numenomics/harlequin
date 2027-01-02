@@ -271,9 +271,10 @@ def run_batched_mala(
     # Note: we wrap `_one_replay_body` with k_steps=1 in CUDAGraphStepRunner because
     # `_one_replay_body` ALREADY unrolls `k_graph * thin` transitions inside the single graph capture!
     runner = CUDAGraphStepRunner(_one_replay_body, k_steps=1, device=dev)
+    ev0, gr0 = oracle._eval_calls.clone(), oracle._grad_calls.clone()
     runner.compile(warmup_steps=1)
-    # Reset oracle counts before timed sampling? No — include warmup calls in total oracle calls!
-    # Wait: warmup_steps=1 above did 1 extra replay before sampling; keep counts honest!
+    oracle._eval_calls.copy_(ev0)
+    oracle._grad_calls.copy_(gr0)
     acc_sum.zero_()
 
     draws_host = np.empty((n_replays * k_graph, n_chains, d), dtype=np.float32)
@@ -433,7 +434,10 @@ def run_batched_hmc(
             replay_draws[slot].copy_(state_x)
 
     runner = CUDAGraphStepRunner(_one_replay_body, k_steps=1, device=dev)
+    ev0, gr0 = oracle._eval_calls.clone(), oracle._grad_calls.clone()
     runner.compile(warmup_steps=1)
+    oracle._eval_calls.copy_(ev0)
+    oracle._grad_calls.copy_(gr0)
     acc_sum.zero_()
 
     draws_host = np.empty((n_replays * k_graph, n_chains, d), dtype=np.float32)
@@ -633,7 +637,10 @@ def run_batched_nrpt_hmc(
             replay_draws[slot].copy_(state_x[:, 0, :])
 
     runner = CUDAGraphStepRunner(_one_replay_body, k_steps=1, device=dev)
+    ev0, gr0 = oracle._eval_calls.clone(), oracle._grad_calls.clone()
     runner.compile(warmup_steps=1)
+    oracle._eval_calls.copy_(ev0)
+    oracle._grad_calls.copy_(gr0)
     acc_hmc_sum.zero_()
     acc_swap_sum.zero_()
 
@@ -808,7 +815,10 @@ def run_batched_barker(
             replay_draws[slot].copy_(state_x)
 
     runner = CUDAGraphStepRunner(_one_replay_body, k_steps=1, device=dev)
+    ev0, gr0 = oracle._eval_calls.clone(), oracle._grad_calls.clone()
     runner.compile(warmup_steps=1)
+    oracle._eval_calls.copy_(ev0)
+    oracle._grad_calls.copy_(gr0)
     acc_sum.zero_()
 
     draws_host = np.empty((n_replays * k_graph, n_chains, d), dtype=np.float32)
@@ -853,7 +863,9 @@ def _spherical_mobius_kick(
     Solves du/dt = (1/(D-1)) (I - u u^T) g_white for time h_kick.
     Exact inverse under velocity flip R(u)=-u: R o B o R = B^{-1} (even with rapidity_cap!).
     """
-    dm1 = max(1, d - 1)
+    if d < 2:
+        raise ValueError(f"_spherical_mobius_kick requires d >= 2 (unit sphere S^{{d-1}}), got d={d}")
+    dm1 = d - 1
     f = g_white * (h_kick / float(dm1))
     norm_f = torch.linalg.vector_norm(f, dim=-1, keepdim=True)
     delta = norm_f.clamp(max=rapidity_cap)
@@ -1010,7 +1022,10 @@ def run_batched_mams(
             replay_draws[slot].copy_(state_x)
 
     runner = CUDAGraphStepRunner(_one_replay_body, k_steps=1, device=dev)
+    ev0, gr0 = oracle._eval_calls.clone(), oracle._grad_calls.clone()
     runner.compile(warmup_steps=1)
+    oracle._eval_calls.copy_(ev0)
+    oracle._grad_calls.copy_(gr0)
     acc_sum.zero_()
 
     draws_host = np.empty((n_replays * k_graph, n_chains, d), dtype=np.float32)

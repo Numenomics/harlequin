@@ -245,9 +245,9 @@ def make_gmm40(
         scale = 10.0 if dim <= 16 else 8.0
         centers_np[:, :active] = rng.uniform(-scale, scale, size=(k, active))
     if asymmetric:
-        raw_w = np.linspace(1.0, 5.0, k, dtype=np.float64)
+        raw_w = np.linspace(1.3, 5.0, k, dtype=np.float64)
         rng.shuffle(raw_w)
-        weights_np = raw_w / np.sum(raw_w)
+        weights_np = raw_w / np.sum(raw_w)  # min weight ~ 0.0103 >= 0.01 so all 40/40 modes are active!
     else:
         weights_np = np.full(k, 1.0 / k, dtype=np.float64)
     log_weights_np = np.log(weights_np)
@@ -435,13 +435,9 @@ def _slcp_log_prob_cond(theta: torch.Tensor, y: torch.Tensor, eps_std: float = 1
 
 
 def _slcp_sample_joint(n: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
+    """Sample exact joint (theta, y) from declared prior theta ~ N(0, 3^2 I_5) and SLCP likelihood."""
     rng = np.random.default_rng(seed)
-    theta = rng.normal(0.0, 2.0, size=(n, 5))
-    # Keep s1, s2 moderate so simulated datasets have clear 4-mode structure
-    theta[:, 2] = rng.choice([-1.0, 1.0], size=n) * rng.uniform(0.7, 1.8, size=n)
-    theta[:, 3] = rng.choice([-1.0, 1.0], size=n) * rng.uniform(0.7, 1.8, size=n)
-    theta[:, 4] = rng.uniform(-1.2, 1.2, size=n)
-
+    theta = rng.normal(0.0, 3.0, size=(n, 5))
     m = theta[:, :2]
     s1 = theta[:, 2] ** 2 + 1e-4
     s2 = theta[:, 3] ** 2 + 1e-4
@@ -540,8 +536,9 @@ def _two_moons_log_prob_cond(theta: torch.Tensor, y: torch.Tensor) -> torch.Tens
 
 
 def _two_moons_sample_joint(n: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
+    """Sample exact joint (theta, y) from declared prior theta ~ N(0, 1.5^2 I_2) and TwoMoons simulator."""
     rng = np.random.default_rng(seed)
-    theta = rng.normal(0.0, 1.0, size=(n, 2))
+    theta = rng.normal(0.0, 1.5, size=(n, 2))
     alpha = rng.uniform(-0.5 * np.pi, 0.5 * np.pi, size=n)
     r = np.clip(rng.normal(0.1, 0.02, size=n), 0.01, None)
     inv_sqrt2 = 1.0 / math.sqrt(2.0)
@@ -985,13 +982,19 @@ def make_amortized_hier_funnel_10d() -> AmortizedTargetFamily:
     n_groups = 8
 
     def prior_lp(theta: torch.Tensor) -> torch.Tensor:
+        """Exact proper normalizable centered hierarchical funnel prior (no flat tail clamps!)."""
         mu = theta[..., 0]
-        log_tau = theta[..., 1].clamp(min=-20.0, max=20.0)
+        log_tau = theta[..., 1]
         alpha = theta[..., 2:]
-        tau = torch.exp(log_tau)
-        lp_mu = -0.5 * (mu / 5.0) ** 2 - math.log(5.0) - 0.5 * LOG_2PI
-        lp_tau = -torch.log1p((tau / 5.0) ** 2) + log_tau + math.log(2.0 / (math.pi * 5.0))
-        lp_alpha = (-0.5 * ((alpha - mu.unsqueeze(-1)) / tau.unsqueeze(-1)) ** 2 - log_tau.unsqueeze(-1) - 0.5 * LOG_2PI).sum(dim=-1)
+        # Exact Half-Cauchy(0, 5) on tau = exp(log_tau) with Jacobian +log_tau:
+        # log(2/(pi*5)) + log_tau - log(1 + (exp(log_tau)/5)^2)
+        # = log(2/(pi*5)) + log_tau - softplus(2*(log_tau - log 5))  (exact for ALL log_tau in R, zero overflow!)
+        log_5 = math.log(5.0)
+        lp_mu = -0.5 * (mu / 5.0) ** 2 - log_5 - 0.5 * LOG_2PI
+        lp_tau = math.log(2.0 / (math.pi * 5.0)) + log_tau - torch.nn.functional.softplus(2.0 * (log_tau - log_5))
+        # Clamp only the exponent in alpha variance against float32 overflow at |log_tau| > 30
+        inv_tau2 = torch.exp((-2.0 * log_tau).clamp(max=60.0))
+        lp_alpha = (-0.5 * ((alpha - mu.unsqueeze(-1)) ** 2) * inv_tau2.unsqueeze(-1) - log_tau.unsqueeze(-1) - 0.5 * LOG_2PI).sum(dim=-1)
         return lp_mu + lp_tau + lp_alpha
 
     def log_prob_cond(theta: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
@@ -1003,10 +1006,11 @@ def make_amortized_hier_funnel_10d() -> AmortizedTargetFamily:
         return prior_lp(theta) + lp_lik
 
     def sample_joint(n: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
+        """Exact joint (theta, y) from declared prior: mu~N(0,5^2), tau~HalfCauchy(5), alpha|mu,tau~N(mu,tau^2)."""
         rng = np.random.default_rng(seed)
         mu = rng.normal(0.0, 5.0, size=(n, 1))
-        tau = np.abs(rng.standard_cauchy(size=(n, 1)) * 3.0)
-        tau = np.clip(tau, 0.05, 15.0)
+        tau = np.abs(rng.standard_cauchy(size=(n, 1)) * 5.0)
+        tau = np.maximum(tau, 1e-6)
         log_tau = np.log(tau)
         alpha = mu + tau * rng.normal(0.0, 1.0, size=(n, n_groups))
         sig = rng.uniform(4.0, 18.0, size=(n, n_groups))
@@ -1290,24 +1294,26 @@ def make_horseshoe_sparse_100d(seed: int = 2026) -> TargetSpec:
             )
         x_t, y_t = cache[key]
         beta = theta[..., :p]
-        log_lam = theta[..., p : 2 * p].clamp(min=-15.0, max=15.0)
-        log_tau = theta[..., 2 * p].clamp(min=-15.0, max=15.0)
-        log_sig = theta[..., 2 * p + 1].clamp(min=-10.0, max=10.0)
+        log_lam = theta[..., p : 2 * p]
+        log_tau = theta[..., 2 * p]
+        log_sig = theta[..., 2 * p + 1]
 
-        lam = torch.exp(log_lam)
-        tau = torch.exp(log_tau)
-        sig = torch.exp(log_sig)
+        # Exact proper Half-Cauchy(0, 1) on lam, tau and Half-Normal(0, 2) on sig (ZERO flat tail clamps!)
+        # log(lam/(1+lam^2)) = log_lam - softplus(2*log_lam), exact and overflow-free on (-inf, +inf)!
+        lp_lam = (log_lam - torch.nn.functional.softplus(2.0 * log_lam)).sum(dim=-1)
+        lp_tau = log_tau - torch.nn.functional.softplus(2.0 * log_tau)
+        sig_sq = torch.exp((2.0 * log_sig).clamp(max=60.0))
+        lp_sig = -0.5 * sig_sq / 4.0 + log_sig
 
-        # Centered horseshoe: beta_j | tau, lam_j ~ N(0, (tau * lam_j)^2) -> real centered shrinkage funnel!
-        scale_b = (tau.unsqueeze(-1) * lam).clamp_min(1e-6)
-        lp_beta = (-0.5 * (beta / scale_b) ** 2 - torch.log(scale_b) - 0.5 * LOG_2PI).sum(dim=-1)
-        lp_lam = (-torch.log1p(lam * lam) + log_lam).sum(dim=-1)
-        lp_tau = -torch.log1p(tau * tau) + log_tau
-        lp_sig = -0.5 * (sig / 2.0) ** 2 + log_sig
+        # Centered horseshoe: beta_j | tau, lam_j ~ N(0, (tau * lam_j)^2)
+        log_scale_b = log_tau.unsqueeze(-1) + log_lam
+        inv_scale_b2 = torch.exp((-2.0 * log_scale_b).clamp(max=60.0))
+        lp_beta = (-0.5 * (beta * beta) * inv_scale_b2 - log_scale_b - 0.5 * LOG_2PI).sum(dim=-1)
 
         pred = beta @ x_t.T  # [..., n_obs]
         resid = y_t - pred
-        lp_lik = -n_obs * log_sig - 0.5 * ((resid / sig.unsqueeze(-1)) ** 2).sum(dim=-1)
+        inv_sig2 = torch.exp((-2.0 * log_sig).clamp(max=60.0))
+        lp_lik = -n_obs * log_sig - 0.5 * ((resid * resid) * inv_sig2.unsqueeze(-1)).sum(dim=-1)
         return lp_beta + lp_lam + lp_tau + lp_sig + lp_lik
 
     return TargetSpec(

@@ -191,8 +191,13 @@ def verify_stationarity(
     # Relative std drift normalized by approximate SE of std (~ sd / sqrt(2m))
     se_sd = sd0 * math.sqrt(1.0 / m)
     sd_z = float(np.max(np.abs(sd1 - sd0) / se_sd))
+    # Tail quantile drift check (q05 & q95 normalized by approximate quantile SE ~ 2.5 * sd / sqrt(m))
+    q05_0, q95_0 = np.quantile(x0_np, [0.05, 0.95], axis=0)
+    q05_1, q95_1 = np.quantile(x1_np, [0.05, 0.95], axis=0)
+    se_q = sd0 * (2.5 / math.sqrt(m))
+    q_z = float(max(np.max(np.abs(q05_1 - q05_0) / se_q), np.max(np.abs(q95_1 - q95_0) / se_q)))
 
-    worst_z = max(mean_z, sd_z)
+    worst_z = max(mean_z, sd_z, q_z)
     tv_msg = ""
     tv_ok = True
     if mode_centers is not None and mode_weights is not None:
@@ -210,7 +215,7 @@ def verify_stationarity(
         passed=passed,
         max_error=worst_z,
         tolerance=z_thresh,
-        details=f"mean_z={mean_z:.2f}, sd_z={sd_z:.2f}{tv_msg}",
+        details=f"mean_z={mean_z:.2f}, sd_z={sd_z:.2f}, q_z={q_z:.2f}{tv_msg}",
     )
 
 

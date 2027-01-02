@@ -87,9 +87,10 @@ def student_t_diag_log_prob(x: torch.Tensor, loc: torch.Tensor, scale: torch.Ten
 
 
 def sample_student_t_diag(loc: torch.Tensor, scale: torch.Tensor, nu: float = 5.0) -> torch.Tensor:
-    """Sample from diagonal product Student-t(nu) using CUDA-Graph-safe normal/chi2 ratio (nu=5 -> sum of 5 normals^2)."""
-    # Exact chi-square(5) = sum of 5 squared standard normals -> 100% CUDA-Graph-capturable (zero gamma/CPU sync)!
-    nu_int = max(2, int(round(nu)))
+    """Sample from diagonal product Student-t(nu) for integer nu >= 2 via exact chi-square sum of normals."""
+    if abs(nu - round(nu)) > 1e-6 or round(nu) < 2:
+        raise ValueError(f"sample_student_t_diag requires integer nu >= 2 for exact chi2 sampling, got nu={nu}")
+    nu_int = int(round(nu))
     z = torch.randn_like(loc)
     g = torch.randn((*loc.shape, nu_int), device=loc.device, dtype=loc.dtype)
     chi2 = (g * g).sum(dim=-1).clamp_min(1e-6)
@@ -173,7 +174,9 @@ class EpistemicBarker1NFE(nn.Module):
         self.gamma_global = float(gamma_global)
         self.eps_min = float(eps_min)
         self.def_scale = float(def_scale)
-        self.nu_def = float(nu_def)
+        if abs(nu_def - round(nu_def)) > 1e-6 or round(nu_def) < 2:
+            raise ValueError(f"EpistemicBarker1NFE requires integer nu_def >= 2, got {nu_def}")
+        self.nu_def = float(int(round(nu_def)))
         self.use_epistemic_gate = bool(use_epistemic_gate)
 
         # Independent per-member context encoder s_m(y) -> R^{ctx_dim} via fused BatchedEnsembleMLP
@@ -226,6 +229,10 @@ class EpistemicBarker1NFE(nn.Module):
         g_tilde = compress_grad(grad, scale=10.0)
         th_m = theta.unsqueeze(0).expand(self.m_ens, b, -1)
         gt_m = g_tilde.unsqueeze(0).expand(self.m_ens, b, -1)
+        if self.ctx_dim > 0 and ctx is None:
+            raise ValueError(f"EpistemicBarker1NFE(obs_dim={self.obs_dim}) requires encoded context `ctx`.")
+        if self.ctx_dim == 0 and ctx is not None:
+            raise ValueError("EpistemicBarker1NFE(obs_dim=0) does not accept observation context `ctx`.")
         if ctx is not None:
             inp_m = torch.cat([th_m, gt_m, ctx], dim=-1)
         else:
@@ -250,8 +257,11 @@ class EpistemicBarker1NFE(nn.Module):
                 locs = global_params[1]  # [M, B, K, D]
                 u_epi = u_epi + 0.25 * locs.var(dim=0, unbiased=False).mean(dim=(-2, -1))
             eps_def = self.eps_min + (1.0 - self.eps_min) * torch.sigmoid(self.epi_beta * (u_epi - self.epi_tau))
+            # Clamp ONCE here so sample_proposal() and log_q_mix() use the EXACT same eps_def (zero saturation mismatch!)
+            eps_def = eps_def.clamp(min=1e-6, max=1.0 - 1e-6)
         else:
-            eps_def = torch.full((b,), self.eps_min if self.use_epistemic_gate else 0.0, device=theta.device, dtype=theta.dtype)
+            val = min(max(self.eps_min, 1e-6), 1.0 - 1e-6) if self.use_epistemic_gate else 0.0
+            eps_def = torch.full((b,), val, device=theta.device, dtype=theta.dtype)
 
         return d_scale, log_d, v_house, s_vec, eps_def
 
@@ -527,7 +537,10 @@ def run_epistemic_barker_1nfe(
             replay_draws[slot].copy_(state_x)
 
     runner = CUDAGraphStepRunner(_replay_body, k_steps=1, device=dev)
+    ev0, gr0 = oracle._eval_calls.clone(), oracle._grad_calls.clone()
     runner.compile(warmup_steps=1)
+    oracle._eval_calls.copy_(ev0)
+    oracle._grad_calls.copy_(gr0)
     acc_sum.zero_()
     eps_mean_sum.zero_()
 
@@ -851,7 +864,10 @@ def run_path_isir_ddmc(
             replay_draws[slot].copy_(state_x)
 
     runner = CUDAGraphStepRunner(_replay_body, k_steps=1, device=dev)
+    ev0, gr0 = oracle._eval_calls.clone(), oracle._grad_calls.clone()
     runner.compile(warmup_steps=1)
+    oracle._eval_calls.copy_(ev0)
+    oracle._grad_calls.copy_(gr0)
     jump_sum.zero_()
     loc_acc_sum.zero_()
 
@@ -1111,7 +1127,7 @@ def run_traj_causal_warmup_hmc(
     state_x = torch.randn((n_chains, d), device=dev, dtype=dtype) * 2.0
     state_lp, state_grad = oracle.log_prob_and_grad(state_x)
 
-    # 1. Fast T_warm=32 pilot Barker steps (only 32 oracle grad calls per chain!)
+    # 1. Pilot Barker steps (t_warm grad calls/chain) + 8 HMC step-size polish steps (8*n_leapfrog grad calls/chain)
     feats = torch.empty((n_chains, d, t_warm, 4), device=dev, dtype=dtype)
     pilot_eps = torch.tensor(0.35 * (float(d) ** -0.25), device=dev, dtype=dtype)
     pilot_scale = torch.ones((1, d), device=dev, dtype=dtype)
@@ -1150,9 +1166,9 @@ def run_traj_causal_warmup_hmc(
         step_size.fill_(math.exp(log_eps))
     warmup_s = time.perf_counter() - t_w0
 
-    # 2. HARD FreezeGuard: zero adaptation and ZERO NN calls during stationary sampling!
+    # 2. HARD FreezeGuard: freeze BOTH emitted preconditioner AND warmup_net itself!
     guard = FreezeGuard("h4_traj_causal_warmup_hmc")
-    frozen = [d_star, v_star, step_size]
+    frozen = list(warmup_net.parameters()) + list(warmup_net.buffers()) + [d_star, v_star, step_size]
     guard.freeze(frozen)
 
     k_graph = max(1, min(k_steps_graph, n_draws))
@@ -1166,7 +1182,10 @@ def run_traj_causal_warmup_hmc(
             replay_draws[slot].copy_(state_x)
 
     runner = CUDAGraphStepRunner(_replay_body, k_steps=1, device=dev)
+    ev0, gr0 = oracle._eval_calls.clone(), oracle._grad_calls.clone()
     runner.compile(warmup_steps=1)
+    oracle._eval_calls.copy_(ev0)
+    oracle._grad_calls.copy_(gr0)
     acc_sum.zero_()
 
     draws_host = np.empty((n_replays * k_graph, n_chains, d), dtype=np.float32)

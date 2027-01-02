@@ -2,8 +2,8 @@
 
 Guardrails enforced on CUDA:
 - Strict IEEE float32 (`allow_tf32=False`) so GPU math matches portable precision specs.
-- Captures `k_steps` (10..50) full kernel/optimizer steps into ONE `torch.cuda.CUDAGraph`.
-- Non-spinning `Event.query() + sleep(0.002)` host wait (<50 host launches/s, <10% host CPU).
+- Captures `k_steps` (10..50+) full kernel/optimizer steps into ONE `torch.cuda.CUDAGraph`.
+- Non-spinning `Event.query() + sleep(0.002)` host wait (<50 host launches/s, low host CPU).
 - Hard VRAM cap check (`<= 8192 MiB`, portable consumer-GPU discipline).
 - Seamless CPU fallback for 100% CPU-only Phase 1 development & pytest exactness verification.
 """

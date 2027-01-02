@@ -195,15 +195,21 @@ def run_stage_baselines(device: torch.device) -> dict[str, Any]:
             except Exception as exc:
                 print(f"[WARN] Cascade failed on {tname}: {exc}", flush=True)
 
-        # 2. Vectorized GPU-Barker (1-eval non-neural control)
+        # 2. Vectorized GPU-MALA & GPU-Barker (1-eval non-neural controls)
+        out_ma = arena_baselines.run_batched_mala(
+            target, n_chains=128, n_warmup=120, n_draws=300, init_step_size=(0.04 if target.dim >= 50 else 0.15), k_steps_graph=k_b, seed=1, device=device
+        )
+        rows.append(arena_baselines.evaluate_baseline_run("gpu_mala", target, out_ma, ref, device=str(device)).to_dict())
+
         out_b = arena_baselines.run_batched_barker(
             target, n_chains=128, n_warmup=120, n_draws=300, k_steps_graph=k_b, seed=1, device=device
         )
         rows.append(arena_baselines.evaluate_baseline_run("gpu_barker", target, out_b, ref, device=str(device)).to_dict())
 
-        # 3. Vectorized GPU-HMC
+        # 3. Vectorized GPU-HMC (scale init_step_size down for D>=50 so HMC never freezes at 0% acc!)
+        hmc_eps0 = 0.04 if (target.dim >= 50 or is_heavy) else 0.12
         out_h = arena_baselines.run_batched_hmc(
-            target, n_chains=128, n_warmup=120, n_draws=300, n_leapfrog=n_lf, k_steps_graph=k_h, seed=1, device=device
+            target, n_chains=128, n_warmup=120, n_draws=300, n_leapfrog=n_lf, init_step_size=hmc_eps0, k_steps_graph=k_h, seed=1, device=device
         )
         rows.append(arena_baselines.evaluate_baseline_run("gpu_hmc", target, out_h, ref, device=str(device)).to_dict())
 
@@ -302,10 +308,13 @@ def run_stage_tier1(device: torch.device) -> dict[str, Any]:
             "name": tag,
             "n_ds": len(lst),
             "train_s": train_s,
+            "pass_count_rhat_101": int(sum(1 for r in lst if r["passed_rhat"])),
+            "pass_count_all_gates": int(sum(1 for r in lst if r["passed_all_gates"])),
             "median_min_ess": float(np.median([r["min_ess"] for r in lst])),
             "median_bias_ess": float(np.median([r["bias_ess"] for r in lst])),
             "median_rhat": float(np.median([r["max_rhat"] for r in lst])),
             "median_evals_per_ess": float(np.median([r["evals_per_min_ess"] for r in lst])),
+            "median_sample_ms": float(np.median([r["sample_s"] * 1000.0 for r in lst])),
             "median_infer_t400_ms": float(np.median([r["amortized_infer_time_to_400_ess_ms"] if r["regime"] == "amortized" else r["online_time_to_400_ess_ms"] for r in lst])),
             "median_mode_tv": float(np.median([r["mode_mass_tv"] for r in lst if r["mode_mass_tv"] is not None])),
             "total_missing_modes": int(sum(r["missing_modes"] for r in lst if r["missing_modes"] is not None)),
@@ -317,6 +326,8 @@ def run_stage_tier1(device: torch.device) -> dict[str, Any]:
         for k, v in id_stats.items()
     }
     summaries["amortized_gmm_cond_8d_ood"] = {k: _agg(k, v) for k, v in ood_stats.items()}
+    summaries["amortized_gmm_cond_8d_id_per_dataset"] = id_stats
+    summaries["amortized_gmm_cond_8d_ood_per_dataset"] = ood_stats
 
     # Compute exact break-even K* vs GPU NRPT-HMC!
     nrpt_s = summaries["amortized_gmm_cond_8d_id"]["gpu_nrpt"]["median_infer_t400_ms"] / 1000.0
@@ -333,26 +344,31 @@ def run_stage_tier1(device: torch.device) -> dict[str, Any]:
         target = arena_targets.get_target(tname)
         ref = _get_ref_samples(target, n_ref=8192, device=device)
 
-        # Standard GPU-HMC warmup (matched 40-step AND full 180-step) vs H4 32-step Traj-Causal Warmup!
-        out_std40 = arena_baselines.run_batched_hmc(target, n_chains=64, n_warmup=40, n_draws=300, n_leapfrog=8, k_steps_graph=15, seed=2, device=device)
+        # Standard GPU-HMC warmup (matched 40-step AND full 180-step; scaled init_step_size so D=100 never freezes!)
+        hmc_e0 = 0.04 if target.dim >= 50 else 0.12
+        out_std40 = arena_baselines.run_batched_hmc(target, n_chains=64, n_warmup=40, n_draws=300, n_leapfrog=8, init_step_size=hmc_e0, k_steps_graph=15, seed=2, device=device)
         rows.append(arena_baselines.evaluate_baseline_run("gpu_hmc_std_warm40", target, out_std40, ref, device=str(device)).to_dict())
 
-        out_std = arena_baselines.run_batched_hmc(target, n_chains=64, n_warmup=180, n_draws=300, n_leapfrog=8, k_steps_graph=15, seed=2, device=device)
+        out_std = arena_baselines.run_batched_hmc(target, n_chains=64, n_warmup=180, n_draws=300, n_leapfrog=8, init_step_size=hmc_e0, k_steps_graph=15, seed=2, device=device)
         rows.append(arena_baselines.evaluate_baseline_run("gpu_hmc_std_warm180", target, out_std, ref, device=str(device)).to_dict())
 
         out_h4 = tier1.run_traj_causal_warmup_hmc(h4_net, target, n_chains=64, t_warm=32, n_draws=300, n_leapfrog=8, k_steps_graph=15, train_s=t_train_h4, seed=2, device=device)
         rows.append(arena_baselines.evaluate_baseline_run("h4_traj_causal_warm32", target, out_h4, ref, regime="amortized", device=str(device)).to_dict())
 
-    # === Experiment 1C: Expensive-Oracle ODE (Lotka-Volterra 4D RK4) — H1 1-NFE vs GPU-HMC & GPU-Barker ===
-    print("[TIER1] Running Expensive-Oracle ODE (lotka_volterra_ode_4d) ...", flush=True)
+    # === Experiment 1C: Expensive-Oracle ODE (Lotka-Volterra 4D RK4) — ZERO Train/Test Leakage! ===
+    print("[TIER1] Running Expensive-Oracle ODE (lotka_volterra_ode_4d, disjoint train pilot) ...", flush=True)
     ode_t = arena_targets.get_target("lotka_volterra_ode_4d")
     ref_ode = _get_ref_samples(ode_t, n_ref=4096, device=device)
-    ode_th_train = torch.tensor(ref_ode[:2048], device=device, dtype=torch.float32)
+    # Disjoint training bank from an independent short pilot (seed=501, NEVER slicing ref_ode!)
+    ode_pilot = arena_baselines.run_batched_barker(ode_t, n_chains=64, n_warmup=60, n_draws=40, k_steps_graph=5, seed=501, device=device)
+    ode_th_train = torch.tensor(ode_pilot.chains.reshape(-1, 4), device=device, dtype=torch.float32)
+    ode_train_oracle = arena_targets.CountedOracle(ode_t, device=device, dtype=torch.float32)
     h1_ode = tier1.EpistemicBarker1NFE(dim=4, obs_dim=0, m_ens=4, rank=3, hidden=64, gamma_global=0.0, use_epistemic_gate=True).to(device)
-    t_tr_ode = h1_ode.train_amortized(ode_th_train, None, lambda th, _: ode_t.log_prob_and_grad(th), steps=150, batch_size=128, lr=3e-3, k_steps_graph=5, seed=1)
-    out_ode_h1 = tier1.run_epistemic_barker_1nfe(h1_ode, ode_t, n_chains=64, n_burnin=30, n_draws=240, k_steps_graph=5, train_s=t_tr_ode, seed=1, device=device)
+    t_tr_ode = h1_ode.train_amortized(ode_th_train, None, lambda th, _: ode_train_oracle.log_prob_and_grad(th), steps=150, batch_size=128, lr=3e-3, k_steps_graph=5, seed=1)
+    out_ode_h1 = tier1.run_epistemic_barker_1nfe(h1_ode, ode_t, n_chains=64, n_burnin=30, n_draws=240, k_steps_graph=5, train_s=t_tr_ode + ode_pilot.warmup_s + ode_pilot.sample_s, seed=1, device=device)
+    out_ode_h1.extra = {**(out_ode_h1.extra or {}), "train_oracle_grad_calls": ode_train_oracle.grad_calls + ode_pilot.oracle_grad_calls}
     rows.append(arena_baselines.evaluate_baseline_run("h1_epistemic_barker_ode", ode_t, out_ode_h1, ref_ode, regime="amortized", device=str(device)).to_dict())
-    out_ode_hmc = arena_baselines.run_batched_hmc(ode_t, n_chains=64, n_warmup=100, n_draws=240, n_leapfrog=5, k_steps_graph=2, seed=1, device=device)
+    out_ode_hmc = arena_baselines.run_batched_hmc(ode_t, n_chains=64, n_warmup=100, n_draws=240, n_leapfrog=5, init_step_size=0.02, k_steps_graph=2, seed=1, device=device)
     rows.append(arena_baselines.evaluate_baseline_run("gpu_hmc_ode", ode_t, out_ode_hmc, ref_ode, device=str(device)).to_dict())
     out_ode_bk = arena_baselines.run_batched_barker(ode_t, n_chains=64, n_warmup=100, n_draws=240, k_steps_graph=5, seed=1, device=device)
     rows.append(arena_baselines.evaluate_baseline_run("gpu_barker_ode", ode_t, out_ode_bk, ref_ode, device=str(device)).to_dict())
@@ -431,6 +447,10 @@ def run_stage_tier2(device: torch.device) -> dict[str, Any]:
     ref0 = ds0.target.exact_sample(8192, seed=101, dtype=torch.float64).numpy()
     y0 = torch.tensor(ds0.y, device=device, dtype=torch.float32)
 
+    # Matched GPU NRPT-HMC baseline on the EXACT same ds000 dataset for apples-to-apples H5 comparison!
+    out_pt0 = arena_baselines.run_batched_nrpt_hmc(ds0.target, n_chains=64, n_temps=8, beta_min=0.05, ref_scale=4.0, n_warmup=100, n_draws=200, n_leapfrog=5, k_steps_graph=20, seed=1, device=device)
+    rows.append(arena_baselines.evaluate_baseline_run("gpu_nrpt_hmc_ds000", ds0.target, out_pt0, ref0, regime="online", device=str(device)).to_dict())
+
     for k_tries in (1, 4, 8, 16):
         out_k = t23.run_indep_mtm_cycle(prop, ds0.target, y_obs=y0, k_tries=k_tries, local_steps=2, n_chains=64, n_burnin=20, n_draws=240, k_steps_graph=15, train_s=t_tr_mtm, seed=1, device=device)
         rows.append(arena_baselines.evaluate_baseline_run(f"h5_indep_mtm_k{k_tries}", ds0.target, out_k, ref0, regime="amortized", device=str(device)).to_dict())
@@ -439,10 +459,10 @@ def run_stage_tier2(device: torch.device) -> dict[str, Any]:
     out_dr = t23.run_dr_mh_ablation(prop, ds0.target, y_obs=y0, local_std=0.45, n_chains=64, n_burnin=20, n_draws=240, k_steps_graph=15, train_s=t_tr_mtm, seed=1, device=device)
     rows.append(arena_baselines.evaluate_baseline_run("h5c_dr_mh_2stage", ds0.target, out_dr, ref0, regime="amortized", device=str(device)).to_dict())
 
-    # --- H5b: Block-Causal AR (b=4 vs b=8 vs full b=D) speed & ESS ablation on Neal's Funnel 16D/20D ---
+    # --- H5b: Block-Causal AR (b=4 vs b=8 vs full b=D) on Neal's Funnel 20D (ZERO train/test leakage!) ---
     f20 = arena_targets.get_target("neals_funnel_20d")
     ref_f20 = f20.exact_sample(8192, seed=101, dtype=torch.float64).numpy()
-    th_f20 = torch.tensor(ref_f20[:4096], device=device, dtype=torch.float32)
+    th_f20 = f20.exact_sample(4096, seed=502, device=device, dtype=torch.float32)  # Disjoint training seed!
     for b_sz in (4, 8, 20):
         ar_m = t23.BlockCausalARProposal(dim=20, obs_dim=0, block_size=b_sz, n_mix=4, hidden=64).to(device)
         t_tr_ar = ar_m.train_mle(th_f20, None, steps=250, batch_size=256, lr=4e-3, seed=1)

@@ -257,6 +257,16 @@ def test_exactness_gates_positive_and_adversarial_negative() -> None:
     with pytest.raises(arena_exactness.ExactnessGateError):
         guard.assert_unchanged([p])
 
+    # Explicit verify_mh_detailed_balance_ratio gate check (positive & adversarial negative!)
+    lp_fn = lambda u: -0.5 * (u * u).sum(dim=-1)
+    lq_fn = lambda y_to, x_from: -0.5 * (((y_to - 0.8 * x_from) / 0.5) ** 2).sum(dim=-1)
+    x_db = torch.randn((8, 4), dtype=torch.float64)
+    y_db = torch.randn((8, 4), dtype=torch.float64)
+    la_xy = torch.clamp((lp_fn(y_db) + lq_fn(x_db, y_db)) - (lp_fn(x_db) + lq_fn(y_db, x_db)), max=0.0)
+    la_yx = torch.clamp((lp_fn(x_db) + lq_fn(y_db, x_db)) - (lp_fn(y_db) + lq_fn(x_db, y_db)), max=0.0)
+    assert arena_exactness.verify_mh_detailed_balance_ratio(lp_fn, lq_fn, x_db, y_db, la_xy, la_yx).passed
+    assert not arena_exactness.verify_mh_detailed_balance_ratio(lp_fn, lq_fn, x_db, y_db, la_xy + 0.05, la_yx).passed
+
 
 def test_pure_tensor_cholesky_matches_linalg() -> None:
     torch.manual_seed(1)

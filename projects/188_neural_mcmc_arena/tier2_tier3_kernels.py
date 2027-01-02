@@ -257,7 +257,10 @@ def run_palindromic_sympnet_1nfe(
             replay_draws[slot].copy_(state_x)
 
     runner = CUDAGraphStepRunner(_replay_body, k_steps=1, device=dev)
+    ev0, gr0 = oracle._eval_calls.clone(), oracle._grad_calls.clone()
     runner.compile(warmup_steps=1)
+    oracle._eval_calls.copy_(ev0)
+    oracle._grad_calls.copy_(gr0)
     acc_sum.zero_()
 
     draws_host = np.empty((n_replays * k_graph, n_chains, d), dtype=np.float32)
@@ -460,7 +463,10 @@ def run_stereographic_conformal_mams(
             replay_draws[slot].copy_(x_cur)
 
     runner = CUDAGraphStepRunner(_replay_body, k_steps=1, device=dev)
+    ev0, gr0 = oracle._eval_calls.clone(), oracle._grad_calls.clone()
     runner.compile(warmup_steps=1)
+    oracle._eval_calls.copy_(ev0)
+    oracle._grad_calls.copy_(gr0)
     acc_sum.zero_()
 
     draws_host = np.empty((n_replays * k_graph, n_chains, d), dtype=np.float32)
@@ -703,7 +709,10 @@ def run_indep_mtm_cycle(
             replay_draws[slot].copy_(state_x)
 
     runner = CUDAGraphStepRunner(_replay_body, k_steps=1, device=dev)
+    ev0, gr0 = oracle._eval_calls.clone(), oracle._grad_calls.clone()
     runner.compile(warmup_steps=1)
+    oracle._eval_calls.copy_(ev0)
+    oracle._grad_calls.copy_(gr0)
     mtm_acc.zero_()
     loc_acc.zero_()
 
@@ -731,12 +740,10 @@ def run_indep_mtm_cycle(
 
 
 class BlockCausalARProposal(nn.Module):
-    """Block-Causal Coordinate-AR proposal over blocks of size b <= 8 (escapes O(D) serial decode!).
+    """Block-Causal Coordinate-AR proposal over blocks of size b (Gibbs-within-MH block factorization).
 
-    For any block B = [start : start + b]:
-      q_phi(theta'_B | theta_{-B}, y) = prod_{j=0}^{b-1} q_phi(theta'_{B_j} | theta'_{B_{<j}}, theta_{-B}, y)
-    where each 1D conditional is a K_mix=4 Student-t(nu=5) mixture!
-    Sampling costs b tiny causal passes; reverse log-density evaluation costs 1 parallel masked pass!
+    Note: A full sweep iterates sequentially over all `n_blocks` blocks (`~2*D` conditional passes per sweep);
+    varying `block_size` tests block conditional factorization (e.g. b=4, 8 vs full b=D).
     """
 
     def __init__(self, dim: int, obs_dim: int, *, block_size: int = 4, n_mix: int = 4, hidden: int = 64) -> None:
@@ -757,6 +764,10 @@ class BlockCausalARProposal(nn.Module):
         )
 
     def _cond_1d_params(self, theta_masked: torch.Tensor, vis_mask: torch.Tensor, y: torch.Tensor | None, coord: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        if self.obs_dim > 0 and y is None:
+            raise ValueError(f"BlockCausalARProposal(obs_dim={self.obs_dim}) requires observation `y`.")
+        if self.obs_dim == 0 and y is not None:
+            raise ValueError("BlockCausalARProposal(obs_dim=0) does not accept observation `y`.")
         parts = [theta_masked, vis_mask]
         if y is not None and self.obs_dim > 0:
             parts.append(y)
@@ -911,7 +922,10 @@ def run_block_causal_ar(
             replay_draws[slot].copy_(state_x)
 
     runner = CUDAGraphStepRunner(_replay_body, k_steps=1, device=dev)
+    ev0, gr0 = oracle._eval_calls.clone(), oracle._grad_calls.clone()
     runner.compile(warmup_steps=1)
+    oracle._eval_calls.copy_(ev0)
+    oracle._grad_calls.copy_(gr0)
     acc_sum.zero_()
 
     draws_host = np.empty((n_replays * k_graph, n_chains, d), dtype=np.float32)
@@ -1049,7 +1063,10 @@ def run_dr_mh_ablation(
             replay_draws[slot].copy_(state_x)
 
     runner = CUDAGraphStepRunner(_replay_body, k_steps=1, device=dev)
+    ev0, gr0 = oracle._eval_calls.clone(), oracle._grad_calls.clone()
     runner.compile(warmup_steps=1)
+    oracle._eval_calls.copy_(ev0)
+    oracle._grad_calls.copy_(gr0)
     acc1_sum.zero_()
     acc2_sum.zero_()
 
@@ -1171,7 +1188,10 @@ def run_local_balanced_mtm(
             replay_draws[slot].copy_(state_x)
 
     runner = CUDAGraphStepRunner(_replay_body, k_steps=1, device=dev)
+    ev0, gr0 = oracle._eval_calls.clone(), oracle._grad_calls.clone()
     runner.compile(warmup_steps=1)
+    oracle._eval_calls.copy_(ev0)
+    oracle._grad_calls.copy_(gr0)
     acc_sum.zero_()
 
     draws_host = np.empty((n_replays * k_graph, n_chains, d), dtype=np.float32)
@@ -1279,9 +1299,11 @@ def run_nets_scld_online(
     device: torch.device | str = "cpu",
     dtype: torch.dtype = torch.float32,
 ) -> tuple[SamplerOutput, float]:
-    """Run H6 Online Exact-Divergence NETS + SCLD Annealed SMC.
+    """Run H6 Online SCLD Off-Policy Log-Variance + Exact Discrete Radon-Nikodym SMC Bridge.
 
-    Returns (SamplerOutput with resampled posterior chains & honest ALL-IN train_s, log_z_hat).
+    Uses ExactDivPotentialNet's conservative gradient drift u = grad phi_t trained by off-policy
+    SCLD log-variance minimization (closed-form Laplacian is verified in unit tests for future
+    PDE-residual extensions). Returns (SamplerOutput with honest ALL-IN train_s, unbiased log_z_hat).
     """
     dev = torch.device(device)
     torch.manual_seed(seed)
