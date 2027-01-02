@@ -23,16 +23,16 @@ import numpy as np
 import pytest
 import torch
 
-# Ensure repo root is on sys.path so importlib loads `projects.188_neural_mcmc_arena` cleanly
+# Ensure repo root is on sys.path so importlib loads `projects.191_neural_mcmc_arena` cleanly
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-arena_targets = importlib.import_module("projects.188_neural_mcmc_arena.targets")
-arena_metrics = importlib.import_module("projects.188_neural_mcmc_arena.metrics")
-arena_exactness = importlib.import_module("projects.188_neural_mcmc_arena.exactness")
-arena_cg = importlib.import_module("projects.188_neural_mcmc_arena.cuda_graph_runner")
-arena_baselines = importlib.import_module("projects.188_neural_mcmc_arena.baselines")
+arena_targets = importlib.import_module("projects.191_neural_mcmc_arena.targets")
+arena_metrics = importlib.import_module("projects.191_neural_mcmc_arena.metrics")
+arena_exactness = importlib.import_module("projects.191_neural_mcmc_arena.exactness")
+arena_cg = importlib.import_module("projects.191_neural_mcmc_arena.cuda_graph_runner")
+arena_baselines = importlib.import_module("projects.191_neural_mcmc_arena.baselines")
 
 
 # ---------------------------------------------------------------------------

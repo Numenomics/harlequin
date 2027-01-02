@@ -30,13 +30,13 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-arena_targets = importlib.import_module("projects.188_neural_mcmc_arena.targets")
-arena_metrics = importlib.import_module("projects.188_neural_mcmc_arena.metrics")
-arena_exactness = importlib.import_module("projects.188_neural_mcmc_arena.exactness")
-arena_cg = importlib.import_module("projects.188_neural_mcmc_arena.cuda_graph_runner")
-arena_baselines = importlib.import_module("projects.188_neural_mcmc_arena.baselines")
-tier1 = importlib.import_module("projects.188_neural_mcmc_arena.tier1_kernels")
-t23 = importlib.import_module("projects.188_neural_mcmc_arena.tier2_tier3_kernels")
+arena_targets = importlib.import_module("projects.191_neural_mcmc_arena.targets")
+arena_metrics = importlib.import_module("projects.191_neural_mcmc_arena.metrics")
+arena_exactness = importlib.import_module("projects.191_neural_mcmc_arena.exactness")
+arena_cg = importlib.import_module("projects.191_neural_mcmc_arena.cuda_graph_runner")
+arena_baselines = importlib.import_module("projects.191_neural_mcmc_arena.baselines")
+tier1 = importlib.import_module("projects.191_neural_mcmc_arena.tier1_kernels")
+t23 = importlib.import_module("projects.191_neural_mcmc_arena.tier2_tier3_kernels")
 
 RESULTS_DIR = Path(__file__).resolve().parent / "results"
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)

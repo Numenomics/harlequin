@@ -29,9 +29,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-arena_targets = importlib.import_module("projects.188_neural_mcmc_arena.targets")
-arena_exactness = importlib.import_module("projects.188_neural_mcmc_arena.exactness")
-t23 = importlib.import_module("projects.188_neural_mcmc_arena.tier2_tier3_kernels")
+arena_targets = importlib.import_module("projects.191_neural_mcmc_arena.targets")
+arena_exactness = importlib.import_module("projects.191_neural_mcmc_arena.exactness")
+t23 = importlib.import_module("projects.191_neural_mcmc_arena.tier2_tier3_kernels")
 
 
 def test_h2a_palindromic_sympnet_exact_involution_volume_and_stationarity_fp64() -> None:

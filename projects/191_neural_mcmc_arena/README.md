@@ -1,4 +1,4 @@
-# 188 · Neural-MCMC & Diffusion-Sampler Exact-Guarantee GPU Arena
+# 191 · Neural-MCMC & Diffusion-Sampler Exact-Guarantee GPU Arena
 
 A fair, exact-guarantee benchmark arena and GPU prototype shootout evaluating **6 neural Markov kernel, posterior denoising, and physics-informed geometric sampler families (`H1`–`H6`)** head-to-head against real non-strawman baselines: **compiled native Rust `numenomics` Cascade v0.8.0** and **CUDA-graphed RTX 5090 vectorized MALA, Barker, HMC, Palindromic MN2 MAMS, and Non-Reversible Parallel Tempering HMC (NRPT-HMC)**.
 
@@ -14,14 +14,14 @@ A fair, exact-guarantee benchmark arena and GPU prototype shootout evaluating **
 ```bash
 # 1. Run 100% CPU-only FP64 exactness, stationarity, and arena verification gates (53 tests)
 CUDA_VISIBLE_DEVICES="" OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=4 \
-  /path/to/venv/bin/pytest -v projects/188_neural_mcmc_arena/tests/
+  /path/to/venv/bin/pytest -v projects/191_neural_mcmc_arena/tests/
 
 # 2. Run compiled native Numenomics Cascade CPU baseline
-CUDA_VISIBLE_DEVICES="" python projects/188_neural_mcmc_arena/run_gpu_arena.py --stage cascade_cpu --device cpu
+CUDA_VISIBLE_DEVICES="" python projects/191_neural_mcmc_arena/run_gpu_arena.py --stage cascade_cpu --device cpu
 
 # 3. Run VMBus-safe RTX 5090 canary + baselines + Tier 1-3 sweeps (strictly under GPU lock)
 flock /tmp/rtx5090.lock env PYTHONUNBUFFERED=1 PATH="/usr/lib/wsl/lib:$PATH" \
-  python -u projects/188_neural_mcmc_arena/run_gpu_arena.py --stage canary --device cuda
+  python -u projects/191_neural_mcmc_arena/run_gpu_arena.py --stage canary --device cuda
 ```
 
 ## Architecture

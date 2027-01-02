@@ -29,9 +29,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-arena_targets = importlib.import_module("projects.188_neural_mcmc_arena.targets")
-arena_exactness = importlib.import_module("projects.188_neural_mcmc_arena.exactness")
-tier1 = importlib.import_module("projects.188_neural_mcmc_arena.tier1_kernels")
+arena_targets = importlib.import_module("projects.191_neural_mcmc_arena.targets")
+arena_exactness = importlib.import_module("projects.191_neural_mcmc_arena.exactness")
+tier1 = importlib.import_module("projects.191_neural_mcmc_arena.tier1_kernels")
 
 
 def test_householder_spd_exact_inverse_transpose_and_jacobian_fp64() -> None:
