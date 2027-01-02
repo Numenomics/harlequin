@@ -280,6 +280,7 @@ impl BohmianPilotWave {
     }
 
     /// Pairwise CFL disk-non-overlap bound guaranteeing strictly zero 2D segment crossings.
+    /// Never overrides the CFL bound with a positive floor; returns 0.0 on degenerate contact.
     fn cfl_dt(xs: &[[f64; 2]], vs: &[[f64; 2]], dt_cap: f64) -> f64 {
         let n = xs.len();
         let speeds: Vec<f64> = vs.iter().map(|v| v[0].hypot(v[1])).collect();
@@ -293,7 +294,11 @@ impl BohmianPilotWave {
                 }
             }
         }
-        dt_cap.min(CFL * min_t).max(1e-5)
+        if min_t <= 0.0 || !min_t.is_finite() {
+            if min_t.is_infinite() { dt_cap } else { 0.0 }
+        } else {
+            dt_cap.min(CFL * min_t)
+        }
     }
 
     fn update_raster(&mut self, sm: &ScoreModel) {
@@ -408,6 +413,10 @@ impl BohmianPilotWave {
     }
 
     fn log_q(&self, u: [f64; 2]) -> f64 {
+        let log_tail = self.tail.pdf(u).max(1e-300).ln();
+        if self.xs.is_empty() {
+            return log_tail;
+        }
         let n = self.xs.len() as f64;
         let mut terms = Vec::with_capacity(self.xs.len());
         for (cen, &h) in self.xs.iter().zip(&self.h_local) {
@@ -415,12 +424,11 @@ impl BohmianPilotWave {
             terms.push(-0.5 * dist2(u, *cen) / h2 - (TAU * h2).ln());
         }
         let log_kde = log_sum_exp(&terms) - n.ln();
-        let log_tail = self.tail.pdf(u).max(1e-300).ln();
         log_sum_exp(&[(1.0 - TAIL_SHARE).ln() + log_kde, TAIL_SHARE.ln() + log_tail])
     }
 
     fn sample_one(&mut self, o: &Oracle, rng: &mut Rng) {
-        let u = if rng.uniform() < TAIL_SHARE {
+        let u = if self.xs.is_empty() || rng.uniform() < TAIL_SHARE {
             self.last_from_tail = true;
             self.last_lobe = None;
             self.tail.sample(rng)

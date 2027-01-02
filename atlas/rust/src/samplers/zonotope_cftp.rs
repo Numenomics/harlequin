@@ -1,14 +1,16 @@
 //! Set-Valued Contractive Zonotope CFTP, after harlequin project 78
 //! (`projects/78_zonotope_cftp`).
 //!
-//! Pushes a bounding zonotope `Z_t = c_t + G_t [-1, 1]^2 + e_t B_2` together with its coupled
-//! extremal boundary vertices forward from backward horizon `-T` to `0` through the contractive
-//! Implicit Midpoint Langevin map:
+//! Calibrates local mode curvature and pushes a bounding zonotope
+//! `Z_t = c_t + G_t [-1, 1]^2 + e_t B_2` together with 4 coupled extremal corners forward
+//! from backward horizon `-T` to `0` through the Implicit Midpoint Langevin map:
 //!   `y − (h/2) ∇log π(y) = x + (h/2) ∇log π(x) + √(2h) ξ_t`.
 //!
-//! When the enclosing radius at `t = 0` exceeds `ε_coal`, CFTP doubles the backward horizon
-//! `T → 2T` while reusing the exact stored noise tape `ξ_{-T}, ..., ξ_{-1}` until the zonotope
-//! collapses onto a coalesced draw.
+//! When the enclosing radius at `t = 0` exceeds `ε_coal`, the sampler doubles the backward
+//! horizon `T → 2T` while reusing the stored noise tape `ξ_{-T}, ..., ξ_{-1}` until the
+//! local zonotope contracts below `ε_coal` or reaches `MAX_HORIZON`. On strongly log-concave
+//! basins it contracts rapidly; on non-log-concave or multimodal posteriors it is a heuristic
+//! local backward coupling and reports horizon-capped draws explicitly.
 
 use crate::core::{at, mat, modes, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
@@ -56,6 +58,7 @@ pub struct ZonotopeCftp {
     ghost_polys: Vec<Vec<f64>>,
     last_radius: f64,
     last_horizon: usize,
+    last_coalesced: bool,
     coalesced_count: u64,
     total_draws: u64,
     doubled_last: bool,
@@ -92,10 +95,11 @@ impl ZonotopeCftp {
             ghost_polys: Vec::new(),
             last_radius: 3.6,
             last_horizon: 6,
+            last_coalesced: false,
             coalesced_count: 0,
             total_draws: 0,
             doubled_last: false,
-            draws: Draws::new(DrawKind::Exact),
+            draws: Draws::new(DrawKind::Markov),
         }
     }
 
@@ -318,9 +322,10 @@ impl ZonotopeCftp {
         if self.step_idx < self.horizon {
             return false;
         }
-        // Reached t = 0: check coalescence criterion!
+        // Reached t = 0: check coalescence criterion or horizon cap.
         if self.last_radius <= self.eps_coal || self.horizon >= MAX_HORIZON {
-            if self.last_radius <= self.eps_coal {
+            self.last_coalesced = self.last_radius <= self.eps_coal;
+            if self.last_coalesced {
                 self.coalesced_count += 1;
             }
             self.total_draws += 1;
@@ -386,7 +391,11 @@ impl Sampler for ZonotopeCftp {
             Stage::Calibrate => Phase::new("Calibrating curvature", Tone::Active),
             Stage::Sweep => {
                 if self.noise_tape.is_empty() && self.total_draws > 0 {
-                    Phase::new(format!("Coalesced (T = {}, r = {:.3})", self.last_horizon, self.last_radius), Tone::Good)
+                    if self.last_coalesced {
+                        Phase::new(format!("Coalesced (T = {}, r = {:.3})", self.last_horizon, self.last_radius), Tone::Good)
+                    } else {
+                        Phase::new(format!("Horizon cap (uncoalesced, r = {:.2})", self.last_radius), Tone::Warning)
+                    }
                 } else {
                     let t_now = self.horizon as isize - self.step_idx as isize;
                     Phase::new(format!("CFTP t = −{t_now} → 0 (r = {:.2})", self.last_radius), Tone::Active)
@@ -400,24 +409,31 @@ impl Sampler for ZonotopeCftp {
             Stage::Calibrate => Narration::new(
                 "Ready to calibrate local curvature",
                 "Newton ascent locates a mode and finite-difference Hessian to choose the implicit-midpoint contraction step h.",
-                "Implicit midpoint Langevin is unconditionally contractive on strongly log-concave basins and exact for Gaussians at any h > 0.",
+                "Implicit midpoint Langevin is contractive on strongly log-concave basins and exact for Gaussians at any h > 0.",
             ),
             Stage::Sweep => {
                 let t_now = self.horizon as isize - self.step_idx as isize;
                 let what = if self.noise_tape.is_empty() && self.total_draws > 0 {
-                    format!(
-                        "Zonotope reached t = 0 from −{} with enclosing radius {:.3} (target ε = {:.2}); emitted {}.",
-                        self.last_horizon, self.last_radius, self.eps_coal, at(self.frame.to_x(self.center))
-                    )
+                    if self.last_coalesced {
+                        format!(
+                            "Linearized zonotope reached t = 0 from −{} with radius {:.3} ≤ ε = {:.2}; emitted {}.",
+                            self.last_horizon, self.last_radius, self.eps_coal, at(self.frame.to_x(self.center))
+                        )
+                    } else {
+                        format!(
+                            "Hit horizon cap T = {} without coalescing (radius {:.2} > ε = {:.2}); emitted uncoalesced center {}.",
+                            self.last_horizon, self.last_radius, self.eps_coal, at(self.frame.to_x(self.center))
+                        )
+                    }
                 } else if self.doubled_last && self.step_idx == 0 {
-                    format!("Radius exceeded ε = {:.2} at t = 0; doubled backward horizon to −{} while reusing the exact past noise tape.", self.eps_coal, self.horizon)
+                    format!("Radius exceeded ε = {:.2} at t = 0; doubled backward horizon to −{} while reusing the stored past noise tape.", self.eps_coal, self.horizon)
                 } else {
-                    format!("Stepped bounding zonotope and 4 coupled vertices to t = −{t_now} (enclosing radius {:.3}).", self.last_radius)
+                    format!("Stepped local zonotope and 4 coupled vertices to t = −{t_now} (enclosing radius {:.3}).", self.last_radius)
                 };
                 Narration::new(
-                    "Set-valued contractive CFTP",
+                    "Local linearized-zonotope backward coupling",
                     what,
-                    "Pushing an entire enclosing zonotope forward from −T to 0 with shared noise collapses all starting states together for a zero-burn-in draw.",
+                    "Pushing a local bounding zonotope forward from −T to 0 with shared noise contracts strongly log-concave basins rapidly; non-log-concave targets may hit the horizon cap.",
                 )
                 .fact("Horizon T", format!("{}", self.horizon))
                 .fact("Radius r", format!("{:.3}", self.last_radius))
@@ -511,9 +527,16 @@ mod tests {
         while s.draws().len() < 12 {
             s.step(&o, &mut rng);
         }
-        // Wait: if `step_idx` hits `horizon` and radius <= eps_coal, we coalesce!
+        assert_eq!(s.draws().kind, DrawKind::Markov);
         assert_eq!(s.coalesced_count, 12, "must coalesce on strongly log-concave Gaussian");
+        assert!(s.last_coalesced);
         assert!(s.last_radius <= 0.10, "last_radius = {}", s.last_radius);
+        assert!(s.phase().label.starts_with("Coalesced"), "phase: {}", s.phase().label);
+
+        // Verify uncoalesced horizon-capped draw is never mislabeled as Coalesced.
+        s.last_coalesced = false;
+        s.last_radius = 1.5;
+        assert!(s.phase().label.starts_with("Horizon cap (uncoalesced"), "phase: {}", s.phase().label);
 
         let o2 = Oracle::new(Target::new(TargetId::Logistic, 1));
         let mut rng2 = Rng::new(13);

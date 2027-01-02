@@ -7,7 +7,7 @@
 //! 1. Pairs frozen complementary quarks into 4 locally confined diquarks `(p_a, p_b)` whose
 //!    separation `δ = p_a − p_b` defines a symmetric local preconditioner
 //!    `L_b(v) = s_AF ⊙ v + γ_tube (δ̂ᵀ v) δ̂` (constant along the active leapfrog trajectory!).
-//! 2. Runs 2-step symplectic HMC in that complementary-diquark metric with exact MH check.
+//! 2. Runs 2-step volume-preserving and time-reversible HMC in that complementary-diquark metric with exact MH check.
 //! 3. On alternating sweeps, proposes involutive gluon spin-flip reflections
 //!    `q' = 2 μ_diquark − q` (`|det(-I)| = 1`) across intra- or inter-baryon diquark midpoints.
 
@@ -32,6 +32,7 @@ pub struct QuarkChromodynamics {
     initialized: bool,
     active_color: usize,
     sweep: u64,
+    last_emit_baryon: usize,
     /// Last sweep visuals (in world coordinates): active flux-tube chords and quark moves.
     flux_tubes: Vec<f64>,
     moves_ok: Vec<f64>,
@@ -60,6 +61,7 @@ impl QuarkChromodynamics {
             initialized: false,
             active_color: 0,
             sweep: 0,
+            last_emit_baryon: 0,
             flux_tubes: Vec::new(),
             moves_ok: Vec::new(),
             moves_rej: Vec::new(),
@@ -250,6 +252,7 @@ impl Sampler for QuarkChromodynamics {
 
         // Publish one quark from the updated color sector (exact marginal π).
         let emit_b = (self.sweep as usize) % BARYONS;
+        self.last_emit_baryon = emit_b;
         self.draws.push(self.frame.to_x(self.q[c][emit_b]), 1.0);
         self.active_color = (c + 1) % COLORS;
         if self.active_color == 0 {
@@ -272,13 +275,13 @@ impl Sampler for QuarkChromodynamics {
             return Narration::new(
                 "Ready to sweep SU(3) baryon triplets",
                 "Twelve walkers form 4 Red–Green–Blue triangles; each color updates conditioned on the 8 frozen complementary quarks.",
-                "Because the diquark metric and midpoint fulcrums depend only on frozen complementary colors, symplectic HMC and midpoint reflections satisfy exact product invariance.",
+                "Because the diquark metric and midpoint fulcrums depend only on frozen complementary colors, volume-preserving, time-reversible HMC and midpoint reflections satisfy exact product invariance.",
             );
         }
         let prev = (self.active_color + COLORS - 1) % COLORS;
         let name = ["Red", "Green", "Blue"][prev];
         let n_refl = self.reflections.len() / 4;
-        let emit_b = (self.sweep as usize) % BARYONS;
+        let emit_b = self.last_emit_baryon;
         Narration::new(
             format!("Swept {name} color sector"),
             format!(

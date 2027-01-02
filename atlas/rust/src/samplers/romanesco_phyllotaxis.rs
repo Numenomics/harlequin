@@ -7,9 +7,10 @@
 //!   - Generation 1 (Secondary buds): miniature spirals at golden scale `R_1 = R_0 / φ²`.
 //!   - Generation 2 (Tertiary micro-florets): micro-spirals at `R_2 = R_1 / φ`.
 //!
-//! Because every Cranley–Patterson shifted Rayleigh–Vogel spiral has an exact closed-form
-//! Gaussian pushforward `r = √(−2 ln(1 − u₀))`, all three generations pool cleanly under
-//! deterministic-mixture AMIS weights to fit an anisotropic floret mixture + defensive tail.
+//! Because every Cranley–Patterson shifted Rayleigh–Vogel spiral has a closed-form Gaussian
+//! pushforward `r = √(−2 ln(1 − u₀))`, all three generations pool under pooled Cranley–Patterson
+//! envelope weights to fit an anisotropic floret mixture + defensive tail whose frozen normalized
+//! density yields exact importance-sampling weights.
 
 use crate::core::{at, mat, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
@@ -116,16 +117,26 @@ impl RomanescoPhyllotaxis {
         [center[0] + r * c, center[1] + r * s]
     }
 
-    fn append_parastichy_arcs(frame: &Frame, pts: &[[f64; 2]], start: usize, count: usize, lag: usize, arcs: &mut Vec<f64>) {
-        // Sort this bud's points by radius from center, then link index k -> k + lag
-        // to reveal the unmistakable Fibonacci spiral arms of Romanesco phyllotaxis.
+    fn append_parastichy_arcs(
+        frame: &Frame,
+        center: [f64; 2],
+        pts: &[[f64; 2]],
+        start: usize,
+        count: usize,
+        lag: usize,
+        arcs: &mut Vec<f64>,
+    ) {
+        // Sort this bud's points by radius from `center`, then link index k -> k + lag
+        // to reveal the Fibonacci parastichy spiral arms of Romanesco phyllotaxis.
         let slice = &pts[start..start + count];
         if slice.len() <= lag {
             return;
         }
-        for i in 0..slice.len() - lag {
-            let a = frame.to_x(slice[i]);
-            let b = frame.to_x(slice[i + lag]);
+        let mut order: Vec<usize> = (0..slice.len()).collect();
+        order.sort_by(|&a, &b| dist2(slice[a], center).total_cmp(&dist2(slice[b], center)));
+        for i in 0..order.len() - lag {
+            let a = frame.to_x(slice[order[i]]);
+            let b = frame.to_x(slice[order[i + lag]]);
             arcs.extend_from_slice(&[a[0], a[1], b[0], b[1]]);
         }
     }
@@ -198,7 +209,7 @@ impl RomanescoPhyllotaxis {
                 self.gen1.pts.push(u);
                 self.gen1.lps.push(lp);
             }
-            Self::append_parastichy_arcs(&self.frame, &self.gen1.pts, start, SEC_PER_BUD, 3, &mut self.gen1.arcs);
+            Self::append_parastichy_arcs(&self.frame, cen, &self.gen1.pts, start, SEC_PER_BUD, 3, &mut self.gen1.arcs);
         }
         if self.gen1.centers.len() >= self.buds1.len() {
             let mut all_pts = self.gen0.pts.clone();
@@ -223,7 +234,7 @@ impl RomanescoPhyllotaxis {
                 self.gen2.pts.push(u);
                 self.gen2.lps.push(lp);
             }
-            Self::append_parastichy_arcs(&self.frame, &self.gen2.pts, start, TER_PER_BUD, 3, &mut self.gen2.arcs);
+            Self::append_parastichy_arcs(&self.frame, cen, &self.gen2.pts, start, TER_PER_BUD, 3, &mut self.gen2.arcs);
         }
         if self.gen2.centers.len() >= self.buds2.len() {
             self.fit_pooled_em();
@@ -232,7 +243,7 @@ impl RomanescoPhyllotaxis {
     }
 
     fn fit_pooled_em(&mut self) {
-        // Pool all 3 self-similar generations with exact deterministic-mixture AMIS weights.
+        // Pool all 3 self-similar generations with pooled Cranley–Patterson envelope weights.
         let mut pts = Vec::with_capacity(self.gen0.pts.len() + self.gen1.pts.len() + self.gen2.pts.len());
         let mut lps = Vec::with_capacity(pts.capacity());
         pts.extend_from_slice(&self.gen0.pts);
@@ -331,11 +342,15 @@ impl RomanescoPhyllotaxis {
     }
 
     fn log_q(&self, u: [f64; 2]) -> f64 {
+        let log_tail = self.tail.pdf(u).max(1e-300).ln();
+        if self.lobes.is_empty() {
+            return log_tail;
+        }
         let terms: Vec<f64> = self
             .lobes
             .iter()
             .map(|l| ((1.0 - TAIL_SHARE) * l.weight).max(1e-300).ln() + l.log_pdf(u))
-            .chain(std::iter::once(TAIL_SHARE.ln() + self.tail.pdf(u).max(1e-300).ln()))
+            .chain(std::iter::once(TAIL_SHARE.ln() + log_tail))
             .collect();
         log_sum_exp(&terms)
     }
@@ -416,8 +431,8 @@ impl Sampler for RomanescoPhyllotaxis {
             .fact("Scale R₁", format!("{:.2}", self.gen1.scale)),
             Stage::Tertiary => Narration::new(
                 format!("Sprouting tertiary micro-florets ({}/{TER_BUDS})", self.gen2.centers.len()),
-                format!("Refining sharp ridges at scale R₂ = R₁ / φ = {:.2} before pooled AMIS EM.", self.gen2.scale),
-                "Pooling all three generations under their exact mixture denominator gives consistent weights for gradient-free EM.",
+                format!("Refining sharp ridges at scale R₂ = R₁ / φ = {:.2} before pooled envelope EM.", self.gen2.scale),
+                "Pooling all three generations under their Cranley–Patterson envelope weights fits an anisotropic proposal whose frozen normalized density yields exact IS weights.",
             )
             .fact("Tertiary buds", format!("{}/{TER_BUDS}", self.gen2.centers.len()))
             .fact("Scale R₂", format!("{:.2}", self.gen2.scale)),

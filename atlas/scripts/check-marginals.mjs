@@ -114,3 +114,31 @@ for (const [method, draws, limit, settings] of [
   assert.ok(Math.abs(area(empirical.map((d) => d / scale)) - area(exact.map((d) => d / scale))) < 1e-12);
   engine.free();
 }
+
+// Verify empirical marginal accuracy for Lifted ECMC + Wolff reflection on curved and ring targets.
+for (const key of ["banana", "donut"]) {
+  const grid = density_grid(key, 1, n, n);
+  const mass = [new Float64Array(n), new Float64Array(n)];
+  let total = 0;
+  for (let i = 0; i < grid.length; i++) {
+    const value = Math.exp(grid[i]);
+    mass[0][i % n] += value;
+    mass[1][Math.floor(i / n)] += value;
+    total += value;
+  }
+  const engine = new Engine(key, 1, "lifted_ecmc_wolff_cluster", 1710, NaN, NaN);
+  while (engine.sample_count() < 10000) {
+    const before = engine.sample_count();
+    engine.step_draws(10);
+    assert.ok(engine.sample_count() > before, `lifted_ecmc_wolff_cluster stalled on ${key}`);
+  }
+  const hist = engine.marginals(n);
+  const tv = [0, 1].map((axis) => {
+    const exact = exactDensity(mass[axis], total);
+    const empirical = empiricalDensity(hist.subarray(axis * n, (axis + 1) * n), engine.ess());
+    return 0.5 * area(empirical.map((d, i) => Math.abs(d - exact[i])));
+  });
+  console.log("lifted_ecmc_wolff_cluster", key, tv.map((v) => v.toFixed(3)));
+  for (const v of tv) assert.ok(v < 0.06, `lifted_ecmc_wolff_cluster ${key} marginal TV ${v}`);
+  engine.free();
+}

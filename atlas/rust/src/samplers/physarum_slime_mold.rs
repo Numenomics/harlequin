@@ -364,7 +364,7 @@ impl PhysarumSlimeMold {
             let sb = (self.cond[b] + 1e-8).ln() + 0.45 * (self.edge_mid_lp[b] - max_mid_lp) - 0.35 * self.edge_void[b];
             sb.total_cmp(&sa)
         });
-        let n_tubes = self.n_tubes_target.min(ne).max(1);
+        let n_tubes = self.n_tubes_target.min(ne);
         let top_e = &order[..n_tubes];
 
         let sig_perp_min = self.coord_stds[0].min(self.coord_stds[1]).clamp(0.15, 0.85);
@@ -419,6 +419,10 @@ impl PhysarumSlimeMold {
             }
         }
         let n_tubes = init_lobes.len();
+        if n_tubes == 0 {
+            self.lobes.clear();
+            return;
+        }
         for l in &mut init_lobes {
             l.weight = 1.0 / n_tubes as f64;
         }
@@ -509,11 +513,15 @@ impl PhysarumSlimeMold {
     }
 
     fn log_q(&self, u: [f64; 2]) -> f64 {
+        let log_tail = self.tail.pdf(u).max(1e-300).ln();
+        if self.lobes.is_empty() {
+            return log_tail;
+        }
         let terms: Vec<f64> = self
             .lobes
             .iter()
             .map(|l| ((1.0 - TAIL_SHARE) * l.weight).max(1e-300).ln() + l.log_pdf(u))
-            .chain(std::iter::once(TAIL_SHARE.ln() + self.tail.pdf(u).max(1e-300).ln()))
+            .chain(std::iter::once(TAIL_SHARE.ln() + log_tail))
             .collect();
         log_sum_exp(&terms)
     }

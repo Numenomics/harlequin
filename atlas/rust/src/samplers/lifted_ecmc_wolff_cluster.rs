@@ -1,18 +1,20 @@
 //! Lifted Event-Chain Monte Carlo (ECMC) & Embedded Wolff Cluster Reflection, after harlequin
 //! project 171 (`projects/171_lifted_ecmc_wolff_cluster`).
 //!
-//! Combines two exact continuous-space physics moves:
+//! Combines two continuous-space physics moves:
 //! 1. Rejection-free (`α ≡ 1`) Factorized Lifted Event-Chain PDMP: an active coordinate
 //!    `a ∈ {0, 1}` moves ballistically at unit velocity `v ∈ {−1, +1}` with inhomogeneous
-//!    Poisson rate `λ(t) = max(0, v ∂_a U(x(t)))`, simulated by adaptive local Lewis–Shedler
-//!    thinning. At each event, exact 2-variable minimum-reflection lifting transfers the
-//!    velocity baton `(a, v) → (b, −sign(∂_b U))` with probability `min(1, |∂_b U| / |∂_a U|)`
-//!    without bouncing backward.
+//!    Poisson rate `λ(t) = max(0, v ∂_a U(x(t)))`, simulated on general smooth targets via
+//!    adaptive local Lewis–Shedler thinning with verified 5-point sub-interval bounds and
+//!    energy-rise consistency checks. At each event, exact 2-variable minimum-reflection
+//!    lifting transfers the velocity baton `(a, v) → (b, −sign(∂_b U))` with probability
+//!    `min(1, |∂_b U| / |∂_a U|)` without bouncing backward.
 //! 2. Embedded Fortuin–Kasteleyn (Wolff) cluster reflection & hyperplane reflection: proposes
 //!    exact involutive coordinate/hyperplane flips across the viewport center, activating the
 //!    coupled 2-site FK bond `p_{01} = 1 − exp(−max(0, ΔU))` so single-site flips are
-//!    identically rejection-free (`α ≡ 1`) and centrosymmetric cluster flips jump across
-//!    zero-density chasms with `α ≡ 1`.
+//!    identically rejection-free (`α ≡ 1`) and 2-site cluster flips satisfy exact detailed
+//!    balance on arbitrary (including non-centrosymmetric) targets (`α ≡ 1` on centrosymmetric
+//!    targets).
 
 use crate::core::{at, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
@@ -89,12 +91,16 @@ impl LiftedEcmcWolff {
         }
     }
 
-    fn eval_grad_u(&self, o: &Oracle, u: [f64; 2]) -> Option<[f64; 2]> {
+    fn eval_lp_grad_u(&self, o: &Oracle, u: [f64; 2]) -> Option<(f64, [f64; 2])> {
         let x = self.frame.to_x(u);
-        let gx = o.grad(x);
+        let (lp, gx) = o.lp_grad(x);
         let x1 = self.frame.to_x([u[0] + 1.0, u[1] + 1.0]);
         let gu = [-gx[0] * (x1[0] - x[0]), -gx[1] * (x1[1] - x[1])]; // grad U = -grad log pi
-        if gu[0].is_finite() && gu[1].is_finite() { Some(gu) } else { None }
+        if lp.is_finite() && gu[0].is_finite() && gu[1].is_finite() { Some((lp, gu)) } else { None }
+    }
+
+    fn eval_grad_u(&self, o: &Oracle, u: [f64; 2]) -> Option<[f64; 2]> {
+        self.eval_lp_grad_u(o, u).map(|(_, g)| g)
     }
 
     fn push_corner(&mut self, u: [f64; 2]) {
@@ -139,7 +145,8 @@ impl LiftedEcmcWolff {
         }
     }
 
-    /// Advance one adaptive Lewis–Shedler thinning window along the active coordinate.
+    /// Advance one adaptive Lewis–Shedler thinning window along the active coordinate using
+    /// verified 5-point sub-interval bounds and energy-rise consistency checks.
     fn advance_ecmc_segment(&mut self, o: &Oracle, rng: &mut Rng) -> bool {
         self.mirror_line = None;
         self.refl_arc = None;
@@ -148,34 +155,77 @@ impl LiftedEcmcWolff {
         let a = self.active;
         let v = self.vel;
 
-        // Build local rate upper bound over [0, cap] from start, mid, and end probes.
         let mut h = cap;
-        for _ in 0..8 {
-            let g0 = self.eval_grad_u(o, self.u);
-            let mut um = self.u;
-            um[a] += 0.5 * v * h;
-            let gm = self.eval_grad_u(o, um);
-            let mut u1 = self.u;
-            u1[a] += v * h;
-            let g1 = self.eval_grad_u(o, u1);
-
-            let (Some(g0), Some(gm), Some(g1)) = (g0, gm, g1) else {
-                // Outside numerical support along ray: reflect cleanly before leaving support.
+        for _ in 0..10 {
+            // Probe endpoints and midpoint first; if outside support, bisect h toward the
+            // actual finite-support boundary instead of bouncing prematurely at u_0.
+            let u_at = |frac: f64| {
+                let mut q = self.u;
+                q[a] += v * frac * h;
+                q
+            };
+            let Some((lp0, g0)) = self.eval_lp_grad_u(o, self.u) else {
+                // Current state itself is outside support (should not happen after init); reverse safely.
                 self.vel = -self.vel;
                 self.n_bounces += 1;
-                self.win_len = (0.5 * self.win_len).max(0.02);
                 self.last = LastEvent::Bounce;
                 return false;
             };
+            let Some((_, gm)) = self.eval_lp_grad_u(o, u_at(0.5)) else {
+                if h <= 1e-4 {
+                    self.vel = -self.vel;
+                    self.n_bounces += 1;
+                    self.last = LastEvent::Bounce;
+                    return false;
+                }
+                h = (0.5 * h).max(1e-4);
+                self.win_len = h.max(0.01);
+                continue;
+            };
+            let Some((lp1, g1)) = self.eval_lp_grad_u(o, u_at(1.0)) else {
+                if h <= 1e-4 {
+                    self.vel = -self.vel;
+                    self.n_bounces += 1;
+                    self.last = LastEvent::Bounce;
+                    return false;
+                }
+                h = (0.5 * h).max(1e-4);
+                self.win_len = h.max(0.01);
+                continue;
+            };
+
             let r0 = (v * g0[a]).max(0.0);
             let rm = (v * gm[a]).max(0.0);
             let r1 = (v * g1[a]).max(0.0);
+            // Energy-rise average rate lower bound: integral_0^h max(0, v d_a U) dt >= max(0, U(h) - U(0)).
+            let energy_rise_rate = (lp0 - lp1).max(0.0) / h.max(1e-12);
             let slope = ((r1 - r0).abs() / h.max(1e-9)).max(2.0 * (rm - 0.5 * (r0 + r1)).abs() / h.max(1e-9));
-            let lam_bar = (1.6 * r0.max(rm).max(r1) + 0.5 * slope * h + 0.2).max(0.2);
+            let lam_bar = (1.6 * r0.max(rm).max(r1).max(energy_rise_rate) + 0.6 * slope * h + 0.2).max(0.2);
 
             let dt_prop = -rng.uniform().max(1e-12).ln() / lam_bar;
             if dt_prop >= h {
-                // No event in [0, h]: move ballistically to end of window.
+                // Verify quarter-interval sub-probes {h/4, 3h/4} and energy rise before committing
+                // a no-event flight so steep interior spikes cannot be skipped silently.
+                let (Some(gq1), Some(gq3)) = (self.eval_grad_u(o, u_at(0.25)), self.eval_grad_u(o, u_at(0.75))) else {
+                    if h <= 1e-4 {
+                        self.vel = -self.vel;
+                        self.n_bounces += 1;
+                        self.last = LastEvent::Bounce;
+                        return false;
+                    }
+                    h = (0.5 * h).max(1e-4);
+                    self.win_len = h.max(0.01);
+                    continue;
+                };
+                let rq1 = (v * gq1[a]).max(0.0);
+                let rq3 = (v * gq3[a]).max(0.0);
+                if rq1 > lam_bar || rq3 > lam_bar || (lp0 - lp1) > lam_bar * h {
+                    h = (0.5 * h).max(1e-4);
+                    self.win_len = h.max(0.01);
+                    continue;
+                }
+
+                // Verified no-event flight in [0, h]: advance ballistically.
                 self.u[a] += v * h;
                 self.to_tick -= h;
                 self.to_refresh -= h;
@@ -196,22 +246,31 @@ impl LiftedEcmcWolff {
                 return false;
             }
 
-            // Candidate event at dt_prop < h: check exact rate lam_true vs lam_bar.
+            // Candidate event at dt_prop < h: verify midpoint and endpoint rates against lam_bar.
+            let mut u_mid_ev = self.u;
+            u_mid_ev[a] += 0.5 * v * dt_prop;
             let mut u_ev = self.u;
             u_ev[a] += v * dt_prop;
-            let Some(g_ev) = self.eval_grad_u(o, u_ev) else {
-                h *= 0.5;
+            let (Some(g_mid_ev), Some((lp_ev, g_ev))) = (self.eval_grad_u(o, u_mid_ev), self.eval_lp_grad_u(o, u_ev)) else {
+                if h <= 1e-4 {
+                    self.vel = -self.vel;
+                    self.n_bounces += 1;
+                    self.last = LastEvent::Bounce;
+                    return false;
+                }
+                h = (0.5 * dt_prop).max(1e-4);
                 self.win_len = h.max(0.01);
                 continue;
             };
+            let lam_mid = (v * g_mid_ev[a]).max(0.0);
             let lam_true = (v * g_ev[a]).max(0.0);
-            if lam_true > lam_bar {
-                // Bound exceeded by steep local wall: shrink window and retry before moving.
+            if lam_true > lam_bar || lam_mid > lam_bar || (lp0 - lp_ev) > lam_bar * dt_prop {
+                // Local bound exceeded: reject without moving, shrink window, and retry.
                 h = (0.5 * dt_prop).max(1e-4);
                 self.win_len = h.max(0.01);
                 continue;
             }
-            // Move to candidate time; fire event with probability lam_true / lam_bar.
+            // Move to verified candidate time; fire event with probability lam_true / lam_bar.
             self.u = u_ev;
             self.to_tick -= dt_prop;
             self.to_refresh -= dt_prop;
@@ -237,14 +296,18 @@ impl LiftedEcmcWolff {
 
         if rng.uniform() < 0.6 {
             // 2-site continuous Fortuin–Kasteleyn Wolff cluster flip around frame origin (pivot 0).
-            // Single-site flip cancels pi(u')/pi(u) identically (alpha === 1 for ALL 2D targets!).
-            // Two-site cluster flip uses exact MH ratio (alpha === 1 for centrosymmetric targets).
+            // Single-site flip cancels pi(u')/pi(u) identically (alpha === 1 for ALL 2D targets).
+            // Two-site cluster flip computes both forward and reverse single-flip densities
+            // unconditionally, independent of `seed`, ensuring exact detailed balance even on
+            // non-centrosymmetric targets (and alpha === 1 on centrosymmetric targets).
             let seed = usize::from(rng.uniform() < 0.5);
-            let mut u_single = u0;
-            u_single[seed] = -u_single[seed];
-            let lp_single = o.lp(self.frame.to_x(u_single));
-            let du = if lp_single.is_finite() { lp0 - lp_single } else { f64::INFINITY };
-            let p_bond = if du > 0.0 { -(-du).exp_m1() } else { 0.0 };
+            let u_f0 = [-u0[0], u0[1]];
+            let u_f1 = [u0[0], -u0[1]];
+            let lp_f0 = o.lp(self.frame.to_x(u_f0));
+            let lp_f1 = o.lp(self.frame.to_x(u_f1));
+
+            let (u_single, lp_single) = if seed == 0 { (u_f0, lp_f0) } else { (u_f1, lp_f1) };
+            let p_bond = fk_bond_prob(lp0, lp_single);
 
             // Mirror axis line through frame origin.
             let line_a = if seed == 0 { self.frame.to_x([0.0, -4.5]) } else { self.frame.to_x([-4.5, 0.0]) };
@@ -255,26 +318,9 @@ impl LiftedEcmcWolff {
                 // Bond activated: full 2-site cluster flip u' = (-u0, -u1).
                 let u_both = [-u0[0], -u0[1]];
                 let lp_both = o.lp(self.frame.to_x(u_both));
-                let accepted = if lp_both.is_finite() {
-                    // Exact reverse activation probabilities from u_both.
-                    let lp_other = o.lp(self.frame.to_x([u0[0], -u0[1]]));
-                    let p01_f = p_bond;
-                    let du10_f = if lp_other.is_finite() { lp0 - lp_other } else { f64::INFINITY };
-                    let p10_f = if du10_f > 0.0 { -(-du10_f).exp_m1() } else { 0.0 };
-
-                    let lp_r0 = o.lp(self.frame.to_x([u0[0], -u0[1]])); // wait: flip coord 0 of u_both = (u0, -u1)
-                    let lp_r1 = lp_single; // flip coord 1 of u_both = (-u0, u1)
-                    let du01_r = if lp_r0.is_finite() { lp_both - lp_r0 } else { f64::INFINITY };
-                    let du10_r = if lp_r1.is_finite() { lp_both - lp_r1 } else { f64::INFINITY };
-                    let p01_r = if du01_r > 0.0 { -(-du01_r).exp_m1() } else { 0.0 };
-                    let p10_r = if du10_r > 0.0 { -(-du10_r).exp_m1() } else { 0.0 };
-
-                    let q_f = (p01_f + p10_f).max(1e-300);
-                    let q_r = p01_r + p10_r;
-                    let log_alpha = (lp_both - lp0) + (q_r / q_f).ln();
-                    q_r > 0.0 && (log_alpha >= -1e-12 || rng.uniform().ln() < log_alpha)
-                } else {
-                    false
+                let accepted = match wolff_two_site_log_alpha(lp0, lp_f0, lp_f1, lp_both) {
+                    Some(log_alpha) => log_alpha >= -1e-12 || rng.uniform().ln() < log_alpha,
+                    None => false,
                 };
                 self.refl_arc = Some((self.frame.to_x(u0), self.frame.to_x(u_both), accepted));
                 if accepted {
@@ -284,7 +330,7 @@ impl LiftedEcmcWolff {
                 }
                 self.last = LastEvent::WolffCluster(accepted);
             } else if lp_single.is_finite() {
-                // Single-site FK flip: exact rejection-free (alpha === 1)!
+                // Single-site FK flip: exact rejection-free (alpha === 1).
                 self.refl_arc = Some((self.frame.to_x(u0), self.frame.to_x(u_single), true));
                 self.u = u_single;
                 self.push_corner(self.u);
@@ -358,7 +404,7 @@ impl Sampler for LiftedEcmcWolff {
             LastEvent::Start => (
                 "Ready for ballistic event chain",
                 format!("Particle at {pos} with active axis {axis} and unit velocity {dir}."),
-                "Lifted ECMC moves one coordinate ballistically and transfers momentum across coordinates at Poisson events with zero rejection (α ≡ 1).",
+                "Lifted ECMC moves one coordinate ballistically using verified local sub-interval Lewis–Shedler thinning and transfers momentum at events without rejection (α ≡ 1).",
             ),
             LastEvent::Handoff => (
                 "Minimum-reflection baton handoff",
@@ -481,4 +527,64 @@ mod tests {
             / s.draws().len() as f64;
         assert!((r_mean - 2.536).abs() < 0.15, "ring mean radius {r_mean:.3} far from 2.536");
     }
+
+    #[test]
+    fn wolff_two_site_cluster_satisfies_exact_detailed_balance_on_asymmetric_densities() {
+        // Four completely asymmetric corner log-densities: (u0, (-u0_x, u0_y), (u0_x, -u0_y), -u0).
+        let (lp_u, lp_f0, lp_f1, lp_neg_u) = (-3.7424, -3.5477, -3.7926, -0.3509);
+
+        // Total proposal mass q(u -> -u) = 0.5 * (p01(u) + p10(u)) across both seed choices.
+        let p_f0 = fk_bond_prob(lp_u, lp_f0);
+        let p_f1 = fk_bond_prob(lp_u, lp_f1);
+        let q_fwd = 0.5 * (p_f0 + p_f1);
+
+        // Reverse from -u = (-a, -b): flipping coord 0 gives (a, -b) [lp_f1]; flipping coord 1 gives (-a, b) [lp_f0].
+        let p_r0 = fk_bond_prob(lp_neg_u, lp_f1);
+        let p_r1 = fk_bond_prob(lp_neg_u, lp_f0);
+        let q_rev = 0.5 * (p_r0 + p_r1);
+
+        let log_alpha_fwd = wolff_two_site_log_alpha(lp_u, lp_f0, lp_f1, lp_neg_u).unwrap();
+        let log_alpha_rev = wolff_two_site_log_alpha(lp_neg_u, lp_f1, lp_f0, lp_u).unwrap();
+
+        let alpha_fwd = log_alpha_fwd.min(0.0).exp();
+        let alpha_rev = log_alpha_rev.min(0.0).exp();
+
+        let flux_fwd = lp_u.exp() * q_fwd * alpha_fwd;
+        let flux_rev = lp_neg_u.exp() * q_rev * alpha_rev;
+        let ratio = flux_fwd / flux_rev;
+        assert!((ratio - 1.0).abs() < 1e-12, "2-site Wolff detailed balance violated: ratio = {ratio}");
+
+        // Verify seed-independence: the log-alpha returned for u -> -u does not depend on which
+        // seed activated the bond, so swapping (lp_f0, lp_f1) leaves log_alpha identical.
+        let log_alpha_swapped = wolff_two_site_log_alpha(lp_u, lp_f1, lp_f0, lp_neg_u).unwrap();
+        assert!((log_alpha_fwd - log_alpha_swapped).abs() < 1e-14);
+
+        // Also verify single-site FK flip detailed balance (alpha === 1) on both coordinates.
+        for (lp_a, lp_b) in [(lp_u, lp_f0), (lp_u, lp_f1)] {
+            let k_ab = 0.5 * (1.0 - fk_bond_prob(lp_a, lp_b));
+            let k_ba = 0.5 * (1.0 - fk_bond_prob(lp_b, lp_a));
+            let r1 = (lp_a.exp() * k_ab) / (lp_b.exp() * k_ba);
+            assert!((r1 - 1.0).abs() < 1e-12, "single-site FK detailed balance violated: {r1}");
+        }
+    }
+}
+
+/// Fortuin–Kasteleyn bond activation probability `1 - exp(-max(0, U(u') - U(u)))`.
+fn fk_bond_prob(lp_cur: f64, lp_flip: f64) -> f64 {
+    let du = if lp_flip.is_finite() { lp_cur - lp_flip } else { f64::INFINITY };
+    if du > 0.0 { -(-du).exp_m1() } else { 0.0 }
+}
+
+/// Exact MH log-acceptance ratio for the 2-site FK Wolff cluster flip `u = (a, b) -> -u = (-a, -b)`.
+/// `lp_f0 = log pi(-a, b)` and `lp_f1 = log pi(a, -b)` are independent of which seed activated the bond.
+fn wolff_two_site_log_alpha(lp_u: f64, lp_f0: f64, lp_f1: f64, lp_neg_u: f64) -> Option<f64> {
+    if !lp_neg_u.is_finite() {
+        return None;
+    }
+    let q_f = fk_bond_prob(lp_u, lp_f0) + fk_bond_prob(lp_u, lp_f1);
+    let q_r = fk_bond_prob(lp_neg_u, lp_f1) + fk_bond_prob(lp_neg_u, lp_f0);
+    if q_f <= 0.0 || q_r <= 0.0 {
+        return None;
+    }
+    Some((lp_neg_u - lp_u) + (q_r / q_f).ln())
 }

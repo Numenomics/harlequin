@@ -36,20 +36,20 @@ struct ShellComp {
 }
 
 impl ShellComp {
-    /// Exact 2D multivariate Student-t log-pdf with `df` degrees of freedom.
-    fn log_pdf(&self, u: [f64; 2], df: f64) -> f64 {
+    /// Exact 2D multivariate Student-t log-pdf with fixed `DF_SHELL = 4` degrees of freedom.
+    fn log_pdf(&self, u: [f64; 2]) -> f64 {
         let z = mat::lsolve(self.l, [u[0] - self.mean[0], u[1] - self.mean[1]]);
         let q = z[0] * z[0] + z[1] * z[1];
         // For d = 2: Gamma((df+2)/2) / (Gamma(df/2) * df * pi) = 1 / (2 * pi)
-        -(2.0 * PI).ln() - mat::log_det_l(self.l) - 0.5 * (df + 2.0) * (q / df).ln_1p()
+        -(2.0 * PI).ln() - mat::log_det_l(self.l) - 0.5 * (DF_SHELL + 2.0) * (q / DF_SHELL).ln_1p()
     }
 
-    fn sample(&self, df: f64, rng: &mut Rng) -> [f64; 2] {
-        // chi^2(df = 4) = 2 * Gamma(2, 1) = -2 * ln(U1 * U2)
+    /// Exact sample from 2D Student-t(`DF_SHELL = 4`): `chi²(4) = 2 · Gamma(2, 1) = −2 ln(U₁ U₂)`.
+    fn sample(&self, rng: &mut Rng) -> [f64; 2] {
         let u1 = rng.uniform().max(1e-12);
         let u2 = rng.uniform().max(1e-12);
         let chi2 = -2.0 * (u1 * u2).ln();
-        let scale = (df / chi2.max(1e-12)).sqrt();
+        let scale = (DF_SHELL / chi2.max(1e-12)).sqrt();
         let d = mat::lmul(self.l, [scale * rng.normal(), scale * rng.normal()]);
         [self.mean[0] + d[0], self.mean[1] + d[1]]
     }
@@ -333,11 +333,15 @@ impl AldAleConformalShells {
     }
 
     fn log_q_mis(&self, u: [f64; 2]) -> f64 {
+        let log_tail = self.tail.pdf(u).max(1e-300).ln();
+        if self.comps.is_empty() {
+            return log_tail;
+        }
         let mut terms = Vec::with_capacity(self.comps.len() + 1);
         for c in &self.comps {
-            terms.push(c.weight.max(1e-300).ln() + c.log_pdf(u, DF_SHELL));
+            terms.push(c.weight.max(1e-300).ln() + c.log_pdf(u));
         }
-        terms.push(OUTER_SHARE.ln() + self.tail.pdf(u).max(1e-300).ln());
+        terms.push(OUTER_SHARE.ln() + log_tail);
         log_sum_exp(&terms)
     }
 
@@ -350,7 +354,7 @@ impl AldAleConformalShells {
             let comp = &self.comps[idx];
             self.last_shell = Some(comp.shell_idx);
             self.shell_counts[comp.shell_idx] += 1;
-            comp.sample(DF_SHELL, rng)
+            comp.sample(rng)
         };
         let lq = self.log_q_mis(u);
         self.out.score(o, &self.frame, u, lq);
@@ -588,7 +592,7 @@ impl Sampler for AldAleConformalShells {
                             Some(k) => format!("shell {}", k + 1),
                             None => "outer defensive shell".into(),
                         };
-                        format!("Drew {} from {where_str} with MIS weight {:.2}.", at(x), w)
+                        format!("Drew {} from {where_str} with IS weight {:.2}.", at(x), w)
                     })
                     .unwrap_or_else(|| "Drawing stratified samples across all conformal shells.".into());
                 let mut n = Narration::new(

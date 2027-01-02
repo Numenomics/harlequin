@@ -505,7 +505,7 @@ export const METHODS = [
       },
     ],
     summary:
-      "Pushes an enclosing zonotope and coupled boundary vertices forward from backward horizon −T to 0 through the contractive implicit-midpoint Langevin map, doubling T while reusing the past noise tape until the bounding hull collapses below ε.",
+      "Pushes a local bounding zonotope and 4 coupled boundary vertices forward from backward horizon −T to 0 through the implicit-midpoint Langevin map, doubling T while reusing the past noise tape until the local hull contracts below ε or hits the horizon cap.",
     formula: "y − ½h ∇log π(y) = x + ½h ∇log π(x) + √(2h) ξ<sub>t</sub>,  Z<sub>−T</sub> → c₀",
   },
   {
@@ -817,7 +817,7 @@ export const METHODS = [
       },
     ],
     summary:
-      "Explores the density gradient-free along three self-similar generations of golden-angle (137.5°) Rayleigh–Vogel Fibonacci spirals, pools all florets under deterministic-mixture AMIS weights, and fits an anisotropic floret mixture for importance sampling.",
+      "Explores the density gradient-free along three self-similar generations of golden-angle (137.5°) Rayleigh–Vogel Fibonacci spirals, pools florets under Cranley–Patterson envelope weights, and fits a frozen normalized floret mixture for exact importance sampling.",
     formula: "φ<sub>gold</sub> = 2π / φ²,  r<sub>k</sub> = R √(−2 ln(1 − u<sub>k</sub>)),  w = π / q",
   },
   {
