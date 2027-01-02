@@ -230,21 +230,21 @@ fn draw_epoch_advances_only_on_draw_or_weight_mutations() {
     assert_eq!(hmc.step_draws(1), 1);
     assert!(hmc.draw_epoch() > e0, "completing a draw must bump draw_epoch");
 
-    // PSIS-IS: in-place Pareto weight smoothing in refit() must bump both draw_epoch and draw_rewrite_epoch.
-    let mut psis = Engine::new("banana", 1, "psis_is", 42, f64::NAN, f64::NAN);
-    assert_eq!(psis.step_draws(32), 32);
-    let before_smooth = psis.draw_epoch();
-    let before_rewrite = psis.draw_rewrite_epoch();
-    let count_before = psis.sample_count();
-    assert!(!psis.step_micro(), "step 32->33 runs Stage::Smoothing");
-    assert_eq!(psis.sample_count(), count_before);
+    // Weighted sampler: in-place rescaling when a new larger weight arrives must bump both
+    // draw_epoch and draw_rewrite_epoch.
+    let mut d = crate::core::Draws::new(crate::core::DrawKind::Weighted);
+    let mut reference = f64::NEG_INFINITY;
+    crate::samplers::weights::push_log_weighted(&mut d, &mut reference, [0.0, 0.0], 1.0);
+    let before_rescale = d.epoch();
+    let before_rewrite = d.rewrite_epoch();
+    crate::samplers::weights::push_log_weighted(&mut d, &mut reference, [1.0, 0.0], 3.0);
     assert!(
-        psis.draw_epoch() > before_smooth,
-        "in-place PSIS weight smoothing must bump draw_epoch"
+        d.epoch() > before_rescale,
+        "in-place weight rescaling must bump draw_epoch"
     );
     assert!(
-        psis.draw_rewrite_epoch() > before_rewrite,
-        "in-place PSIS weight smoothing must bump draw_rewrite_epoch"
+        d.rewrite_epoch() > before_rewrite,
+        "in-place weight rescaling must bump draw_rewrite_epoch"
     );
     // Plain Markov append bumps draw_epoch without bumping draw_rewrite_epoch.
     let rw_before = hmc.draw_rewrite_epoch();
@@ -343,24 +343,8 @@ fn back_replay_after_refit_params_matches_fresh_engine_bit_for_bit() {
 }
 
 #[test]
-fn mbar_zero_alloc_lse_matches_reference() {
-    use crate::samplers::mbar::mbar_log_weights;
-    let etas = [0.2, 0.5, 1.0];
-    let counts = [40, 40, 40];
-    let ll: Vec<f64> = (0..120).map(|i| -0.05 * (i as f64 - 30.0).powi(2) - 1.5).collect();
-    let got = mbar_log_weights(&etas, &counts, &ll, 1.0).unwrap();
-    // Verify self-consistency: for each anchor k, sum_i exp(eta_k * l_i - denom_i) = 1.
-    assert_eq!(got.len(), ll.len());
-    assert!(got.iter().all(|v| v.is_finite()));
-    // Reference check: reweighting at eta = 1 must satisfy exp(lw) proportional to exact MBAR weights
-    // and match identical repeated calls deterministically.
-    let got2 = mbar_log_weights(&etas, &counts, &ll, 1.0).unwrap();
-    assert_eq!(got, got2);
-}
-
-#[test]
 fn cached_pareto_k_matches_direct_pareto_k_on_cadence() {
-    use crate::samplers::psis_is::{pareto_k, CachedParetoK};
+    use crate::samplers::weights::{pareto_k, CachedParetoK};
     let mut rng = Rng::new(123);
     let mut lw = Vec::new();
     let mut cache = CachedParetoK::default();
@@ -369,6 +353,107 @@ fn cached_pareto_k_matches_direct_pareto_k_on_cadence() {
         cache.update(&lw);
         if i == 64 || i == 128 || i == 192 || i == 256 {
             assert_eq!(cache.get(), pareto_k(&lw), "mismatch at n={i}");
+        }
+    }
+}
+
+#[test]
+fn curated_sampler_roster_matches_expected() {
+    let keys = samplers::METHOD_KEYS;
+    assert_eq!(keys.len(), 27, "expected 27 curated samplers, got {}", keys.len());
+    for kept in ["fermi_sea", "litho_ilt", "mams", "kelvin_mobius"] {
+        assert!(keys.contains(&kept), "required sampler {kept} missing from METHOD_KEYS");
+    }
+    let o = Oracle::new(Target::new(TargetId::Banana, 1));
+    let mut rng = Rng::new(1);
+    for removed in ["cascade_v04", "mbar", "speculative", "psis_is", "teleport"] {
+        assert!(!keys.contains(&removed), "removed sampler {removed} still in METHOD_KEYS");
+        assert!(
+            samplers::build(removed, &o, [f64::NAN, f64::NAN], &mut rng).is_none(),
+            "samplers::build must not construct removed sampler {removed}"
+        );
+    }
+}
+
+#[test]
+fn mams_engine_emits_curved_orbits_with_rolling_marble() {
+    use crate::scene::{flag, op};
+    for target in ["banana", "funnel", "donut"] {
+        let mut e = Engine::new(target, 1, "mams", 42, f64::NAN, f64::NAN);
+        let mut max_verts = 0usize;
+        let mut max_bend = 0.0f64;
+        let mut saw_head = false;
+        let mut saw_arrow = false;
+        for _ in 0..160 {
+            e.step_micro();
+            let ops = e.scene();
+            let mut i = 0;
+            while i < ops.len() {
+                let (kind, flags, n) = (ops[i] as u32, ops[i + 4] as u32, ops[i + 5] as usize);
+                let payload = &ops[i + 6..i + 6 + n];
+                if kind == op::HEAD && n == 4 {
+                    saw_head = true;
+                }
+                if kind == op::ARROW {
+                    saw_arrow = true;
+                }
+                if kind == op::PATH && (flags & flag::ROLL) != 0 && n >= 8 {
+                    let verts = n / 2;
+                    max_verts = max_verts.max(verts);
+                    let p0 = [payload[0], payload[1]];
+                    let pn = [payload[n - 2], payload[n - 1]];
+                    let chord = (pn[0] - p0[0]).hypot(pn[1] - p0[1]);
+                    if chord > 1e-3 {
+                        for k in 1..verts - 1 {
+                            let pk = [payload[2 * k], payload[2 * k + 1]];
+                            let cross = ((pk[0] - p0[0]) * (pn[1] - p0[1]) - (pk[1] - p0[1]) * (pn[0] - p0[0])).abs();
+                            max_bend = max_bend.max((cross / chord) / chord);
+                        }
+                    }
+                }
+                i += 6 + n;
+            }
+        }
+        assert!(saw_head, "mams on {target}: never emitted rolling HEAD");
+        assert!(saw_arrow, "mams on {target}: never emitted velocity ARROW");
+        assert!(max_verts >= 4, "mams on {target}: expected >= 4 orbit vertices, got {max_verts}");
+        assert!(
+            max_bend > 0.015,
+            "mams on {target}: expected curved non-collinear orbit, max bend = {max_bend:.5}"
+        );
+    }
+}
+
+#[test]
+fn back_replay_is_bit_exact_for_mams_and_kelvin_mobius() {
+    for (method, target, checkpoints) in [
+        ("mams", "banana", &[1u64, 5, 14, 37][..]),
+        ("mams", "funnel", &[1u64, 6, 20][..]),
+        ("kelvin_mobius", "four_modes", &[10u64, 70, 120, 150][..]),
+        ("kelvin_mobius", "funnel", &[10u64, 80, 130][..]),
+    ] {
+        let mut live = Engine::new(target, 1, method, 1710, f64::NAN, f64::NAN);
+        for &cp in checkpoints {
+            while (live.micro_steps() as u64) < cp {
+                live.step_micro();
+            }
+            let expected_samples = live.samples(10_000);
+            let expected_scene = live.scene();
+            let expected_narration = live.narration();
+            let expected_evals = live.evals();
+
+            // Advance one more micro-step and simulate Back by replaying a fresh Engine to `cp`.
+            live.step_micro();
+            assert_eq!(live.micro_steps() as u64, cp + 1);
+
+            let mut replay = Engine::new(target, 1, method, 1710, f64::NAN, f64::NAN);
+            while (replay.micro_steps() as u64) < cp {
+                replay.step_micro();
+            }
+            assert_eq!(replay.samples(10_000), expected_samples, "{method}/{target}@{cp}: samples");
+            assert_eq!(replay.scene(), expected_scene, "{method}/{target}@{cp}: scene");
+            assert_eq!(replay.narration(), expected_narration, "{method}/{target}@{cp}: narration");
+            assert_eq!(replay.evals(), expected_evals, "{method}/{target}@{cp}: evals");
         }
     }
 }

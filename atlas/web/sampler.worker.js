@@ -131,12 +131,8 @@ function advance() {
   // Catch up to the sampler clock in short bursts. Slow kernels must yield
   // to pause/reset messages and never accumulate unbounded time debt.
   do {
-    const pilot = method === "mbar" || (!engine.sample_count() && method === "cascade_v04");
-    for (let i = 0; i < (pilot ? 24 : 1); i++) {
-      drew = engine.step_micro();
-      changed = engine.stages() !== before;
-      if (changed || drew || engine.halted() || performance.now() - start >= 6) break;
-    }
+    drew = engine.step_micro();
+    changed = engine.stages() !== before;
     const cyclic = method === "smc" || method === "sticky_zigzag";
     if (changed || engine.halted() || (pauseStage && cyclic && drew)) {
       // Cyclic methods change stage on almost every step; only stop for

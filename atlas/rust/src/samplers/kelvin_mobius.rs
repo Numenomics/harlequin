@@ -1,14 +1,21 @@
-//! Kelvin–Möbius kaleidoscope, after harlequin project 167 (`projects/167_kelvin_mobius_kaleidoscope`).
+//! Kelvin–Möbius kaleidoscope, after harlequin project 167 (`projects/167_kelvin_mobius_kaleidoscope`),
+//! also subsuming flat-mirror mode teleportation (`projects/09_involutive_teleport`).
 //!
-//! A curved mirror with centre `c` and radius `R` sends `x` to `c + R² (x − c) / ‖x − c‖²`. The map
-//! is its own inverse. It scales every direction by `(R / ‖x − c‖)²`, so in two dimensions its
-//! Jacobian is `(R / ‖x − c‖)⁴` and
+//! A circular mirror with centre `c` and radius `R` performs spherical inversion:
+//! `x′ = c + R² (x − c) / ‖x − c‖²`. The map is its own inverse. It scales every direction by
+//! `(R / ‖x − c‖)²`, so in two dimensions its Jacobian is `(R / ‖x − c‖)⁴` and
 //! `α = min(1, π(x′) / π(x) · (R / ‖x − c‖)⁴)`.
-//! A flat mirror joins only regions of one size. This one also joins a narrow neck to a wide mouth.
 //!
-//! The mirrors come from an audition before sampling. Random mirrors, each of which swaps two
-//! pilot points, are scored by how far they carry pilot points and how often such a move would be
-//! accepted. The best few are frozen. Plain random-walk moves fill in between the reflections.
+//! In the large-radius limit (`R → ∞`, `‖x − c‖ ≈ R`), the circle flattens into the perpendicular
+//! bisector between two modes, the magnification approaches `1×`, and spherical inversion reduces
+//! directly to volume-preserving flat-mirror mode teleportation (`α = min(1, π(x′) / π(x))`). At
+//! finite radius `R`, the curvature rescales volume so one jump can connect a narrow neck to a
+//! wide mouth as well as hop between separated modes.
+//!
+//! The mirrors come from an audition before sampling. Candidate mirrors, each swapping two pilot
+//! points at a range of radii (from tight inversions to near-flat reflections), are scored by how
+//! far they carry pilot points and how often such a move would be accepted. The best few are
+//! frozen. Plain random-walk moves fill in between the reflections.
 
 use crate::core::{at, chance, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
@@ -59,6 +66,8 @@ enum Last {
     None,
     /// `(mirror, from, to, accepted, log ratio, log Jacobian)`
     Reflection(usize, [f64; 2], [f64; 2], bool, f64, f64),
+    /// Reflection rejected symmetrically because `‖u − c‖² / R²` fell outside `(1e-9, 1e9)`.
+    ReflectionBlocked(usize, [f64; 2]),
     Walk([f64; 2], [f64; 2], bool, f64),
 }
 
@@ -156,7 +165,7 @@ impl KelvinMobius {
         let m = (rng.uniform() * self.mirrors.len() as f64) as usize % self.mirrors.len();
         self.reflections.0 += 1;
         let Some((v, log_jac)) = self.mirrors[m].reflect(self.q) else {
-            self.last = Last::Reflection(m, self.q, self.q, false, f64::NEG_INFINITY, 0.0);
+            self.last = Last::ReflectionBlocked(m, self.q);
             return;
         };
         let lp = o.lp(self.pilot.frame.to_x(v));
@@ -221,6 +230,7 @@ impl Sampler for KelvinMobius {
             (_, Last::None) => Phase::new("Mirrors frozen", Tone::Secondary),
             (_, Last::Reflection(_, _, _, true, ..)) => Phase::new("Reflection accepted", Tone::Good),
             (_, Last::Reflection(..)) => Phase::new("Reflection rejected", Tone::Bad),
+            (_, Last::ReflectionBlocked(..)) => Phase::new("Reflection rejected (outside mirror domain)", Tone::Bad),
             (_, Last::Walk(_, _, true, _)) => Phase::new("Local step accepted", Tone::Active),
             (_, Last::Walk(..)) => Phase::new("Local step rejected", Tone::Bad),
         }
@@ -241,22 +251,47 @@ impl Sampler for KelvinMobius {
             .fact("Pilot evaluations", self.pilot.points.len().to_string()),
             (1, _) => Narration::new(
                 "Auditioned a mirror",
-                format!("Tried {} of {CANDIDATES} random curved mirrors on {JURY} pilot points.", self.auditions.len()),
-                "A good mirror carries points far and lands them where the density, corrected for the change of scale, is still high.",
+                format!("Tested {} of {CANDIDATES} circular mirrors on {JURY} pilot points.", self.auditions.len()),
+                "Large-radius mirrors act like flat bisectors for mode teleportation; tighter mirrors rescale volume to link narrow necks with wide mouths.",
             )
             .fact("Mirrors to keep", MIRRORS.to_string()),
             (_, Last::None) => Narration::new(
                 "Froze the mirrors",
                 format!("Kept the {} mirrors that together serve the pilot points best.", self.mirrors.len()),
-                "A fixed mirror is its own inverse, so a jump and its return are proposed equally often.",
+                "Every frozen circular inversion is its own exact inverse, so forward and return reflections are proposed symmetrically.",
             )
             .fact("Mirrors", self.mirrors.len().to_string()),
-            (_, Last::Reflection(m, a, b, ok, log_ratio, log_jac)) => Narration::new(
-                if *ok { "Accepted a reflection" } else { "Rejected a reflection" },
-                format!("Mirror {} sent {} to {} with acceptance probability {}.", m + 1, at(f.to_x(*a)), at(f.to_x(*b)), chance(*log_ratio)),
-                "Both points lie on one ray from the mirror's centre, and their distances to it multiply to R². Points near the centre go far out, and small regions become large ones.",
+            (_, Last::Reflection(m, a, b, ok, log_ratio, log_jac)) => {
+                let mag = (0.5 * log_jac).exp();
+                let flat_like = (0.85..=1.18).contains(&mag);
+                Narration::new(
+                    if *ok { "Accepted a mirror reflection" } else { "Rejected a mirror reflection" },
+                    format!(
+                        "Mirror {} inverted {} to {} along its center ray (acceptance {}).",
+                        m + 1,
+                        at(f.to_x(*a)),
+                        at(f.to_x(*b)),
+                        chance(*log_ratio)
+                    ),
+                    if flat_like {
+                        "Near unit magnification (R ≫ jump), this circle acts like a flat midplane mirror, teleporting across separated modes with nearly constant volume."
+                    } else {
+                        "Both points lie on one ray from the mirror center with distances multiplying to R². The conformal scale change (R / ‖x − c‖)⁴ links narrow necks to wide mouths."
+                    },
+                )
+                .fact("Local magnification", format!("{mag:.2}×"))
+                .fact("Mirror radius R", format!("{:.2}", self.mirrors[*m].r))
+            }
+            (_, Last::ReflectionBlocked(m, a)) => Narration::new(
+                "Rejected reflection outside mirror domain",
+                format!(
+                    "Mirror {} could not invert {} because its squared distance ratio to the center fell outside the symmetric cutoff (1e−9, 1e9).",
+                    m + 1,
+                    at(f.to_x(*a))
+                ),
+                "Points arbitrarily close to a mirror center map to infinity and points at infinity map to the center; rejecting both reciprocal limits symmetrically preserves reversibility.",
             )
-            .fact("Local magnification", format!("{:.2}×", (0.5 * log_jac).exp())),
+            .fact("Mirror radius R", format!("{:.2}", self.mirrors[*m].r)),
             (_, Last::Walk(a, b, ok, log_ratio)) => Narration::new(
                 if *ok { "Accepted a local step" } else { "Rejected a local step" },
                 format!("Proposed a random step from {} to {} with acceptance probability {}.", at(f.to_x(*a)), at(f.to_x(*b)), chance(*log_ratio)),
@@ -318,6 +353,12 @@ impl Sampler for KelvinMobius {
                 if !ok {
                     s.ring(Ink::Reject, f.to_x(b), 5.0, 0.9);
                 }
+            }
+            Last::ReflectionBlocked(m, a) => {
+                let mirror = &self.mirrors[m];
+                s.path_flags(Ink::Focus, &self.mirror_outlines[m], 2.4, 0.95, flag::CLOSED);
+                s.dots(Ink::Focus, &f.to_x(mirror.c), 2.4, 0.95);
+                s.ring(Ink::Reject, f.to_x(a), 6.0, 0.9);
             }
             Last::Walk(a, b, true, _) => s.path(Ink::Primary, &f.flat(&[a, b]), 1.8, 0.9),
             Last::Walk(a, b, ..) => s.dashed(Ink::Reject, &f.flat(&[a, b]), 1.4, 0.8),
@@ -388,5 +429,24 @@ mod tests {
         let points: Vec<_> = s.draws.xyw.chunks_exact(3).map(|d| [d[0], d[1]]).collect();
         let (m, c) = moments(&points, &vec![1.0; points.len()]);
         assert!(m[1].abs() < 0.1 && (c[1][1].sqrt() - 1.35).abs() < 0.1, "{m:?} {c:?}");
+    }
+
+    #[test]
+    fn blocked_reflection_narrates_domain_cutoff_not_flat_mirror() {
+        let o = Oracle::new(Target::new(TargetId::FourModes, 1));
+        let mut rng = Rng::new(7);
+        let mut s = KelvinMobius::new(&o, [0.8, f64::NAN]);
+        while s.stage() < 2 {
+            s.step(&o, &mut rng);
+        }
+        // Place state exactly on mirror 0's center so Mirror::reflect returns None.
+        let c = s.mirrors[0].c;
+        s.q = c;
+        s.last = Last::ReflectionBlocked(0, c);
+        assert!(s.mirrors[0].reflect(c).is_none());
+        let n = s.narrate();
+        assert!(n.title.contains("outside mirror domain"), "title: {}", n.title);
+        assert!(!n.why.contains("flat midplane"), "must not misreport blocked reflection as flat mirror: {}", n.why);
+        assert!(!n.facts.iter().any(|m| m.label == "Local magnification"));
     }
 }

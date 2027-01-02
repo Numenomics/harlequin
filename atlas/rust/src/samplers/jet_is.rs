@@ -19,7 +19,7 @@
 use crate::core::{at, mat, modes, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::nmx::NmxTarget;
 use crate::rng::Rng;
-use crate::samplers::psis_is::{
+use crate::samplers::weights::{
     engine_seed, k_regime, k_tone, kish_ess_log, log_sum_exp, push_log_weighted, weighted_particles, CachedParetoK,
 };
 use crate::scene::{flag, Ink, Scene};

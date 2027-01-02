@@ -20,7 +20,7 @@
 
 use crate::core::{at, mat, Chart, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
-use crate::samplers::psis_is::{kish_ess_log, log_sum_exp, push_log_weighted};
+use crate::samplers::weights::{kish_ess_log, log_sum_exp, push_log_weighted};
 use crate::scene::{flag, Ink, Scene};
 use crate::targets::log_add_exp;
 use std::f64::consts::TAU;

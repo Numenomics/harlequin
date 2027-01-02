@@ -6,7 +6,7 @@
 
 use crate::core::{at, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
-use crate::samplers::psis_is::push_log_weighted;
+use crate::samplers::weights::push_log_weighted;
 use crate::scene::{Ink, Scene};
 use std::f64::consts::TAU;
 

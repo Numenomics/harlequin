@@ -12,7 +12,7 @@
 
 use crate::core::{at, chance, signed, Chart, DrawKind, Draws, Metric, Narration, Oracle, Phase, Sampler, Tone};
 use crate::rng::Rng;
-use crate::samplers::psis_is::kish_ess_log;
+use crate::samplers::weights::kish_ess_log;
 use crate::scene::{flag, Ink, Scene};
 
 const BANDS: usize = 24;

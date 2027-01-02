@@ -1,5 +1,5 @@
 //! Adapter from the atlas `Oracle` to the numenomics oracle traits, so atlas samplers can
-//! call the real `numenomics-algo` / `numenomics-gpu` code. Every call goes through the
+//! call the real `numenomics-algo` / `numenomics-cascade` code. Every call goes through the
 //! atlas `Oracle`, so evaluations made inside numenomics are counted like any other.
 //!
 //! Derivatives beyond the gradient are central differences of the gradient (HVP, Hessian)

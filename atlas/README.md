@@ -1,6 +1,6 @@
 # Inference Atlas
 
-[Inference Atlas](https://atlas.numenomics.com) runs 32 Bayesian samplers on 19 two-dimensional posteriors. Pick a posterior and an algorithm, then pause or slow down the run to inspect individual moves. Rust computes the target densities, draws, and sampler geometry in WebAssembly; JavaScript renders the plot and handles the controls.
+[Inference Atlas](https://atlas.numenomics.com) runs 27 Bayesian samplers on 19 two-dimensional posteriors. Pick a posterior and an algorithm, then pause or slow down the run to inspect individual moves. Rust computes the target densities, draws, and sampler geometry in WebAssembly; JavaScript renders the plot and handles the controls.
 
 ## Reading the plot
 
@@ -36,7 +36,7 @@ From 1240×600 up, the atlas is one screen: the plot fills whatever the bars lea
 
 The **This move** panel explains the latest micro-step directly from the sampler's live state, including relevant numbers and a chart where applicable: leapfrog potential and kinetic energy for HMC and NUTS, effective sample size across temperatures for SMC, and energy-band visit counts for the flat-histogram walk.
 
-At 1× or slower you can follow the marble: it rolls along each leapfrog step of HMC, NUTS and Cascade's WALNUTS kernel in the time until the next step. It jumps straight to the end if the system asks for reduced motion.
+At 1× or slower you can follow the marble: it rolls along each leapfrog step of HMC, NUTS, MAMS microcanonical orbits, and Cascade's WALNUTS kernel in the time until the next step. It jumps straight to the end if the system asks for reduced motion.
 
 **Step** advances a single move, **Next phase** jumps to the next stage change or draw, and **Back** undoes a move by replaying deterministically from the seed. When paused or running at 1× or slower, the panel updates live on every move; at higher speeds it stays quiet until you pause or slow down.
 
@@ -55,31 +55,26 @@ At 1× or slower you can follow the marble: it rolls along each leapfrog step of
 
 - **Cascade v0.8** runs Phase-0 multi-start scouting and coordinate-symmetry folding. Verified heavy-tailed Student-t, separated multimodal, or constant-Hessian targets route to specialized kernels (`FrozenStudentImh`, `MultiChartBridge`, `RowMhmc`); remaining targets run expanding-window warmup with e-value basin screening, black-box funnel conditioning, Fisher/Reynolds-averaged preconditioning, and bounded soft-randomized WALNUTS. Like every Markov method in the atlas, it runs one production chain. The engine returns draws only, so [`orbits.rs`](rust/src/orbits.rs) recovers the leapfrog steps behind each WALNUTS draw from the gradient evaluations that the engine made, and each micro-step then plays one of them. A trajectory is shown only if every evaluation in the batch fits. `FrozenStudentImh`, `MultiChartBridge` and `RowMhmc` draws appear one at a time, joined by a dashed arc.
 - **Tempered SMC** initializes a particle cloud from a broad reference and anneals β from 0 to 1. Each step picks the largest β that preserves the target conditional ESS, reweights the cloud, resamples whenever ESS drops below half the cloud size, and moves all particles with three random-walk sweeps. Each completed cloud is published before an independent run starts.
-- **Cascade v0.4 · Frozen Transport** fits a frozen transport shell (conditional, cloud mixture, or affine Gaussian) to a NUTS pilot. Atlas scores one proposal at a time, applies independence Metropolis, and refills proposal batches from the same frozen pilot for continuous stepping.
+- **Microcanonical sampler (MAMS)** runs `numenomics_algo::mams::run_mams_warmup` to adapt the step size, whitening metric, nominal orbit length, and partial velocity refresh rate, then advances one MN2 isokinetic substep per micro-step along the curved constant-speed orbit with exact spherical kick Jacobians and Metropolis–Hastings correction.
 - **Methods on a frozen pilot.** Snell billiard, Kelvin–Möbius, Beckmann–Coulomb, the phase-shift mask, inverse lithography, and pupil steering share one 768-evaluation pilot ([`pilot.rs`](rust/src/samplers/pilot.rs)): a stratified survey, then four rounds of adaptive importance sampling. They fit their geometry to it, freeze it, and only then draw. The first two correct with Metropolis–Hastings, the other four with importance weights against an exact proposal density that includes a heavy tail. Their weighted settings refit from the same pilot while you drag.
 
-A single micro-step may finish a library call that requires several evaluations. Lévy-curl publishes antithetic pairs, INLA publishes a weighted cloud, and MBAR steps one temperature at a time before publishing the pooled draws once their weights are solved. The plot displays the latest 4,000 draws; marginals accumulate the full run.
+A single micro-step may finish a library call that requires several evaluations. Lévy-curl publishes antithetic pairs and INLA publishes a weighted cloud. The plot displays the latest 4,000 draws; marginals accumulate the full run.
 
 ## Methods
 
 | Group | Method | Source | Code executed |
 | :-- | :-- | :-- | :-- |
 | Engine | Cascade v0.8 | [Paper 23](https://papers.numenomics.com/html/23-cascade.html) | `numenomics_cascade::cascade::engine::run_cascade` |
-| Engine | Cascade v0.4 · Frozen Transport | Historical v0.4 | `cascade_v04::shell_plan` (`numenomics_core`) |
-| Engine | Microcanonical sampler (MAMS) | `numenomics` | `numenomics_algo::mams` |
+| Engine | Microcanonical sampler (MAMS) | `numenomics` | `numenomics_algo::mams` warmup + sub-stepped MN2 orbits |
 | Paper 01 | Jet-IS | [Paper 01](https://papers.numenomics.com/html/01-jet-sheaf-atlas.html) | `numenomics_algo::jet_sheaf` |
 | Paper 04 | Lévy-curl transport | [Paper 04](https://papers.numenomics.com/html/04-levy-curl-transport.html) | `vendored::levy_curl` (`numenomics_core`) |
 | Paper 05 | CROWN-OS\* | [Paper 05](https://papers.numenomics.com/html/05-crown-os-star.html) | `numenomics_algo::crown_os` |
 | Paper 07 | Compiler reparameterization + NUTS | [Paper 07](https://papers.numenomics.com/html/07-compiler-reparam-hmc.html) | `vendored::compiler_reparam`, `numenomics_algo::nuts` |
 | Paper 08 | Polished black-box INLA | [Paper 08](https://papers.numenomics.com/html/08-polished-blackbox-inla.html) | `numenomics_algo::polished_inla` |
 | Paper 10 | Coalescence unbiased HMC | [Paper 10](https://papers.numenomics.com/html/10-coalescence-unbiased-hmc.html) | `numenomics_algo::coalescence` |
-| Paper 11 | Speculative parallel-in-time HMC | [Paper 11](https://papers.numenomics.com/html/11-speculative-parallel-hmc.html) | `numenomics_gpu::speculative_hmc` (CPU path) |
-| Paper 13 | MBAR path bridge | [Paper 13](https://papers.numenomics.com/html/13-single-pass-genbayes.html) | `vendored::genbayes`, `numenomics_algo::nuts` |
-| Paper 14 | Hurwitz-debiased PSIS | [Paper 14](https://papers.numenomics.com/html/14-psis-hurwitz-concentration.html) | `numenomics_algo::importance`, `numenomics_diag::psis` |
 | Harlequin 01 | Bouncy particle sampler | [`projects/01`](../projects/01_auto_bounding_pdmp) | 2D kernel |
 | Harlequin 02 | Stein variational gradient descent | [`projects/02`](../projects/02_highd_svgd) | 2D kernel |
 | Harlequin 04 | Multi-path Pathfinder | [`projects/04`](../projects/04_beating_pathfinder) | 2D kernel |
-| Harlequin 09 | Mode teleportation | [`projects/09`](../projects/09_involutive_teleport) | 2D kernel |
 | Harlequin 16 | Nested sampling | [`projects/16`](../projects/16_branchless_nested) | 2D kernel |
 | Harlequin 21 | Slice billiards | [`projects/21`](../projects/21_manifold_billiards) | 2D kernel |
 | Harlequin 81 | Flat-histogram walk (Wang–Landau) | [`projects/81`](../projects/81_continuous_wl) | 2D kernel |
@@ -87,7 +82,7 @@ A single micro-step may finish a library call that requires several evaluations.
 | Harlequin 118 | Windowed sticky Zig-Zag | [`projects/118`](../projects/118_windowed_sticky_zigzag) | 2D kernel |
 | Harlequin 159 | Fermi Sea | [`projects/159`](../projects/159_fermi_sea) | 2D kernel |
 | Harlequin 166 | Snell billiard | [`projects/166`](../projects/166_snell_fresnel_billiard) | 2D kernel |
-| Harlequin 167 | Kelvin–Möbius kaleidoscope | [`projects/167`](../projects/167_kelvin_mobius_kaleidoscope) | 2D kernel |
+| Harlequin 167 | Kelvin–Möbius kaleidoscope | [`projects/167`](../projects/167_kelvin_mobius_kaleidoscope) | 2D kernel (circular & flat-limit mirrors) |
 | Harlequin 174 | Beckmann–Coulomb flow | [`projects/174`](../projects/174_beckmann_coulomb_flow) | 2D kernel |
 | Harlequin 178 | Attenuated phase-shift mask | [`projects/178`](../projects/178_att_psm_interference) | 2D kernel |
 | Harlequin 179 | Inverse lithography mask | [`projects/179`](../projects/179_litho_ilt_deconvolution) | 2D kernel |

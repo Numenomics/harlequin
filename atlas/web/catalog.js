@@ -35,12 +35,11 @@ export const POSTERIOR_FAMILIES = [
 export const METHOD_FAMILIES = [
   ["Markov chains", ["rwm", "hmc", "nuts", "mams"]],
   ["Bouncing particles", ["slice_billiards", "snell_billiard", "bps", "sticky_zigzag"]],
-  ["Populations and tempering", ["smc", "svgd", "nested", "flat_histogram", "teleport", "kelvin_mobius", "mbar"]],
+  ["Populations and tempering", ["smc", "svgd", "nested", "flat_histogram", "kelvin_mobius"]],
   [
     "Fit, then draw",
     [
       "pathfinder",
-      "psis_is",
       "jet_is",
       "laguerre_sdot",
       "fermi_sea",
@@ -54,7 +53,7 @@ export const METHOD_FAMILIES = [
   ],
   [
     "Numenomics engine",
-    ["cascade_v08", "cascade_v04", "reparam_hmc", "coalescence", "speculative", "levy_curl"],
+    ["cascade_v08", "reparam_hmc", "coalescence", "levy_curl"],
   ],
 ];
 
@@ -73,7 +72,12 @@ const MOVED = {
   cascade_v02: "cascade_v08",
   krylov_magnus: "hmc",
   sheaf_atlas: "laguerre_sdot",
-  enzyme_catalysis: "teleport",
+  enzyme_catalysis: "kelvin_mobius",
+  teleport: "kelvin_mobius",
+  cascade_v04: "cascade_v08",
+  mbar: "jet_is",
+  psis_is: "jet_is",
+  speculative: "cascade_v08",
 };
 
 export function indexOf(items, key, fallback) {

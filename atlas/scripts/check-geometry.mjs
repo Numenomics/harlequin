@@ -160,11 +160,12 @@ check(
     assert.ok(commands.some((o) => o.op === 4));
   },
 );
-// HMC, NUTS and Cascade show the path that they integrate, and the marble moves
+// HMC, NUTS, MAMS and Cascade show the path that they integrate, and the marble moves
 // along its last step without leaving it or changing the engine's own geometry.
 for (const [method, params] of [
   ["hmc", [0.05, 12]],
   ["nuts", [NaN, NaN]],
+  ["mams", [NaN, NaN]],
   ["cascade_v08", [0, 1]],
 ])
   for (const target of ["banana", "funnel"])
@@ -239,18 +240,6 @@ check(
     assert.ok(commands.some((o) => o.flags & SLICE));
     assert.ok(!commands.some((o) => o.flags & PROFILE));
   },
-);
-check(
-  "teleport",
-  "four_modes",
-  [0.9, 0.15],
-  (e) => {
-    for (let i = 0; i < 1000; i++) {
-      e.step_micro();
-      if (decodeScene(e.scene(), { frame: true, path: true }, true).commands.some((o) => o.op === 6)) break;
-    }
-  },
-  ({ commands }) => assert.ok(commands.some((o) => o.op === 6 && o.flags & LINK)),
 );
 // Four modes fits a local transform at just one peak. Its inverse must
 // remain available on all four, regardless of the planar lattice extent.
@@ -440,5 +429,10 @@ for (const { key, geometry } of METHODS) {
   e.free();
 }
 assert.equal(METHODS[indexOf(METHODS, "sota", "hmc")].key, "cascade_v08");
+assert.equal(METHODS[indexOf(METHODS, "teleport", "hmc")].key, "kelvin_mobius");
+assert.equal(METHODS[indexOf(METHODS, "cascade_v04", "hmc")].key, "cascade_v08");
+assert.equal(METHODS[indexOf(METHODS, "mbar", "hmc")].key, "jet_is");
+assert.equal(METHODS[indexOf(METHODS, "psis_is", "hmc")].key, "jet_is");
+assert.equal(METHODS[indexOf(METHODS, "speculative", "hmc")].key, "cascade_v08");
 assert.equal(METHODS[indexOf(METHODS, "no_such_method", "hmc")].key, "hmc");
 console.log("Spatial geometry checks passed.");

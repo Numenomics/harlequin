@@ -17,7 +17,6 @@ wasm-bindgen = "0.2.130"
 numenomics-core = "0.8.0"
 numenomics-diag = "0.8.0"
 numenomics-algo = { version = "0.8.0", default-features = false }
-numenomics-gpu = "0.8.0"
 numenomics-ir = { version = "0.8.0", default-features = false }
 # Cascade v0.8 (`cascade::engine`), v0.5 (`cascade::plan`), and v0.3 (`tce`).
 # `default-features = false` keeps the build WASM-clean (no Rayon threads, no filesystem, no clock).

@@ -32,7 +32,6 @@ for crate in \
   numenomics-core \
   numenomics-diag \
   numenomics-algo \
-  numenomics-gpu \
   numenomics-cascade \
   numenomics-ir \
   numenomics-kernels \
